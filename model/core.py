@@ -71,6 +71,7 @@ class Schema:
     params: list = field(default_factory=list)   # 复合 op 的参数 [(名字, 'int'|'bool')]，摘要对它们是符号的
     pconsts: dict = field(default_factory=dict)
     ax: object = None                 # 摘要附带的公理（循环不变式在出口成立等），查询时作为假设
+    type_diag: list = field(default_factory=list)  # 类型层违例 [(节点, 说明)]（typesig.py）
     wf: list = field(default_factory=list)       # L22 静态维的证明义务 [(节点, 公式)]
     guards: list = field(default_factory=list)   # L24 降低到 MLIR 时的守卫义务 [(节点, 公式)]
 
@@ -454,6 +455,83 @@ def compose_eff(effs, boundary):
         out.add((k, res, boundary.get(t, t)))
     return frozenset(out), diag
 
+TYPE_WARN = []         # 人工签名的提示：未经证实，不作拒绝（第 12 轮）
+ORACLE_ON = True       # 预言机层开关（oracle.py）；关掉后只剩符号层
+TC_STATS = {'节点': 0, '自动签名': 0, '无法绑定': 0, '需预言机的体': 0, '预言机调用': 0, '预言机不可用→人工签名': 0, '预言机不可用→仅符号层': 0,
+            '人工签名误拒（预言机接受）': 0, '人工签名误收（预言机拒绝）': 0}
+def typecheck(blocks, ftype=None, symbols=None, name='f', mod_attrs=None, unreg=False):
+    """类型层的判定次序（第 10 轮，import.md §6、oracle.md）：
+      1 自动签名（odssig.py，tblgen 导入）。它对一切 op 是上近似（L29），对 auto 账目精确（L28）⇒ 它的拒绝是终判，auto op 不再问别人。
+      2 体内有 declared/unknown 的 op，或端口组无法绑定 ⇒ 整个体交给预言机（oracle.py，同一提交的 MLIR verifier）。预言机是终判。
+      3 预言机不可用（体内有 MLIR 不认识的 op、core 的简写形式、多块）⇒ 人工精度签名（typesig.py）只给提示（TYPE_WARN），不拒绝。
+        第 12 轮：人工签名在 MLIR 自己的合法测试 IR 上误拒 203 个函数（corpus_test C2），而自动签名与结构层误拒 0；
+        只有证明过不误拒的层（结构层、自动签名、预言机）才有权拒绝。
+    人工精度签名不参与可用预言机时的判定：第 10 轮发现它误拒 0 维向量（vector<i32>），说明人工声明必须被审计，而不能当权威。
+    预言机可用时顺便审计人工签名，分歧计入 TC_STATS。
+    core 的切片 op 省略了步长（恒为 1）与 insert_slice 的尺寸（取源的 extent），人工签名检查前补成 MLIR 的端口组。"""
+    import typesig as TSg, odssig as G, attrsig as A
+    sigs, tys, out = TSg.load(), {}, []
+    need, hand = [], []
+    def hand_check(n, ins, outs_):
+        seg = None
+        if n['op'] == 'tensor.extract_slice':
+            r = (len(ins) - 1) // 2; ins = ins + [('index',)] * r; seg = [1, r, r, r]
+        if n['op'] == 'tensor.insert_slice':
+            r = len(ins) - 2; ins = ins + [('index',)] * (2 * r); seg = [1, 1, r, r, r]
+        return [(n['id'], f'{src}（人工签名，未经预言机）: {msg}') for src, msg in TSg.check(n['op'], ins, outs_, TSg.LEVELS, seg)]
+    def walk(bs):
+        for b in bs:
+            for v, t in b['args']: tys[v] = t
+            for n in b['ops']:
+                for o, t in n['outs']: tys[o] = t
+                for r in n['regions']: walk(r)
+                if n['op'] in ('func.return', 'func.call', 'scf.yield'): continue      # 由结构层（structure.py R1–R8）负责
+                TC_STATS['节点'] += 1
+                lk = G.lookup(n['op'])
+                try:
+                    # 第 15 轮：ODS 的操作数表含后继实参（cf.cond_br 的 trueDestOperands…）⇒ 绑定用 ins + 后继实参（按序展平）
+                    flat = n['ins'] + [v for _, sa in n.get('succs', []) for v in sa] if not n.get('props', {}).get('_succ_opaque') else n['ins']
+                    ins = [TSg.parse(tys[v]) for v in flat]; outs_ = [TSg.parse(t) for _, t in n['outs']]
+                except (KeyError, ValueError, AttributeError):
+                    if lk is not None or '_attrs' in (n.get('props') or {}): need.append(n['id'])
+                    continue
+                if lk is None:
+                    if n['op'] in sigs: hand.extend(hand_check(n, ins, outs_)); need.append(n['id'])
+                    elif '_attrs' in (n.get('props') or {}): need.append(n['id'])     # 第 16 轮：导入的、我们未导入其 ODS 的 op（linalg、affine…）⇒ 预言机
+                    continue                                                             # 复合 op：由其 Schema 负责
+                cls, S = lk; TC_STATS['自动签名'] += 1
+                seg = n.get('seg')
+                if seg is None and (n.get('props', {}).get('_attrs') or {}).get('operandSegmentSizes'):
+                    import irimport as _I; seg = _I._segs(n['props']['_attrs']['operandSegmentSizes']) or None
+                gi, go = G.bind(S, ins, S['ins'], seg), G.bind(S, outs_, S['outs'])
+                if gi is not None: out.extend((n['id'], f'ods: {m}') for m in G.check(S, gi, go))
+                out.extend((n['id'], f'attr: {m}') for m in A.node_check(n, ins, outs_))      # 第 13 轮：属性层（attrsig.py），与自动签名同级
+                if gi is None or go is None: TC_STATS['无法绑定'] += 1
+                if cls != 'auto' or gi is None or go is None:
+                    need.append(n['id'])
+                    if n['op'] in sigs: hand.extend(hand_check(n, ins, outs_))
+    walk(blocks)
+    if out or not need: return out
+    import oracle as OR
+    text = OR.emit_core(blocks, ftype or _ftype_of(blocks, tys), name, symbols, mod_attrs) if ORACLE_ON else None
+    if text is not None:
+        TC_STATS['需预言机的体'] += 1; TC_STATS['预言机调用'] += 1
+        st, diags = OR.get().verify(text, unreg)
+        if st == 'parse': TC_STATS.setdefault('发射缺陷', []).append(diags[0][1][:80]); text = None
+        else:
+            res = [(nid or need[0], f'oracle/{st}: {m}') for nid, m in diags] if st != 'ok' else []
+            if hand and not res: TC_STATS['人工签名误拒（预言机接受）'] += 1; TC_STATS.setdefault('人工签名误拒例', []).append(hand[0])
+            hn = {n['id'] for b in blocks for n in b['ops'] if n['op'] in sigs}
+            if res and not hand and any(nid in hn for nid, _ in res): TC_STATS['人工签名误收（预言机拒绝）'] += 1
+            return res
+    if ORACLE_ON: TC_STATS['预言机不可用→人工签名' if hand else '预言机不可用→仅符号层'] += 1
+    if hand: TYPE_WARN.extend(hand); TC_STATS['人工签名提示（不拒绝）'] = TC_STATS.get('人工签名提示（不拒绝）', 0) + 1
+    return []
+
+def _ftype_of(blocks, tys):
+    rets = [n for n in blocks[-1]['ops'] if n['op'] == 'func.return']
+    return '() -> (' + ', '.join(tys.get(v, '?') for v in (rets[0]['ins'] if rets else [])) + ')'
+
 def derive(name, ins, outs, blocks, mode='transparent', params=()):
     """ins/outs: [(端口, 类型)]；blocks: 实现体（入口块参数 = 输入端口）。返回 Schema 并登记。"""
     sch = Schema(name, ins, outs, trust={'*': 'derived'}, body=blocks, mode=mode, params=list(params))
@@ -462,6 +540,10 @@ def derive(name, ins, outs, blocks, mode='transparent', params=()):
     ft = '(' + ', '.join(t for _, t in ins) + ') -> (' + ', '.join(t for _, t in outs) + ')'
     sch.struct_diag = list(ST.check(ST.M(ST.F(name, blocks, ftype=ft))))
     sch.summary = ST.derive_struct(blocks)
+    sch.type_diag = typecheck(blocks, ft)
+    if sch.type_diag:
+        sch.value_known, sch.exact = False, False
+        reg(sch); return sch
     c = Ctx(sch.pconsts)
     holes = []
     for (p, ty), (v, _) in zip(ins, blocks[0]['args']):
@@ -619,3 +701,34 @@ if __name__ == '__main__':
                                   [blk('e', [node('y2', 'scf.yield', ins=['z'])])]]),
                               ret('rr', 'r')], args=[('a', I3), ('b', I3)])])
     print('■ g(a,b) = 0<b ? a/b : 0   Pre:', pretty(user_pre(g)), ' caps:', caps(g), ' 结构违例:', g.struct_diag)
+
+# ── 第 17 轮：整模块判定（modular.md §6）。结构+符号层整模块一次；每个隔离单元：类型层（自动签名、属性层）先判，过了再交预言机（单元 + 祖先外壳 + 被引用符号声明）。
+import collections as _collections
+MOD_STATS = _collections.Counter()
+
+def check_unit(chain, u, unreg=False, oracle=True):
+    """一个隔离单元的判定：类型层（自动签名、属性层）先判，过了再交预言机。→ [('type'|'oracle', …)]。
+    第 20 轮：从 check_module 拆出，作为增量重验（L45）的单位——它的结果只依赖 emit_unit 的输入。"""
+    import oracle as OR
+    global ORACLE_ON
+    MOD_STATS['单元'] += 1
+    sym = []
+    if u['regions'] and u['regions'][0]:
+        keep, ORACLE_ON = ORACLE_ON, False
+        try: sym = typecheck(u['regions'][0], ((u.get('props') or {}).get('_attrs') or {}).get('function_type'))
+        except Exception: MOD_STATS['类型层异常'] += 1
+        finally: ORACLE_ON = keep
+    if sym: MOD_STATS['类型层拒'] += 1; return [('type', x) for x in sym]
+    if not oracle: return []
+    r = OR.check_unit(chain, u, unreg)
+    if r is None: MOD_STATS['预言机无结论'] += 1; return []
+    MOD_STATS['预言机判定'] += 1
+    if r: MOD_STATS['预言机拒'] += 1
+    return [('oracle', x) for x in r]
+
+def check_module(g, unreg=False, oracle=True):
+    import structure as ST, oracle as OR
+    out = [('struct',) + tuple(x) for x in ST.check(g)]
+    if out: return out
+    for chain, u in OR.units(g): out += check_unit(chain, u, unreg, oracle)
+    return out

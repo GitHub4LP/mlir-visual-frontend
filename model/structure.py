@@ -36,6 +36,8 @@ class StructSchema:
     ref: str = None             # 引用符号：'flat' | 'nested'
     branch: str = None          # 控制流边规则：'if' | 'for' | None
     pure_graph_ok: bool = True  # 可否出现在 Graph 区域里
+    term_op: str = None         # 第 15 轮：SingleBlockImplicitTerminator<X> 的 X（ODS）
+    need_term: bool = None      # 第 15 轮：区域块须以终结子结尾（ODS：已导入、非 NoTerminator、无 RegionKindInterface）；None = 未知
 
 def ssacfg(term, **kw): return RegionSpec(kind='SSACFG', term=term, **kw)
 
@@ -57,7 +59,21 @@ STRUCT = {
 }
 def st(op):
     """未登记的 op（含未注册方言）结构未知：区域个数、终结子都不约束，按 SSACFG、非隔离处理。"""
-    return STRUCT.get(op) or StructSchema(op, regions=None)
+    if op in STRUCT: return STRUCT[op]
+    # 第 12 轮：未手工登记的 op，终结子性质取自 ODS 的 IsTerminator；ODS 也没有的（未导入方言、未注册 op）⇒ 未知，不判 R2
+    try:
+        import odssig as G
+        lk = G.lookup(op)
+    except Exception: lk = None
+    term = None if lk is None else any('IsTerminator' in t for t in lk[1]['structural'])
+    need = None
+    try:
+        import symtab as SY
+        it = SY.interfaces(op)
+        if it is not None and not any(x in it for x in ('NoTerminator', 'RegionKindInterface')): need = True
+        to = SY.implicit_terminator(op)
+    except Exception: to = None
+    return StructSchema(op, regions=None, terminator=term, succs=(0, 10 ** 9), need_term=need, term_op=to)
 def region_specs(s, n): return s.regions if s.regions is not None else [RegionSpec(term='?')] * len(n['regions'])
 
 # ───────────────────────── 2 图表示
@@ -72,6 +88,9 @@ def node(i, op, ins=(), outs=(), regions=(), succs=(), **kw):
 
 # ───────────────────────── 3 判定：Wf_struct
 
+import collections
+CHECKED = collections.Counter()   # 第 15 轮：每条义务实际被求值的次数（防空检验：0 误拒必须连同触发数一起报告）
+
 class Diag(list):
     def add(s, where, obligation, msg): s.append((where, obligation, msg))
 
@@ -84,13 +103,16 @@ def _defs_of(blocks):
             for v, _ in n['outs']: d[v] = (b['name'], k)
     return d
 
-def _types_of(blocks, out=None):
+def _types_of(blocks, out=None, deep=True):
+    """值名 → 类型。deep=False 只收本区域（块参数与顶层 op 结果）。
+    第 15 轮：真实 IR 中兄弟区域会复用值名（scf.while 的 before/after 都有 %1），深收集会互相覆盖 ⇒ 判定一律逐区域下行用 deep=False。"""
     t = {} if out is None else out
     for b in blocks:
         t.update(dict(b['args']))
         for n in b['ops']:
             t.update(dict(n['outs']))
-            for r in n['regions']: _types_of(r, t)
+            if deep:
+                for r in n['regions']: _types_of(r, t)
     return t
 
 def _reach(blocks):
@@ -127,9 +149,8 @@ def _idom(blocks):
 def check(root, diag=None):
     """root 是一个 builtin.module 节点。返回 Diag（空表示结构良构）。"""
     d = diag if diag is not None else Diag()
-    _check_node(root, d, scope_vals=set(), tables=[], types=_types_of(root['regions'][0]) | dict(
+    _check_node(root, d, scope_vals=set(), tables=[], types=_types_of(root['regions'][0], deep=False) | dict(
         (v, t) for v, t in []), path='')
-    global TYPES; TYPES = _types_of(root['regions'][0])
     _symbols(root, d)
     return d
 TYPES = {}
@@ -143,57 +164,95 @@ def _visible_syms(table_node):
                 if n.get('sym'): out[n['sym']] = (n.get('vis', 'public'), n)
     return out
 
+def _same_ty(x, y):
+    """两个类型文本是否同一类型：都能解析 ⇒ 比较 core 类型项（修饰单存）；否则比较文本；任一缺失 ⇒ None（不判）。"""
+    if x is None or y is None: return None
+    try:
+        import typesig as TSg
+        return TSg.parse(x) == TSg.parse(y)
+    except Exception: return x.replace(' ', '') == y.replace(' ', '')
+
 def _symbols(root, d):
-    """义务 S1 重名、S2 解析、S3 可见性。
-    已用真实 MLIR 确认的事实：func.call 的 callee 是平坦符号引用，只在最近的符号表里解析，
-    既不向外层符号表上溯，也看不见嵌套符号表内部；private 在本符号表内（含其中的非符号表区域）可见。"""
-    def walk(tnode, chain):
+    """义务 S1 重名、S2 解析、S3 可见性、S4 使用义务。
+    第 14 轮：定义者 / 符号表 / 使用者 / 名字 / 可见性 / 引用全部经 symtab.py 从 ODS 的 trait/interface 与 _attrs 读出；
+    手工字段（sym、vis、callee、ftype）仍可用（core 原生图）。第 12、13 轮真实 IR 上这些义务从未触发（见 spec/symbols.md）。
+    已用真实 MLIR 确认的事实：扁平引用只在使用者的最近符号表里解析，既不向外层上溯，也看不见嵌套符号表内部；
+    private 在本符号表内（含其中的非符号表区域）可见。"""
+    import symtab as SY
+    def table_of(n): return n['op'] in STRUCT and any(r.table for r in (STRUCT[n['op']].regions or [])) or SY.is_table(n['op'])
+    def walk(tnode):
         syms = {}
         for r in tnode['regions']:
             for b in r:
                 for n in b['ops']:
-                    if n.get('sym'):
-                        if n['sym'] in syms:
-                            d.add(n['id'], 'S1', f"符号 @{n['sym']} 在同一符号表内重名")
-                        syms[n['sym']] = (n.get('vis', 'public'), n)
-        # 本表内所有引用（深入到非符号表的区域，遇到嵌套符号表则递归）
-        def refs(ops, inside_table):
+                    nm = SY.sym_of(n)
+                    if nm and SY.decl_is_external(n['op']):
+                        CHECKED['S5'] += 1
+                        if not (n['regions'] and n['regions'][0]) and SY.vis_of(n) == 'public':
+                            d.add(n['id'], 'S5', f"@{nm} 是声明（无函数体），不能是 public")
+                    if nm:
+                        CHECKED['S1'] += 1
+                        if nm in syms: d.add(n['id'], 'S1', f"符号 @{nm} 在同一符号表内重名")
+                        syms[nm] = (SY.vis_of(n), n)
+        def inner_syms(t):
+            out = {}
+            for r in t['regions']:
+                for b in r:
+                    for n in b['ops']:
+                        nm = SY.sym_of(n)
+                        if nm: out[nm] = (SY.vis_of(n), n)
+            return out
+        def use(n, tys):
+            ref = SY.ref_of(n)
+            if not ref or not isinstance(ref, str) or not ref.startswith('@'): return
+            parts = [p.strip('"') for p in ref.lstrip('@').split('::@')]; CHECKED['S2'] += 1
+            tgt = None
+            if len(parts) == 1:
+                got = syms.get(parts[0])
+                if not got: d.add(n['id'], 'S2', f"@{parts[0]} 在最近的符号表里不存在（不会上溯到外层）"); return
+                tgt = got[1]
+            else:
+                got = syms.get(parts[0])
+                if not got or not table_of(got[1]):
+                    d.add(n['id'], 'S2', f"@{parts[0]} 不是可解析的嵌套符号表"); return
+                inner = inner_syms(got[1]).get(parts[1])
+                if not inner: d.add(n['id'], 'S2', f"@{parts[0]}::@{parts[1]} 不存在"); return
+                if inner[0] in ('private', 'nested'):
+                    d.add(n['id'], 'S3', f"@{parts[1]} 的可见性是 {inner[0]}，外部不可引用"); return
+                tgt = inner[1]
+            want_op, rel = (SY.USES[n['op']][1:] if n['op'] in SY.USES else ('func.func', 'call'))
+            if tgt['op'] != want_op:
+                d.add(n['id'], 'S2', f"@{parts[-1]} 是 {tgt['op']}，{n['op']} 需要 {want_op}"); return
+            outs = [t for _, t in n['outs']]; CHECKED['S4'] += 1
+            if rel == 'call':
+                ft = SY.ftype_of(tgt)
+                if ft is None: return
+                wi, wo = _ftype(ft)
+                gi = [tys.get(v) for v in n['ins']]
+                if len(gi) != len(wi) or len(outs) != len(wo):
+                    d.add(n['id'], 'S4', f"调用的操作数/结果个数 {len(gi)}/{len(outs)} 与 @{parts[-1]} 的 {len(wi)}/{len(wo)} 不符"); return
+                for k, (x, y) in enumerate(zip(gi + outs, wi + wo)):
+                    if _same_ty(x, y) is False:
+                        d.add(n['id'], 'S4', f"调用的第 {k} 个端口类型 {x} 与 @{parts[-1]} 的 {y} 不符"); return
+            elif rel == 'fn':
+                if outs and _same_ty(outs[0], SY.ftype_of(tgt)) is False:
+                    d.add(n['id'], 'S4', f"结果类型 {outs[0]} 与 @{parts[-1]} 的函数类型 {SY.ftype_of(tgt)} 不符")
+            elif rel == 'ty':
+                gt = (tgt.get('props', {}).get('_attrs') or {}).get('type')
+                if outs and _same_ty(outs[0], gt) is False:
+                    d.add(n['id'], 'S4', f"结果类型 {outs[0]} 与全局 @{parts[-1]} 的类型 {gt} 不符")
+        def refs(ops, tys):
+            # 值名只在隔离区域内唯一（真实 IR 每个函数都有 %arg0）⇒ 类型表随区域下行，不能用模块级的全局表
             for n in ops:
-                if n.get('callee'):
-                    parts = n['callee'].lstrip('@').split('::@')
-                    tgt, cur = None, syms
-                    if len(parts) == 1:
-                        got = cur.get(parts[0])
-                        if not got: d.add(n['id'], 'S2', f"@{parts[0]} 在最近的符号表里不存在（不会上溯到外层）")
-                        else:
-                            vis, tgt = got
-                            if vis == 'private' and not inside_table:
-                                d.add(n['id'], 'S3', f"@{parts[0]} 是 private，不能跨符号表引用")
-                    else:
-                        got = cur.get(parts[0])
-                        if not got or not any(r.table for r in (st(got[1]['op']).regions or [])):
-                            d.add(n['id'], 'S2', f"@{parts[0]} 不是可解析的嵌套符号表")
-                        else:
-                            inner = _visible_syms(got[1]).get(parts[1])
-                            if not inner: d.add(n['id'], 'S2', f"@{parts[0]}::@{parts[1]} 不存在")
-                            elif inner[0] in ('private', 'nested'):
-                                d.add(n['id'], 'S3', f"@{parts[1]} 的可见性是 {inner[0]}，外部不可引用")
-                            else: tgt = inner[1]
-                    if tgt is not None and tgt['op'] == 'func.func':      # CallOpInterface ↔ CallableOpInterface
-                        want = _ftype(tgt.get('ftype', '() -> ()'))
-                        got = ([TYPES.get(v) for v in n['ins']], [t for _, t in n['outs']])
-                        if got != want:
-                            d.add(n['id'], 'S4', f"调用签名 {got} 与 @{parts[-1]} 的 {want} 不符")
-                    elif tgt is not None:
-                        d.add(n['id'], 'S2', f"@{parts[-1]} 不是可调用的符号")
+                use(n, tys)
+                if table_of(n): walk(n); continue
                 for r in n['regions']:
-                    is_t = any(x.table for x in (st(n['op']).regions or []))
-                    if is_t: walk(n, chain + [n])
-                    else:
-                        for b in r: refs(b['ops'], inside_table)
+                    t2 = _types_of(r, {} if n['op'] == 'func.func' or 'IsIsolatedFromAbove' in (SY.interfaces(n['op']) or ()) else dict(tys), deep=False)
+                    for b in r: refs(b['ops'], t2)
         for r in tnode['regions']:
-            for b in r: refs(b['ops'], True)
-    walk(root, [root])
+            t0 = _types_of(r, deep=False)
+            for b in r: refs(b['ops'], t0)
+    walk(root)
 
 def _check_node(n, d, scope_vals, tables, types, path):
     """义务 R1 区域个数、R2 终结子、R3 后继合法、R4 后继参数类型、R5 支配、R6 捕获/隔离、
@@ -202,20 +261,34 @@ def _check_node(n, d, scope_vals, tables, types, path):
     specs = region_specs(s, n)
     if len(n['regions']) != len(specs):
         d.add(n['id'], 'R1', f"{n['op']} 需要 {len(specs)} 个区域，给了 {len(n['regions'])} 个")
+    if n['regions'] or s.regions: CHECKED['R1'] += 1
+    rc = _ods_regions(n['op'], len(n['regions']))      # 第 12 轮：区域块数取自 ODS 的区域约束（真实 IR：scf.if 的 else 可为空）
     for ri, (blocks, spec) in enumerate(zip(n['regions'], specs)):
+        lo = rc[ri][0] if rc else (1 if s.regions is not None else 0)   # 第 14 轮：未知 op 的空区域不判（真实 IR：transform 方言）
         if not blocks:
-            d.add(n['id'], 'R1', f"区域 #{ri} 为空"); continue
-        if spec.single_block and len(blocks) > 1:
+            if lo > 0: d.add(n['id'], 'R1', f"区域 #{ri} 为空")
+            continue
+        if rc and rc[ri][1] is not None and len(blocks) > rc[ri][1]:
+            d.add(n['id'], 'R1', f"区域 #{ri} 至多 {rc[ri][1]} 个块")
+        elif not rc and spec.single_block and len(blocks) > 1:
             d.add(n['id'], 'R1', f"区域 #{ri} 只允许一个块")
         names = {b['name'] for b in blocks}
         inner_defs = _defs_of(blocks)
-        inner_types = dict(types); _types_of(blocks, inner_types)
+        inner_types = dict(types); _types_of(blocks, inner_types, deep=False)
         visible = set(inner_defs) if spec.isolated else scope_vals | set(inner_defs)
         reach = _reach(blocks)
         dom = _idom(blocks)
         for b in blocks:
+            if spec.term == '?' and s.need_term:            # 第 15 轮：MLIR 核心规则——非 NoTerminator 的已注册 op，其区域的块必须以终结子结尾
+                CHECKED['R2'] += 1
+                if not b['ops']: d.add(f"{n['id']}/{b['name']}", 'R2', "空块：至少要有终结子")
+                elif s.term_op not in (None, '?') and b['ops'][-1]['op'] != s.term_op:   # 名字比较：末 op 未导入也成立
+                    d.add(f"{n['id']}/{b['name']}", 'R2', f"区域须以 {s.term_op} 结尾，实为 {b['ops'][-1]['op']}")
+                elif st(b['ops'][-1]['op']).terminator is False:   # 末 op 未知（未导入方言）⇒ 不判
+                    d.add(f"{n['id']}/{b['name']}", 'R2', f"块没有终结子（末 op {b['ops'][-1]['op']} 不是终结子）")
             if spec.term is None or spec.term == '?': pass     # NoTerminator / 父 op 未知
-            elif not b['ops'] or not st(b['ops'][-1]['op']).terminator:
+            elif CHECKED.update(['R2']): pass
+            elif not b['ops'] or st(b['ops'][-1]['op']).terminator is False:
                 d.add(f"{n['id']}/{b['name']}", 'R2', "块没有终结子")
             elif spec.term and b['ops'][-1]['op'] != spec.term and spec.single_block:
                 d.add(f"{n['id']}/{b['name']}", 'R2', f"终结子应为 {spec.term}，实为 {b['ops'][-1]['op']}")
@@ -225,6 +298,7 @@ def _check_node(n, d, scope_vals, tables, types, path):
                     d.add(o['id'], 'R2', "终结子不在块尾")
                 if not (os_.succs[0] <= len(o['succs']) <= os_.succs[1]):
                     d.add(o['id'], 'R3', f"{o['op']} 需要 {os_.succs} 个后继，给了 {len(o['succs'])}")
+                if o['succs']: CHECKED['R3'] += 1
                 if o['succs'] and spec.kind != 'SSACFG':
                     d.add(o['id'], 'R7', "Graph 区域里不允许块间跳转")
                 for si, (sn, sargs) in enumerate(o['succs']):
@@ -232,16 +306,20 @@ def _check_node(n, d, scope_vals, tables, types, path):
                         d.add(o['id'], 'R3', f"后继 ^{sn} 不在同一区域"); continue
                     tgt = next(b2 for b2 in blocks if b2['name'] == sn)
                     if len(sargs) != len(tgt['args']):
+                        if o.get('props', {}).get('_succ_opaque'): continue      # 未知 op 的后继实参划分未知
                         d.add(o['id'], 'R4', f"后继 #{si} 参数个数 {len(sargs)} ≠ ^{sn} 的 {len(tgt['args'])}")
                     else:
+                        CHECKED['R4'] += 1
                         for ai, (v, (_, ty)) in enumerate(zip(sargs, tgt['args'])):
                             if inner_types.get(v) != ty:
                                 d.add(o['id'], 'R4', f"后继 #{si} 第 {ai} 个参数类型 {inner_types.get(v)} ≠ {ty}")
                 for v in o['ins'] + [x for _, sa in o['succs'] for x in sa]:   # 后继操作数也是使用
+                    CHECKED['R6'] += 1
                     if v not in visible:
                         d.add(o['id'], 'R6', f"{v} 在此处不可见"
                               + ("（跨越了 IsolatedFromAbove 边界）" if v in scope_vals else ""))
                     elif v in inner_defs and b['name'] in reach and spec.kind == 'SSACFG':
+                        CHECKED['R5'] += 1
                         db, di = inner_defs[v]
                         if db == b['name']:
                             if di >= k: d.add(o['id'], 'R5', f"{v} 的定义不支配这次使用（同块靠后）")
@@ -252,12 +330,14 @@ def _check_node(n, d, scope_vals, tables, types, path):
         if s.branch == 'if':
             for b in blocks:
                 if b['ops'] and b['ops'][-1]['op'] == (spec.term or ''):
+                    CHECKED['R8'] += 1
                     got = [inner_types.get(v) for v in b['ops'][-1]['ins']]
                     want = [t for _, t in n['outs']]
                     if got != want:
                         d.add(b['ops'][-1]['id'], 'R8', f"沿控制流边到父结果：{got} ≠ {want}")
         if n['op'] == 'func.func':                   # 父 op ↔ 入口块参数、ReturnLike ↔ 父结果
-            ins_t, outs_t = _ftype(n.get('ftype', '() -> ()'))
+            import symtab as SY                       # 第 14 轮：导入节点的函数类型在 _attrs['function_type']
+            ins_t, outs_t = _ftype(SY.ftype_of(n) or '() -> ()'); CHECKED['R8'] += 1
             if [t for _, t in blocks[0]['args']] != ins_t:
                 d.add(n['id'], 'R8', f"入口块参数 {[t for _, t in blocks[0]['args']]} ≠ 函数输入 {ins_t}")
             for b in blocks:
@@ -266,18 +346,53 @@ def _check_node(n, d, scope_vals, tables, types, path):
                     if got != outs_t: d.add(b['ops'][-1]['id'], 'R8', f"return {got} ≠ 函数结果 {outs_t}")
         if s.branch == 'for':
             iters = [t for _, t in n['outs']]
-            want = ['index'] + iters
-            got = [t for _, t in blocks[0]['args']]
+            want = [types.get(n['ins'][0], 'index')] + iters    # 第 12 轮：归纳变量的类型 = 边界的类型（index 或无符号整数），不恒为 index
+            got = [t for _, t in blocks[0]['args']]; CHECKED['R8'] += 1
             if got != want: d.add(n['id'], 'R8', f"循环入口块参数 {got} ≠ {want}")
             for b in blocks:
                 if b['ops'] and b['ops'][-1]['op'] == 'scf.yield':
                     y = [inner_types.get(v) for v in b['ops'][-1]['ins']]
                     if y != iters: d.add(b['ops'][-1]['id'], 'R8', f"yield 类型 {y} ≠ 迭代参数 {iters}")
 
+def _split_top(s, sep):
+    out, d, cur, i = [], 0, '', 0
+    while i < len(s):
+        ch = s[i]
+        if ch in '<([{': d += 1
+        elif ch in '>)]}' and not (ch == '>' and i > 0 and s[i - 1] == '-'): d -= 1
+        if d == 0 and s.startswith(sep, i):
+            out.append(cur); cur = ''; i += len(sep); continue
+        cur += ch; i += 1
+    out.append(cur); return out
+
 def _ftype(f):
-    a, r = f.split('->')
-    sp = lambda x: [t.strip() for t in x.strip().strip('()').split(',') if t.strip()]
+    """函数类型 → (输入, 结果)。按括号深度切分（第 12 轮：真实 IR 的类型里有逗号与 ->，如 tensor<8xf32, "foo">、(i8) -> i8 作参数）。"""
+    a, r = _split_top(f, '->')[:2] if len(_split_top(f, '->')) >= 2 else (f, '()')
+    def sp(x):
+        x = x.strip()
+        if x.startswith('(') and x.endswith(')') and len(_split_top(x[1:-1], '->')) == 1 or (x.startswith('(') and _close(x) == len(x) - 1): x = x[1:-1]
+        return [t.strip() for t in _split_top(x, ',') if t.strip()]
     return sp(a), sp(r)
+
+def _close(x):
+    d = 0
+    for i, ch in enumerate(x):
+        if ch == '(': d += 1
+        elif ch == ')':
+            d -= 1
+            if d == 0: return i
+    return -1
+
+def _ods_regions(op, k):
+    try:
+        import odssig as G
+        rc = G.region_cons(op)
+    except Exception: return None
+    if not rc: return None
+    if any(v for *_, v in rc):                            # 可变区域：按位置展开（ODS 规定可变区域只能在最后）
+        fixed = [r for r in rc if not r[3]]; var = [r for r in rc if r[3]][0]
+        return [(lo, hi) for _, lo, hi, _ in fixed] + [(var[1], var[2])] * max(0, k - len(fixed))
+    return [(lo, hi) for _, lo, hi, _ in rc] if len(rc) == k else None
 
 # ───────────────────────── 4 推导：复合 op 的结构摘要
 
@@ -304,7 +419,9 @@ def derive_struct(blocks):
                 if n['succs']: jumps = True
                 for v in n['ins']:
                     if v not in here and v not in caps: caps.append(v)
-                if n.get('callee') and n['callee'] not in syms: syms.append(n['callee'])
+                import symtab as SY
+                r_ = SY.ref_of(n)
+                if r_ and r_ not in syms: syms.append(r_)
                 nreg += len(n['regions'])
                 for r in n['regions']: walk(r, set() if any(x.isolated for x in (st(n['op']).regions or [])) else here)
     walk(blocks, set())
