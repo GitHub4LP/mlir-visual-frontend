@@ -1,0 +1,294 @@
+# 值层审计扩面（第 23 轮）
+
+实现：`model/core.py`。本轮新增：
+- 移位、有符号除法、取余；
+- exact 标志与 trunci 的 nsw/nuw；
+- `nat(reads=…)` 守卫；
+- `set_iw`、`REMSI_MIN`。
+
+检验：`model/values_test.py`，命令为 `PYTHONPATH=model python3 model/values_test.py 150 300 120`，约 15 分钟。
+真值只取 MLIR 自己的东西：ODS、JIT 执行（O0/O3，index 位宽 64 与 32），以及 MLIR 自己的变换（canonicalize、int-range-optimizations、sccp）。
+
+## 1 复盘：第 21 轮的教训没有变成机制
+- 第 21 轮发现 nsw 从未建模：参数存在，但语义不读，模型因此比 MLIR 更“有定义”，属于不可靠方向。
+- 当时只补了 nsw 这一个属性，没有追问“还有哪些属性被静默忽略了”。
+- 本轮用 ODS 对账，又发现两处同类缺陷：
+  - `arith.divui` 的 `isExact`；
+  - `arith.trunci` 的 `overflowFlags`。
+- 所以要修的是机制，而不是逐个属性补：
+  1. **账（S0）**：值层覆盖的每个 op，它的每个 ODS 属性都必须经 `core.ATTR_MAP` 译成 core 参数并被语义读取，或者登记为语义无关（并写明理由）。反向也查：core 有而 MLIR 没有的参数。
+  2. **守卫**：节点带着语义不读的参数（且值不为 False）时，值层抛出 ValueUnknown，不给事实。
+  3. **读回**：MLIR → core 时，未知属性一律报错，不丢弃。
+- 回溯检查：
+  - 用第 20 轮的 reads 表跑这本账，会报出 addi/subi/muli 的 nsw、divui 的 exact、trunci 的两个标志——第 21 轮那个缺陷本来能由账自动发现。
+  - 用第 22 轮的 reads 表跑，会报出 divui 与 trunci。
+
+## 2 新语义（LangRef 原文，ArithOps.td @ 9bae84b0）
+| op | 值 | 毒值 | UB |
+|---|---|---|---|
+| shli | x << y | y ≥ w；nsw：(r >>ₛ y) ≠ x；nuw：(r >>ᵤ y) ≠ x | — |
+| shrui / shrsi | 逻辑 / 算术右移 | y ≥ w；exact：移出的位非零 | — |
+| divui | ⌊x/y⌋ 无符号 | exact：不整除 | y = 0 |
+| divsi | 向零截断 | exact：不整除 | y = 0，或 MIN / −1 |
+| remui / remsi | 余数（remsi 的符号随被除数） | — | y = 0；remsi(MIN, −1)：见 §4 |
+| trunci | 截低位 | nuw：截掉的位非零；nsw：截掉的位不全等于结果的最高位 | — |
+
+index 操作数按 IW 位的位向量计算。
+
+## 3 结果
+| 检验 | 结果 |
+|---|---|
+| S0 属性账 | arith/ub 共 22 个 op，缺口 0，core 多出的参数 0（ub.poison 的 value 登记为无关）。回溯：第 20 轮 reads ⇒ 6 个缺口（含第 21 轮的 nsw）；第 22 轮 reads ⇒ 3 个缺口（divui exact、trunci nsw/nuw） |
+| V5 JIT，IW=64 | 1200 个输入（O0 与 O3）：一致 544，模型毒值 456，模型 UB 200，**反例 0** |
+| V5 JIT，IW=32 | 1200 个输入：一致 544，毒值 390，UB 266，**反例 0** |
+| V5 对照：FLAGS_EXT=False | IW=64 反例 37，IW=32 反例 41（例如 `divui exact` 按常量除时被降低为乘以模逆）⇒ 本检验确实会利用被测语义 |
+| V6 canonicalize + int-range-optimizations | 300 个用例（104 个有变化）。IW=64 的两种 remsi 设定：精化 297，未定 3，**反例 0**。IW=32：反例 8 和 7，全部来自 MLIR 按 64 位折叠 index 常量（见 L50） |
+| V7 scf + sccp | 120 个程序（84 个含循环）：模型给出确定值的 426 个输入上，模型 = sccp 后的 JIT，426/426 |
+| V8 IW=32，arith 与 index 方言对照 | 模型@32 ≡ JIT@32，363/363。arith：canonicalize、int-range-optimizations、sccp 在 IW=32 下各误编译 **36/363**，IW=64 下为 0。index 方言：int-range-optimizations 与 sccp 为 0；canonicalize 在 IW=32 下 5 例、IW=64 下 6 例（见下一行） |
+| V9 index 方言 `CmpOp::canonicalize` | 把 `cmp(pred, sub(x, y), 0)` 改写成 `cmp(pred, x, y)`，对 10 个谓词都这样做。只有 eq/ne 正确；有符号的 4 个谓词在溢出时出错，无符号的 4 个谓词在 x < y 时就出错（例：0 − 2 >u 0 为真，0 >u 2 为假）。9bae84b0 与当前 upstream main 都没有限制谓词。V8 里 index/canonicalize 的 11 例误编译由 V9 定向复现，但未逐例归因 |
+
+求解器未定 13 例，按可靠方向不计为通过。
+
+## 4 定律
+- **L49 语义参数全称量化。** 以下两处，MLIR 自身不确定或自相矛盾：
+  - 目标的 index 位宽 IW；
+  - remsi(MIN, −1)：LangRef 只规定除数为 0 是 UB，MLIR 的折叠器把它折成 0，而降低到 `llvm.srem` 之后它是 UB。
+
+  这类地方建模为参数，规则如下：
+  - 值层事实和改写证明必须对参数的全部取值成立（V6 的四种设定）；
+  - 推测执行取最坏的取值（UB）。
+- **L50 MLIR 对 index 的折叠只在 IW = 64 下保持语义（A，V8）。**
+  - arith 的折叠器、int-range-optimizations、sccp 都按 64 位折叠 index 常量。在 index-bitwidth=32 的降低下，它们会改变程序的执行结果。
+  - 连 convert-arith-to-llvm 在转换时也按 64 位折叠常量比较。
+  - index 方言的折叠器只在 32 位与 64 位结果一致时才折叠，同样的程序 0 误编译。
+  - 但 index 方言的 canonicalize 另有一个与位宽无关的错误改写（V9），所以“改用 index 方言”本身不是安全的出路。
+  - 对前端的规定（WASM32 一类目标）：先按目标确定 IW，在交给任何 MLIR 变换之前，把 index 降为 i{IW}。index 不带着“位宽未定”进入 canonicalize、sccp 或 int-range-optimizations。
+  - 模型本身在 IW=32 下与 JIT 一致（V5、V8）。不安全的是 MLIR 的变换，不是模型。
+- **L52 MLIR 自己的变换不是无条件的真值（A，V8/V9）。** 用 MLIR 变换作真值时，必须同时跑 JIT 对照（变换前后都执行）。一个变换在 JIT 上被证明误编译时，它的结果对模型不构成反例，而是记入 MLIR 缺陷账（spec/values.md §3）。
+- **L51 语义属性账（A：ODS；守卫 D）。** 值层覆盖的每个 op：ODS 属性 ⊆ 语义读取的参数 ∪ 登记的无关属性；节点带未读参数 ⇒ 无事实。
+- **L17″ 升级**：由 B 升为 A。依据是 V5 在 IW=32 下对照 JIT、V8 的 model@32 ≡ JIT@32。
+
+## 5 缺口
+- ~~tensor/memref 覆盖层的 reads 未对账~~：第 25 轮对账（§8）。
+- 值层仍没有 cf 多块、func.call、浮点。
+- V7 只覆盖 loop_test 的 scf.for 形状。scf.while 的值层没有建模。
+
+## 8 第 25 轮：值层吃导入的 MLIR（model/valimport.py、valimport_test.py）
+
+**复盘。** 第 21–23 轮的值层审计全部经由自己的发射器（core 记法 → MLIR 文本）。反方向——MLIR 测试集里的真实 IR 进入值层——从来没有走过：
+- 导入节点的属性原样存在 `_attrs`。arith 节点因此一律被 reads 守卫判成未知：没有错，但也没有事实；
+- tensor/memref 的 `reads=None`（未对账），守卫不生效。`tensor.extract_slice %t[2][4][1]` 的静态偏移/尺寸不是操作数，`_extract_slice` 按位置取操作数，结果是 z3 异常；
+- `tensor.from_elements` 按 1 维建模。0 维结果直接崩溃，多维结果错位；
+- `arith.index_cast` 作用于 tensor 时（core 只有标量语义），同样崩溃；`i0` 在 z3 里没有对应的 sort，也崩溃；
+- `scf.for` 的 `unsignedCmp`（无符号循环界）在 core 的循环摘要中没有对应，但只要能走到那里，就会被静默按有符号处理。
+
+第 21 轮那句“前端可导入 MLIR”在值层上从来就不成立。
+
+**机制（L53）。** 导入 → 值层必须经过 `valimport.to_core`。对每个 MLIR 属性，只有三种处理：
+- **翻译**（17 项，各带适用条件）：static_* 与动态操作数合并为 core 的全动态记法，静态项物化为 index 常量；要求步长全为 1、不降秩；insert_slice 的尺寸须静态且等于源形状。
+- **语义无关**（3 项，各带理由）。
+- **拒绝**：未登记的属性一律 ⇒ 未知。目前有 alignment ×3、`scf.for.unsignedCmp`，以及全部可丢弃属性。
+
+此外，以下情况也 ⇒ 未知：条件不满足、i0、0 维 tensor、逐元素作用于 tensor/vector 的 arith、浮点/dense 字面量、后继。core 的 walker 遇到仍带 `_attrs` 的节点一律 ValueUnknown，不再崩溃。所有 nat 的 `reads` 已对账（tensor/memref 为 `()`）。
+
+**外部真值（MLIR @ 9bae84b0）。**
+| 检验 | 结果 |
+|---|---|
+| A0 属性账 | 翻译 17、语义无关 3、拒绝 4；无静默项 |
+| A1 语料覆盖 | 值层覆盖的 op 节点 4330：翻译 3243（74.9%），其余各有原因（字面量 392、逐元素 375、未登记属性 171、降秩 48、步长 26…） |
+| A2 语料函数 vs JIT | 候选 188 → 有事实 169 → 执行 141 个函数、1036 个输入，**一致 1036/1036**；core 异常 0（修前 2） |
+| A3 静态/动态混合切片 vs JIT | 300 个程序、1322 个输入，**一致 1322/1322** |
+| A4 变异灵敏度 | 静态偏移当 0：A3 中 259/1322 被抓出；谓词编号 ^1：A2 中 77/1036 被抓出 |
+
+丢 nsw 不可测：nsw 只会把值变成毒值，而毒值输入本来就跳过——毒值的精化自由度无法用执行来检验（这一项由 V3 的翻译确认负责）。
+
+**局限。** 可丢弃属性（如 `__test_pipelining_op_order__`）一律拒绝。这比 MLIR 保守：MLIR 中不带方言前缀的可丢弃属性不改变 op 语义。但带方言前缀的属性可以由方言赋予语义，所以暂不放宽。A2 的候选只覆盖标量签名的函数，tensor 签名的语料函数尚未执行。
+
+## 9 第 32 轮：tensor 签名的语料函数接入 JIT（model/tensorjit_test.py，G1.4）
+
+**方法**：输入 tensor 用 `tensor.generate` 按公式 e(i) = trunc(seed + Σc_k·i_k) 生成，动态维随机取 0..3。模型侧用同一个公式构造具体的 z3 tensor（extent、Lambda 元素、元素毒值全假）代入洞。外包 main 只有 i64 参数：标量结果直接比较；tensor 结果先比较 `tensor.dim`，再在 extent 内抽样下标比较元素。模型判 UB、毒值或守卫不成立的输入跳过；毒值元素跳过，因为 JIT 观测不到。降级管线在 A2 的基础上改了两处：函数边界用 identity-layout-map（否则参数的 strided 布局 cast 降不到 LLVM），并且加了 convert-linalg-to-loops（tensor.generate 会缓冲化成 linalg.map）。
+
+**结果**（同一提交 9bae84b0）：
+
+| 项 | 数 |
+|---|---|
+| 单块 tensor 签名函数 | 616 |
+| 含值层未覆盖的 op | 454 |
+| 有值层事实（候选） | 10 |
+| 已执行 | 7（另 3 个所有输入都不满足守卫） |
+| 比较（dim 52、元素 117、标量 4） | 173，一致 173 |
+| 比较器灵敏度：模型侧 seed+1 | 24/24 发现 |
+
+valimport 的 pred / static_zero 变异在这批函数上 0/100：这批函数没有 cmpi，切片偏移也全是 0。这说明它们在这里没有判别力，不能当作灵敏度证据。切片偏移的灵敏度仍由 A3/A4 提供（static_zero 92/424）。
+
+**core 修复**：无秩 tensor、浮点元素、带 encoding 的 tensor 作为 tensor op 的操作数或结果时，以及 scf.if / scf.for 携带未建模类型的值时，此前会以 z3 或 Python 异常告终（48 个语料函数）。外层把它们当作“core 异常”判未知，路径本身是安全的，但原因不可审计，而且同一个 except 也可能吞掉真实缺陷。现在这些情况一律显式抛出 ValueUnknown，扫描结果中 core 异常为 0。
+
+**缺口（G1.4 的分母，即 tensor 值层事实率）**，按未知原因计：
+- 逐元素作用于 tensor 的 arith：约 25；
+- 0 维 tensor：约 14；
+- 降秩切片：22；
+- 步长 ≠ 1 的切片：14；
+- insert_slice 尺寸不是静态或与源形状不等：9；
+- 浮点或无秩：其余大部分。
+
+前三类可以在 core 里建模，下一步按这个顺序推进。浮点值层另立（G1.5）。
+
+### 9.1 第 33 轮：arith 逐元素作用于 tensor（core.elementwise）
+
+**语义**（MLIR Elementwise / ElementwiseMappable）：
+- 结果 extent 等于操作数 extent。
+- 元素 i 的值 = 标量语义作用于各操作数的元素 i。操作数的整体毒值并入元素毒值，所以“对毒值除”等标量规则逐元素成立。
+- 运行时 extent 不一致（只可能出现在动态维）⇒ UB。
+- 任一域内元素有标量 UB ⇒ 整体 UB，形式为 ∃i（例如某个元素除以 0）。
+- 条件为标量的 arith.select 选择整个 tensor，走原标量路径。
+- dense 整数常量（splat 或嵌套列表）由 valimport._dense 解析，嵌套结构须与形状一致；十六进制、资源、浮点、i1 列表 ⇒ 未知。
+
+**对照管线**：前面加 convert-elementwise-to-linalg（MLIR 标准降级）。JIT 在 fork 子进程里跑，MLIR 断言只记为“JIT 不可用（崩溃）”。父进程的 MLIR Context 关掉多线程，否则 fork 出的子进程会死锁。
+
+**结果**（9bae84b0）：
+
+| | 有事实 | 执行 | 比较 | 不一致 | 变异 |
+|---|---|---|---|---|---|
+| T 语料 tensor 签名 | 35（第 32 轮为 10） | 31 | 930（dim 214、元素 708、标量 8） | 0 | seed+1 75/87 |
+| T2 逐元素定向，200 程序 | 200 | 167 | 3009 | 0 | pred 39/670 |
+
+T2 的覆盖面：13 种二元 op（含可能 UB 的除法/取余/移位）、nsw/nuw/exact、cmpi + tensor 条件 select、标量条件 select、ext/trunc、dense 常量；形状有静态的，也有动态的。
+
+**MLIR 崩溃（上游均已修复，不提 issue）**：T2 中 28 个程序在本提交的 canonicalize/folding 处断言崩溃（`type must have static shape`）。原因有两类：
+- `arith.xori %x, %x` 作用于动态形状 tensor：上游 677f13e（#212072，2026-07-26）修复；
+- `arith.cmpi p, %x, %x` 作用于动态形状 tensor：上游 main 的 getBoolAttribute 已对动态形状返回空。
+
+两者都是合法 IR，触发的是本提交 MLIR 的已知缺陷，不影响模型结论；这些程序记为不可执行。
+
+**剩余未知**：0 维 tensor（约 14）、降秩/步长切片（约 37）、insert_slice 尺寸、浮点。
+
+### 9.2 第 34 轮：0 维 tensor；标量条件 select 的可靠性缺陷
+
+**0 维表示**：
+- z3 数组至少要一个下标，所以 0 维 tensor 的 data/pz 数组用一个恒为 0 的哑下标，extent 列表为空。
+- 取元素、建数组、写元素、量化统一走 `sel`/`lam`/`store`/`forall`/`exists`，空下标时分别退化为“取下标 0 / 常数组 K / 写下标 0 / 公式本身”。
+- tparse 接受 `tensor<i8>`。
+- `tensor.dim` 作用于 0 维 ⇒ 毒值（MLIR：UB，降低时插守卫）。
+- `tensor.from_elements` 支持 0 维。
+- valimport 去掉了第 25 轮的 0 维拒绝。
+
+**缺陷（JIT 反例，已修）**：第 33 轮把“条件为标量的 arith.select 作用于 tensor”按“选整个 tensor”建模。MLIR 的 `OpDefinition.h` 在 Elementwise 性质 3 中写明：所有 vector/tensor 操作数与结果须同形，动态形状不一致时行为未定义。arith.select 带 ElementwiseMappable，标量条件只是广播。
+
+反例 t2_193：`select %s, %b, %a`，其中 %a、%b 的动态维不同。
+- 模型给出有定义值：dim 3。
+- JIT（convert-elementwise-to-linalg）按 %b 的形状生成：dim 1。
+
+修复：标量条件 select 也走 `core.elementwise`，条件广播，tensor 操作数形状不一致 ⇒ UB。这是“模型在 MLIR 为 UB 处给出定义值”的方向，对前端不可靠，不是保守误差。第 33 轮 T2 没抓到它，是因为同类型参数 80% 共用 extent，而形状不一致的那部分又多半被别的 UB 跳过了。教训：生成器的输入分布要刻意覆盖“声明允许而语义未定义”的区域。
+
+**结果**（9bae84b0）：
+
+| | 有事实 | 执行 | 比较 | 不一致 |
+|---|---|---|---|---|
+| T 语料 tensor 签名 | 39（第 33 轮为 35） | 35 | 945 | 0 |
+| T2 定向，240 程序 | 240 | 218 | 2886 | 0（修复前 4，均来自 t2_193） |
+
+- T2 按形状分：2x3 一致 1741，?x3 一致 899，0 维一致 246（75 个程序，含 extract[]、insert[]、from_elements）。
+- 变异：pred 57/673，seed+1 88/99。
+- MLIR 已知断言崩溃 16 个（xori/cmpi x,x，上游已修）。
+- 语料另有 6 个函数有事实，但签名含非整数 tensor，harness 无法构造输入，记为跳过，不计入执行。
+
+### 9.3 第 34b 轮：全形式切片（步长、降秩/升秩、insert_slice 动态尺寸）
+
+**模型**：core 新增 `tensor.extract_slice.g` / `tensor.insert_slice.g`，端口为 offs/sizes/strides 各 r 个，参数 `drop` 记被丢弃的单位维。valimport 的切片全部翻译到这两个 op；简式切片只留给手写模型。
+- extract：`r[J] = src[o + embed(J)·s]`，被丢弃的维取 0。
+- insert：窗口为 `d−o ≥ 0 ∧ (d−o) mod s = 0 ∧ (d−o)/s < n`，源下标为 `(d−o)/s`，再去掉被丢弃的维。
+- 界内条件：o ≥ 0、n ≥ 0、s ≥ 1；n = 0 时 o ≤ e，n > 0 时 o + (n−1)·s < e；被丢弃的维 n = 1；insert 还要求源 extent 等于对应尺寸。不满足 ⇒ 毒值，`_mlir_def` 同步给出守卫。
+- s ≤ 0：MLIR 文档没有给出语义，这里按毒值处理。这比 MLIR 严，代价只是多插守卫。
+- 降秩掩码按 computeRankReductionMask 的贪心匹配计算。歧义只出现在单位维之间，被丢弃维的下标恒为 0，所以不影响值。
+- 静态 verifier 比动态语义更严（verifyInBoundsSlice：静态 offset ≥ 静态 dim 即非法，即使 size = 0）。这属于结构层的约束，值层不复制。
+
+**诊断**：core 的 ValueUnknown 现在把原因带出（`Schema.value_why`），不再只报“值层未知”。
+
+**结果**（9bae84b0 JIT）：
+
+| | 有事实 | 执行 | 比较 | 不一致 |
+|---|---|---|---|---|
+| 语料 tensor 签名 | 41（第 34 轮为 39） | 37 | 1030 | 0 |
+| T3 定向，400 生成，353 进入值层 | 353 | 112 | 743 | 0 |
+
+- 语料变异：static_zero 2/386，seed+1 90/101。
+- T3 按类别（程序数 / 一致数）：同秩 124 / 275，同秩+insert 84 / 217，降秩 65 / 61，降秩+insert 80 / 190；含步长 ≠ 1 的程序 324 个。
+- T3 变异：static_zero 136/408。
+- T3 守卫跳过 1154 组输入：负值、越界、形状不一致的区域被刻意采样，模型在这些输入上均判毒值或守卫，没有一处给出定义值。
+- MLIR 断言崩溃 6 个，都是 size 0 配动态步长，不计入一致。
+
+**分母的真实缺口**：语料仍有 95 个函数报值层未知，原因按位置统计：
+- extract_slice.g 35，insert_slice.g 15；
+- tensor.cast 15，tensor.empty 8；
+- scf.for / scf.if 携带 10；
+- 其余 12。
+
+几乎全部是“操作数或结果的元素类型未建模”（f32 等）。切片的结构缺口已经关闭；G1.4 剩下的主要缺口是浮点值层（G1.5），属于另一类工作。
+
+## 10 第 35 轮：浮点值层（G1.5；model/core.py 浮点节、valimport、floatjit_test.py）
+
+### 10.1 语义（逐条对 LLVM LangRef，经 arith-to-llvm 降低）
+- 类型：f16、bf16、f32、f64 ↦ z3 FPSort。f8 系列、tf32、f80/f128 不登记，值层判未知。
+- **NaN**：z3 只有一个 NaN，所以值层的相等就是“不分载荷、不分符号的 NaN 相等”。LLVM 的 NaN 结果载荷不确定，这一点与它一致。**前提**：本片段没有能观察 NaN 位的 op。具体措施：
+  - `arith.bitcast` 浮点 → 整数判未知，整数 → 浮点照常建模；
+  - copysign、`math.*` 不登记；
+  - 以后新增任何读取位的 op，都必须重新检查这个前提。
+- 运算：addf、subf、mulf、divf 按 RNE；negf、cmpf 共 16 个谓词（有序：NaN 为假；无序：NaN 为真）；maximumf/minimumf（任一 NaN ⇒ NaN，−0 < +0）。
+- **remf**：降低为 `llvm.frem`，即 C 的 fmod（结果与被除数同号），**不是** IEEE remainder（z3 fpRem）。值层由 IEEE remainder 修正得到 fmod：数学结果可精确表示，所以这一步没有误差。若直接用 fpRem，就是可靠性错误。
+- maxnumf/minnumf：±0 的结果不确定，sNaN 的语义也不稳定，因此不登记，判未知。
+- 转换：
+  - extf 精确；truncf、sitofp、uitofp 按 RNE；
+  - fptosi/fptoui 按 RTZ，NaN、±Inf 或越界 ⇒ 毒值（LangRef）。上界用 RTZ(hi) 比较：可表示的整数值都满足 `tz ≤ RTZ(hi) ⇔ tz ≤ hi`。
+- **fastmath**：
+  - nnan/ninf：操作数或结果为 NaN/Inf ⇒ 毒值（精确语义）；
+  - reassoc、nsz、arcp、contract、afn、fast：允许近似或不定符号，valimport 判未知。contract 会让降低把乘加融合，单个 op 的语义不足以描述结果。
+- 常量：十六进制按位模式；十进制按精确有理数 RNE（APFloat convertFromString）。attrsig 已能把它打印回 MLIR。
+
+### 10.2 MLIR 文档与降低不一致：truncf 的 roundingmode
+- **文档**：“rounded using the provided rounding mode”。
+- **F3 探针**：输入 ±(1+2⁻²⁴)（恰在两个 f32 的中点），5 种舍入模式在 JIT 中的结果全部是 0x3f800000 / 0xbf800000，即都按 RNE 处理。
+- **原因（推断）**：降低到 LLVM 受约束内建后，舍入模式只是“对当前动态模式的假设”，不是指令。
+- **处理**：值层判未知（不选文档语义，也不选 JIT 行为）。不提 upstream issue，只记录在此，待用户决定。
+
+### 10.3 证据（MLIR 9bae84b0 JIT；包装函数以整数位模式进出，NaN 只比较类别）
+| | 程序/函数 | 执行 | 比较 | 不一致 | NaN 结果 | 变异 pred |
+|---|---|---|---|---|---|---|
+| F1 定向（f16 115、bf16 93、f32 94、f64 98） | 400 | 397 | 3500 | 0 | 388 | 503/1182 |
+| F2 语料，含浮点的标量签名函数 | 有事实 75/204 | 68 | 1333 | 0 | 71 | 160/160 |
+
+- **输入**：60% 取特殊值（±0、±Inf、qNaN/sNaN、最小次正规、最大有限值、最小正规、带舍入位的值），其余为随机位模式。
+- **变异**：cmpf 谓词取逻辑否定。异或 1 只在相等或 NaN 时有差别，第一次试只发现 0/10，太弱，已改。
+- **语料里的未知（显式）**：bitcast 浮点 → 整数 9、fastmath contract/fast/nsz 5、roundingmode 1、多维 from_elements 2。
+- **语料里未覆盖的 op（112 个函数）**：主要是 math.*（sin 14、absf 11、powf 10、cos 8、log2 7 等）、func.call 12、complex.*。
+- **测试工具的坑**：ExecutionEngine.invoke 遇到多结果 C 接口（sret）会挂起或崩溃，已改为每个结果一个包装函数。
+
+### 10.4 边界
+- **浮点 tensor**：valimport 仍判未知。core.elementwise 对元素语义是参数化的，但还没有浮点 tensor 的 JIT 证据，按原则不开放。
+- **math 方言**：超越函数在 libm 里的实现不是正确舍入，只能建成不确定的 UF 加区间约束，否则判未知。可精确建模的 absf、ceil、floor、trunc、roundeven、sqrt、fma、copysign、isnan 等可以作为下一步。copysign 会观察 NaN 符号，需要单独论证。
+
+## 11 第 35b 轮：math 方言的可精确子集（model/core.py math 节、valimport、floatjit_test.py F4 混入 F1）
+
+### 11.1 登记与理由（降低：convert-math-to-llvm → LLVM 内建，逐条 JIT 探针）
+| op | 语义 | 依据 |
+|---|---|---|
+| absf | fpAbs | llvm.fabs（NaN 只清符号，NaN 不比载荷/符号 ⇒ 安全） |
+| ceil/floor/trunc/round/roundeven | roundToIntegral RTP/RTN/RTZ/RNA/RNE | llvm.ceil/floor/trunc/round（远离零）/roundeven；探针 1.5/2.5/−1.5 |
+| sqrt | fpSqrt RNE | llvm.sqrt 正确舍入（f16/bf16/f32 探针） |
+| fma | fpFMA RNE（单次舍入） | llvm.fma；探针 (1+2⁻²³)²−(1+2⁻²²) = 2⁻⁴⁶ |
+| isnan/isfinite | 谓词 | 降到 fcmp/is.fpclass；汇编格式不接受 fastmath |
+| absi | INT_MIN ↦ INT_MIN | llvm.abs(is_int_min_poison=false)，探针 i8 −128 |
+| ctlz/cttz | 0 ↦ 位宽 | is_zero_poison=false，探针 |
+| ctpop | 位计数 | llvm.ctpop |
+
+fastmath 与 arith 同：只建 nnan/ninf，其余 ⇒ 未知。math 只开放标量；逐元素作用于 tensor/vector 无 JIT 证据 ⇒ 未知。
+
+不登记（⇒ 未知），各有理由：sin/cos/exp/log/tanh/erf/atan/powf/rsqrt…（libm 不保证正确舍入，结果依实现）；copysign（读 NaN 符号位，NaN 符号不确定）；fpowi（乘法次序未规定）；isinf/isnormal（本提交 convert-math-to-llvm 不降低，JIT 无法建立证据）；clampf（未审计）。
+
+### 11.2 证据（MLIR 9bae84b0）
+- F1（400 程序，math 混入一元/fma/谓词/整数 math）：比较 3522，一致 3521，**不一致 0**，已归因外部缺陷 1；NaN 结果 416；毒值跳过 478；cmpf 变异 458/1147。
+- F2 语料：含浮点标量签名 204 → 有事实 102（第 35 轮 75）→ 执行 94（68）→ 比较 1749/1749；UB 跳过 27，毒值 144；未覆盖函数 85（超越函数、complex、func.call 为主）。
+
+### 11.3 外部真值缺陷：LLVM AArch64 `sitofp(fptosi f16→i32/i64)→f16` 误编译
+- 现象：f16 65504 经 `fptosi → i32 → sitofp → f16` 得 32768（0x7800），−65504 得 −32768；49152 得 32768。i64 中间值无此现象（直接链路 i64 正确），fptoui/uitofp 正确（u16 可容纳 65535）。
+- 定位：MLIR 发出的 `llvm.fptosi`/`llvm.sitofp` 正确；单独 fptosi、单独 sitofp 均正确；两步之间插入不可内联的恒等调用后结果正确。与 AArch64 TableGen 模式 `(f16 (sint_to_fp (i32 (fp_to_sint f16))))` → `SCVTFv1i16 (FCVTZSv1f16 …)` 一致：中间值被缩成 16 位有符号饱和整数，i32 值域内的 32768..65504 被错误饱和。
+- 处理：模型按 LangRef（不跟随误编译）。floatjit 对含该模式且不一致的程序做 A/B 重跑（`barrier()` 插入 `@__id_iN`），同一输入在隔断版本上与模型一致才计入“已归因”，否则仍算不一致。属 LLVM 后端缺陷，非 MLIR；**未提 upstream issue**（需用户同意）。

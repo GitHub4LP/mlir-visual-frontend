@@ -28,7 +28,7 @@
 | 15 | Properties 与可丢弃 attribute 的区分 | 参数进语义，元数据不进；命名空间分离（L9） | E | ✓ | D2 与 MLIR：不可靠 0 |
 | 16 | AttrConstraint、ConfinedAttr、DefaultValued | 参数值域；复合 op 参数约束推导（L10） | E | ✓ | 第 13 轮：ODS 导入 225 参数（精确 224、上近似 1）；A1 真实 14065 实例误拒 0；A2 变异 18145 例误拒 0、ODS 层漏判仅上近似 9（attributes.md） |
 | 17 | Type/Attr interface（ShapedType 等） | 接口 + 实现表（类型上） | E | ◐ | Monoid 示例；ShapedType 未导入 |
-| 18 | DataLayout | 目标参数（IW） | E | ◐ | core.IW 决定 index 溢出成毒值的界（L17′）；其余布局 ✗ |
+| 18 | DataLayout | 目标参数（IW） | E | ◐ | core.IW 是 index 的回绕位宽（L17″，第 21 轮）；IW ∈ {32,64} 双宽度判定未做；其余布局 ✗ |
 
 ## C 签名
 | # | 机制 | 元模型落点 | 强度 | 状态 | 证据或缺口 |
@@ -40,17 +40,17 @@
 ## D 语义与效应
 | # | 机制 | 元模型落点 | 强度 | 状态 | 证据或缺口 |
 |---|---|---|---|---|---|
-| 22 | UB 与毒值 | 值层（QF_BV） | E | ✓ | T1 精确 900/900；L6 |
-| 23 | Speculatable | caps 派生（含毒值输入） | E | ✓ | X3 |
-| 24 | MemoryEffects | compose_eff | S | ✓ | L7；llvm.ptr 的别名是 S |
+| 22 | UB 与毒值 | 值层（QF_BV） | E | ◐ | 第 21 轮降级：T1 900/900 是自证（C）；外部审计 sem_test 只覆盖 arith 整数子集（V1 JIT、V3 int-range-optimizations 1500/1500），并抓出 nsw 漏建模（旧语义反例 22）；L6 复合摘要仍 C；第 23 轮（values.md）：移位/divsi/remsi/remui/exact/trunci 标志补上；属性账 S0 缺口 0；IW∈{32,64} 对照 JIT 反例 0；第 25 轮（values §8）：真实 IR 经 valimport 进入值层，语料函数 1036/1036、切片 1322/1322 vs JIT |
+| 23 | Speculatable | caps 派生（含毒值输入） | E | ◐ | 第 21 轮降级：只有 X3 自证（C）；未与 MLIR 的 getSpeculatability 差分 |
+| 24 | MemoryEffects | compose_eff | S | ◐ | 第 21 轮降级：L7 只有自证（C）；llvm.ptr 的别名是 S |
 | 25 | Resource、Target 细分 | effect 三元组 | S | ◐ | 只有 Default |
 | 26 | AutomaticAllocationScope、alloca | 透明模式自动包 alloca_scope | E | ◐ | 只在规范 |
 | 27 | 下标、extent（slice、pad…） | extent 是 index 值（ℤ），静态维是投影（L22） | E | ◐ | shapes.md：9 个 tensor op 并入 core，bufferize 后 JIT 差分 1049/1049；pad、多维 stride、memref 形状未做；Presburger 显示层未接 |
-| 28 | 循环（scf.for、LoopLike、scf.while） | 静态展开 / 按结构命名的 UF 摘要（L18）/ 归纳检查过的不变式（L19） | E/S/D | ◐ | core 已有 scf.for，loops.md；while ✗；isl power 未并入 |
+| 28 | 循环（scf.for、LoopLike、scf.while） | 静态展开 / 按结构命名的 UF 摘要（L18′：第 26 轮补体内参数为实参、语义开关进名字）/ 归纳检查过的不变式（L19） | E/S/D | ◐ | core 已有 scf.for，loops.md；while ✗；isl power 未并入 |
 | 29 | RegionBranchOpInterface | scf.if 守卫；R8 控制流边类型 | E | ◐ | 第 15 轮更正：R8 只覆盖 func/scf.if/scf.for/scf.execute_region（3949 实例），scf.while、scf.parallel、tensor.pad 等 914 实例的边类型是 C++（declared），交预言机；Z2 漏判 57 全在此（obligations.md） |
 | 30 | Call、Callable | S4；复合 op 调用 = 代换 | E | ◐ | func.call 的值层未建模 |
 | 31 | 递归 | 必须声明签名 | D | ✗ | |
-| 52 | 泛型复合 op（接口约束的多态） | 推导签名：端口表达式上的 Φ（L25–L27） | E | ◐ | compsig.md：Φ≡体≡MLIR 1043/1043，嵌套≡展开 900/900；值层仍单态化；接口约束的多态未做 |
+| 52 | 泛型复合 op（接口约束的多态） | Φ = 有拒绝权的层逐节点判定 + ODS 前推推断（composite.py，L25/L46/L47） | E | ◐ | 第 22 轮：语料抽取的复合 op（19 方言）10703 + 40681 例 Φ_full ≡ MLIR；端口投影（L27）第 24 轮改到 Φ_ods（composite.project），真实切片 24070 候选不可靠 0；值层仍单态化；接口约束的多态未做 |
 
 ## E 扩展机制
 | # | 机制 | 元模型落点 | 强度 | 状态 | 证据或缺口 |
@@ -59,7 +59,7 @@
 | 33 | Op/Type/Attr interface、external model、promised interface | 声明与实现表分开；derived/checked/declared；定律为定向精化（L12） | E/D | ◐ | D5；op interface 只有派生的 MemoryEffects、Speculatable |
 | 34 | Native trait | 已知实现的 trait 导入为关系；其余记 unknown | D→E | ◐ | odssig.NATIVE_OK 7 个；SameVariadicResultSize 等未覆盖 |
 | 35 | ODS/TableGen 导入 | tblgen -dump-json（与被测 MLIR 同一提交）→ 自动签名 + 导入账 | E/D | ◐ | import.md：auto 161 / declared 135 / unknown 9；region/后继 op 未差分 |
-| 36 | IRDL、动态方言 | 复合 op 的不透明身份 | — | ✗ | 只在规范（落地方案 c） |
+| 36 | IRDL、动态方言 | 复合 op 的不透明身份 | S | ◐ | 第 22 轮（closure.md）：复合 op 导出为 IRDL op，在语料切片上误拒 0；IRDL 对 builtin 类型只能表达 any/is/相等，只抓住 3.2% 的错误（L48）；用户自定义类型的 IRDL 导入未做 |
 | 37 | 方言扩展、延迟注册 | 节点库组合 | — | ✗ | |
 
 ## F 变换
@@ -80,7 +80,7 @@
 | 46 | Bytecode、版本、升级 | 节点库版本与迁移 | ✗ | |
 | 47 | 文本格式、OpAsmInterface、自定义汇编 | — | — | 前端有自己的表示，只需要通用形式发射 |
 | 48 | ExecutionEngine、到 LLVM 的降级 | ⟦·⟧ | ◐ | vslice 端到端 |
-| 49 | WASM 目标 | ⟦·⟧ | ✗ | |
+| 49 | WASM 目标 | ⟦·⟧ | ✗ | 第 23 轮先行发现（L50）：MLIR 的 index 折叠在 32 位 index 下误编译 ⇒ 面向 wasm32 须先把 index 降为 i32 |
 
 ## H 编辑期（标准 3，MLIR 没有对应）
 | # | 机制 | 状态 | 证据或缺口 |
@@ -89,7 +89,8 @@
 | 51 | 增量查询（增量 ≡ 全量） | ◐ | edit.md：Merkle 键 + 指纹早截断（L21），720 次编辑 0 不一致；定义内部不细分 |
 
 ## 小结
-共 52 项：✓ 17，◐ 26，✗ 8，— 1（2026-10-15，第 13 轮属性层之后）。
+共 52 项：✓ 14，◐ 30，✗ 7，— 1（2026-10-17，第 22 轮 IRDL ✗→◐ 之后）。
+- **第 21 轮评级规则**：✓ 须有 A 或 B 级证据（laws.md）；只有自证（C）的降为 ◐。据此 #22、#23、#24 由 ✓ 降为 ◐。值层的 L17′ 被否定、改为 L17″，nsw 补建模（laws.md §2–3）。
 - 剩下的 ✗：递归、方言组织（命名空间、版本、IRDL、方言扩展、bytecode）、transform dialect、数据流分析框架、WASM。
 - 第 16 轮（modular.md）：预言机按模块上下文发射——导入节点逐字发射、被引用符号补私有声明、模块属性与未注册方言随上下文；C2 首次打开预言机仍误拒 0（2982 次调用，不可送达 4）；M2 19271 例变异与整模块 verifier 误拒 0，func.func 体内漏判 0。
 - 第 17 轮（modular.md §6）：发射单位 = 隔离单元（单元 + 祖先外壳 + 被引用符号声明）；core.check_module；M3 19271 例对照整模块 verifier 误拒 0、漏判 0（不开预言机漏判 881）；L42 单元局部性。

@@ -8,7 +8,7 @@
 """
 import re, itertools, functools
 import odsjson as O
-from typesig import shaped, ranked, elt, compat_shape, _elementwise, i1same
+from typesig import shaped, ranked, elt, compat_shape, _elementwise, i1same, encoding
 
 def _base(d, c):
     """Variadic/Optional/VariadicOfVariadic → (基约束记录, 多重性)"""
@@ -92,7 +92,8 @@ def sig(dialect, opname):
             b, m = _base(d, c); S['ins'].append((nm, _tp(dialect, b, S), m, b))
         else:
             req = not (any(k in sc for k in ('OptionalAttr', 'DefaultValuedAttr', 'DefaultValuedOptionalAttr', 'UnitAttr', 'UnitProp'))
-                       or c in ('UnitAttr', 'UnitProp') or d.get(c, {}).get('isOptional') == 1)       # UnitAttr 缺省即 false
+                       or c in ('UnitAttr', 'UnitProp') or d.get(c, {}).get('isOptional') == 1       # UnitAttr 缺省即 false
+                       or bool((d.get(c, {}).get('defaultValue') or '').strip()))   # 第 31 轮：记录自带 defaultValue（如 gpu 的 EnumAttr）也非必需，与 mlir::tblgen::Attribute::hasDefaultValue 一致
             S['attrs'].append((nm, c, sc[-1] if sc else '?', req))
     for c, nm in O.dag_args(r['results']):
         b, m = _base(d, unwrap(c)); S['outs'].append((nm, _tp(dialect, b, S), m, b))
@@ -191,8 +192,9 @@ def check(S, ins, outs, levels=('ods', 'cpred')):
                         any(a[0] == 'res' or a[0] == 'name' and a[1] not in [n for n, *_ in S['ins']] for a in x[1])): continue
         groups = [get(a) for a in x[1]]; ts = [t for g in groups for t in g]
         if k == 'samec_all':
-            al = opd + res
-            ok = all(E(a) == E(b) and compat_shape(a, b) and a[0] == b[0] for a, b in itertools.combinations(al, 2))
+            al = opd + res; ref = (res or opd)[:1]                # 第 24 轮：MLIR 的 verifySameOperandsAndResultType 逐个对照 result(0)，不是两两
+            ok = all(E(a) == E(r) and compat_shape(a, r) and a[0] == r[0] for r in ref for a in al)
+            ok = ok and len({encoding(t) for t in al if t[0] == 'tensor'}) <= 1      # 第 22 轮：verifySameOperandsAndResultType 要求编码相同
         elif k == 'same_ops': ok = all(a == opd[0] for a in opd)
         elif k == 'shape_ops': ok = all(compat_shape(a, b) for a, b in itertools.combinations(opd, 2))
         elif k == 'shape_all': ok = all(compat_shape(a, b) for a, b in itertools.combinations(opd + res, 2))
