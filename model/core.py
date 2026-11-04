@@ -10,7 +10,7 @@ scf.for：静态小循环精确展开；其余用“按结构命名的未解释�
 可用声明的不变式收窄，不变式在定义期做归纳检查，通过后作为公理进入摘要（L19）。见 spec/loops.md。
 运行：PYTHONPATH=model python3 model/core.py
 """
-import re, itertools, z3
+import os, re, itertools, z3
 from dataclasses import dataclass, field
 import structure as ST
 from structure import blk, node
@@ -30,10 +30,29 @@ def set_iw(w):
     IW, LO, HI = w, -(1 << (w - 1)), 1 << (w - 1)
 NSW = True                            # nsw 标志的毒值条件（第 21 轮前漏建模：nsw 被忽略，模型比 MLIR 更“有定义”，不可靠）
 KUNROLL = 64                          # 静态循环精确展开的上限
+KTUNROLL = 512                          # 第 47 轮：携带 tensor 的循环，展开后 tensor 产生 op 总数上限。每次展开把上一趟的 tensor 项嵌进新的 Lambda，
+                                      #   z3 抽象绑定变量时按嵌套深度重复遍历共享子项 ⇒ 指数增长（语料 for-loop-canonicalization：10 趟×2 个 insert_slice
+                                      #   推导 > 20 分钟，6 趟 2.8 s，约 ×3.5/趟）。超限改走摘要路径（与 trip > KUNROLL 同一条可靠路径），不静默挂起。
+                                      #   第 48 轮：根因已在项层修掉（_proj/_sel 的 β/投影化简，链长多项式），上限从 8 放宽到 512，只作安全网。
+def _tensor_ops(blocks):
+    k = 0
+    for b in blocks:
+        for n in b['ops']:
+            k += n['op'].startswith('tensor.') and any(isinstance(t, str) and t.startswith('tensor<') for _, t in n['outs'])
+            for r in n['regions']: k += _tensor_ops(r)
+    return k
 def is_int(t): return isinstance(t, str) and re.fullmatch(r'i\d+', t) is not None
 def hi(t): return (1 << W(t)) - 1
 
 class ValueUnknown(Exception): pass
+# 第 49 轮：推导的全局确定性资源预算（L53：无法在资源内推导 ⇒ 未知并警告，不静默挂起，也不用计时）。
+#   计量 = 一次 derive 内（含透明特化的子推导）walk 处理的 op 节点数。精确展开前先估算 趟数 × 体的展开代价（Ctx.cost：内层静态循环按其
+#   趟数相乘——界在当前环境里是常量就取实际趟数，否则按 KUNROLL 上界——超过 KUNROLL 的按摘要只算一遍），超出剩余预算 ⇒ 改走摘要
+#   （可靠路径，精度可能下降）；摘要路径本身也超预算 ⇒ ValueUnknown。STEPS 记录每次 derive 的用量（回归与预算标定用）。
+DBUDGET = 20000                         # 标定：现有全部测试与语料单次 derive 用量最大 925（第 49 轮 STEPS_LOG）；200000 约 45 s
+STEPS = []
+def _nops(blocks):
+    return sum(1 + sum(_nops(r) for r in n['regions']) for b in blocks for n in b['ops'])
 
 def W(t): return int(t[1:]) if is_int(t) else None
 SORTS = {}                            # 用户类型 → z3 sort（由 defs.py 的类型定义登记）
@@ -111,7 +130,8 @@ def nat(name, ins, outs, fn, eff=frozenset(), reads=None):
     s.reads = None if reads is None else frozenset(reads)
     return s
 GENERIC_PROPS = {'__out', 'type', '_types', '_succ_opaque'}
-ATTR_MAP = {'overflowFlags': ('nsw', 'nuw'), 'isExact': ('exact',), 'predicate': ('predicate',), 'value': ('value',)}   # MLIR 属性 → core 参数
+ATTR_MAP = {'overflowFlags': ('nsw', 'nuw'), 'isExact': ('exact',), 'predicate': ('predicate',), 'value': ('value', 'dense'),
+            'fastmath': ('nnan', 'ninf')}   # 第 45 轮：fastmath 译名补登（valimport._fastmath 第 35 轮已实现；其余标志 ⇒ 未知）   # MLIR 属性 → core 参数
 I3 = 'i3'
 def _ixub(r, px, py): return z3.And(z3.Not(px), z3.Not(py), ovf(r)) if IXOVF == 'ub' else F_
 def _ixp(r): return ovf(r) if IXOVF == 'poison' else F_                      # 对照：index 溢出 ⇒ 毒值（L17′）
@@ -350,9 +370,8 @@ def tsort(r, e):
     return _TS[(r, e)]
 def is_t(v): return v is not None and v.sort().name() in _TM
 def rank(v): return _TM[v.sort().name()][0]
-def ext(v): S_ = v.sort(); return [S_.accessor(0, i)(v) for i in range(rank(v))]
-def dat(v): S_ = v.sort(); return S_.accessor(0, rank(v))(v)
-def tpz(v): S_ = v.sort(); return S_.accessor(0, rank(v) + 1)(v)
+
+
 def mkt(S_, es, d, pz): return S_.constructor(0)(*es, d, pz)
 def wf(h, ty):
     """值的良构公理（对所有产生者都成立）：非毒值的 index 在范围内；非毒值 tensor 的 extent 非负且在范围内。静态维不在这里（L22）。"""
@@ -362,7 +381,33 @@ def wf(h, ty):
 def static_ok(v, ty):
     tp = tparse(ty)
     return z3.And([e == k for e, k in zip(ext(v), tp[0]) if k is not None]) if tp and is_t(v) else T_
-def sel(a, I): return a[tuple(I)] if len(I) else a[z3.IntVal(0)]          # 第 34 轮：统一的取元素/建数组/量化，0 维走哑下标
+# 第 48 轮：项层的 β/投影化简（纯重写，语义不变）。此前 dat(mk(…)) 留作“访问器(构造器)”、sel(Lambda, I) 留作 Select(Lambda, I)，
+#   每个 tensor op 把上一个 tensor 的整项嵌进新 Lambda；z3 抽象绑定变量时按嵌套深度重复遍历共享子项 ⇒ 链长指数（直线 12 个 insert_slice 13 s，
+#   14 个 > 25 s；循环展开同理，见第 47 轮 KTUNROLL）。现在：构造器上的投影直接取参数，If 上的投影/取元素推进两支（带记忆），
+#   Lambda 上的取元素做 β 代换。结果每个 tensor 的元素项只有一层 Lambda，链长 N 的推导为多项式。
+_PC = {}
+def _memo(key, keep, f):
+    if len(_PC) > 200000: _PC.clear()
+    hit = _PC.get(key)
+    if hit is not None: return hit[1]
+    r = f(); _PC[key] = (keep, r); return r
+def _proj(v, k):
+    S_ = v.sort()
+    if z3.is_app(v) and v.decl().eq(S_.constructor(0)): return v.arg(k)
+    if z3.is_app_of(v, z3.Z3_OP_ITE):
+        return _memo(('p', v.get_id(), k), v, lambda: z3.If(v.arg(0), _proj(v.arg(1), k), _proj(v.arg(2), k)))
+    return S_.accessor(0, k)(v)
+def ext(v): return [_proj(v, i) for i in range(rank(v))]
+def dat(v): return _proj(v, rank(v))
+def tpz(v): return _proj(v, rank(v) + 1)
+def _sel(a, I):
+    if z3.is_quantifier(a) and a.is_lambda() and a.num_vars() == len(I): return z3.substitute_vars(a.body(), *reversed(I))
+    if z3.is_app_of(a, z3.Z3_OP_CONST_ARRAY) and len(I) == 1: return a.arg(0)
+    if z3.is_app_of(a, z3.Z3_OP_ITE):
+        return _memo(('s', a.get_id()) + tuple(i.get_id() for i in I), (a, I), lambda: z3.If(a.arg(0), _sel(a.arg(1), I), _sel(a.arg(2), I)))
+    return a[tuple(I)] if len(I) > 1 else a[I[0]]
+def sel(a, I):                                                           # 第 34 轮：统一的取元素/建数组/量化，0 维走哑下标
+    return _sel(a, tuple(I) if len(I) else (z3.IntVal(0),))
 def lam(iv, body): return z3.Lambda(list(iv), body) if len(iv) else z3.K(z3.IntSort(), body)
 def store(a, I, v): return z3.Store(a, *I, v) if len(I) else z3.Store(a, z3.IntVal(0), v)
 def forall(iv, body): return z3.ForAll(list(iv), body) if len(iv) else body
@@ -402,17 +447,33 @@ def _from_elements(p, a):
     d, pz = z3.K(z3.IntSort(), _zero(e)), z3.K(z3.IntSort(), F_)
     for k, (v, pv) in enumerate(a): d, pz = z3.Store(d, k, v), z3.Store(pz, k, pv)
     return [(mkt(tsort(1, e), [z3.IntVal(len(a))], d, pz), F_)], F_
+# 第 40 轮（L24 落地，values §13）：GUARD_LOWER = “降低时对 extract/insert/dim/cast 一律插守卫”后的 MLIR 语义（guards.insert_guards）：
+#   相关操作数是毒值 ⇒ UB（scf.if 以毒值为条件）；否则良定义 ⇒ 原 op，不良定义 ⇒ 替身（extract/dim：0；insert：原 tensor；cast：tensor.empty，元素毒值）。
+#   是全局语义开关 ⇒ 进 sem_tag（L18′）。core.lowering_ok 证明 core 语义 ⊑ 此语义，才允许按此降低。
+GUARD_LOWER = False
+def _zv(x): return z3.BitVecVal(0, x.size()) if z3.is_bv(x) else z3.IntVal(0)
 def _dim(p, a):
     (t, pt), (i, pi) = a; es = ext(t)
+    if GUARD_LOWER:
+        if not es: return [(z3.IntVal(0), pi)], pi
+        val = es[-1]
+        for k in range(len(es) - 2, -1, -1): val = z3.If(i == k, es[k], val)
+        return [(z3.If(z3.And(i >= 0, i < len(es)), val, z3.IntVal(0)), pi)], pi
     if not es: return [(z3.IntVal(0), T_)], F_                        # 第 34 轮：0 维 tensor 的 dim 下标必越界 ⇒ 毒值（MLIR：UB，降低时守卫）
     val = es[-1]
     for k in range(len(es) - 2, -1, -1): val = z3.If(i == k, es[k], val)
     return [(val, z3.Or(pt, pi, i < 0, i >= len(es)))], F_
 def _extract(p, a):
     (t, pt), idx = a[0], a[1:]; I = tuple(x for x, _ in idx)
+    if GUARD_LOWER:
+        bad = z3.Or(pt, _anyp(idx)); ok = inb(I, ext(t)); v = sel(dat(t), I)
+        return [(z3.If(ok, v, _zv(v)), z3.Or(bad, z3.And(ok, sel(tpz(t), I))))], bad
     return [(sel(dat(t), I), z3.Or(pt, _anyp(idx), z3.Not(inb(I, ext(t))), sel(tpz(t), I)))], F_
 def _insert(p, a):
     (v, pv), (t, pt), idx = a[0], a[1], a[2:]; I = tuple(x for x, _ in idx)
+    if GUARD_LOWER:
+        bad = z3.Or(pt, _anyp(idx)); ok = inb(I, ext(t))
+        return [(z3.If(ok, mkt(t.sort(), ext(t), store(dat(t), I, v), store(tpz(t), I, pv)), t), bad)], bad
     return [(mkt(t.sort(), ext(t), store(dat(t), I, v), store(tpz(t), I, pv)), z3.Or(pt, _anyp(idx), z3.Not(inb(I, ext(t)))))], F_
 def _slice_oob(offs, szs, es): return z3.Or([z3.Or(o < 0, n < 0, o + n > e) for o, n, e in zip(offs, szs, es)])
 def _extract_slice(p, a):
@@ -442,6 +503,10 @@ def _extract_slice_g(p, a):
     if S_ is None or rank(z3.FreshConst(S_)) != len(keep): raise ValueUnknown('extract_slice：结果秩与 drop 不符')
     res = mkt(S_, [szs[k] for k in keep], lam(iv, sel(dat(t), src)), lam(iv, sel(tpz(t), src)))
     ok = z3.And(_slice_ok(offs, szs, sts, ext(t)), *[szs[k] == 1 for k in drop])
+    if GUARD_LOWER:                                  # 第 43 轮：替身 = tensor.empty(尺寸夹到 ≥ 0)，元素毒值
+        bad = z3.Or(pt, _anyp(ops_))
+        fb = mkt(S_, [z3.If(szs[k] >= 0, szs[k], 0) for k in keep], lam(iv, sel(dat(t), src)), lam(iv, z3.BoolVal(True)))
+        return [(z3.If(ok, res, fb), bad)], bad
     return [(res, z3.Or(pt, _anyp(ops_), z3.Not(ok)))], F_
 def _insert_slice_g(p, a):
     (s_, ps), (t, pt) = a[0], a[1]; r = rank(t); offs, szs, sts, ops_ = _gsplit(a[2:], r)
@@ -452,9 +517,16 @@ def _insert_slice_g(p, a):
     J = tuple(D[k] / sts[k] for k in keep)
     res = mkt(t.sort(), ext(t), lam(iv, z3.If(win, sel(dat(s_), J), sel(dat(t), tuple(iv)))), lam(iv, z3.If(win, sel(tpz(s_), J), sel(tpz(t), tuple(iv)))))
     ok = z3.And(_slice_ok(offs, szs, sts, ext(t)), *[szs[k] == 1 for k in drop], *[e == szs[k] for e, k in zip(ext(s_), keep)])
+    if GUARD_LOWER:                                  # 第 43 轮：替身 = 原 tensor
+        bad = z3.Or(ps, pt, _anyp(ops_))
+        return [(z3.If(ok, res, t), bad)], bad
     return [(res, z3.Or(ps, pt, _anyp(ops_), z3.Not(ok)))], F_
 def _tcast(p, a):
     (t, pt), ty = a[0], outty(p)
+    if GUARD_LOWER:
+        tp = tparse(ty); es = [z3.IntVal(k) if k is not None else e for e, k in zip(ext(t), tp[0])] if tp else ext(t)
+        fresh = mkt(zsort(ty), es, z3.FreshConst(dat(t).sort(), 'empty'), lam(_ivars(len(es)), z3.BoolVal(True)))   # 与 core 的 tensor.empty 一致：元素是毒值
+        return [(z3.If(static_ok(t, ty), mkt(zsort(ty), ext(t), dat(t), tpz(t)), fresh), pt)], pt
     return [(mkt(zsort(ty), ext(t), dat(t), tpz(t)), z3.Or(pt, z3.Not(static_ok(t, ty))))], F_
 nat('tensor.splat', [('v', 'E'), ('dyn', 'index*')], [('r', 'tensor')], lambda p, a: _fill(p, a, False), reads=())
 nat('tensor.empty', [('dyn', 'index*')], [('r', 'tensor')], lambda p, a: _fill(p, a, True), reads=())
@@ -467,6 +539,16 @@ nat('tensor.insert_slice', [('s', 'tensor'), ('t', 'tensor'), ('offs', 'index*')
 nat('tensor.extract_slice.g', [('t', 'tensor'), ('offs', 'index*'), ('sizes', 'index*'), ('strides', 'index*')], [('r', 'tensor')], _extract_slice_g, reads=('drop',))
 nat('tensor.insert_slice.g', [('s', 'tensor'), ('t', 'tensor'), ('offs', 'index*'), ('sizes', 'index*'), ('strides', 'index*')], [('r', 'tensor')], _insert_slice_g, reads=('drop',))
 nat('tensor.cast', [('t', 'tensor')], [('r', 'tensor')], _tcast, reads=())
+def _occurs(v, e):
+    """第 39 轮：项 v 是否出现在公式 e 中（推测版守卫只把“良定义条件用到的操作数”的毒值算作违反：dim 的 tensor、splat 的标量不算）。"""
+    seen, st = set(), [e]
+    while st:
+        x = st.pop()
+        if x.get_id() in seen: continue
+        seen.add(x.get_id())
+        if x.eq(v): return True
+        st.extend(x.children())
+    return False
 # MLIR 中这些 op 的良定义条件（不满足即 UB）。降低到 MLIR 时，不能证明它成立的地方要插守卫（L24）。
 def _mlir_def(op, a, outs_ty, pr=None):
     if op == 'tensor.dim': return z3.And(a[1][0] >= 0, a[1][0] < rank(a[0][0]))
@@ -545,6 +627,8 @@ class Ctx:
         s.env, s.ub, s.eff, s.exact, s.params, s.ax, s.diag = {}, F_, [], True, params or {}, [], []
         s.owner, s.hole_sum = '', set()   # 第 27 轮：洞的项按（所属定义, hid）命名；被循环摘要吞掉的洞（L20 代换对它无效）
         s.wf, s.guards = [], []       # L22 静态维的证明义务、L24 降低到 MLIR 的守卫义务：[(节点, 公式)]
+        s.steps = [0]                 # 第 49 轮：资源计量（与特化子推导共享）
+        s.gspec, s.gpoison = [], []   # 第 39/40 轮：推测执行版守卫（输入可能是毒值：毒值操作数本身即违反 MLIR 良定义）
     def static_check(s, nid, v, pv, ty, g):
         """L22：边上的静态维不符 ⇒ 毒值；同时立义务“非毒值时成立”。返回新的毒值标志。"""
         if not is_t(v) or not tparse(ty) or all(k is None for k in tparse(ty)[0]): return pv
@@ -558,6 +642,8 @@ class Ctx:
         if len(blocks) != 1: raise ValueUnknown('多块 CFG 的值层尚未建模')
         for n in blocks[0]['ops']:
             op = n['op']
+            s.steps[0] += 1
+            if s.steps[0] > DBUDGET: raise ValueUnknown(f'推导超出资源预算 DBUDGET={DBUDGET}（L53）')
             if '_attrs' in (n.get('props') or {}):              # 第 25 轮：导入的节点须先经 valimport 翻译；原样属性 ⇒ 无事实（此前 tensor 切片在此崩溃）
                 raise ValueUnknown(f'{op}：导入节点未经 valimport 翻译')
             if op in ('scf.yield', 'func.return'): return [s.env[v] for v in n['ins']]
@@ -582,6 +668,11 @@ class Ctx:
                 if getattr(sch, 'sem', sem_tag()) != sem_tag():
                     raise ValueUnknown(f'{op}：摘要在语义开关 {sch.sem} 下推导，当前为 {sem_tag()}；须重推导（第 28 轮）')
                 outs, ub = instantiate(sch, pr, args); s.ax.append(inst_ax(sch, pr, args))
+                sb = _subst(sch, pr, args)               # 第 39 轮：摘要路径同样带出被调体的义务（项代换到调用点，以路径条件守卫）
+                s.wf += [(f"{n['id']}/{i}", z3.Implies(g, sb(f))) for i, f in getattr(sch, 'wf', ())]
+                s.guards += [(f"{n['id']}/{i}", z3.Implies(g, sb(f))) for i, f in getattr(sch, 'guards', ())]
+                s.gspec += [(f"{n['id']}/{i}", z3.Implies(g, sb(f))) for i, f in getattr(sch, 'gspec', ())]
+                s.gpoison += [(f"{n['id']}/{i}", z3.Implies(g, sb(f))) for i, f in getattr(sch, 'gpoison', ())]
                 for k, ((_, pty), (av, ap)) in enumerate(zip(sch.ins, args)): s.static_check(f"{n['id']}#{k}", av, ap, pty, g)   # 调用点义务
             else:
                 if getattr(sch, 'reads', None) is not None:
@@ -598,7 +689,12 @@ class Ctx:
                         raise ValueUnknown(f'{op}：结果类型值层未建模')
                 outs, ub = sch.fn(pr, args)
                 md = _mlir_def(op, args, pr['__out'], pr) if op.startswith('tensor.') else None
-                if md is not None: s.guards.append((n['id'], z3.Implies(z3.And(g, z3.Not(_anyp(args))), md)))
+                if md is not None and GUARD_LOWER and op in ('tensor.extract', 'tensor.insert', 'tensor.dim', 'tensor.cast', 'tensor.extract_slice.g', 'tensor.insert_slice.g'): md = None   # 已插守卫：无义务
+                if md is not None:
+                    s.guards.append((n['id'], z3.Implies(z3.And(g, z3.Not(_anyp(args))), md)))
+                    relp = z3.Or(F_, *[p for v, p in args if v is not None and _occurs(v, md)])
+                    s.gspec.append((n['id'], z3.Implies(g, z3.And(z3.Not(relp), md))))
+                    s.gpoison.append((n['id'], z3.Implies(g, z3.Not(relp))))   # 第 40 轮：降低插守卫要求守卫条件用到的操作数非毒值（MLIR 以毒值条件分支 = UB）
             s.ub = z3.Or(s.ub, z3.And(g, ub))                           # 分支里的 UB 只在该路径上算数
             for (o, ty), r in zip(n['outs'], outs):
                 s.env[o] = (r[0], s.static_check(n['id'], r[0], r[1], ty, g)) if r[0] is not None else r
@@ -612,9 +708,14 @@ class Ctx:
         """在调用点按实参重新推导体（独立的 Ctx：体内命名不会与宿主冲突）。UB 只在本路径上算数，由调用方以 g 守卫。"""
         sub = Ctx({nm: (z3.IntVal(pr[nm]) if isinstance(pr.get(nm), int) and not isinstance(pr.get(nm), bool) else zb(pr[nm])) if nm in pr else sch.pconsts[nm]
                    for nm, _ in sch.params})
-        sub.owner = sch.name
+        sub.owner = sch.name; sub.steps = s.steps
         for (v, _), a in zip(sch.body[0]['args'], args): sub.env[v] = a
         ys = sub.walk(sch.body, T_, path)
+        # 第 39 轮：被调体的义务（L22 静态维、L24 守卫）此前在特化时丢失 ⇒ 宿主的 guards()/caps 漏掉复合 op 内部的 tensor 越界
+        s.wf += [(f"{path[-1][0]}/{i}", z3.Implies(g, f)) for i, f in sub.wf]
+        s.guards += [(f"{path[-1][0]}/{i}", z3.Implies(g, f)) for i, f in sub.guards]
+        s.gspec += [(f"{path[-1][0]}/{i}", z3.Implies(g, f)) for i, f in sub.gspec]
+        s.gpoison += [(f"{path[-1][0]}/{i}", z3.Implies(g, f)) for i, f in sub.gpoison]
         s.ax += sub.ax; s.diag += sub.diag; s.exact &= sub.exact; s.hole_sum |= {(o, h) for o, h in sub.hole_sum}
         return ys, sub.ub
 
@@ -629,31 +730,63 @@ class Ctx:
         val = z3.Function(nm, *[x.sort() for x in ctx], so)(*ctx) if ctx else z3.Const(nm, so)
         poi = z3.Function(nm + '.Z', *[x.sort() for x in ctx], z3.BoolSort())(*ctx) if ctx else z3.Bool(nm + '.Z')
         s.env[n['outs'][0][0]] = (val, poi)
+    def cost(s, blocks):
+        """第 49 轮：展开代价的保守估计（op 节点数）。只用于“精确展开还是摘要”的选择，估计偏大只损失精度，不损失可靠性。"""
+        k = 0
+        for b in blocks:
+            for n in b['ops']:
+                k += 1
+                if n['op'] == 'scf.for' and n['regions']:
+                    t = KUNROLL
+                    try:
+                        L, U, St = (z3.simplify(s.env[v][0]) for v in n['ins'][:3])
+                        if all(z3.is_int_value(x) for x in (L, U, St)) and St.as_long() > 0:
+                            t = max(0, -(-(U.as_long() - L.as_long()) // St.as_long()))
+                        elif all(z3.is_bv_value(x) for x in (L, U, St)) and St.as_signed_long() > 0:
+                            t = max(0, -(-(U.as_signed_long() - L.as_signed_long()) // St.as_signed_long()))
+                    except (KeyError, TypeError, AttributeError, z3.Z3Exception): pass
+                    k += (t if t <= KUNROLL else 1) * s.cost(n['regions'][0])
+                else:
+                    k += sum(s.cost(r) for r in n['regions'])
+        return k
     def loop(s, n, g, path):
         """scf.for。步长 ≤ 0 或边界是毒值 ⇒ UB。静态且趟数 ≤ KUNROLL ⇒ 精确展开；否则摘要（L18、L19）。"""
         (lb, plb), (ub, pub), (st, pst) = [s.env[v] for v in n['ins'][:3]]
         inits = [s.env[v] for v in n['ins'][3:]]
         if any(v is None for v, _ in inits): raise ValueUnknown('scf.for：迭代值的类型值层未建模')   # 第 32 轮
-        s.ub = z3.Or(s.ub, z3.And(g, z3.Or(plb, pub, pst, st <= 0)))
-        # 第 29 轮：归纳变量越界（最后一趟的 iv + st ≥ 2^(IW−1)）。LangRef 的文字（“iv ∈ [lb, ub) 才执行”）与 canonicalize 给出趟数
+        # 第 41 轮：iN 界（BV）与 unsignedCmp。统一到数学整数域：M(x) = 按比较方式解释的界（有符号 / 无符号），
+        #   R = 该方式下的表示范围上界（有符号 2^(w−1)，无符号 2^w；index 的 w = IW）。步长按有符号必须 > 0（LangRef：“required to be positive”；
+        #   语料 trip_count：无符号循环的负步长“invalid”）。此前 BV 界缺越界 UB 规则、摘要路径 iv 是 Int（与 BV 体不符 ⇒ 异常 ⇒ 未知）。
+        uns = bool((n.get('props') or {}).get('unsignedCmp'))
+        bv = z3.is_bv(lb); w = lb.size() if bv else IW
+        def M(x):
+            if bv: return z3.BV2Int(x, is_signed=not uns)
+            return z3.If(x < 0, x + 2 ** IW, x) if uns else x
+        def back(v):                                     # 数学整数 → 该类型的值
+            if bv: return z3.Int2BV(v, w)
+            return z3.If(v >= 2 ** (IW - 1), v - 2 ** IW, v) if uns else v
+        R = 2 ** w if uns else 2 ** (w - 1)
+        Sst = z3.BV2Int(st, is_signed=True) if bv else st
+        mL, mU = M(lb), M(ub)
+        s.ub = z3.Or(s.ub, z3.And(g, z3.Or(plb, pub, pst, Sst <= 0)))
+        # 第 29 轮：归纳变量越界（最后一趟的 iv + st 超出表示范围）。LangRef 的文字（“iv ∈ [lb, ub) 才执行”）与 canonicalize 给出趟数
         #   ⌈(ub−lb)/st⌉，但 convert-scf-to-cf 降级只比较 iv < ub，回绕后不终止（同一提交 JIT 实测）。MLIR 自身不一致 ⇒ 按 UB（两种行为都是它的精化）。
-        if z3.is_int(lb):
-            s.ub = z3.Or(s.ub, z3.And(g, z3.Not(z3.Or(plb, pub, pst)), st > 0, lb < ub, lb + ((ub - lb + st - 1) / st) * st >= HI))
+        s.ub = z3.Or(s.ub, z3.And(g, z3.Not(z3.Or(plb, pub, pst)), Sst > 0, mL < mU, mL + ((mU - mL + Sst - 1) / Sst) * Sst >= R))
         body = n['regions'][0]; iv, *its = [a for a, _ in body[0]['args']]
-        L, Ub, St = (z3.simplify(x) for x in (lb, ub, st))
+        L, Ub, St = (z3.simplify(x) for x in (mL, mU, Sst))
         if all(z3.is_int_value(x) for x in (L, Ub, St)) and St.as_long() > 0:
             l, u, k = L.as_long(), Ub.as_long(), St.as_long(); trip = max(0, -(-(u - l) // k))
-            if trip <= KUNROLL:
+            if trip <= KUNROLL and s.steps[0] + trip * s.cost(body) <= DBUDGET and (trip * _tensor_ops(body) <= KTUNROLL or not any(is_t(v) for v, _ in inits if v is not None)):
                 cur = inits
                 for j in range(trip):
-                    s.env[iv] = (z3.IntVal(l + j * k), F_)
+                    s.env[iv] = (z3.simplify(back(z3.IntVal(l + j * k))), F_)
                     for a, c in zip(its, cur): s.env[a] = c
                     cur = s.walk(body, g, path + ((n['id'], j),))
                 for (o, _), c in zip(n['outs'], cur): s.env[o] = c
                 return
         # 摘要：体在符号状态上走一遍（收集效应、体的 UB、一步转移），不计入外层 UB
         caps = free_vals(body, set([iv] + its))
-        siv = z3.Int(fv('iv')); sits = [(z3.FreshConst(zsort(t), 'it'), z3.FreshBool('itp')) for (_, t) in body[0]['args'][1:]]
+        siv = z3.BitVec(fv('iv'), w) if bv else z3.Int(fv('iv')); sits = [(z3.FreshConst(zsort(t), 'it'), z3.FreshBool('itp')) for (_, t) in body[0]['args'][1:]]
         s.env[iv] = (siv, F_)
         for a, c in zip(its, sits): s.env[a] = c
         ub0, ne = s.ub, len(s.eff); s.ub = F_
@@ -666,11 +799,11 @@ class Ctx:
         #   语义开关（IW、IXOVF、REMSI_MIN、FLAGS_EXT、NSW）：进名字，不同设定的摘要不会被当成同一个函数。
         pn = param_refs(body)
         args += [s.params[q] if q in s.params else z3.Int(f'?unbound.${q}') for q in pn]
-        key = 'loop_' + canon(n) + '_' + sem_tag()
+        key = 'loop_' + canon(n) + '_' + sem_tag() + ('_u' if uns else '')   # 第 41 轮：比较方式改变语义 ⇒ 进名字（L18′）
         hs = hole_refs(body)
         if hs:                                   # 第 27 轮：体内有洞 ⇒ 摘要名带所属定义（否则两个定义的同形洞循环被当成同一函数）；L20 代换看不进摘要
             key += '_' + re.sub(r'[^A-Za-z0-9_]', '_', s.owner); s.hole_sum |= {(s.owner, h) for h in hs}
-        nonempty = lb < ub
+        nonempty = mL < mU
         def F(nm, rng):
             if pure:
                 return z3.Function(f'{key}.{nm}', *[a.sort() for a in args], rng)(*args) if args else z3.Const(f'{key}.{nm}', rng)
@@ -681,6 +814,8 @@ class Ctx:
         s.ax += [wf((v, p), None) for v, p in outs]
         s.exact = False
         inv = n.get('props', {}).get('inv')
+        if inv is not None and (bv or uns):
+            s.diag.append(f"{n['id']}: 不变式只支持有符号 index 循环，忽略"); inv = None
         if inv is not None:                      # inv(iv, [(值, 毒值)], {'lb','ub','st'}) -> z3 Bool
             B = {'lb': lb, 'ub': ub, 'st': st}
             pre_body = z3.And(z3.Not(z3.Or(plb, pub, pst)), lb <= siv, siv < ub, st > 0, inrange(siv),   # 边界是毒值时循环本身就是 UB，体的事实只在非毒值时需要
@@ -695,7 +830,7 @@ class Ctx:
                 if not prove(z3.Implies(z3.And(g, st > 0, nonempty), inv(lb, inits, B))):
                     s.diag.append(f"{n['id']}: 不变式在入口不一定成立（仍可靠，但出口事实只在满足入口条件时可用）")
             else: s.diag.append(f"{n['id']}: 不变式不是归纳的，忽略")
-        s.ub = z3.Or(s.ub, z3.And(g, z3.Not(z3.Or(plb, pub, pst)), st > 0, nonempty, fub))
+        s.ub = z3.Or(s.ub, z3.And(g, z3.Not(z3.Or(plb, pub, pst)), Sst > 0, nonempty, fub))
         for (o, _), c in zip(n['outs'], outs): s.env[o] = c
 
 def free_vals(blocks, bound):
@@ -732,7 +867,7 @@ def param_refs(blocks):
                     if isinstance(v, str) and v.startswith('$'): out.add(v[1:])
                 for r in x['regions']: sc(r)
     sc(blocks); return sorted(out)
-def sem_tag(): return f'w{IW}{IXOVF[0]}{REMSI_MIN[0]}{int(FLAGS_EXT)}{int(NSW)}'
+def sem_tag(): return f'w{IW}{IXOVF[0]}{REMSI_MIN[0]}{int(FLAGS_EXT)}{int(NSW)}' + ('G' if GUARD_LOWER else '')
 def canon(n):
     """与命名无关的结构键：输入按位置、捕获按首次出现、内部定义按出现顺序编号；不变式不参与（不改变语义）。"""
     import hashlib
@@ -889,13 +1024,17 @@ def derive(name, ins, outs, blocks, mode='transparent', params=()):
         c.ax.append(wf(h, ty))
         if h[0] is not None: c.env[v] = (h[0], c.static_check(f'入口.{p}', h[0], h[1], ty, T_))
     try:
-        ys = c.walk(blocks, T_, ())
+        try: ys = c.walk(blocks, T_, ())
+        finally:
+            STEPS.append((name, c.steps[0]))
+            if os.environ.get('STEPS_LOG'):
+                with open(os.environ['STEPS_LOG'], 'a') as f_: f_.write(f'{c.steps[0]}\t{name}\n')
         ys = [(v, c.static_check(f'出口.{p}', v, pv, ty, T_)) if v is not None else (v, pv) for (p, ty), (v, pv) in zip(outs, ys)]
     except ValueUnknown as e:
         sch.value_known, sch.exact = False, False; sch.value_why = str(e)[:60]      # 第 34b 轮：原因随结果带出（警告须可读，不只是“未知”）
         reg(sch); return sch
     sch.holes, sch.outv, sch.ubf = holes, [(z3.simplify(v) if v is not None else None, z3.simplify(p)) for v, p in ys], z3.simplify(c.ub)
-    sch.wf, sch.guards = c.wf, c.guards; sch.hole_sum = set(c.hole_sum)
+    sch.wf, sch.guards, sch.gspec, sch.gpoison = c.wf, c.guards, c.gspec, c.gpoison; sch.hole_sum = set(c.hole_sum)
     sch.exact = c.exact; sch.ax = z3.simplify(z3.And(c.ax)) if c.ax else T_; sch.loop_diag = c.diag
     sch.env = {v: c.env[v] for v in _toplevel_vals(blocks) if v in c.env}     # 顶层值的项：补全查询用
     boundary = {v: p for (p, _), (v, _) in zip(ins, blocks[0]['args'])} | {v: p for (p, _), v in zip(outs, _term(blocks))}
@@ -919,6 +1058,13 @@ def shape_diag(s):
     if not s.value_known: return None
     ctx = z3.And(s.ax, no_poison(s), z3.Not(s.ubf))
     return [nid for nid, f in s.wf if not prove(z3.Implies(ctx, f))]
+def guard_plan(s):
+    """第 40 轮（L24）：降低时须插守卫的节点。返回 (须守卫的节点集合, 无法安全插守卫的节点及原因)。
+    无法安全插：守卫条件用到的操作数可能是毒值——MLIR 以毒值为条件分支是 UB，而 core 在此给毒值结果；arith 无 freeze ⇒ 不发射。"""
+    need = set(guards(s))
+    ctx = z3.And(s.ax, no_poison(s), z3.Not(s.ubf))           # 与 guards() 同一上下文：定义自身、入口非毒值
+    bad = {nid: '守卫条件的操作数可能是毒值（需 freeze）' for nid, f in getattr(s, 'gpoison', ()) if nid in need and not prove(z3.Implies(ctx, f))}
+    return need, bad
 def guards(s):
     """L24：降低到 MLIR 时需要运行期守卫的节点（不能证明 MLIR 的良定义条件成立）。在定义自身的上下文里判定。"""
     if not s.value_known: return None
@@ -936,18 +1082,28 @@ def as_comp(s):
 def caps(s):
     s = as_comp(s)
     if not s.value_known: return {'Speculatable': None, 'Pure': None}
-    spec = prove(z3.Implies(s.ax, z3.Not(s.ubf)))   # 毒值输入也不得触发 UB（推测执行时输入可能是毒值）
-    return {'Speculatable': spec, 'Speculatable|非毒值输入': prove(z3.Implies(z3.And(s.ax, no_poison(s)), z3.Not(s.ubf))),
+    # 第 39 轮（caps_test）：可推测是对 **降低后的 MLIR** 而言的。core 的 tensor 层把越界等记作毒值（L24：比 MLIR 更有定义），
+    #   降低时须插守卫；emit_core 并不插。所以 caps 必须连同守卫义务（毒值操作数也算违反）与 L22 静态维义务一起证明，
+    #   否则 tensor.extract 变量下标被判可推测，前端外提后在 MLIR 中是 UB。core 语义下的旧判定保留为 'Speculatable|core 语义'。
+    #   入口的 L22 义务（参数的静态维）是调用方的责任 ⇒ 作假设（MLIR 中参数类型保证）；其余（体内、出口）是本体的义务。
+    wf = list(getattr(s, 'wf', ()))
+    hyp = [f for nid, f in wf if str(nid).startswith('入口')]
+    body_wf = [f for nid, f in wf if not str(nid).startswith('入口')]
+    ob = [f for _, f in getattr(s, 'gspec', ())] + body_wf
+    obn = [f for _, f in getattr(s, 'guards', ())] + body_wf
+    spec = prove(z3.Implies(z3.And(s.ax, *hyp), z3.And(z3.Not(s.ubf), *ob)))   # 毒值输入也不得触发 UB（推测执行时输入可能是毒值）
+    return {'Speculatable': spec, 'Speculatable|非毒值输入': prove(z3.Implies(z3.And(s.ax, no_poison(s), *hyp), z3.And(z3.Not(s.ubf), *obn))),
+            'Speculatable|core 语义': prove(z3.Implies(s.ax, z3.Not(s.ubf))),
             'Pure': spec and s.eff != TOP and not s.eff}
 
 def same_sem(*ss):
     """第 28 轮：比较的两侧须在同一组语义开关下推导（原生 Schema 无 sem，按当前开关即时求值）。"""
     return len({getattr(x, 'sem', None) for x in ss} - {None}) <= 1
-def refines(src, tgt, assume=True):
+def refines(src, tgt, assume=True, cross_sem=False):
     """tgt 精化 src（把 src 改写成 tgt 有效）：src 不 UB ⇒ tgt 不 UB；src 输出不是毒值 ⇒ tgt 输出相同且不是毒值。
     只覆盖值层：任一方有效应时返回 None（值层精化不足以说明删改效应是否合法，须声明）。assume：参数的前提。"""
     if src.eff or tgt.eff: return None
-    if not same_sem(src, tgt): return None
+    if not cross_sem and not same_sem(src, tgt): return None     # cross_sem：有意比较两种语义（第 40 轮：core ⊑ 插守卫后的 MLIR 语义）
     pairs = [(ht, hs) for xs, xt in zip(src.holes, tgt.holes) for hs, ht in zip(xs, xt) if hs is not None]
     sb = lambda t: z3.substitute(t, pairs) if pairs else t
     conds = [z3.Not(sb(tgt.ubf))]
@@ -967,6 +1123,20 @@ def equivalent(a, b):
     return prove(z3.Implies(z3.And(a.ax, sb(b.ax)), z3.And(conds)))
 
 # ───────────────────────── 透明内联（全内联，作为“嵌套 ≡ 内联”的对照）
+# 第 37 轮（M5.3）：AutomaticAllocationScope。两个集合都取自 ODS（odsjson：结果装饰器带 MemAlloc<AutomaticAllocationScopeResource> 的 op；
+# 带 AutomaticAllocationScope trait 的 op），见 allocascope_test K0 对账。llvm 方言未导入（llvm.alloca 不在内）。
+ALLOCA_SCOPE = True                     # 只供 A/B 变异关闭
+SCOPE_ALLOC = {'memref.alloca'}
+SCOPE_OPS = {'affine.for', 'affine.parallel', 'func.func', 'gpu.func', 'gpu.launch', 'memref.alloca_scope', 'scf.for', 'scf.forall', 'scf.parallel', 'shape.func'}
+class AllocaEscape(Exception): pass
+def needs_alloca_scope(blocks):
+    """体（不进入内层作用域 op）里有在自动分配作用域上分配的 op。内层透明复合 op 不必看：它内联时自己包一层。"""
+    for b in blocks:
+        for n in b['ops']:
+            if n['op'] in SCOPE_ALLOC: return True
+            if n['op'] in SCOPE_OPS: continue
+            if any(needs_alloca_scope(r) for r in n['regions']): return True
+    return False
 def inline_all(blocks, env=None, pfx='', penv=None):
     env = dict(env or {}); out = []; penv = penv or {}
     sp = lambda pr: {k: penv.get(v[1:], v) if isinstance(v, str) and v.startswith('$') else v for k, v in pr.items()}
@@ -980,7 +1150,17 @@ def inline_all(blocks, env=None, pfx='', penv=None):
                 inner = dict(zip([v for v, _ in sch.body[0]['args']], [env.get(v, v) for v in n['ins']]))
                 p2 = f"{pfx}{n['id']}."
                 ib = inline_all([dict(sch.body[0], args=[])], inner, p2, sp(n.get('props', {})))[0]
-                term = ib['ops'][-1]; ops += ib['ops'][:-1]
+                term = ib['ops'][-1]
+                if ALLOCA_SCOPE and needs_alloca_scope(sch.body):          # 第 37 轮（M5.3）：保持自动分配作用域
+                    if any(t.startswith('memref') for _, t in n['outs']):
+                        raise AllocaEscape(f"{n['op']}：体内 alloca 且有 memref 输出——包 alloca_scope 后可能悬垂，判定未建模 ⇒ 不发射")
+                    for o, t in n['outs']: env[o] = p2 + o
+                    sc = dict(id=p2 + 'alloca_scope', op='memref.alloca_scope', ins=[], outs=[(env[o], t) for o, t in n['outs']],
+                              regions=[[dict(name=p2 + 'scope', args=[], ops=ib['ops'][:-1] + [dict(id=p2 + 'scope_ret', op='memref.alloca_scope.return',
+                                       ins=list(term['ins']), outs=[], regions=[], succs=[], props={'_attrs': {}})])]],
+                              succs=[], props={'_attrs': {}})
+                    ops.append(sc); continue
+                ops += ib['ops'][:-1]
                 for (o, _), y in zip(n['outs'], term['ins']): env[o] = y
                 continue
             m = dict(n, id=pfx + n['id'], ins=[env.get(v, v) for v in n['ins']], props=sp(n.get('props', {})))
@@ -992,30 +1172,66 @@ def inline_all(blocks, env=None, pfx='', penv=None):
     return out
 
 # ───────────────────────── 编辑操作：提取为复合 op（带契约的图变换）
-def extract(name, block, lo, hi_, types, mode='transparent'):
-    """把 block['ops'][lo:hi_] 提取为复合 op。捕获的值提升为输入端口（L3），后面还会用到的值成为输出端口。
-    契约：提取前后，宿主的 Pre 与 MayPoison 相等（core_test.py 用 z3 判定等价）。"""
+def _vals_in(n):
+    """op 读取的值：操作数 + 后继操作数（第 44 轮：此前只看 ins，cf 后继实参里的捕获会被漏掉）。"""
+    return list(n['ins']) + [x for _, sa in (n.get('succs') or []) for x in sa]
+class NotExtractable(Exception): pass
+def extract_ports(block, lo, hi_, rest=()):
+    """L3 端口：block['ops'][lo:hi_] 提取后的 (捕获 = 输入端口, 输出端口)。
+    第 44 轮（capture_test，以 MLIR 为真值）修正三处：
+      · rest = 同一区域里的其它块：段内定义的值可以被这些块使用，只扫本块后续 op 会漏掉输出；
+      · 名字按词法作用域解析：导入的 IR 沿用 MLIR 文本名，兄弟区域可以重用同一个名字（%1、%arg1…）。
+        嵌套区域里定义的名字只在该区域内可见；此前把它们并入全段的“已定义”，段顶层对同名外部值的使用会被当成内部定义 ⇒ 漏掉捕获；
+      · 段内“先用后定义”（只在不可达块或 Graph 区域里合法）⇒ 提取进 SSACFG 函数会改变支配要求 ⇒ NotExtractable。
+    后继实参也算使用。"""
     seg = block['ops'][lo:hi_]
-    defined, used = {}, []
-    def scan(ops):
-        for n in ops:
-            for v in n['ins']:
-                if v not in defined and v not in used: used.append(v)
-            for v, t in n['outs']: defined[v] = t
+    used, top = [], {}
+    def scan(ops, scope, at_top):
+        local = {}
+        if at_top: local = top
+        for k, n in enumerate(ops):
+            for v in _vals_in(n):
+                if v in local or any(v in sc for sc in scope): continue
+                if any(v == o for m in ops[k:] for o, _ in m['outs']):
+                    raise NotExtractable(f'{v} 在段内先用后定义（不可达块或 Graph 区域）')
+                if v not in used: used.append(v)
             for r in n['regions']:
                 for b in r:
-                    for v, t in b['args']: defined[v] = t
-                    scan(b['ops'])
-    scan(seg)
-    later = set()
-    def uses(ops):
+                    inner = {x: t for x, t in b['args']}
+                    for m in b['ops']:
+                        for x, t in m['outs']: inner[x] = t          # 区域内整块可见（支配由 MLIR 另行检查）
+                    scan2(b['ops'], scope + [local, inner])
+            for v, t in n['outs']: local[v] = t
+    def scan2(ops, scope):
         for n in ops:
-            later.update(n['ins'])
+            for v in _vals_in(n):
+                if any(v in sc for sc in scope): continue
+                if v not in used: used.append(v)
             for r in n['regions']:
-                for b in r: uses(b['ops'])
-    uses(block['ops'][hi_:])
-    caps_ = [v for v in used if v not in defined]
-    outs = [v for v in defined if v in later and any(v == o for n in seg for o, _ in n['outs'])]
+                for b in r:
+                    inner = {x: t for x, t in b['args']}
+                    for m in b['ops']:
+                        for x, t in m['outs']: inner[x] = t
+                    scan2(b['ops'], scope + [inner])
+    scan(seg, [], True)
+    later = set()
+    def uses(ops, shadow):
+        for n in ops:
+            later.update(v for v in _vals_in(n) if v not in shadow)
+            for r in n['regions']:
+                for b in r:
+                    inner = set(x for x, _ in b['args']) | {x for m in b['ops'] for x, _ in m['outs']}
+                    uses(b['ops'], shadow | inner)
+    uses(block['ops'][hi_:], frozenset())
+    for b in rest: uses(b['ops'], frozenset())
+    caps_ = list(used)
+    outs = [v for v in top if v in later]
+    return caps_, outs
+def extract(name, block, lo, hi_, types, mode='transparent', rest=()):
+    """把 block['ops'][lo:hi_] 提取为复合 op。捕获的值提升为输入端口（L3），后面还会用到的值成为输出端口。
+    契约：提取前后，宿主的 Pre 与 MayPoison 相等（core_test.py 用 z3 判定等价）。端口由 extract_ports 给出（capture_test 以 MLIR 为真值）。"""
+    seg = block['ops'][lo:hi_]
+    caps_, outs = extract_ports(block, lo, hi_, rest)
     pm = {v: f'{name}_in{i}' for i, v in enumerate(caps_)}
     body_ops = [ren(n, pm) for n in seg] + [node(f'{name}_ret', 'func.return', ins=[pm.get(v, v) for v in outs])]
     body = [blk('entry', body_ops, args=[(pm[v], types[v]) for v in caps_])]
@@ -1023,7 +1239,7 @@ def extract(name, block, lo, hi_, types, mode='transparent'):
     call = node(f'{name}_call', name, ins=caps_, outs=[(v, types[v]) for v in outs])
     return s, dict(block, ops=block['ops'][:lo] + [call] + block['ops'][hi_:])
 def ren(n, pm):
-    return dict(n, ins=[pm.get(v, v) for v in n['ins']],
+    return dict(n, ins=[pm.get(v, v) for v in n['ins']], succs=[(b, [pm.get(x, x) for x in sa]) for b, sa in (n.get('succs') or [])],
                 regions=[[dict(b, ops=[ren(x, pm) for x in b['ops']]) for b in r] for r in n['regions']])
 
 # ───────────────────────── 小工具

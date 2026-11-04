@@ -45,7 +45,7 @@ def ztensor(t, x):
     val = lin if e == 'index' else z3.Int2BV(lin, W(e))
     return C.mkt(S_, [z3.IntVal(d) for d in ex], C.lam(iv, val), C.lam(iv, z3.BoolVal(False)))
 
-def model_run(S, ins, outs, xs, rng):
+def model_run(S, ins, outs, xs, rng, guarded=False):
     """返回 ('skip', 原因) 或 ('val', [每个结果：('s', 值) | ('t', extent, {下标: 值})])。"""
     import core as C
     pairs = []
@@ -61,7 +61,7 @@ def model_run(S, ins, outs, xs, rng):
         if r == z3.unknown: return None
         so2 = z3.Solver(); so2.set('timeout', 5000); so2.add(z3.Not(f)); r2 = so2.check()
         return None if r2 == z3.unknown or (r == z3.sat and r2 == z3.sat) else r == z3.sat
-    gs = [decide(f) for _, f in S.guards]
+    gs = [] if guarded else [decide(f) for _, f in S.guards]       # guarded：降低已插守卫（第 40 轮），core 语义在越界处给毒值，照常比较
     if None in gs: return 'skip', '未定'
     if not all(gs): return 'skip', '守卫'
     u = decide(S.ubf)
@@ -69,7 +69,9 @@ def model_run(S, ins, outs, xs, rng):
     if u: return 'skip', 'UB'
     res = []
     for (v, p), t in zip(S.outv, outs):
-        if not z3.is_false(sub(p)): return 'skip', '毒值'
+        if not z3.is_false(sub(p)):
+            if guarded: res.append(('x',)); continue                 # 第 40 轮：只跳过这个毒值结果，其余结果照常比较
+            return 'skip', '毒值'
         if t in ELEM:
             vv = sub(v)
             if not (z3.is_int_value(vv) or z3.is_bv_value(vv)): return 'skip', '未定'
@@ -187,12 +189,14 @@ def jit_forked(src, calls):
     if pr.is_alive(): pr.kill()
     return r
 
-def check_fn(S, ftxt, fname, ins, outs, rng, st, note, tag, extra=()):
+def check_fn(S, ftxt, fname, ins, outs, rng, st, note, tag, extra=(), guarded=False, inputs=None):
     """对一个函数做 4 组输入；返回 [(输入, 模型结果)] 供变异复用。"""
     runs = []
-    for _ in range(4):
-        xs = mk_inputs(rng, ins); r = model_run(S, ins, outs, xs, rng)
+    for k in range(len(inputs) if inputs else 4):
+        xs = inputs[k] if inputs else mk_inputs(rng, ins)            # 保持原来的随机序列（不给 inputs 时与第 32–34b 轮完全相同）
+        r = model_run(S, ins, outs, xs, rng, guarded)
         if r[0] == 'skip': st['跳过/' + r[1]] += 1; continue
+        if all(m[0] == 'x' for m in r[1]): st['跳过/毒值'] += 1; continue
         runs.append((xs, r[1]))
     if not runs: return []
     queries = []
@@ -205,6 +209,7 @@ def check_fn(S, ftxt, fname, ins, outs, rng, st, note, tag, extra=()):
     for ri, (xs, mres) in enumerate(runs):
         for (nm, j, kind, d) in queries:
             m = mres[j]
+            if m[0] == 'x': st['跳过/毒值结果'] += 1; continue
             if kind == 's': calls.append((nm, flat(ins, xs, [], nq))); keys.append((ri, j, 's', None, m[1]))
             elif kind == 'dim': calls.append((nm, flat(ins, xs, [], nq))); keys.append((ri, j, 'dim', d, m[1][d]))
             else:
@@ -390,23 +395,31 @@ def T3(n, seed=13):
     return st, ex
 
 if __name__ == '__main__':
-    if len(sys.argv) > 4 and sys.argv[4] != '0':
-        st, ex = T3(int(sys.argv[4]))
-        print('── T3 全形式切片定向:'); [print(f'   {k}: {v}') for k, v in sorted(st.items())]
-        for k, v in ex.items(): print('──', k); [print('    ', x) for x in v]
-        sys.exit()
-    if len(sys.argv) > 2 and sys.argv[2] != '0':
-        st, ex = T2(int(sys.argv[2]))
-        print('── T2 逐元素定向:'); [print(f'   {k}: {v}') for k, v in sorted(st.items())]
-        for k, v in ex.items(): print('──', k); [print('    ', x) for x in v]
-        if len(sys.argv) > 3: sys.exit()
-    lim = int(sys.argv[1]) if len(sys.argv) > 1 else 10 ** 9
-    tot = collections.Counter(); exs = collections.defaultdict(list); ctxm = mp.get_context('fork')
-    for i, path in enumerate(sorted(glob.glob('corpus/*/*.mlir'))[:lim]):
-        q = ctxm.Queue(); pr = ctxm.Process(target=run_file, args=(path, q, i)); pr.start()
-        try: s, ex = q.get(timeout=600)
-        except Exception: pr.kill(); tot['文件超时/崩溃'] += 1; print('  ! 超时/崩溃', path, flush=True); continue
-        pr.join(); tot.update(s)
-        for k, v in ex.items(): exs[k] += v[:2]
-    print('── T 语料 tensor 签名函数 值层 vs JIT'); [print(f'   {k}: {v}') for k, v in sorted(tot.items())]
-    for k, v in exs.items(): print('──', k); [print('    ', x) for x in v[:12]]
+    # 第 47 轮：参数 = [语料文件数上限] [T2 程序数] [兼容旧位，忽略] [T3 程序数]；0 表示跳过该部分。每部分逐标记判定。
+    import verdict as V
+    a = sys.argv[1:] + [None] * 4
+    lim = int(a[0]) if a[0] is not None else 10 ** 9
+    n2 = int(a[1]) if a[1] is not None else 0
+    n3 = int(a[3]) if a[3] is not None else 0
+    def show(title, st, ex):
+        print(title); [print(f'   {k}: {v}') for k, v in sorted(st.items())]
+        for k, v in ex.items(): print('──', k); [print('    ', x) for x in v[:12]]
+    if n3:
+        st, ex = T3(n3); show('── T3 全形式切片定向:', st, ex)
+        V.check('T3 全形式切片', st['程序'] > 0 and st['一致'] > 0 and st['不一致'] == 0 and st['变异 static_zero 发现'] > 0,
+                f"程序 {st['程序']}，一致 {st['一致']}，不一致 {st['不一致']}，错误翻译 static_zero 被发现 {st['变异 static_zero 发现']}")
+    if n2:
+        st, ex = T2(n2); show('── T2 逐元素定向:', st, ex)
+        V.check('T2 逐元素定向', st['程序'] > 0 and st['一致'] > 0 and st['不一致'] == 0 and st['变异 pred 发现'] > 0,
+                f"程序 {st['程序']}，一致 {st['一致']}，不一致 {st['不一致']}，错误翻译 pred 被发现 {st['变异 pred 发现']}")
+    if lim:
+        tot = collections.Counter(); exs = collections.defaultdict(list); ctxm = mp.get_context('fork')
+        for i, path in enumerate(sorted(glob.glob('corpus/*/*.mlir'))[:lim]):
+            q = ctxm.Queue(); pr = ctxm.Process(target=run_file, args=(path, q, i)); pr.start()
+            try: s_, ex = q.get(timeout=600)
+            except Exception: pr.kill(); tot['文件超时/崩溃'] += 1; print('  ! 超时/崩溃', path, flush=True); continue
+            pr.join(); tot.update(s_)
+            for k, v in ex.items(): exs[k] += v[:2]
+        show('── T 语料 tensor 签名函数 值层 vs JIT', tot, exs)
+        V.check('T 语料', tot['一致'] > 0 and tot['不一致'] == 0 and tot['文件超时/崩溃'] == 0, f"一致 {tot['一致']}，不一致 {tot['不一致']}（分母缺口见 M0.2）")
+    V.finish()

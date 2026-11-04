@@ -38,6 +38,8 @@ class StructSchema:
     pure_graph_ok: bool = True  # 可否出现在 Graph 区域里
     term_op: str = None         # 第 15 轮：SingleBlockImplicitTerminator<X> 的 X（ODS）
     need_term: bool = None      # 第 15 轮：区域块须以终结子结尾（ODS：已导入、非 NoTerminator、无 RegionKindInterface）；None = 未知
+    rkind: str = 'SSACFG'       # 第 52 轮：ODS 导入 op 的区域种类：HasOnlyGraphRegion/GraphRegionNoTerminator ⇒ Graph；
+                                #   C++ 自定 RegionKindInterface 或未导入/未注册 op ⇒ '?'（MLIR mayBeGraphRegion：未注册 op 的区域可能是 Graph，不查支配）
 
 def ssacfg(term, **kw): return RegionSpec(kind='SSACFG', term=term, **kw)
 
@@ -73,8 +75,11 @@ def st(op):
         if it is not None and not any(x in it for x in ('NoTerminator', 'RegionKindInterface')): need = True
         to = SY.implicit_terminator(op)
     except Exception: to = None
-    return StructSchema(op, regions=None, terminator=term, succs=(0, 10 ** 9), need_term=need, term_op=to)
-def region_specs(s, n): return s.regions if s.regions is not None else [RegionSpec(term='?')] * len(n['regions'])
+    try: it = SY.interfaces(op)
+    except Exception: it = None
+    rk = '?' if it is None else 'Graph' if ({'HasOnlyGraphRegion', 'GraphRegionNoTerminator'} & set(it)) else '?' if 'RegionKindInterface' in it else 'SSACFG'
+    return StructSchema(op, regions=None, terminator=term, succs=(0, 10 ** 9), need_term=need, term_op=to, rkind=rk)
+def region_specs(s, n): return s.regions if s.regions is not None else [RegionSpec(term='?', kind=s.rkind)] * len(n['regions'])
 
 # ───────────────────────── 2 图表示
 # Blk  = dict(name, args=[(vid, ty)], ops=[Node])
@@ -272,6 +277,8 @@ def _check_node(n, d, scope_vals, tables, types, path):
             d.add(n['id'], 'R1', f"区域 #{ri} 至多 {rc[ri][1]} 个块")
         elif not rc and spec.single_block and len(blocks) > 1:
             d.add(n['id'], 'R1', f"区域 #{ri} 只允许一个块")
+        if spec.kind == 'Graph' and len(blocks) > 1:            # 第 52 轮：MLIR Verifier.cpp verifyOnEntrance——已注册 op 的 Graph 区域须 0 或 1 块（与 SingleBlock 无关）
+            d.add(n['id'], 'R7', f"Graph 区域 #{ri} 有 {len(blocks)} 个块（至多 1 个）")
         names = {b['name'] for b in blocks}
         inner_defs = _defs_of(blocks)
         inner_types = dict(types); _types_of(blocks, inner_types, deep=False)
@@ -299,7 +306,7 @@ def _check_node(n, d, scope_vals, tables, types, path):
                 if not (os_.succs[0] <= len(o['succs']) <= os_.succs[1]):
                     d.add(o['id'], 'R3', f"{o['op']} 需要 {os_.succs} 个后继，给了 {len(o['succs'])}")
                 if o['succs']: CHECKED['R3'] += 1
-                if o['succs'] and spec.kind != 'SSACFG':
+                if o['succs'] and spec.kind == 'Graph':
                     d.add(o['id'], 'R7', "Graph 区域里不允许块间跳转")
                 for si, (sn, sargs) in enumerate(o['succs']):
                     if sn not in names:
@@ -425,7 +432,15 @@ def derive_struct(blocks):
                 nreg += len(n['regions'])
                 for r in n['regions']: walk(r, set() if any(x.isolated for x in (st(n['op']).regions or [])) else here)
     walk(blocks, set())
-    return StructSummary(caps, syms, jumps, len(blocks) > 1, not caps, nreg)
+    # 第 52 轮：needs_ssacfg 只看顶层区域是否多块。MLIR 对 Graph 区域的要求是“0 或 1 块”（Verifier.cpp）；
+    # 嵌套区域里的跳转属于嵌套 op 自己的区域，内联后种类不变；单块区域不可能有顶层跳转（入口块不能有前驱）。
+    # 旧判据“体内任何处有后继”既误报（嵌套 cf）又漏报（无跳转的不可达块）——见 l5_test 消融。
+    return StructSummary(caps, syms, len(blocks) > 1, len(blocks) > 1, not caps, nreg)
+
+def needs_ssacfg_v51(blocks):
+    """第 51 轮及以前的判据（消融用）：体内任何处有带后继的 op。"""
+    def any_succ(bs): return any(n['succs'] or any(any_succ(r) for r in n['regions']) for b in bs for n in b['ops'])
+    return any_succ(blocks)
 
 # ───────────────────────── 5 发射 MLIR（通用形式，便于差分测试）
 
@@ -571,3 +586,71 @@ if __name__ == '__main__':
             blk('y', [ret(ins=['c'])])]
     s = derive_struct(body)
     print(f'捕获={s.captures} 自由符号={s.free_syms} 需要SSACFG={s.needs_ssacfg} 多块={s.multi_block} 可声明隔离={s.isolated_ok}')
+
+# ───────────────────────── 第 57 轮：Graph 区域里的副作用次序（L56）
+# Graph 区域没有执行次序（LangRef “Graph regions”：op 的次序不承载语义）。体内有副作用的 op 内联进去以后，
+# 谁先执行，MLIR 不规定；9bae84b0 中唯一可执行的 Graph 区域 scf.forall.in_parallel 也只说“重叠写入的结果未定义”。
+# 所以：Graph 区域中（直接或经 RecursiveMemoryEffects 嵌套）可能有副作用的 op ⇒ 未知并警告，从不拒绝（无 A/B 拒绝证据，L33）。
+# 副作用分类自下而上取 ODS：NoMemoryEffect / MemoryEffects<[]>（含 Pure）⇒ 无；RecursiveMemoryEffects ⇒ 看体；
+# 其它（操作数上的 MemRead/MemWrite 修饰、C++ 实现的 MemoryEffectOpInterface、未导入）⇒ 可能有（过近似，只影响精度）。
+# Symbol / IsolatedFromAbove 的 op（func.func、gpu.func、memref.global…）在所在处不执行，体内副作用不计入。
+def effect_class(op):
+    """'none' | 'recursive' | 'may'（只读 ODS trait 表，不读操作数修饰：读不到 ⇒ 'may'）。"""
+    try:
+        import odsjson as O
+        dia = op.split('.')[0]
+        if dia not in O.DIALECTS or op not in O.ops(dia): return 'may'
+        d = O.records(dia); seen = set(); found = set()
+        def walk(t):
+            nm = O.ref(t)
+            if nm in seen: return
+            seen.add(nm); x = d.get(nm)
+            if not isinstance(x, dict): return
+            sc = x.get('!superclasses') or []
+            if 'TraitList' in sc:
+                for u in x.get('traits') or []: walk(u)
+                return
+            if 'MemoryEffects' in sc: found.add('none' if not (x.get('effects') or []) else 'may')
+            elif x.get('cppInterfaceName') == 'MemoryEffectOpInterface': found.add('may')   # C++ getEffects（如 linalg.generic）：读不到 ⇒ 可能有
+            elif nm == 'RecursiveMemoryEffects': found.add('recursive')
+        for t in d[O.ops(dia)[op]].get('traits', []): walk(t)
+        if 'may' in found: return 'may'
+        if 'recursive' in found: return 'recursive'
+        return 'none' if 'none' in found else 'may'
+    except Exception: return 'may'
+
+def _not_executed_here(op):
+    try:
+        import symtab as SY
+        it = set(SY.interfaces(op) or ())
+    except Exception: it = set()
+    return bool(it & {'Symbol', 'SymbolOpInterface', 'IsolatedFromAbove'}) or op in ('func.func', 'builtin.module')
+
+def may_effect(n):
+    """节点在所在处执行时可能有副作用 ⇒ 返回首个原因（op 名），否则 None。"""
+    if _not_executed_here(n['op']): return None
+    c = effect_class(n['op'])
+    if c == 'may': return n['op']
+    if c == 'recursive':
+        for r in n['regions']:
+            for b in r:
+                for x in b['ops']:
+                    w = may_effect(x)
+                    if w: return w
+    return None
+
+def graph_order(root):
+    """遍历全图：Graph 区域（含未注册/C++ 自定种类的 '?' 区域，按可能为 Graph 处理）里可能有副作用的 op。
+    返回 [(节点 id, op, 原因 op, 区域种类)]——结论是“未知：执行次序未定义”，不是拒绝。"""
+    out = []
+    def walk(n):
+        s = st(n['op'])
+        for blocks, spec in zip(n['regions'], region_specs(s, n)):
+            for b in blocks:
+                for x in b['ops']:
+                    if spec.kind in ('Graph', '?'):
+                        w = may_effect(x)
+                        if w: out.append((x['id'], x['op'], w, spec.kind))
+                    walk(x)
+    walk(root)
+    return out

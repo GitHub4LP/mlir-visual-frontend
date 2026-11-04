@@ -19,15 +19,15 @@ A/B 级的“0 分歧”必须同时报告**触发数**（L38）和**送达率**
 |---|---|---|---|---|
 | L1 | Sem 是全关系（UB 处任意输出） | frontend-model §5 | C | isl：嵌套 ≡ 内联；属于元理论，需要的是证明，不是测试 |
 | L2 | 复合摘要不能限制到 Pre 上 | 同上 | C | 同上 |
-| L3 | 捕获提升为端口；IsolatedFromAbove 由推导得到 | structure §5 | B | structure_fuzz 与 MLIR 不可靠 0；X2 |
+| L3 | 捕获提升为端口；IsolatedFromAbove 由推导得到 | structure §5、§6.1 | B | 真实 IR 提取 4435 段 MLIR 端口错误 0（第 43 轮算法 8，消融，capture_test）；structure_fuzz 不可靠 0；X2 |
 | L4 | 透明/不透明模式下，自由符号在不同的表里解析 | structure §5 | B（+A） | 解析规则有 Y1 语料作证（symbols.md）；“两种模式语义不同”只有 X6 自证 |
-| L5 | needs_ssacfg 的体不能内联进 Graph 区域 | structure §5 | B | X5 + R7 差分 |
-| L6 | 复合摘要的 UB 和毒值必须依赖输入毒值 | core-v4 §4 | C | 穷举解释器 900/900。MLIR 没有可执行的毒值语义；外部真值只能用 V2/V3 的方法间接得到（§3） |
+| L5 | needs_ssacfg（顶层区域多块）的体不能内联进 Graph 区域；Graph 区域与未注册 op 的区域不查支配 | structure §5、§6.2 | B | X5；l5_test：真实 IR 2599 函数 MLIR 一致（第 52 轮），Graph 区域 op 审计 6/6，定向 7/7 |
+| L6 | 复合摘要的 UB 和毒值必须依赖输入毒值 | core-v4 §4、values §14 | B（第 53 轮；整数 arith + select，i8–i64） | 穷举解释器 900/900；poison_test：调用方在 MLIR 里制造毒值经 func.call 传入，模型经摘要给出确定值 614 个输入（O0+O3）与 JIT 一致 614/614，其中毒值实参数据流可达结果 100；摘要去掉输入毒值依赖（消融）O3 反例 328；第 54 轮依赖数据的五种来源（nsw/nuw/exact/trunci nuw）确定值 3748/3748，确为毒值且可达 224，每种来源消融 O3 反例均 > 0。毒值/UB 方向是精化自由度，不可测 |
 | L7 | 局部分配的 alloc/free/读写不外泄；泄漏只是诊断，不是效应（第 30 轮澄清：“同块”只决定泄漏诊断） | core-v4 §4、effects | B | 第 30 轮 X7：48 个穷举用例对照同一提交 MLIR canonicalize（包进结果不用的 execute_region）。模型判纯的 12 个，MLIR 全部删除，不可靠 0；保守 12 个，全是参数上的只读（MLIR 视不用的读为死代码，模型保留 Read）。变异（丢参数 Free）抓出 12 |
 | L8 | 属性按指称存储 | definitions | B→A | D1 300/300；第 13 轮起属性值就是 MLIR Attribute（L35，A） |
 | L9 | 参数与元数据的命名空间分离 | definitions | B | D2 不可靠 0。**第 21 轮发现：D2 只比较接受与否，nsw 的语义被 _den_of 丢掉而没被发现** |
-| L10 | 参数约束 = 各使用点约束的合取 | definitions | B | D3 16/16（样本小） |
-| L11 | 降级正确性 = 抽象函数下的精化 | definitions | B | 第 30 轮 A11：100 个随机 option 程序，降级内联后交给 JIT，穷举 1024 个降级输入。抽象层直接求值（z3 Datatype，不经降级），抽象有定义的 89766 个输入上 abs(JIT) = Sem_A，不符 0。变异（is_some 降级判 tag==0）不符 3403 个输入。只覆盖值层；抽象毒值只有 512 个输入，且 JIT 不可观测 |
+| L10 | 参数约束 = 各使用点约束的合取（第 59 轮收窄：仅非符号属性；符号名/引用 ⇒ Unknown） | definitions、attributes §9 | B | D3 16/16；真实 IR l10_test E1 非符号 6972 例违例 0（符号层 373 例违例，故收窄）；E2 误拒 0/3958 |
+| L11 | 降级正确性 = 抽象函数下的精化 | definitions | B | 第 30 轮 A11：100 个随机 option 程序，降级内联后交给 JIT，穷举 1024 个降级输入。抽象层直接求值（z3 Datatype，不经降级），抽象有定义的 89766 个输入上 abs(JIT) = Sem_A，不符 0。变异（is_some 降级判 tag==0）不符 3403 个输入。只覆盖值层；抽象毒值只有 512 个输入，且 JIT 不可观测。第 55 轮毒值子句外部化（adtpoison_test，values §14.2）：降级分量 (a,b,tag,val) 在 MLIR 里注入毒值，抽象层给出确定值的 13374 个输入（O0+O3）abs(JIT) 全部一致，其中 none 载荷毒化而抽象无毒值 2314；抽象层不看输入毒值的消融 O3 反例 8266，忽略 tag 毒值的消融 650 |
 | L12 | 接口定律是定向精化 | definitions | B（值层） | 第 31 轮 l12jit_test：150 个随机 i3 Magma 实现（13 种 arith op，随机 nsw/nuw/exact、常量），5 条定律 × 2 方向 = 1500 个判定，走生产路径 D.implement。判有效 445 个：源侧有定义的 76177 个输入上 JIT(源)=JIT(目标)，不符 0；判无效 1055 个：884 个有值层反例，JIT 全部确认；171 个只差在毒值/UB 层，JIT 不可观测，这部分仍是 C。翻译不符 0 |
 | L13 | pattern 正确性 = 前提 ⇒ 精化，定义期证明 | transform | B | 第 29 轮 R5：模型证明的规则在 200 个随机宿主中应用（单点 90、不动点 90），同一提交 MLIR 降级+JIT 穷举输入，模型判定有定义的 21971 个输入上 JIT(改写)=JIT(原) 全部成立；翻译 0 不符。值层可观测的错误规则：模型拒 20 次，JIT 全部见到差异；模型在上下文中接受 56 次，JIT 0 差异。只差在毒值上的错误 JIT 不可观测（55 拒中 1 可见），这一部分仍是 C |
 | L14 | 精化是前同余 | transform | B | 第 29 轮 R5（同上）：局部精化 ⇒ 整体精化在 JIT 上 0 反例（值层）；毒值层仍只有自证 |
@@ -43,14 +43,14 @@ A/B 级的“0 分歧”必须同时报告**触发数**（L38）和**送达率**
 | L21 | 增量 = Merkle 键 + 指纹早截断 | edit | C | 同上；预言机层的对应是 L45（A） |
 | L22 | 静态维是 extent 的投影 | shapes | B | S6 bufferize + JIT，361/361 |
 | L23 | 相等只看域内 | shapes | D | |
-| L24 | tensor 层没有 UB，降低时插守卫 | shapes | D（守卫义务 B） | 这是前端主动比 MLIR 更强的选择；守卫的充分性只有 JIT 跳过的计数，证据弱 |
+| L24 | tensor 层没有 UB，降低时插守卫 | shapes、guards.py | D（设计选择）；守卫的落地 B | 第 40 轮：守卫真正插入（guards.insert_guards），每个程序由 refines(core, 插守卫后语义) 证明可降低；JIT 越界输入 344/344，未插守卫 16 程序崩溃（values §13） |
 | L25 | 复合签名闭包：Φ ⇔ 内联后逐节点检查 ⇔ MLIR | compsig、closure | **A**（第 22 轮） | 节点检查器改为有拒绝权的层（L47）。语料切片 10703 + 变异 40681：Φ_full ≡ MLIR，Φ_ods 误拒 0（closure.md）。原 C1 的 1734/1734 承载在 typesig 上，而 typesig 在真实切片上误拒 24% |
 | L26 | 结果类型的选择须能相对表达 | compsig | D | MLIR IR 里没有对应写法；“前端强于 IR”的边界还没有精确刻画 |
 | L27 | 端口投影可靠；相对 Φ_ods 完备（第 24 轮改建在有拒绝权的层上） | closure §7 | **A** | 真实切片 24070 候选不可靠 0；其余端口已知时 ≡ Φ_ods（14821/14821） |
 | L28 | auto 账目的自动签名精确 | import | A（第 22 轮修正） | 曾被语料复合 op 的变异否定（38 例：tensor 编码、vector 可伸缩维被忽略），修复后 0/9145；第 31 轮对照 mlir::tblgen::Operator（T1）：结构 650/650 一致，修复 10 个 gpu op 的必需属性误判（只在保守一侧） |
 | L29 | 自动签名是上近似 | import | A | C2 3487 / M3 19641 误拒 0 |
 | L30 | 分层判定精确 | oracle | A | C2 打开预言机后误拒 0 |
-| L31 | 诊断归位到节点 | oracle | B | 生成器上 987/987；真实 IR 上没有统计归位率 |
+| L31 | 诊断归位到节点 | oracle | B | 第 42 轮真实 IR + 单点变异（diagloc_test）：MLIR 诊断回映 253/253、落在编辑处或直接使用者 253/253；我们的层先抓 201，节点同 MLIR 200；修解析时属性约束诊断无法回映 |
 | L32 | 区域与后继 op 的类型义务全部由结构层承担 | oracle §6 | **✗** | 被 Z2 否定（obligations.md）：scf.while、tensor.pad 等 914 个实例的边类型在 C++ 里。只在第 11 轮的生成器分布上成立 |
 | L33 | 只有在真实 IR 上证明过不误拒的层才有拒绝权 | corpus | D（元规则） | 由 A 级数据支撑 |
 | L34a/b | 属性层不误拒；ODS 层精确 | attributes | A | A1 14065、A2 18145 |
@@ -74,6 +74,8 @@ A/B 级的“0 分歧”必须同时报告**触发数**（L38）和**送达率**
 | L52 | MLIR 变换作真值时须有 JIT 对照；误编译的变换记入 MLIR 缺陷账 | values | A | V9：index CmpOp::canonicalize 对 8 个谓词错误 |
 | L53 | 导入即审计：真实 IR 进入值层前，每个 MLIR 属性须被翻译（带条件）或登记为无关，否则 ⇒ 未知；值层对任何导入不崩溃 | values §8 | A | A2 语料 1036/1036、A3 切片 1322/1322 vs JIT；变异可抓出；修前 tensor 切片/0 维/逐元素 cast/i0 崩溃 |
 | L54 | 名字即语义身份：按名字共享（或按键缓存）的项，名字须单射编码全部语义来源（含全局语义开关）；冲突拒绝、不覆盖 | names | B | 第 26–28 轮清点出 8 个不可靠缺陷（循环摘要参数、洞×2、端口重名、原生覆盖、Schema 跨开关、Workspace 键漏开关、ADT 同名合并），其中 3 个有 JIT 反例见证；names N1–N7、loopsum U0–U3 回归 |
+| L55 | 管线白名单：⟦·⟧ 的 pass 管线只能取在钉定提交上经差分检验、0 偏离且不产生非法 IR 的 pass；不在白名单里的 pass 一律不用 | values §15 | B | 第 56 轮 pipezoo：15 条管线，800 个程序（不透明复合调用加毒值、scf.for），基线确定值 1992，模型反例 0。13 条管线偏离 0；scf-for-loop-peeling 在 lb > ub 时偏离 11（MLIR 缺陷，upstream main 已修）；remove-dead-values 在 245/800 个程序上产生空操作数的 func.call。第 58 轮浮点族（floatzoo，584 个程序，基线 3125，模型反例 0）：11 条管线 0 偏离；arith-expand 的 maximumf/minimumf 不保号；math-expand-ops 的 ceil 越界错误、fma 不再融合。白名单按程序族成立（values §15.1） |
+| L56 | Graph 区域无执行次序：可能有副作用的 op（ODS 自下而上：NoMemoryEffect/MemoryEffects<[]> ⇒ 无；RecursiveMemoryEffects ⇒ 看体；其余过近似为可能有；Symbol/IsolatedFromAbove 在所在处不执行）落在 Graph 区域（或可能为 Graph 的区域）⇒ 未知并警告，不拒绝 | structure §6.3 | B | 第 57 轮 graphorder_test：定向 8/8，3 项消融各错 ≥1；副作用分类与 MLIR canonicalize 死代码删除对照，207 个 op 名、2415 个实例，判 none 而 MLIR 保留 0，过近似 17 个 op 名 |
 
 **分布**（46 行，含新增的 L17″；L34a/b、L36a/b 各算一行）：A 12、B 10、C 14、D 8，已否定 2（L17′、L32）。一条律有两级时，按主要证据计。
 第 22 轮之后（49 行，新增 L46–L48，L25 由 B 升为 A）：A 15、B 9、C 14、D 9、已否定 2。

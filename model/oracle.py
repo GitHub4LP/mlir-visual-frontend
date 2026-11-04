@@ -56,7 +56,7 @@ class Oracle:
             s.p.wait(); s.stats['崩溃'] += 1; res = ('crash', [(None, 'MLIR verifier 崩溃（断言失败），按拒绝处理')])
         else:
             ok, diags = json.loads(line)
-            ds = [(_loc(l), m) for l, m in diags]
+            ds = [(_loc(l) or (_line_loc(l, text) if ok == 'parse' and _OPDIAG.match(m) else None), m) for l, m in diags]
             if ok == 'parse' and ds and all(x is not None for x, _ in ds): ok = False   # Module.parse 解析后即校验：诊断都落在 loc("节点") 上 ⇒ 是校验拒绝
             res = ('parse' if ok == 'parse' else 'ok' if ok else 'reject', ds)
         s.stats['耗时 s'] += time.perf_counter() - t0
@@ -64,6 +64,15 @@ class Oracle:
     def close(s):
         if s.p and s.p.poll() is None: s.p.stdin.close(); s.p.wait()
 
+# 第 42 轮（L31 真实 IR，diagloc_test）：属性（properties）的约束在**解析时**检查，诊断位置是文本行列（"-":L:C）而不是 loc("节点")
+#   ⇒ 此前这类拒绝无法回映（cmpi 谓词越界 4/4）。emit 每个 op 一行、行尾带 loc ⇒ 按行号取回节点。
+#   只对 op 级诊断（"'x.y' op …"，即 op 自身的约束不满足）这样做：一般语法错误是发射器的缺陷，不能变成对用户程序的拒绝（L33）。
+_OPDIAG = re.compile(r"'[\w.]+' op ")
+def _line_loc(l, text):
+    m = re.search(r'"-":(\d+):\d+', l)
+    if not m: return None
+    lines = text.split('\n'); k = int(m.group(1)) - 1
+    return _loc(lines[k]) if 0 <= k < len(lines) else None
 def _loc(l):
     m = re.search(r'loc\("([^"]+)"\)', l)            # 只认 loc("节点")；文件行列位置（"-":2:30）是语法错误
     return m.group(1) if m else None
@@ -81,7 +90,7 @@ def _refs_in(v):
     if v.startswith('"') and v.endswith('"') and _STR.fullmatch(v): return []          # 纯字符串属性
     return [(m.group(1).strip('"'), bool(m.group(2))) for m in _REF.finditer(v)]
 
-def emit_core(blocks, ftype, name='f', symbols=None, mod_attrs=None):
+def emit_core(blocks, ftype, name='f', symbols=None, mod_attrs=None, types=None):
     """core 函数体 → MLIR 模块文本（交预言机）。
     第 16 轮（modular.md）：
       · 导入节点（props 带 _attrs）逐字发射（属性原样、类型取当前值类型），不再经 ODS 守卫：MLIR 自己认识的方言（linalg、affine…）都可送检；
@@ -90,9 +99,11 @@ def emit_core(blocks, ftype, name='f', symbols=None, mod_attrs=None):
       · 模块属性（gpu.container_module 等）原样带上。"""
     import odssig as G, typesig as TSg, core as C
     try: blocks = C.inline_all(blocks)                     # 透明复合 op 内联；不透明的留下，在 op() 里被拒发
-    except Exception as e: _why('内联失败'); return None
+    except Exception as e: _why('内联失败：alloca 逃逸' if type(e).__name__ == 'AllocaEscape' else '内联失败'); return None
     tys, lines, cnt = {}, [], [0]
     refs = set()
+    def val(v): return '%' + re.sub(r'[^\w]', '_', v)
+    for v, t in (types or {}).items(): tys[v] = t; tys[val(v)] = t   # 第 44 轮：预置类型（capture_test：未定义的值照样发射，由 MLIR 判“未声明的 SSA 值”）
     def val(v): return '%' + re.sub(r'[^\w]', '_', v)
     def bname(b): return '^' + re.sub(r'[^\w]', '_', b)
     def fresh(): cnt[0] += 1; return f'%_o{cnt[0]}'
