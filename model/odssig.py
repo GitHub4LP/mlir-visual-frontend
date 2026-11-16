@@ -21,7 +21,8 @@ def _base(d, c):
 NATIVE_OK = {   # native trait → 关系（C++ 实现见 mlir/lib/IR/Operation.cpp 的 OpTrait::impl::verify*）
     'SameOperandsAndResultType': 'samec_all', 'SameTypeOperands': 'same_ops', 'SameOperandsShape': 'shape_ops',
     'SameOperandsAndResultShape': 'shape_all', 'SameOperandsElementType': 'elt_ops', 'SameOperandsAndResultElementType': 'elt_all',
-    'Elementwise': 'elementwise'}
+    'Elementwise': 'elementwise',
+    'SameOperandsAndResultRank': 'rank_all'}   # 第 93 轮：Operation.cpp verifySameOperandsAndResultRank
 NATIVE_NOVERIFY = {'AlwaysSpeculatableImplTrait', 'RecursivelySpeculatableImplTrait', 'IsCommutative', 'Scalarizable', 'Vectorizable',
                    'Tensorizable', 'IsIdempotent', 'ConstantLike', 'HasRecursiveMemoryEffects', 'MemRefsNormalizable', 'InferTypeOpAdaptor'}
 STRUCTURAL = re.compile(r'IsTerminator|HasParent<|SingleBlock|NoTerminator|IsIsolatedFromAbove|AffineScope|AutomaticAllocationScope|'
@@ -41,6 +42,20 @@ def _template(txt):
     t = txt
     for i, n in enumerate(names): t = re.sub(r'\$' + n + r'\b', f'${i + 1}', t)
     return t, names
+def pred_cpp(d, name):
+    """第 90 轮：PredOpTrait 的谓词树 → C++ 布尔表达式（按 tblgen 的方式：And/Or/Neg 组合，SubstLeaves 文本替换 $_self）。
+    Concat 等不支持 ⇒ None。$_op 与 $名 留给 cppverify 替换。"""
+    r = d[name]; sc = r['!superclasses']
+    if 'CPred' in sc: return '(' + r['predExpr'].strip() + ')'
+    kids = [pred_cpp(d, O.ref(c)) for c in (r.get('children') or ([r['child']] if r.get('child') else []))]
+    if any(k is None for k in kids): return None
+    if 'SubstLeaves' in sc:
+        return kids[0].replace(r['pattern'], '(' + r['replacement'].strip() + ')') if len(kids) == 1 else None
+    if 'And' in sc: return '(' + ' && '.join(kids) + ')' if kids else '(true)'
+    if 'Or' in sc: return '(' + ' || '.join(kids) + ')' if kids else '(false)'
+    if 'Neg' in sc and len(kids) == 1: return '(!' + kids[0] + ')'
+    if 'TruePred' in sc or name == 'TruePred': return '(true)'
+    return None
 XF_OP = {   # TypesMatchWith 的 transformer（对 $_self）
     O.norm('$_self'): lambda t: t, O.norm('::llvm::cast<Type>($_self)'): lambda t: t,
     O.norm('::getI1SameShape($_self)'): i1same,
@@ -50,6 +65,21 @@ XF_OP = {   # TypesMatchWith 的 transformer（对 $_self）
     O.norm('SmallVector<Type, 2>(::llvm::cast<RankedTensorType>($_self).getNumElements(), ::llvm::cast<RankedTensorType>($_self).getElementType())'):
         lambda t: [t[2]] * _numel(t) if ranked(t) and t[0] == 'tensor' and None not in t[1] else None,
 }
+class _XfUnknown:
+    """transformer 在此输入上未建模（解释器 CppUnknown）。"""
+XF_UNK = _XfUnknown()
+def _xf_interp(txt):
+    """第 79 轮：表外的 transformer 用 cppverify 解释器求值（与 C++ verify、属性原子同一机制）；静态不完备 ⇒ None（留在 unknown）。"""
+    import cppverify as CV
+    f = CV.compile_type_xform(txt)
+    if f is None: return None
+    def g(t):
+        try: return f(t)
+        except CV.CppUnknown: return XF_UNK
+        except CV._Ret: return None               # cast 失败（断言）：lhs 的 ODS 约束已先拒绝
+    g.xfname = 'cpp:' + O.norm(txt)                 # odscomp 以名字判表达式相等
+    return g
+
 def _numel(t):
     n = 1
     for x in t[1]: n *= x
@@ -69,6 +99,11 @@ def _iface(d, trait):
             r = d[n]
             if not r.get('!anonymous') and r.get('trait'): idx[r['trait']] = r
     return idx.get(trait)
+
+def _type_atom_fallback(txt):
+    import cppverify as CV
+    return CV.compile_type_atom(txt)
+O.ATOM_FALLBACK = _type_atom_fallback
 
 def _tp(dialect, b, S):
     """端口类型谓词。第 18 轮：含未登记原子（方言自有类型，如 !gpu.async.token、!transform.any_op）的约束 ⇒ 记入 unknown，谓词取 ⊤（上近似：
@@ -102,13 +137,16 @@ def sig(dialect, opname):
     infer_iface = False
     for name, tr in [x for t in r['traits'] for x in _traits(d, t, [])]:
         sc = tr['!superclasses']; kind = sc[-1]
+        for k_ in ('OptionalTypesMatchWith', 'TypesMatchWith', 'AllTypesMatch', 'AllElementTypesMatch', 'AllRanksMatch', 'AllShapesMatch'):   # 第 79 轮：子类化的 trait（ResultIsHalfSourceVectorType 等）
+            if k_ in sc: kind = k_; break
         if 'PredOpTrait' in sc:
             if kind in ('AllTypesMatch', 'AllElementTypesMatch', 'AllRanksMatch', 'AllShapesMatch'):
                 S['rel'].append(({'AllTypesMatch': 'same', 'AllElementTypesMatch': 'elt_eq', 'AllRanksMatch': 'rank_eq', 'AllShapesMatch': 'shape_eq'}[kind],
                                  [('name', v) for v in tr['values']], 'ods'))
             elif kind in ('TypesMatchWith', 'OptionalTypesMatchWith'):
                 k = O.norm(tr['transformer'])
-                if k in XF_OP: S['rel'].append(('match', [('name', tr['lhs']), ('name', tr['rhs'])], 'ods', XF_OP[k], kind == 'OptionalTypesMatchWith'))
+                xf = XF_OP.get(k) or _xf_interp(tr['transformer'])
+                if xf: S['rel'].append(('match', [('name', tr['lhs']), ('name', tr['rhs'])], 'ods', xf, kind == 'OptionalTypesMatchWith'))
                 else: S['unknown'].append(f'{kind} 变换: {" ".join(tr["transformer"].split())[:60]}')
             elif kind == 'ShapedTypeMatchesElementCountAndTypes':
                 S['rel'].append(('count_types', [('name', tr['shaped']), ('name', tr['elements'])], 'ods'))
@@ -124,12 +162,19 @@ def sig(dialect, opname):
                         m = re.fullmatch(rx, O.norm(txt[0]))
                         if m: hit = mk(*m.groups())
                 if hit: S['rel'].append((hit[0], [x if isinstance(x, tuple) else ('name', x) for x in hit[1]], 'cpred'))
-                else: S['unknown'].append(f'PredOpTrait: {tr.get("summary", "")[:60]}')
+                else:
+                    key = f'PredOpTrait: {tr.get("summary", "")[:60]}'
+                    while key in S['unknown']: key += '′'
+                    S['unknown'].append(key)
+                    src = pred_cpp(d, O.ref(tr['predicate']))          # 第 90 轮：整棵谓词树译成 C++ 布尔表达式，由 cppverify 解释执行
+                    if src is not None: S.setdefault('predtrait', {})[key] = src
         elif 'NativeOpTrait' in sc or 'ParamNativeOpTrait' in sc or 'GenInternalOpTrait' in sc:
             t = tr.get('trait') or name
             if t in NATIVE_OK: S['rel'].append((NATIVE_OK[t], [], 'ods'))
             elif t in NATIVE_NOVERIFY: pass
             elif STRUCTURAL.search(t): S['structural'].append(t)
+            elif re.search(r'SameVariadic(Operand|Result)Size$', t):     # 第 81 轮：无 verifyTrait，只决定可变组的切分（各组等长），由 bind 使用
+                S['samevar_' + ('ins' if 'Operand' in t else 'outs')] = True
             else: S['unknown'].append(f'native trait {t}')
         elif 'OpInterfaceTrait' in sc or 'InterfaceTrait' in sc or 'DeclareOpInterfaceMethods' in sc or 'MemoryEffects' in sc:
             t = tr.get('trait', '')
@@ -141,6 +186,16 @@ def sig(dialect, opname):
     S['infer'] = _ods_infer(d, r, S)
     S['infer_cpp'] = infer_iface and S['infer'] is None
     if S['infer_cpp']: S['declared'].append('C++ inferReturnTypes')
+    # 第 78 轮：属性谓词中仍无法求值的原子也是残差（此前只在 attrsig 导入账里，未进 op 残差，“残差为空”因此偏宽）
+    import attrsig as _AS
+    for e in _AS.attr_args(opname) or []:
+        if e['unknown'] is not None: S['unknown'].append(f"属性约束 {e['name']}: {str(e['unknown'])[:60]}")
+    # 第 92 轮：SymbolUserOpInterface 的 verifySymbolUses（C++）可约束端口（如 shard.grid_shape 结果个数 = grid 秩）；
+    # symtab.USES 未登记 ⇒ 不判，必须进残差，否则“残差为空”对这些 op 偏宽（新方言语料 shard.grid_shape 漏判暴露）
+    import symtab as _ST
+    # 第 95 轮：verifySymbolUses 静态完备（cppverify.completeness(…, 'symuses')）⇒ 由 structure 解释执行（S6），移出残差；判据 symuses_test SU1–SU4
+    if _ST.is_user(opname) and opname not in _ST.USES and not _ST.symuses_complete(opname):
+        S['unknown'].append('符号使用义务 verifySymbolUses 未登记')
     return S
 
 def _ods_infer(d, r, S):
@@ -170,7 +225,7 @@ BUILD = {'$_builder.getIndexType()': ('index',), '$_builder.getI1Type()': ('i', 
          '$_builder.getType<::mlir::shape::ShapeType>()': ('shape.shape',), '$_builder.getType<::mlir::shape::WitnessType>()': ('shape.witness',),
          '$_builder.getI64Type()': ('i', 64, ''), '$_builder.getI32Type()': ('i', 32, ''), '$_builder.getF32Type()': ('f', 'f32')}
 
-def check(S, ins, outs, levels=('ods', 'cpred')):
+def check(S, ins, outs, levels=('ods', 'cpred', 'nf'), attrs=None, strict=False):
     """ins/outs：按端口分组的类型列表（[[t…] 每组]）。返回违例列表。"""
     bad = []
     env = {}
@@ -201,6 +256,8 @@ def check(S, ins, outs, levels=('ods', 'cpred')):
         elif k == 'elt_ops': ok = all(E(a) == E(opd[0]) for a in opd)
         elif k == 'elt_all': ok = all(E(a) == E((opd + res)[0]) for a in opd + res)
         elif k == 'elementwise': ok = _elementwise(opd, res)
+        elif k == 'rank_all':                                    # 第 93 轮：至少一个操作数；有秩的操作数与结果秩相同（无秩不参与）
+            ok = bool(opd) and len({len(t[1]) for t in opd + res if ranked(t)}) <= 1
         elif k == 'same': ok = all(t == ts[0] for t in ts)
         elif k == 'elt_eq': ok = all(E(t) == E(ts[0]) for t in ts)
         elif k == 'rank_eq': ok = all(ranked(t) for t in ts) and len({len(t[1]) for t in ts}) <= 1
@@ -212,11 +269,23 @@ def check(S, ins, outs, levels=('ods', 'cpred')):
             a, b = groups
             if x[4] and (not a or not b): continue
             if not a: continue
-            want = x[3](a[0]); ok = want is not None and (b == want if isinstance(want, list) else b == [want])
+            want = x[3](a[0])
+            if want is XF_UNK:
+                if strict: import nfrules as _NF; raise _NF.NFUnknown('TypesMatchWith 变换')
+                continue
+            ok = want is not None and (b == want if isinstance(want, list) else b == [want])
         elif k == 'count_types':
             sh, el = groups; ok = bool(sh) and ranked(sh[0]) and None not in sh[0][1] and len(el) == _numel(sh[0]) and all(t == sh[0][2] for t in el)
         elif k == 'cond_shape':
             c, rr = groups; ok = bool(c) and bool(rr) and (c[0] == ('i', 1, '') or (shaped(c[0]) and shaped(rr[0]) and ranked(c[0]) and ranked(rr[0]) and c[0][1] == rr[0][1]))
+        elif k == 'nf':                                          # 第 66 轮：规范化的 C++ verify 规则（nfrules）；x[5]：需要属性
+            if x[5] is True and attrs is None: continue          # 无属性信息（如只看类型的查询）：不判，上近似
+            # 第 78 轮：x[5] == 'opt'（cppverify）：无属性信息也调用，规则只在真正读到属性时才 NFUnknown
+            try: ok = bool(x[4](*groups, attrs) if x[5] else x[4](*groups))
+            except (IndexError, TypeError, KeyError): ok = False   # 端口不满足 ODS 基本约束时规则无定义；此时 ODS 约束本身已拒绝
+            except Exception as e:
+                if type(e).__name__ != 'NFUnknown' or strict: raise
+                continue                                         # 规则未建模的输入（方言自定义类型）：逐点检查不判（上近似）；strict 时上抛，由 odscomp 记为该点 Unknown
         else: ok = True
         if not ok: bad.append(f'{k}({",".join(str(a[1]) for a in x[1])})')
     if S['infer'] and 'ods' in levels and not partial:
@@ -226,13 +295,17 @@ def check(S, ins, outs, levels=('ods', 'cpred')):
             else:
                 src = env.get(rl[1]) or []
                 want = rl[2](src[0]) if src else None
+                if want is XF_UNK:
+                    if strict: import nfrules as _NF; raise _NF.NFUnknown('TypesMatchWith 变换')
+                    continue
             if want is None and rl[0] == 'build': continue          # 未登记的 builderCall：不检查
             if env.get(nm) != [want] and not (isinstance(want, list) and env.get(nm) == want): bad.append(f'推断: {nm}')
     return bad
 
 def ledger(dialect, opname):
     """导入账：auto（ODS 自动、无缺口）/ cpred（用到登记的模式）/ declared（有 C++ 校验）/ unknown（有未覆盖条目）"""
-    S = sig(dialect, opname)
+    import nfrules
+    S = nfrules.apply(sig(dialect, opname))
     cls = 'unknown' if S['unknown'] else 'declared' if S['declared'] else 'cpred' if any(x[2] == 'cpred' for x in S['rel']) else 'auto'
     return cls, S
 
@@ -252,7 +325,19 @@ def bind(S, flat, ports, seg=None):
         return out
     multi = [j for j, p in enumerate(ports) if p[2] != 'one']
     fixed = len(ports) - len(multi)
-    if len(multi) > 1: return None
+    if len(multi) > 1:
+        # 第 81 轮：SameVariadicOperandSize/ResultSize ⇒ 各可变组等长（ODS 生成的 getODSOperandIndexAndLength）；不整除 ⇒ 不可绑定
+        side = 'ins' if ports is S.get('ins') or [p[0] for p in ports] == [p[0] for p in S.get('ins', [])] else \
+               'outs' if ports is S.get('outs') or [p[0] for p in ports] == [p[0] for p in S.get('outs', [])] else None
+        if side is None or not S.get('samevar_' + side) or any(p[2] == 'varvar' for p in ports): return None
+        rest = len(flat) - fixed
+        if rest < 0 or rest % len(multi): return None
+        k = rest // len(multi); out, i = [], 0
+        for p in ports:
+            n_ = 1 if p[2] == 'one' else k
+            if p[2] == 'optional' and n_ > 1: return None
+            out.append(flat[i:i + n_]); i += n_
+        return out
     if not multi: return [[t] for t in flat] if len(flat) == fixed else None
     k = len(flat) - fixed
     if k < 0 or (ports[multi[0]][2] == 'optional' and k > 1): return None

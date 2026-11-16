@@ -78,6 +78,11 @@ def specialized_enums():
 def _dialect_isa(cpp):
     """方言属性类的 isa。在导入时解析（解析不了 ⇒ Unknown，进导入账），不在求值时才发现。"""
     nm = attrdefs().get(cpp)
+    if nm is None:                       # 第 78 轮：别名命名空间（::mlir::linalg::IteratorTypeAttr 实为 ::mlir::utils::IteratorTypeAttr，attrName linalg.iterator_type）
+        m_ = re.fullmatch(r'(?:::)?mlir::(\w+)::(\w+)', cpp)
+        if m_:
+            hits = {v for k, v in attrdefs().items() if k.endswith('::' + m_.group(2)) and v.split('.')[0] == m_.group(1)}
+            if len(hits) == 1: nm = hits.pop()
     if nm is not None:
         dia, _, mn = nm.partition('.')
         def f(a):
@@ -146,6 +151,10 @@ class _Atoms(dict):
                 if f == UPPER: self.upper.add(k); return lambda a: True
                 return f
         t = O.ATOM.get(k)                    # 类型原子：$_self 已被换成类型
+        if t is None and '$_self' in k:      # 第 78 轮：其余属性原子是 C++ 表达式，交 cppverify 的解释器（同一套 C++ 子集语义），静态不完备才算 Unknown
+            import cppverify as CV
+            f = CV.compile_attr_atom(k)
+            if f is not None: return f
         return t
     def __contains__(self, k): return self.get(k) is not None
     def __getitem__(self, k):
@@ -187,6 +196,8 @@ def _unwrap(d, con):
     if 'DefaultValuedOptionalAttr' in sc: return 'default', r.get('defaultValue'), O.ref(r['baseAttr']) or con
     if 'DefaultValuedAttr' in sc: return 'default', r.get('defaultValue'), O.ref(r['baseAttr']) or con
     if 'OptionalAttr' in sc: return 'optional', None, O.ref(r['baseAttr']) or con
+    if ('Property' in sc or 'PropConstraint' in sc) and (r.get('defaultValue') or '').strip():   # 第 92 轮：带缺省值的 Property（UnitProp 缺省 false）可省略
+        return 'default', r.get('defaultValue'), con
     return 'required', None, con
 
 def _domain(d, con):
@@ -315,6 +326,17 @@ def rel_check(opname, attrs, ins, outs):
             ts = [ty(v) for v in tr['values']]
             if None not in ts and len(set(ts)) > 1: out.append(f"{{{', '.join(tr['values'])}}} 类型不同")
     return out
+
+def type_coupled(opname):
+    """第 84 轮：属性层是否与端口类型耦合。只有 rel_check（引用属性的 AllTypesMatch）读端口类型；check() 只读属性。
+    无耦合 ⇒ 属性原子与端口无关，在 Φ_comp 中是常量原子（定义时求值一次）。"""
+    dia = opname.split('.')[0]
+    if attr_args(opname) is None or dia not in O.DIALECTS or opname not in O.ops(dia): return False
+    d = O.records(dia); r = d[O.ops(dia)[opname]]; an = {e['name'] for e in attr_args(opname)}
+    for t in r.get('traits', []):
+        tr = d.get(O.ref(t), {})
+        if 'AllTypesMatch' in tr.get('!superclasses', []) and any(v in an for v in tr.get('values', [])): return True
+    return False
 
 def node_check(n, ins, outs):
     """core.typecheck 的属性层：返回诊断列表（终判，与自动签名同级：A1/A2 证明不误拒）。
