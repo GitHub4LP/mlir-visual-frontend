@@ -766,3 +766,9 @@ def _wcands(h, t, tp):
         except Exception: continue
         if s_ not in out: out.append(s_)
     return out
+
+def symbolic(sl, ports, **kw):
+    """12-12：同一节点图的符号签名（秩无界词汇，端口上的无量词公式；内部值经代换消去）。
+    与 derive/evaluate（逐点判定）同输入；返回 phisym.Sig（show 为可读签名，facts 为端口最大范围，admits 为成员判定）。见 compsym.py。"""
+    import compsym as _CS
+    return _CS.derive(sl, ports, **kw)

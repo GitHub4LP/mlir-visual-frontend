@@ -1,0 +1,1014 @@
+# linalg：99 个 op 已入词汇，0 个缺口（由 model/gen_opsig.py 生成，勿手改）
+
+## linalg.abs
+(inputs, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, outputs, result_tensors)
+  · inputs ∈ float|tensor, rank 不定, elt ∈ float
+  · outputs ∈ tensor, rank 不定, elt ∈ float
+  · result_tensors ∈ tensor, rank 不定, elt ∈ float
+
+## linalg.add
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ int|float|complex|tensor, rank 不定, elt ∈ int|float|complex
+  · inputs2 ∈ int|float|complex|tensor, rank 不定, elt ∈ int|float|complex
+  · outputs ∈ tensor, rank 不定, elt ∈ int|float|complex
+  · result_tensors ∈ tensor, rank 不定, elt ∈ int|float|complex
+
+## linalg.batch_matmul
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ hand_linalg(inputs, inputs2, outputs, result_tensors)
+  ∧ hand_contr(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=3, d0≥587|?, d1≥0|?, d2≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|float|complex
+  · result_tensors ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|float|complex
+
+## linalg.batch_matvec
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  ∧ contr_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|float|complex
+  · result_tensors ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|float|complex
+
+## linalg.batch_mmt4d
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  ∧ contr_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=5, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, d4≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=5, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, d4≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=5, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, d4≥0|?, elt ∈ int|float|complex
+  · result_tensors ∈ tensor, rank=5, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, d4≥0|?, elt ∈ int|float|complex
+
+## linalg.batch_reduce_matmul
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ hand_linalg(inputs, inputs2, outputs, result_tensors)
+  ∧ hand_contr(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|float|complex
+  · result_tensors ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|float|complex
+
+## linalg.batch_vecmat
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  ∧ contr_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|float|complex
+  · result_tensors ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|float|complex
+
+## linalg.broadcast   属性实例 {'dimensions': 'array<i64: 1>'}
+(input, init, result): 
+  AnyTensor(result)
+  ∧ broadcast_rules(input, init, result)
+  ∧ dps(init, result)
+  · input ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+  · init ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+  · result ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+
+## linalg.ceil
+(inputs, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, outputs, result_tensors)
+  · inputs ∈ float|tensor, rank 不定, elt ∈ float
+  · outputs ∈ tensor, rank 不定, elt ∈ float
+  · result_tensors ∈ tensor, rank 不定, elt ∈ float
+
+## linalg.contract   属性实例 {'indexing_maps': '[affine_map<(d0, d1, d2) -> (d0, d2)>, affine_map<(d0, d1, d2) -> (d2, d1)>, affine_map<(d0, d1, d2) -> (d0, d1)>]'}
+(inputs, inputs2, outputs, result_tensors): 
+  AnyShaped(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ hand_linalg(inputs, inputs2, outputs, result_tensors)
+  ∧ hand_contr(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor|memref|index(未判定), rank=2, d0≥0|?, d1≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor|memref, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor|memref, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|float|complex
+  · result_tensors ∈ tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+
+## linalg.conv_1d_ncw_fcw
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|float|complex
+  · result_tensors ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|float|complex
+
+## linalg.conv_1d_nwc_wcf
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|float|complex
+  · result_tensors ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|float|complex
+
+## linalg.conv_1d
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=1, d0≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=1, d0≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=1, d0≥0|?, elt ∈ int|float|complex
+  · result_tensors ∈ tensor, rank=1, d0≥0|?, elt ∈ int|float|complex
+
+## linalg.conv_2d_nchw_fchw
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|float|complex
+  · result_tensors ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|float|complex
+
+## linalg.conv_2d_nchw_fchw_q
+(inputs, inputs2, inputs3, inputs4, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, inputs3, inputs4, outputs, result_tensors)
+  · inputs ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|index|float|complex
+  · inputs2：摘要未算（求解超过 60 秒；Φ 完整）
+  · inputs3：摘要未算（求解超过 60 秒；Φ 完整）
+  · inputs4：摘要未算（求解超过 60 秒；Φ 完整）
+  · outputs：摘要未算（求解超过 60 秒；Φ 完整）
+  · result_tensors：摘要未算（求解超过 60 秒；Φ 完整）
+
+## linalg.conv_2d_ngchw_fgchw
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=5, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, d4≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=5, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, d4≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=5, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, d4≥0|?, elt ∈ int|float|complex
+  · result_tensors ∈ tensor, rank=5, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, d4≥0|?, elt ∈ int|float|complex
+
+## linalg.conv_2d_ngchw_gfchw
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=5, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, d4≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=5, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, d4≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=5, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, d4≥0|?, elt ∈ int|float|complex
+  · result_tensors ∈ tensor, rank=5, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, d4≥0|?, elt ∈ int|float|complex
+
+## linalg.conv_2d_ngchw_gfchw_q
+(inputs, inputs2, inputs3, inputs4, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, inputs3, inputs4, outputs, result_tensors)
+  · inputs ∈ tensor, rank=5, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, d4≥0|?, elt ∈ int|index|float|complex
+  · inputs2：摘要未算（求解超过 60 秒；Φ 完整）
+  · inputs3：摘要未算（求解超过 60 秒；Φ 完整）
+  · inputs4：摘要未算（求解超过 60 秒；Φ 完整）
+  · outputs：摘要未算（求解超过 60 秒；Φ 完整）
+  · result_tensors：摘要未算（求解超过 60 秒；Φ 完整）
+
+## linalg.conv_2d_nhwc_fhwc
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|float|complex
+  · result_tensors ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|float|complex
+
+## linalg.conv_2d_nhwc_fhwc_q
+(inputs, inputs2, inputs3, inputs4, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, inputs3, inputs4, outputs, result_tensors)
+  · inputs ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|index|float|complex
+  · inputs2：摘要未算（求解超过 60 秒；Φ 完整）
+  · inputs3：摘要未算（求解超过 60 秒；Φ 完整）
+  · inputs4：摘要未算（求解超过 60 秒；Φ 完整）
+  · outputs：摘要未算（求解超过 60 秒；Φ 完整）
+  · result_tensors：摘要未算（求解超过 60 秒；Φ 完整）
+
+## linalg.conv_2d_nhwc_hwcf
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|float|complex
+  · result_tensors ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|float|complex
+
+## linalg.conv_2d_nhwc_hwcf_q
+(inputs, inputs2, inputs3, inputs4, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, inputs3, inputs4, outputs, result_tensors)
+  · inputs ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|index|float|complex
+  · inputs2：摘要未算（求解超过 60 秒；Φ 完整）
+  · inputs3：摘要未算（求解超过 60 秒；Φ 完整）
+  · inputs4：摘要未算（求解超过 60 秒；Φ 完整）
+  · outputs：摘要未算（求解超过 60 秒；Φ 完整）
+  · result_tensors：摘要未算（求解超过 60 秒；Φ 完整）
+
+## linalg.conv_2d_nhwgc_gfhwc
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=5, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, d4≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=5, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, d4≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=5, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, d4≥0|?, elt ∈ int|float|complex
+  · result_tensors ∈ tensor, rank=5, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, d4≥0|?, elt ∈ int|float|complex
+
+## linalg.conv_2d_nhwgc_gfhwc_q
+(inputs, inputs2, inputs3, inputs4, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, inputs3, inputs4, outputs, result_tensors)
+  · inputs ∈ tensor, rank=5, d0≥0|?, d1≥1|?, d2≥0|?, d3≥0|?, d4≥8423|?, elt ∈ int|index|float|complex
+  · inputs2：摘要未算（求解超过 60 秒；Φ 完整）
+  · inputs3：摘要未算（求解超过 60 秒；Φ 完整）
+  · inputs4：摘要未算（求解超过 60 秒；Φ 完整）
+  · outputs：摘要未算（求解超过 60 秒；Φ 完整）
+  · result_tensors：摘要未算（求解超过 60 秒；Φ 完整）
+
+## linalg.conv_2d
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|index|float|complex
+  · outputs：摘要未算（求解超过 60 秒；Φ 完整）
+  · result_tensors：摘要未算（求解超过 60 秒；Φ 完整）
+
+## linalg.conv_3d_ncdhw_fcdhw
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=5, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, d4≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=5, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, d4≥0|?, elt ∈ int|index|float|complex
+  · outputs：摘要未算（求解超过 60 秒；Φ 完整）
+  · result_tensors：摘要未算（求解超过 60 秒；Φ 完整）
+
+## linalg.conv_3d_ndhwc_dhwcf
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=5, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, d4≥0|?, elt ∈ int|index|float|complex
+  · inputs2：摘要未算（求解超过 60 秒；Φ 完整）
+  · outputs：摘要未算（求解超过 60 秒；Φ 完整）
+  · result_tensors：摘要未算（求解超过 60 秒；Φ 完整）
+
+## linalg.conv_3d_ndhwc_dhwcf_q
+(inputs, inputs2, inputs3, inputs4, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, inputs3, inputs4, outputs, result_tensors)
+  · inputs ∈ tensor, rank=5, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, d4≥0|?, elt ∈ int|index|float|complex
+  · inputs2：摘要未算（求解超过 60 秒；Φ 完整）
+  · inputs3：摘要未算（求解超过 60 秒；Φ 完整）
+  · inputs4：摘要未算（求解超过 60 秒；Φ 完整）
+  · outputs：摘要未算（求解超过 60 秒；Φ 完整）
+  · result_tensors：摘要未算（求解超过 60 秒；Φ 完整）
+
+## linalg.conv_3d
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|index|float|complex
+  · outputs：摘要未算（求解超过 60 秒；Φ 完整）
+  · result_tensors：摘要未算（求解超过 60 秒；Φ 完整）
+
+## linalg.copy
+(inputs, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, outputs, result_tensors)
+  · inputs ∈ int|index|float|complex|tensor|vector, rank 不定, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+  · result_tensors ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+
+## linalg.depthwise_conv_1d_ncw_cw
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|float|complex
+  · result_tensors：摘要未算（求解超过 60 秒；Φ 完整）
+
+## linalg.depthwise_conv_1d_nwc_wc
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|float|complex
+  · result_tensors：摘要未算（求解超过 60 秒；Φ 完整）
+
+## linalg.depthwise_conv_1d_nwc_wcm
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|index|float|complex
+  · outputs：摘要未算（求解超过 60 秒；Φ 完整）
+  · result_tensors：摘要未算（求解超过 60 秒；Φ 完整）
+
+## linalg.depthwise_conv_2d_nchw_chw
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|float|complex
+  · result_tensors：摘要未算（求解超过 60 秒；Φ 完整）
+
+## linalg.depthwise_conv_2d_nhwc_hwc
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|index|float|complex
+  · outputs：摘要未算（求解超过 60 秒；Φ 完整）
+  · result_tensors：摘要未算（求解超过 60 秒；Φ 完整）
+
+## linalg.depthwise_conv_2d_nhwc_hwc_q
+(inputs, inputs2, inputs3, inputs4, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, inputs3, inputs4, outputs, result_tensors)
+  · inputs ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|index|float|complex
+  · inputs2：摘要未算（求解超过 60 秒；Φ 完整）
+  · inputs3：摘要未算（求解超过 60 秒；Φ 完整）
+  · inputs4：摘要未算（求解超过 60 秒；Φ 完整）
+  · outputs：摘要未算（求解超过 60 秒；Φ 完整）
+  · result_tensors：摘要未算（求解超过 60 秒；Φ 完整）
+
+## linalg.depthwise_conv_2d_nhwc_hwcm
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|index|float|complex
+  · outputs：摘要未算（求解超过 60 秒；Φ 完整）
+  · result_tensors：摘要未算（求解超过 60 秒；Φ 完整）
+
+## linalg.depthwise_conv_2d_nhwc_hwcm_q
+(inputs, inputs2, inputs3, inputs4, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, inputs3, inputs4, outputs, result_tensors)
+  · inputs ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|index|float|complex
+  · inputs2：摘要未算（求解超过 60 秒；Φ 完整）
+  · inputs3：摘要未算（求解超过 60 秒；Φ 完整）
+  · inputs4：摘要未算（求解超过 60 秒；Φ 完整）
+  · outputs：摘要未算（求解超过 60 秒；Φ 完整）
+  · result_tensors：摘要未算（求解超过 60 秒；Φ 完整）
+
+## linalg.depthwise_conv_3d_ncdhw_cdhw
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=5, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, d4≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|index|float|complex
+  · outputs：摘要未算（求解超过 60 秒；Φ 完整）
+  · result_tensors：摘要未算（求解超过 60 秒；Φ 完整）
+
+## linalg.depthwise_conv_3d_ndhwc_dhwc
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=5, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, d4≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|index|float|complex
+  · outputs：摘要未算（求解超过 60 秒；Φ 完整）
+  · result_tensors：摘要未算（求解超过 60 秒；Φ 完整）
+
+## linalg.depthwise_conv_3d_ndhwc_dhwcm
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=5, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, d4≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=5, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, d4≥0|?, elt ∈ int|index|float|complex
+  · outputs：摘要未算（求解超过 60 秒；Φ 完整）
+  · result_tensors：摘要未算（求解超过 60 秒；Φ 完整）
+
+## linalg.div
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ int|float|complex|tensor, rank 不定, elt ∈ int|float|complex
+  · inputs2 ∈ int|float|complex|tensor, rank 不定, elt ∈ int|float|complex
+  · outputs ∈ tensor, rank 不定, elt ∈ int|float|complex
+  · result_tensors ∈ tensor, rank 不定, elt ∈ int|float|complex
+
+## linalg.div_unsigned
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ int|tensor, rank 不定, elt ∈ int
+  · inputs2 ∈ int|tensor, rank 不定, elt ∈ int
+  · outputs ∈ tensor, rank 不定, elt ∈ int
+  · result_tensors ∈ tensor, rank 不定, elt ∈ int
+
+## linalg.dot
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  ∧ contr_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=1, d0≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=1, d0≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=0, elt ∈ int|float|complex
+  · result_tensors ∈ tensor, rank=0, elt ∈ int|float|complex
+
+## linalg.elementwise   属性实例 {'kind': '#linalg.elementwise_kind<add>', 'indexing_maps': '[affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d1)>, affine_map<(d0, d1) -> (d0, d1)>]'}
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ hand_linalg(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|float|complex
+  · inputs2 ∈ tensor, rank=1, d0≥0|?, elt ∈ int|float|complex
+  · outputs ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|float|complex
+  · result_tensors ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|float|complex
+
+## linalg.erf
+(inputs, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, outputs, result_tensors)
+  · inputs ∈ float|tensor, rank 不定, elt ∈ float
+  · outputs ∈ tensor, rank 不定, elt ∈ float
+  · result_tensors ∈ tensor, rank 不定, elt ∈ float
+
+## linalg.exp
+(inputs, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, outputs, result_tensors)
+  · inputs ∈ float|tensor, rank 不定, elt ∈ float
+  · outputs ∈ tensor, rank 不定, elt ∈ float
+  · result_tensors ∈ tensor, rank 不定, elt ∈ float
+
+## linalg.fill
+(inputs, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, outputs, result_tensors)
+  ∧ 1 = 1 = 1 ∧ inputs 非 tensor/memref
+  · inputs ∈ int|index|float|complex|vector, rank 不定, elt ∈ int|index|float
+  · outputs ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+  · result_tensors ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+
+## linalg.fill_rng_2d
+(inputs, inputs2, inputs3, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, inputs3, outputs, result_tensors)
+  · inputs ∈ float|tensor, rank=0, elt ∈ float
+  · inputs2 ∈ float|tensor, rank=0, elt ∈ float
+  · inputs3 ∈ int|tensor, rank=0, elt ∈ int
+  · outputs ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|float|complex
+  · result_tensors ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|float|complex
+
+## linalg.floor
+(inputs, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, outputs, result_tensors)
+  · inputs ∈ float|tensor, rank 不定, elt ∈ float
+  · outputs ∈ tensor, rank 不定, elt ∈ float
+  · result_tensors ∈ tensor, rank 不定, elt ∈ float
+
+## linalg.generic   属性实例 {'indexing_maps': '[affine_map<(d0, d1) -> (d1, d0)>, affine_map<(d0, d1) -> (d0, d1)>]', 'iterator_types': '[#linalg.iterator_type<parallel>, #linalg.iterator_type<parallel>]'}   区域实例 (body.in0, body.out0) … linalg.yield(body.yield0)
+(inputs, outputs, result_tensors, body.in0, body.out0, body.yield0): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, outputs, result_tensors)
+  ∧ body_rule(inputs, outputs, result_tensors)
+  · inputs ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|index|float|complex
+  · result_tensors ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|index|float|complex
+  · body.in0 ∈ int|index|float|complex|vector, rank 不定, elt ∈ int|index|float
+  · body.out0 ∈ int|index|float|complex|vector, rank 不定, elt ∈ int|index|float
+  · body.yield0 ∈ int|index|float|complex|vector, rank 不定, elt ∈ int|index|float
+
+## linalg.index
+(result): 
+  Index(result)
+  · result ∈ index
+
+## linalg.pack   属性实例 {'inner_dims_pos': 'array<i64: 0, 1>', 'static_inner_tiles': 'array<i64: 2, 3>'}
+(source, dest, padding_value, inner_tiles, result): 
+  Index(inner_tiles)
+  ∧ result = dest
+  ∧ pack_rules(source, dest, padding_value, inner_tiles, result)
+  · source ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+  · dest ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+  · padding_value ∈ int|index|float|complex|vector, rank 不定, elt ∈ int|index|float
+  · inner_tiles ∈ index
+  · result ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+
+## linalg.softmax   属性实例 {'dimension': '1 : i64'}
+(input, output, result): 
+  AnyRankedTensor(result)
+  ∧ softmax_rules(input, output)
+  ∧ softmax_rules(input, output, result)
+  ∧ dps(output, result)
+  · input ∈ tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+  · output ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+  · result ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+
+## linalg.unpack   属性实例 {'inner_dims_pos': 'array<i64: 0>', 'static_inner_tiles': 'array<i64: 2>'}
+(source, dest, inner_tiles, result): 
+  Index(inner_tiles)
+  ∧ result = dest
+  ∧ unpack_rules(source, dest, inner_tiles, result)
+  · source ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+  · dest ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+  · inner_tiles ∈ index
+  · result ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+
+## linalg.winograd_filter_transform   属性实例 {'fmr': '0 : i32'}
+(filter, output, result): 
+  «4D tensor of any type values»(filter)
+  ∧ «4D tensor of any type values»(output)
+  ∧ elt(filter) = elt(output)
+  ∧ wf_rules(filter, output, result)
+  ∧ dps(output, result)
+  · filter ∈ tensor, rank=4, d0≥0|?, d1≥1, d2≥1, d3≥0|?, elt ∈ int|index|float|complex
+  · output ∈ tensor, rank=4, d0≥1|?, d1≥1|?, d2≥0|?, d3≥0|?, elt ∈ int|index|float|complex
+  · result ∈ tensor, rank=4, d0≥1|?, d1≥1|?, d2≥0|?, d3≥0|?, elt ∈ int|index|float|complex
+
+## linalg.winograd_input_transform   属性实例 {'fmr': '0 : i32'}
+(input, output, result): 
+  «4D tensor of any type values»(input)
+  ∧ «6D tensor of any type values»(output)
+  ∧ elt(input) = elt(output)
+  ∧ wi_rules(input, output, result)
+  ∧ dps(output, result)
+  · input ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|index|float|complex
+  · output ∈ tensor, rank=6, d0≥1|?, d1≥1|?, d2≥0|?, d3≥0|?, d4≥0|?, d5≥0|?, elt ∈ int|index|float|complex
+  · result ∈ tensor, rank=6, d0≥1|?, d1≥1|?, d2≥0|?, d3≥0|?, d4≥0|?, d5≥0|?, elt ∈ int|index|float|complex
+
+## linalg.winograd_output_transform   属性实例 {'fmr': '0 : i32'}
+(value, output, result): 
+  «6D tensor of any type values»(value)
+  ∧ «4D tensor of any type values»(output)
+  ∧ elt(value) = elt(output)
+  ∧ wo_rules(value, output, result)
+  ∧ dps(output, result)
+  · value ∈ tensor, rank=6, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, d4≥0|?, d5≥0|?, elt ∈ int|index|float|complex
+  · output ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|index|float|complex
+  · result ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|index|float|complex
+
+## linalg.yield
+(values): 
+  
+  · values ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+
+## linalg.log
+(inputs, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, outputs, result_tensors)
+  · inputs ∈ float|tensor, rank 不定, elt ∈ float
+  · outputs ∈ tensor, rank 不定, elt ∈ float
+  · result_tensors ∈ tensor, rank 不定, elt ∈ float
+
+## linalg.map   区域实例 (body.in0, body.init0) … linalg.yield(body.yield0)
+(inputs, init, result, body.in0, body.init0, body.yield0): 
+  AnyTensor(result)
+  ∧ hand(inputs, init, result)
+  ∧ dps(init, result)
+  ∧ body_rule(inputs, init, result)
+  · inputs ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+  · init ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+  · result ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+  · body.in0 ∈ int|index|float|complex|vector, rank 不定, elt ∈ int|index|float
+  · body.init0 ∈ int|index|float|complex|vector, rank 不定, elt ∈ int|index|float
+  · body.yield0 ∈ int|index|float|complex|vector, rank 不定, elt ∈ int|index|float
+
+## linalg.matmul
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ hand_linalg(inputs, inputs2, outputs, result_tensors)
+  ∧ hand_contr(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|float|complex
+  · result_tensors：摘要未算（求解超过 60 秒；Φ 完整）
+
+## linalg.matvec
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  ∧ contr_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=1, d0≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=1, d0≥0|?, elt ∈ int|float|complex
+  · result_tensors ∈ tensor, rank=1, d0≥0|?, elt ∈ int|float|complex
+
+## linalg.max
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ int|float|tensor, rank 不定, elt ∈ int|float
+  · inputs2 ∈ int|float|tensor, rank 不定, elt ∈ int|float
+  · outputs ∈ tensor, rank 不定, elt ∈ int|float
+  · result_tensors ∈ tensor, rank 不定, elt ∈ int|float
+
+## linalg.min
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ int|float|tensor, rank 不定, elt ∈ int|float
+  · inputs2 ∈ int|float|tensor, rank 不定, elt ∈ int|float
+  · outputs ∈ tensor, rank 不定, elt ∈ int|float
+  · result_tensors ∈ tensor, rank 不定, elt ∈ int|float
+
+## linalg.mmt4d
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  ∧ contr_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|index|float|complex
+  · outputs：摘要未算（求解超过 60 秒；Φ 完整）
+  · result_tensors：摘要未算（求解超过 60 秒；Φ 完整）
+
+## linalg.mul
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ int|float|complex|tensor, rank 不定, elt ∈ int|float|complex
+  · inputs2 ∈ int|float|complex|tensor, rank 不定, elt ∈ int|float|complex
+  · outputs ∈ tensor, rank 不定, elt ∈ int|float|complex
+  · result_tensors ∈ tensor, rank 不定, elt ∈ int|float|complex
+
+## linalg.negf
+(inputs, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, outputs, result_tensors)
+  · inputs ∈ float|tensor, rank 不定, elt ∈ float
+  · outputs ∈ tensor, rank 不定, elt ∈ float
+  · result_tensors ∈ tensor, rank 不定, elt ∈ float
+
+## linalg.pooling_nchw_max
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|index|float
+  · inputs2 ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|index|float|complex
+  · outputs：摘要未算（求解超过 60 秒；Φ 完整）
+  · result_tensors：摘要未算（求解超过 60 秒；Φ 完整）
+
+## linalg.pooling_nchw_sum
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|float|complex
+  · result_tensors ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|float|complex
+
+## linalg.pooling_ncw_max
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|index|float
+  · inputs2 ∈ tensor, rank=1, d0≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|float
+  · result_tensors：摘要未算（求解超过 60 秒；Φ 完整）
+
+## linalg.pooling_ncw_sum
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=1, d0≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|float|complex
+  · result_tensors ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|float|complex
+
+## linalg.pooling_ndhwc_max
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=5, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, d4≥0|?, elt ∈ int|index|float
+  · inputs2 ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|index|float|complex
+  · outputs：摘要未算（求解超过 60 秒；Φ 完整）
+  · result_tensors：摘要未算（求解超过 60 秒；Φ 完整）
+
+## linalg.pooling_ndhwc_min
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=5, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, d4≥0|?, elt ∈ int|index|float
+  · inputs2 ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=5, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, d4≥0|?, elt ∈ int|float
+  · result_tensors：摘要未算（求解超过 60 秒；Φ 完整）
+
+## linalg.pooling_ndhwc_sum
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=5, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, d4≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=5, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, d4≥0|?, elt ∈ int|float|complex
+  · result_tensors：摘要未算（求解超过 60 秒；Φ 完整）
+
+## linalg.pooling_nhwc_max
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|index|float
+  · inputs2 ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|float
+  · result_tensors ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|float
+
+## linalg.pooling_nhwc_max_unsigned
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|index|float
+  · inputs2 ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|float
+  · result_tensors ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|float
+
+## linalg.pooling_nhwc_min
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|index|float
+  · inputs2 ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|float
+  · result_tensors ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|float
+
+## linalg.pooling_nhwc_min_unsigned
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|index|float
+  · inputs2 ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|float
+  · result_tensors ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|float
+
+## linalg.pooling_nhwc_sum
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=4, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, elt ∈ int|float|complex
+  · result_tensors：摘要未算（求解超过 60 秒；Φ 完整）
+
+## linalg.pooling_nwc_max
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|index|float
+  · inputs2 ∈ tensor, rank=1, d0≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|float
+  · result_tensors ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|float
+
+## linalg.pooling_nwc_max_unsigned
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|index|float
+  · inputs2 ∈ tensor, rank=1, d0≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|float
+  · result_tensors：摘要未算（求解超过 60 秒；Φ 完整）
+
+## linalg.pooling_nwc_min
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|index|float
+  · inputs2 ∈ tensor, rank=1, d0≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|float
+  · result_tensors ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|float
+
+## linalg.pooling_nwc_min_unsigned
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|index|float
+  · inputs2 ∈ tensor, rank=1, d0≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|float
+  · result_tensors：摘要未算（求解超过 60 秒；Φ 完整）
+
+## linalg.pooling_nwc_sum
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=1, d0≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|float|complex
+  · result_tensors：摘要未算（求解超过 60 秒；Φ 完整）
+
+## linalg.powf
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ float|tensor, rank 不定, elt ∈ float
+  · inputs2 ∈ float|tensor, rank 不定, elt ∈ float
+  · outputs ∈ tensor, rank 不定, elt ∈ float
+  · result_tensors ∈ tensor, rank 不定, elt ∈ float
+
+## linalg.quantized_batch_matmul
+(inputs, inputs2, inputs3, inputs4, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, inputs3, inputs4, outputs, result_tensors)
+  · inputs ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|index|float|complex
+  · inputs2：摘要未算（求解超过 60 秒；Φ 完整）
+  · inputs3：摘要未算（求解超过 60 秒；Φ 完整）
+  · inputs4：摘要未算（求解超过 60 秒；Φ 完整）
+  · outputs：摘要未算（求解超过 60 秒；Φ 完整）
+  · result_tensors：摘要未算（求解超过 60 秒；Φ 完整）
+
+## linalg.quantized_matmul
+(inputs, inputs2, inputs3, inputs4, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, inputs3, inputs4, outputs, result_tensors)
+  · inputs ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|index|float|complex
+  · inputs3：摘要未算（求解超过 60 秒；Φ 完整）
+  · inputs4：摘要未算（求解超过 60 秒；Φ 完整）
+  · outputs：摘要未算（求解超过 60 秒；Φ 完整）
+  · result_tensors：摘要未算（求解超过 60 秒；Φ 完整）
+
+## linalg.reciprocal
+(inputs, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, outputs, result_tensors)
+  · inputs ∈ float|tensor, rank 不定, elt ∈ float
+  · outputs ∈ tensor, rank 不定, elt ∈ float
+  · result_tensors ∈ tensor, rank 不定, elt ∈ float
+
+## linalg.reduce   属性实例 {'dimensions': 'array<i64: 1>'}   区域实例 (body.in0, body.init0) … linalg.yield(body.yield0)
+(inputs, inits, v, body.in0, body.init0, body.yield0): 
+  AnyTensor(v)
+  ∧ hand(inputs, inits, v)
+  ∧ dps(inits, v)
+  ∧ body_rule(inputs, inits, v)
+  · inputs ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+  · inits ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+  · v ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+  · body.in0 ∈ int|index|float|complex|vector, rank 不定, elt ∈ int|index|float
+  · body.init0 ∈ int|index|float|complex|vector, rank 不定, elt ∈ int|index|float
+  · body.yield0 ∈ int|index|float|complex|vector, rank 不定, elt ∈ int|index|float
+
+## linalg.round
+(inputs, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, outputs, result_tensors)
+  · inputs ∈ float|tensor, rank 不定, elt ∈ float
+  · outputs ∈ tensor, rank 不定, elt ∈ float
+  · result_tensors ∈ tensor, rank 不定, elt ∈ float
+
+## linalg.rsqrt
+(inputs, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, outputs, result_tensors)
+  · inputs ∈ float|tensor, rank 不定, elt ∈ float
+  · outputs ∈ tensor, rank 不定, elt ∈ float
+  · result_tensors ∈ tensor, rank 不定, elt ∈ float
+
+## linalg.select
+(inputs, inputs2, inputs3, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, inputs3, outputs, result_tensors)
+  · inputs ∈ int|tensor|vector, rank 不定, elt ∈ int
+  · inputs2 ∈ int|index|float|complex|tensor|vector, rank 不定, elt ∈ int|index|float|complex
+  · inputs3 ∈ int|index|float|tensor|vector|complex(未判定), rank 不定, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+  · result_tensors ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+
+## linalg.sqrt
+(inputs, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, outputs, result_tensors)
+  · inputs ∈ float|tensor, rank 不定, elt ∈ float
+  · outputs ∈ tensor, rank 不定, elt ∈ float
+  · result_tensors ∈ tensor, rank 不定, elt ∈ float
+
+## linalg.square
+(inputs, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, outputs, result_tensors)
+  · inputs ∈ float|tensor, rank 不定, elt ∈ float
+  · outputs ∈ tensor, rank 不定, elt ∈ float
+  · result_tensors ∈ tensor, rank 不定, elt ∈ float
+
+## linalg.sub
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ int|float|complex|tensor, rank 不定, elt ∈ int|float|complex
+  · inputs2 ∈ int|float|complex|tensor, rank 不定, elt ∈ int|float|complex
+  · outputs ∈ tensor, rank 不定, elt ∈ int|float|complex
+  · result_tensors ∈ tensor, rank 不定, elt ∈ int|float|complex
+
+## linalg.tanh
+(inputs, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, outputs, result_tensors)
+  · inputs ∈ float|tensor, rank 不定, elt ∈ float
+  · outputs ∈ tensor, rank 不定, elt ∈ float
+  · result_tensors ∈ tensor, rank 不定, elt ∈ float
+
+## linalg.transpose   属性实例 {'permutation': 'array<i64: 1, 0>'}
+(input, init, result): 
+  AnyTensor(result)
+  ∧ transpose_rules(input, init, result)
+  ∧ dps(init, result)
+  · input ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|index|float|complex
+  · init ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|index|float|complex
+  · result ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|index|float|complex
+
+## linalg.vecmat
+(inputs, inputs2, outputs, result_tensors): 
+  AnyRankedTensor(result_tensors)
+  ∧ dps(outputs, result_tensors)
+  ∧ linalg_iface(inputs, inputs2, outputs, result_tensors)
+  ∧ contr_iface(inputs, inputs2, outputs, result_tensors)
+  · inputs ∈ tensor, rank=1, d0≥0|?, elt ∈ int|index|float|complex
+  · inputs2 ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|index|float|complex
+  · outputs ∈ tensor, rank=1, d0≥0|?, elt ∈ int|float|complex
+  · result_tensors ∈ tensor, rank=1, d0≥0|?, elt ∈ int|float|complex
+
+# 缺口
+

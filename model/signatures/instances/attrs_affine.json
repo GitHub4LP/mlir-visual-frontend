@@ -1,0 +1,51 @@
+{
+"affine.apply": {
+"map": "affine_map<(d0) -> (d0 * 2)>"
+},
+"affine.min": {
+"map": "affine_map<(d0) -> (d0, 16)>"
+},
+"affine.max": {
+"map": "affine_map<(d0) -> (d0, 16)>"
+},
+"affine.load": {
+"map": "affine_map<(d0) -> (d0, d0 + 1)>"
+},
+"affine.store": {
+"map": "affine_map<(d0) -> (d0, d0 + 1)>"
+},
+"affine.vector_load": {
+"map": "affine_map<(d0) -> (d0, d0 + 1)>"
+},
+"affine.vector_store": {
+"map": "affine_map<(d0) -> (d0, d0 + 1)>"
+},
+"affine.prefetch": {
+"map": "affine_map<(d0) -> (d0)>",
+"isWrite": "false",
+"localityHint": "3 : i32",
+"isDataCache": "true"
+},
+"affine.if": {
+"condition": "affine_set<(d0) : (d0 - 10 >= 0)>"
+},
+"affine.for": {
+"lowerBoundMap": "affine_map<(d0) -> (d0)>",
+"upperBoundMap": "affine_map<(d0) -> (d0 + 8)>",
+"step": "1 : index"
+},
+"affine.parallel": {
+"lowerBoundsMap": "affine_map<() -> (0, 0)>",
+"lowerBoundsGroups": "dense<1> : tensor<2xi32>",
+"upperBoundsMap": "affine_map<()[s0] -> (s0, 8)>",
+"upperBoundsGroups": "dense<1> : tensor<2xi32>",
+"steps": "[1, 1]",
+"reductions": "[0]"
+},
+"affine.delinearize_index": {
+"static_basis": "array<i64: 4, -9223372036854775808>"
+},
+"affine.linearize_index": {
+"static_basis": "array<i64: 4, -9223372036854775808>"
+}
+}

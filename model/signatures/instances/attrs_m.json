@@ -1,0 +1,42 @@
+{
+ "memref.atomic_rmw": {
+  "kind": "0 : i64"
+ },
+ "memref.assume_alignment": {
+  "alignment": "16 : i32"
+ },
+ "memref.reinterpret_cast": {
+  "static_offsets": "array<i64: -9223372036854775808>",
+  "static_sizes": "array<i64: 4, -9223372036854775808>",
+  "static_strides": "array<i64: -9223372036854775808, 1>"
+ },
+ "memref.prefetch": {
+  "isWrite": "false",
+  "localityHint": "3 : i32",
+  "isDataCache": "true"
+ },
+ "memref.transpose": {
+  "permutation": "affine_map<(d0, d1) -> (d1, d0)>"
+ },
+ "memref.collapse_shape": {
+  "reassociation": "[[0, 1], [2]]"
+ },
+ "memref.expand_shape": {
+  "reassociation": "[[0, 1], [2]]",
+  "static_output_shape": "array<i64: -9223372036854775808, 4, 5>"
+ },
+ "memref.subview": {
+  "static_offsets": "array<i64: 0, -9223372036854775808, 1>",
+  "static_sizes": "array<i64: 1, -9223372036854775808, 3>",
+  "static_strides": "array<i64: 1, 1, -9223372036854775808>"
+ },
+ "memref.global": {
+  "sym_name": "\"g\"",
+  "type": "memref<2x3xf32>",
+  "initial_value": "dense<0.0> : tensor<2x3xf32>"
+ },
+ "memref.get_global": {
+  "name": "@g",
+  "global_type": "memref<2x3xf32>"
+ }
+}

@@ -1,0 +1,224 @@
+# index：26 个 op 已入词汇，0 个缺口（由 model/gen_opsig.py 生成，勿手改）
+
+## index.add
+(lhs, rhs, result): 
+  Index(lhs)
+  ∧ Index(rhs)
+  ∧ Index(result)
+  · lhs ∈ index
+  · rhs ∈ index
+  · result ∈ index
+
+## index.and
+(lhs, rhs, result): 
+  Index(lhs)
+  ∧ Index(rhs)
+  ∧ Index(result)
+  · lhs ∈ index
+  · rhs ∈ index
+  · result ∈ index
+
+## index.bool.constant
+(result): 
+  I1(result)
+  · result ∈ int
+
+## index.casts
+(input, output): 
+  «integer or index»(input)
+  ∧ «integer or index»(output)
+  ∧ 恰一端为 index
+  · input ∈ int|index
+  · output ∈ int|index
+
+## index.castu
+(input, output): 
+  «integer or index»(input)
+  ∧ «integer or index»(output)
+  ∧ 恰一端为 index
+  · input ∈ int|index
+  · output ∈ int|index
+
+## index.ceildivs
+(lhs, rhs, result): 
+  Index(lhs)
+  ∧ Index(rhs)
+  ∧ Index(result)
+  · lhs ∈ index
+  · rhs ∈ index
+  · result ∈ index
+
+## index.ceildivu
+(lhs, rhs, result): 
+  Index(lhs)
+  ∧ Index(rhs)
+  ∧ Index(result)
+  · lhs ∈ index
+  · rhs ∈ index
+  · result ∈ index
+
+## index.cmp
+(lhs, rhs, result): 
+  Index(lhs)
+  ∧ Index(rhs)
+  ∧ I1(result)
+  · lhs ∈ index
+  · rhs ∈ index
+  · result ∈ int
+
+## index.constant
+(result): 
+  Index(result)
+  · result ∈ index
+
+## index.divs
+(lhs, rhs, result): 
+  Index(lhs)
+  ∧ Index(rhs)
+  ∧ Index(result)
+  · lhs ∈ index
+  · rhs ∈ index
+  · result ∈ index
+
+## index.divu
+(lhs, rhs, result): 
+  Index(lhs)
+  ∧ Index(rhs)
+  ∧ Index(result)
+  · lhs ∈ index
+  · rhs ∈ index
+  · result ∈ index
+
+## index.floordivs
+(lhs, rhs, result): 
+  Index(lhs)
+  ∧ Index(rhs)
+  ∧ Index(result)
+  · lhs ∈ index
+  · rhs ∈ index
+  · result ∈ index
+
+## index.maxs
+(lhs, rhs, result): 
+  Index(lhs)
+  ∧ Index(rhs)
+  ∧ Index(result)
+  · lhs ∈ index
+  · rhs ∈ index
+  · result ∈ index
+
+## index.maxu
+(lhs, rhs, result): 
+  Index(lhs)
+  ∧ Index(rhs)
+  ∧ Index(result)
+  · lhs ∈ index
+  · rhs ∈ index
+  · result ∈ index
+
+## index.mins
+(lhs, rhs, result): 
+  Index(lhs)
+  ∧ Index(rhs)
+  ∧ Index(result)
+  · lhs ∈ index
+  · rhs ∈ index
+  · result ∈ index
+
+## index.minu
+(lhs, rhs, result): 
+  Index(lhs)
+  ∧ Index(rhs)
+  ∧ Index(result)
+  · lhs ∈ index
+  · rhs ∈ index
+  · result ∈ index
+
+## index.mul
+(lhs, rhs, result): 
+  Index(lhs)
+  ∧ Index(rhs)
+  ∧ Index(result)
+  · lhs ∈ index
+  · rhs ∈ index
+  · result ∈ index
+
+## index.or
+(lhs, rhs, result): 
+  Index(lhs)
+  ∧ Index(rhs)
+  ∧ Index(result)
+  · lhs ∈ index
+  · rhs ∈ index
+  · result ∈ index
+
+## index.rems
+(lhs, rhs, result): 
+  Index(lhs)
+  ∧ Index(rhs)
+  ∧ Index(result)
+  · lhs ∈ index
+  · rhs ∈ index
+  · result ∈ index
+
+## index.remu
+(lhs, rhs, result): 
+  Index(lhs)
+  ∧ Index(rhs)
+  ∧ Index(result)
+  · lhs ∈ index
+  · rhs ∈ index
+  · result ∈ index
+
+## index.shl
+(lhs, rhs, result): 
+  Index(lhs)
+  ∧ Index(rhs)
+  ∧ Index(result)
+  · lhs ∈ index
+  · rhs ∈ index
+  · result ∈ index
+
+## index.shrs
+(lhs, rhs, result): 
+  Index(lhs)
+  ∧ Index(rhs)
+  ∧ Index(result)
+  · lhs ∈ index
+  · rhs ∈ index
+  · result ∈ index
+
+## index.shru
+(lhs, rhs, result): 
+  Index(lhs)
+  ∧ Index(rhs)
+  ∧ Index(result)
+  · lhs ∈ index
+  · rhs ∈ index
+  · result ∈ index
+
+## index.sizeof
+(result): 
+  Index(result)
+  · result ∈ index
+
+## index.sub
+(lhs, rhs, result): 
+  Index(lhs)
+  ∧ Index(rhs)
+  ∧ Index(result)
+  · lhs ∈ index
+  · rhs ∈ index
+  · result ∈ index
+
+## index.xor
+(lhs, rhs, result): 
+  Index(lhs)
+  ∧ Index(rhs)
+  ∧ Index(result)
+  · lhs ∈ index
+  · rhs ∈ index
+  · result ∈ index
+
+# 缺口
+

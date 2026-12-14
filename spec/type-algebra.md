@@ -1,4 +1,4 @@
-# 类型代数 v1：MLIR 具名类型约束的规范化
+# 类型代数：MLIR 类型约束的规范化（v1 具名约束；v2 秩无界 + C++ verify 原子，见 §12）
 映射数据：model/type_constraints_nf.json，由 model/normalize_types.py 生成。CommonTypeConstraints.td 中的 211 个具名定义已全部映射，其中原子 33 个、组合子 16 个、模式 162 个。
 
 ## 1 类型项（内置部分）
@@ -119,3 +119,95 @@ v0 的局限：维度只支持等式（靠合一）；仅涉及内部变量的�
 - 把类型层并入 core，并让 core 正式变成双类（BV 值、ℤ 下标）；
 - 语义覆盖层：评估复用 xdsl-smt 的覆盖面，补上 tensor、scf、memref；
 - verifier 差分测试（需要 mlir bindings），以及 pass 白名单初稿。
+
+## 12 v2（12-12）：秩无界的词汇与 C++ verify 原子
+实现：model/tycol.py、model/sigform.py（12-12 起入 model/）。本节是词汇的规格，实现须与之一致。
+
+### 12.1 形状的表示
+- shaped 类型 = (kind ∈ {tensor, memref, vector}, rk, d₀…d_{W−1}, el)，W=8。rk=−1 表示无秩；dᵢ ∈ ℕ ∪ {?}。
+- rk ≤ W：dᵢ 即第 i 维，i ≥ rk 的列置 0。rk > W：第 W 维起都等于 d_{W−1}（复制列）。rk 与各维均无上界。
+- 具名下标原子 dim(i) 只允许 i < W−1；同秩逐点原子（dims_eq、compat、static、维下界）在复制列上自动成立。
+- 适用条件（经验成立，未证明）：只用同秩逐点原子，且每个秩组的否定原子 ≤ W 个时，“抽象上可满足 ⇔ 真实类型上可满足”。
+- 修饰（12-12 补，与 MLIR 类型等同性一致）：vector 每维可伸缩标志 sᵢ∈{0,1}；memref layout = 恒等 | strided(t₀…, off)（tᵢ、off ∈ ℤ ∪ {?}，按列复制同 dᵢ）| 其他 affine_map（以文本标识）；memref 内存空间 ms、ranked tensor 编码 en（属性文本驻留为编号，0 = 无）。相容（compat）要求 vector 可伸缩标志逐维一致；SameOperandsAndResultType 与 cast 类规则要求有秩 tensor 编码相同。
+- layout 补充（12-12 晚）：一般 affine_map 记 (lx 文本编号, ls 符号个数, lso)；lso=1 表示单结果线性式，其步长/偏移放在 tᵢ/off（含符号处为 ?），lx=0 表示由字段唯一确定的规范文本。strided 与 lso=1 的 memref 限 rk ≤ W（复制列无法表示互异的尾步长）。
+- 元素：int(w ≤ 2²⁴−1, sign)、index、float(fmt)、complex、none；第三方类型为 ext(id, ve)，开放世界；ve 表示实现 VectorElementTypeInterface（可作 vector 元素，现仅 !llvm.ptr）。
+- 函数类型（12-13）：fn(ni, no, i₀…i_{W−1}, o₀…o_{W−1})，输入、结果个数无上界，列表示同 dᵢ（个数 > W 时尾部复制第 W−1 列，未用列为 none）；列可为任意类型，包括函数类型（嵌套无界）。良构只约束第一层列（非函数良构类型或函数类型）：规则取用的列都等于某个值，值本身另有良构约束，故等价；递归写法会使 z3 在自由端口上沿嵌套发散。
+
+### 12.2 原子（在 §2 之外新增）
+| 原子 | 含义 | 来源（C++ verify） | 理论 |
+|---|---|---|---|
+| rk(t)=n / rk(t)=#ports | 秩等于常量或端口个数 | extract/insert、slice | Presburger |
+| ndyn(t)=#ports | 动态维个数等于端口个数 | empty、splat、expand | Presburger（计数） |
+| inbounds(t, o, s, st) | 静态时 oᵢ<dᵢ ∧ oᵢ+(sᵢ−1)stᵢ<dᵢ | verifyInBoundsSlice | Presburger（o/s/st 为属性常量） |
+| rankreduce(exp, c) | c 由 exp 去掉若干 1 维得到 | isRankReducedType | Presburger（逐维展开） |
+| concat(Ī, r, k) | 第 k 维求和，其余维相容 | ConcatOp::verify | Presburger |
+| group(E, C, g) | C 第 j 维 = E 第 g_j 组维的乘积（含 ? 则 ?） | verifyReshapeLike | **非线性**（numel 的局部形式） |
+| gather(S, I, R, dims) | 结果形状 = I[:-1] ++ S 去/留 dims | Gather/Scatter | 符号偏移拼接；现限 rk ≤ W |
+| wchg(a, b, >/<) | 浮点宽度严格变宽/变窄 | checkWidthChangeCast | Presburger |
+| i1same / signless | 已有原子的特例 | select、constant | 布尔/等式 |
+| identity(layout) / nsym | 恒等布局 / layout 的符号个数 | verifyAllocLikeOp、realloc、view | 等式 |
+| stridesOf(t) | getStridesAndOffset：恒等布局为行主序规范步长（内侧有 0 或 ? 维之后为 ?），strided/lso=1 取字段，否则失败 | cast、subview、transpose、collapse/expand | **非线性**（维的乘积） |
+| canonicalIdentity(t) | canonicalizeStridedLayout 后为恒等（偏移 0、步长 = 规范步长、符号步长 ≤ 1） | type_cast、transpose | 同上 |
+| lastUnitStride(t) | 步长可得且末步长 = 1 | vector.load/store | Presburger |
+| sat×、sat+ | SaturatedInteger（? 吸收） | subview、collapse/expand | 非线性 |
+| collapsedStrided / expandedStrided | 折叠/展开后的步长布局 | memref collapse/expand | 非线性 |
+| rankReduceMask | 贪心去 1 维 + 按步长出现次数归属 | subview | Presburger（属性定秩后路径展开） |
+| transfer(map, in_bounds) | 置换图投影、位宽整除（unsigned 回绕）、推断掩码 | vector.transfer_* | 线性 + 取模 |
+| shifted(t, k) / ≃ | 去前 k 维；vector<1xT> 与 T 互容 | vector.extract 推断 | Presburger（符号偏移列） |
+| ≡（区域） | 序列个数同、逐个相等：块参数、终结子操作数、结果 | scf.*、func.func | 等式 |
+| inputs(f)/results(f) ≡ 端口组 | 函数类型的输入/结果序列与端口组逐个相等、个数相同 | func.call_indirect（TypesMatchWith）、func.constant（= 被引用 func 的 function_type，图给定） | 等式 |
+
+### 12.3 属性
+属性是图给定的参数（offsets、dim、reassociation、gather_dims 等）。签名对这些属性是一族公式，属性一旦定下，就只剩类型变量上的约束。属性未给定的 op 不进入词汇，记为缺口。
+
+### 12.4 C++ verify 的入词汇方式
+- 按 nfrules 组合子翻译（_tcast、_dim、_dps、_extract_slice、_insert_slice）：批量，不逐 op 手写。
+- 组合子覆盖不到的，按共用的 C++ 校验函数分族，用 12.2 的原子写成规则（OPRULE、DECLRULE、XATOM：ODS 内 C++ 片段；EXTRARULE：符号引用取得的类型）。这是**人工归类**，不是从 C++ 自动导出（12-12 试过对 cppverify 解释器做符号执行，限秩 3 时 6 个 memref op 仅过 2 个，放弃）。
+- 区域 op：区域结构（块数、块参数个数、终结子名与操作数个数）由图给定，块参数与终结子操作数是 Φ 的额外端口；终结子是区域内的节点，自带签名。
+- 入词汇（12-13，model/signatures/*.txt，dev/sig/gen_split.sh 逐 op 生成）：arith 51、tensor 21、vector 39、memref 32、scf 12、func 5，缺口 0（属性、区域结构取一个实例；带属性、区域的 op 的签名是对实例参数的一族公式）。逐 op 差分（MLIR 9bae84b0 为预言机）是样本检验，非证明。
+- facts 中标“(未判定)”的种类：z3 在该查询上超时（非线性 numel 等），既未证可取也未证不可取。
+
+### 12.4.1 复合 op 签名（model/compsym.py，入口 odscomp.symbolic）
+- 复合签名表：model/signatures/composite.txt 由 model/gen_compsig.py 从 model/signatures/composite/*.mlir 生成（每文件一个 func.func，函数体即图；端口 = 入口块参数 + 被 return 的值）。再组合：compsym.register(名, Sig, 输入数) 后，图中该名的节点取其 Sig 的公式（端口代换为实参，内部 ∃ 变量换新名）；抽查 dev/sig/recomp_test.py（castadd 两次组合，72 组端口类型与内联展开后 MLIR 判定一致，样本检验）。
+- 说明文本中 $k 指 ODS 第 k 个端口组（多值组写成元组，空组 ∅），#$k 为该组个数（12-13 修正：此前按去重后的值编号，多值组时错位）。
+- 输入与 odscomp.derive 相同（irimport 节点图 + 端口）；各节点签名取自同一词汇（sigform.phi_g），内部值经等式代换消去，余下者为 ∃；输出端口上的原子合取，与 model/signatures 同格式（show），最大范围 facts、成员判定 admits 由 z3 求得。区域内的块参数、结果、终结子操作数按内部值处理。
+- 语料差分（model/compsym_test.py，参数 `<目录> 3 2`：MLIR 自带测试中 1–3 个连续 op 的切片，端口取原类型与变异类型；12-13 重跑）：
+
+  | 目录 | 切片 | 原类型实例（误拒） | 变异实例（误拒/漏判） | 未译切片 |
+  |---|---|---|---|---|
+  | Arith+Tensor | 1774 | 1770（0） | 2769（0/0） | 78 |
+  | Vector | 1742 | 1732（0） | 2541（0/0） | 8 |
+  | MemRef | 492 | 492（0） | 724（0/0） | 96 |
+  | SCF+Func | 581 | 581（0） | 110（0/0） | 18 |
+  | Math+Index+Complex | 799 | 799（0） | 988（0/0） | 0 |
+  | Linalg+Affine（8 个测试文件） | 399 | 399（0） | 551（0/0） | 2 |
+
+  样本检验，非证明。前一版写的“约 5,300 / 7,300 例”未核实，以此表为准。未译多为切片中的他方言 op（affine.apply/load 的 C++ verify、linalg.unpack、nvgpu）、秩 > W、可变端口分组不定。区域 op 的差分见 dev/sig/sigreg_diff.py。Math/Index/Complex 一轮查出 complex.constant 无类型后缀的 value（MLIR 默认整数 i64、浮点 f64）被误拒，已修；Linalg+Affine 两个未译切片含 bufferization.to_tensor（非目标方言）。
+  vector.mask 含被包裹 op 的差分（sigreg_diff，SR_ONLY=vector.mask，每类 5 个取样 + 2 个扰动）：包裹 reduction、transfer_read（含/不含 passthru）不一致 0；reduction 带 passthru 模型与 MLIR 均拒。transfer_read 源元素为 vector 时，MLIR 22 的 MaskOp verify 断言崩溃（不带 mask 时 MLIR 接受）；模型按 C++ 规则判可，崩溃单列不计入不一致（默认取样 14 例皆崩溃；SR_SCALAR_EL=1 避开该域后 0 崩溃）。前端应避免生成该组合。
+- 该差分查出并修正：i0 被排除；语境外他方言类型（如 !llvm.ptr）不能作 tensor 元素；affine_map 规范判定依赖项序；SaturatedInteger 乘法漏了 0 吸收（subview 偏移 0 被误判为 ?）；collapse/expand 中动态维当作 −1 参与步长乘法；源 layout 的 isIdentity 未含 1 维 strided<[1]>；collapse/expand 的空分组（0 维）；scalable.insert/extract 对可伸缩 vector 按最小长度判定。12-14 回归另修：vector.multi_reduction 源秩 > W 时结果尾列未约束（源复制列 d_{W-1} 平移后应等于结果对应列），曾过宽；linalg.broadcast 目标秩 > W 时源尾列同类问题（定向审查查出，已修）。审查范围：sigform 中按符号秩平移维下标的规则（vector.extract/insert/scan/multi_reduction/broadcast/bitcast、linalg.reduce/broadcast、gather/scatter、pack），其余未发现。
+
+#### 内部值消去（phisym.Sig.project，12-13）
+- 内部值被 Φ 蕴含等于某端口：代换。
+- 由端口唯一定出：逐字段（种类、秩、各维、元素、布局/可伸缩/内存空间/编码）找常量或端口对应字段，合成类型项内联（如 `tensor<2x4xelt(%t), encoding(%bias)>`）；被 Φ 蕴含相等的可任选字段共用 ∃ 变量 εk。
+- 端口摘要 Ψ：候选原子（种类、元素种类、位宽、秩、维的值/下界/{v,?}、端口间相等/元素/秩/形状/维相等）中取 Φ 蕴含者，删去冗余。
+- 残余：端口上未被 Ψ 蕴含的原子；定不出的内部值仍留 ∃（如 tensor.cast 结果）。z3 检验 Ψ ∧ 残余 与 ∃内部值.Φ 等价（∀ 检验；未判定则如实标出）。
+- 候选原子为固定词汇，属启发式；完整量词消去一般不可得。
+- 等价的两个方向：Ψ 的每个原子都须经 z3 判定被 Φ 蕴含（Φ ⊨ Ψ）；另一方向由 ∀ 检验给出。种类枚举（含元素种类）不全时补“其他”，否则原子未必被蕴含（12-13 修正：此前种类原子未经蕴含判定，07_apply 的函数类型端口得到空析取，签名为假却标“精确”；12_memref_accum 漏了 memref 元素为 vector 的情形，MLIR 实测接受）。
+
+### 12.5 缺口
+- 各方言缺口见 model/signatures/<方言>.txt 末尾（12-13 六方言均为 0）；属性、区域结构未在图中给定的 op 节点不可推导（未译），如 func.constant 引用的 func 不在图中。
+- group/numel、步长乘积非线性：维度都是符号时只能保留为未解释项，签名降为 S。
+- 复合签名：带 2 个以上可变端口且无 SegmentSizes 的 op 分组不定（未译）；秩 > W 且尾维互异的类型不可表示。
+- memref 元素只收语境内声明的他方言类型（保守，可能误拒）。
+- gather、strided/lso=1 布局限秩 ≤ W；秩 > W 的 vector 末维减半（deinterleave）不可表示。
+- W 是参数（环境变量 TYCOL_W，默认 8），不是秩上限：秩无界的端口仍按尾维复制表示。属性把秩定死为 r 的节点（collapse/expand 的 reassociation、slice 的 sizes、transpose 的 permutation 等）在 r 超出现行 W 时报 Untranslated('rank>W', r)，取 TYCOL_W ≥ r + 2 重跑即可译（12-13 实测：10 维 collapse_shape 在 W=8 未译、W=12 接受合法实例；不合法实例 MLIR 解析即拒）。代价是公式规模随 W 线性增长。上一条中“秩 > W 且尾维互异”“限秩 ≤ W”均指现行 W。
+- 符号下标列（12-14）：规则中维下标含符号偏移（尾对齐广播、末维 bitcast/deinterleave、符号偏移拼接如 gather/scatter、降秩切片）时，列抽象只在各端口秩 ≤ W 时精确，秩 > W 时偏窄（误拒侧，可导出过强的端口摘要）。例：vector.broadcast 源 <3x5>、目标秩 10 在 W=8 下判不可满足。z3 序列可证蕴含但构造反例常 unknown，故不改表示，改为标注：受影响 op 由 sigform.SHIFT_OPS 自动收集，列于 model/signatures/rank_window.txt；复合签名含此类节点时末尾注“秩 ≤ W 时精确”。
+
+- 不入模型（12-14 用户决定）：值来源约束不是类型规则，模型只取类型部分，MLIR 另行检查。包括 affine 的 dim/symbol 合法性（verifyDimAndSymbolIdentifiers、isValidDim、isValidSymbol：操作数须来自归纳变量、常量或顶层值，模型只要求 index 类型），linalg.index 的 dim < 循环数，pack 的 inner_tiles 取值（含 0）。另有：affine.delinearize/linearize 的 disjoint 谓词记为真；affine.parallel 的 map 操作数不足时报 Untranslated；cf.br/cond_br/switch 属 CFG 后继，不入图模型。
+
+### 12.6 依赖与运行期补丁（12-13）
+- 秩无界词汇路径（tycol、sigform、phisym、compsym、gen_opsig、gen_compsig）只依赖 model/vocab.py（常量表）与 ODS/nfrules 数据，不导入旧解释执行路径（concolic、lazy、symscalar、tyform）；后者对 cppverify 的运行期替换只作用于旧路径（odscomp.decide 等）。改动后六方言与复合签名文本逐字不变，phisym_test PASS，recomp_test 72 组 0 不一致。
+- 早先披露的 cpregion monkeypatch、sigcpp 末尾补丁、sigreg 源码改写属已弃用的 C++ 源码符号执行路径（work/dev97、dev/sig/sigcpp.py），不在 model/ 的签名生成路径上。
+- `!hark.fresh` 不是文本替换补丁：它是词汇里“另一个不同的他方言类型”的编号（vocab.FRESH），解码见证时以未注册类型呈现给 MLIR。
+- sigform 读 cppverify.enum_classes() 取枚举属性的取值表（由 C++ 头文件解析的数据），不执行 C++ 代码。
+- 仍属人工归类（注明来源 C++ 函数）：OPRULE、DECLRULE、XATOM、EXTRARULE。

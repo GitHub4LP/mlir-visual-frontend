@@ -375,7 +375,10 @@ def apply(S, reg=None):
 # 映射来源：linalg.generic ← 属性 indexing_maps / iterator_types；opdsl 命名 op ← LinalgNamedStructuredOps.yaml（符号按 index 属性或默认值绑定）。
 # 手写 getIndexingMaps 的 9 个 op（matmul 族、contract、elementwise、transpose、broadcast、reduce、map）暂不套用，条目留在残差。
 import os as _os
-_YAML = next((p_ for p_ in (_os.path.join(_os.path.dirname(_os.path.abspath(__file__)), *u_, 'inventory', 'LinalgNamedStructuredOps.yaml') for u_ in (('..',), ('..', '..'))) if _os.path.exists(p_)), _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), '..', 'inventory', 'LinalgNamedStructuredOps.yaml'))   # 开发副本也能找到
+_HERE = _os.path.dirname(_os.path.abspath(__file__))
+_YAML_CAND = [_os.path.join(_HERE, '..', 'tools', 'gen', 'mlir', 'Dialect', 'Linalg', 'IR', 'LinalgNamedStructuredOps.yaml'),   # scripts/fetch_tools.sh 取的同提交 yaml
+              _os.path.join(_HERE, '..', 'inventory', 'LinalgNamedStructuredOps.yaml'), _os.path.join(_HERE, '..', '..', 'inventory', 'LinalgNamedStructuredOps.yaml')]
+_YAML = next((p_ for p_ in _YAML_CAND if _os.path.exists(p_)), _YAML_CAND[0])
 
 @functools.lru_cache(None)
 def linalg_yaml():

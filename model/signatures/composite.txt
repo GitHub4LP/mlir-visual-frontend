@@ -1,0 +1,258 @@
+# 复合 op：17 个已推导，0 个缺口（由 model/gen_compsig.py 从 signatures/composite/*.mlir 生成，勿手改）
+# 与原生签名同一词汇、同一格式；已登记的复合 op 可作节点再组合（compsym.register）。
+
+## hark.addmul   （01_addmul.mlir：(a + b) * c：内部值 %0 消去）
+(%a, %b, %c, %1): 
+  elt(%a) = elt(%b) ∧ shape(%a) ~ shape(%b)
+  ∧ elt(%a) = elt(%1) = elt(%c) ∧ shape(%a) ~ shape(%1) ~ shape(%c)
+  · %a ∈ float|tensor|vector
+  · elt(%a) ∈ float
+  · %b ∈ float|tensor|vector
+  · %c ∈ float|tensor|vector
+  · elt(%a) = elt(%b)
+  · rank(%a) = rank(%b)
+  · elt(%a) = elt(%c)
+  · rank(%a) = rank(%c)
+  · %a = %1
+  · rank(%b) = rank(%c)
+  （消去：与 Φ 等价）
+
+## hark.castadd   （02_castadd.mlir：cast 后相加：cast 结果被推断等式消去）
+(%a, %b, %0): 
+  tcast(%a, %0)
+  ∧ elt(%0) = elt(%b) ∧ shape(%0) ~ shape(%b)
+  · %a ∈ tensor
+  · elt(%a) ∈ float
+  · %b ∈ tensor
+  · %0 ∈ tensor
+  · elt(%a) = elt(%b)
+  · elt(%a) = elt(%0)
+  · rank(%b) = rank(%0)
+  （消去：与 Φ 等价）
+
+## hark.castadd2   （03_castadd2.mlir：复合 op 再组合：两次 castadd，中间值为 ∃）
+(%a, %b, %1): ∃ %0. 
+  tcast(%a, %0)
+  ∧ FloatLike(%0)
+  ∧ elt(%0) = elt(%b) ∧ shape(%0) ~ shape(%b)
+  ∧ elementwise(%0, %b)
+  ∧ elt(%1) = elt(%0) ∧ shape(%1) ~ shape(%0)
+  ∧ elementwise(%1, %0)
+  · %a ∈ tensor
+  · elt(%a) ∈ float
+  · %b ∈ tensor
+  · %1 ∈ tensor
+  · elt(%a) = elt(%b)
+  · elt(%a) = elt(%1)
+  · rank(%b) = rank(%1)
+  （消去：与 Φ 等价）
+
+## hark.slice_update   （04_slice_update.mlir：取 2x4 子块、加偏置、写回）
+(%t, %bias, %inserted_slice): 
+  extract_slice[offsets=[0,0]; sizes=[2,4]; strides=[1,1]](%t, tensor<2x4xelt(%t), encoding(%bias)>)
+  ∧ elt(tensor<2x4xelt(%t), encoding(%bias)>) = elt(%bias) ∧ shape(tensor<2x4xelt(%t), encoding(%bias)>) ~ shape(%bias)
+  · %t ∈ tensor
+  · elt(%t) ∈ float
+  · rank(%t) = 2
+  · d0(%t) ≥ 2 或 ?
+  · d1(%t) ≥ 4 或 ?
+  · %bias ∈ tensor
+  · rank(%bias) = 2
+  · d0(%bias) ∈ {2, ?}
+  · d1(%bias) ∈ {4, ?}
+  · elt(%t) = elt(%bias)
+  · %t = %inserted_slice
+  （消去：与 Φ 等价）
+  （秩 ≤ W 时精确：含 tensor.extract_slice、tensor.insert_slice）
+
+## hark.loop_sum   （05_loop_sum.mlir：scf.for 累加：区域块参数、终结子操作数为内部值）
+(%lb, %ub, %st, %init, %x, %0): 
+  AnySignlessIntegerOrIndex(%lb)
+  ∧ elt(%init) = elt(%x) ∧ shape(%init) ~ shape(%x)
+  · %lb ∈ int|index
+  · %init ∈ float|tensor|vector
+  · elt(%init) ∈ float
+  · %x ∈ float|tensor|vector
+  · %lb = %ub
+  · %lb = %st
+  · elt(%init) = elt(%x)
+  · rank(%init) = rank(%x)
+  · %init = %0
+  （消去：与 Φ 等价）
+
+## hark.vec_fma   （06_vec_fma.mlir：vector 读、fma、写）
+(%m, %i, %j, %b, %c): 
+  2 = rank(%m) ∧ transfer[map=affine_map<(d0, d1) -> (d1)>, in_bounds=[false]](源 %m, padding f32, 掩码 ∅, 向量 %b)
+  · %m ∈ memref
+  · elt(%m) = f32
+  · rank(%m) = 2
+  · %i ∈ index
+  · %j ∈ index
+  · %b ∈ vector
+  · elt(%b) ∈ float
+  · rank(%b) = 1
+  · d0(%b) ≥ 1 或 ?
+  · %b = %c
+  （消去：与 Φ 等价）
+  （秩 ≤ W 时精确：含 vector.transfer_read、vector.transfer_write）
+
+## hark.apply   （07_apply.mlir：函数值调用：call_indirect 的被调类型决定实参与结果）
+(%g, %x, %0): 
+  FunctionType(%g) ∧ (%x, %x) ≡ inputs(%g) ∧ %0 ≡ results(%g)
+  · %g ∈ function
+  （消去：与 Φ 等价）
+
+## hark.slice_pair   （08_slice_pair.mlir：两个动态切片相加后插入第三个张量（尺寸由 index 端口给定））
+(%a, %b, %d, %i, %n, %inserted_slice): ∃ ε1. 
+  extract_slice[offsets=[?,0]; sizes=[?,4]; strides=[1,1]](%a, %i, %n, tensor<?x4xelt(%a), encoding=ε1>)
+  ∧ extract_slice[offsets=[0,?]; sizes=[?,4]; strides=[1,1]](%b, %i, %n, tensor<?x4xelt(%a), encoding=ε1>)
+  · %a ∈ tensor
+  · elt(%a) ∈ float
+  · rank(%a) = 2
+  · d1(%a) ≥ 4 或 ?
+  · %b ∈ tensor
+  · rank(%b) = 2
+  · d0(%b) ≥ 1 或 ?
+  · %d ∈ tensor
+  · rank(%d) = 2
+  · d0(%d) ≥ 1 或 ?
+  · d1(%d) ≥ 4 或 ?
+  · %i ∈ index
+  · %n ∈ index
+  · elt(%a) = elt(%b)
+  · elt(%a) = elt(%d)
+  · %d = %inserted_slice
+  （消去：与 Φ 等价）
+  （秩 ≤ W 时精确：含 tensor.extract_slice、tensor.insert_slice）
+
+## hark.subview_load   （09_subview_load.mlir：取 memref 子视图并读一个元素）
+(%m, %o, %i, %0): ∃ ε1. 
+  2,0,0 = 静态表中 ? 个数 ∧ rank(%m) = k ∧ strided(%m) ∧ space、elt 同 ∧ memref<4x4xelt(%m), layout=ε1, memspace(%m)> 为 memref<sizes, strided<strides(%m)·static_strides, offset(%m)+Σoff·stride>> 的降秩形式（贪心去 1 维、步长按出现次数归属、保留维步长相同、偏移相同）∧ 静态切片不越界
+  · %m ∈ memref
+  · rank(%m) = 2
+  · %o ∈ index
+  · %i ∈ index
+  · %0 ∈ int|index|float|complex|memref|vector
+  · elt(%m) = %0
+  （消去：与 Φ 等价）
+
+## hark.if_select   （10_if_select.mlir：条件为真取 a+b，否则取 a*b（scf.if 内为复合））
+(%c, %a, %b, %0): 
+  elt(%a) = elt(%b) ∧ shape(%a) ~ shape(%b)
+  · %c ∈ int
+  · %c = i1
+  · %a ∈ float|tensor|vector
+  · elt(%a) ∈ float
+  · %b ∈ float|tensor|vector
+  · elt(%a) = elt(%b)
+  · rank(%a) = rank(%b)
+  · %a = %0
+  （消去：与 Φ 等价）
+
+## hark.masked_read   （11_masked_read.mlir：由 create_mask 生成掩码，掩码读取 vector）
+(%m, %i, %n, %pad, %1): ∃ ε1. 
+  单块、至多一个被包裹 op、以 vector.yield 结尾且 #yield = #results ∧（有被包裹 op 时）yield 即其结果、results 类型 = 其结果类型、至多一个 vector 结果、mask = 其期望掩码类型（multi_reduction/reduction/outerproduct/gather：shape×i1；transfer：按 permutation_map 逆；contract：按迭代维）∧ passthru = 结果（仅 transfer_read）
+  ∧ 1 = rank(%m) ∧ transfer[map=affine_map<(d0) -> (d0)>, in_bounds=[false]](源 %m, padding %pad, 掩码 ∅, 向量 %1)
+  · %m ∈ tensor|memref
+  · elt(%m) ∈ int|index|float|vector
+  · rank(%m) = 1
+  · %i ∈ index
+  · %n ∈ index
+  · elt(%pad) ∈ int|index|float|其他
+  · %1 ∈ vector
+  · elt(%1) ∈ int|index|float|其他
+  · elt(%m) = %pad
+  （消去：与 Φ 等价）
+  （秩 ≤ W 时精确：含 vector.transfer_read）
+
+## hark.memref_accum   （12_memref_accum.mlir：scf.for 内 memref.load/store：区域内副作用 op，结果经 iter_args 传出）
+(%m, %out, %lb, %ub, %st, %init, %0): ⊤（端口摘要即签名）
+  · %m ∈ memref
+  · elt(%m) ∈ float|vector
+  · rank(%m) = 1
+  · %out ∈ memref
+  · rank(%out) = 1
+  · %lb ∈ index
+  · %ub ∈ index
+  · %st ∈ index
+  · elt(%init) ∈ float
+  · elt(%m) = elt(%out)
+  · elt(%m) = %init
+  · elt(%m) = %0
+  （消去：与 Φ 等价）
+
+## hark.tile_loop   （13_tile_loop.mlir：scf.for 分块：iter_args 为张量，块内 extract_slice → addf → insert_slice）
+(%t, %lb, %ub, %st, %0): ∃ ε1. 
+  extract_slice[offsets=[?,0]; sizes=[2,16]; strides=[1,1]](%t, %lb, tensor<2x16xelt(%t), encoding=ε1>)
+  · %t ∈ tensor
+  · elt(%t) ∈ float
+  · rank(%t) = 2
+  · d1(%t) ≥ 16 或 ?
+  · %lb ∈ index
+  · %ub ∈ index
+  · %st ∈ index
+  · %t = %0
+  （消去：与 Φ 等价）
+  （秩 ≤ W 时精确：含 tensor.extract_slice、tensor.insert_slice）
+
+## hark.while_count   （14_while_count.mlir：scf.while 计数：前后两个区域，条件块与循环体块参数均为内部值）
+(%n, %one, %z, %0): 
+  SignlessIntegerOrIndexLike(%n)
+  · %n ∈ int|index
+  · %n = %one
+  · %n = %z
+  · %n = %0
+  （消去：与 Φ 等价）
+
+## hark.nested_for_if   （15_nested_for_if.mlir：嵌套区域：scf.for 内含 scf.if，一支直接透传 iter_arg）
+(%lb, %ub, %st, %c, %a, %b, %0): 
+  AnySignlessIntegerOrIndex(%lb)
+  ∧ elt(%a) = elt(%b) ∧ shape(%a) ~ shape(%b)
+  · %lb ∈ int|index
+  · %c ∈ int
+  · %c = i1
+  · %a ∈ float|tensor|vector
+  · elt(%a) ∈ float
+  · %b ∈ float|tensor|vector
+  · %lb = %ub
+  · %lb = %st
+  · elt(%a) = elt(%b)
+  · rank(%a) = rank(%b)
+  · %a = %0
+  （消去：与 Φ 等价）
+
+## hark.matmul_bias   （16_matmul_bias.mlir：linalg 命名 op 组合：matmul 后逐元素加偏置（DPS：init 由图输入给出））
+(%a, %b, %c, %bias, %o, %1): 
+  hand_linalg(%a, %b, %c)
+  ∧ hand_contr(%a, %b, %c)
+  ∧ linalg_iface(%c, %bias, %o, %1)
+  · %a ∈ tensor
+  · elt(%a) ∈ int|index|float|complex
+  · rank(%a) = 2
+  · %b ∈ tensor
+  · elt(%b) ∈ int|index|float|complex
+  · rank(%b) = 2
+  · %c ∈ tensor
+  · elt(%c) ∈ int|float|complex
+  · rank(%c) = 2
+  · %bias ∈ int|float|complex|tensor
+  · %o ∈ tensor
+  · rank(%o) = 2
+  · elt(%c) = elt(%bias)
+  · elt(%c) = elt(%o)
+  · %o = %1
+  （消去：与 Φ 等价）
+
+## hark.affine_sum   （17_affine_sum.mlir：affine.for 归约：affine.load 取 memref 元素累加，结果经 iter_args 传出）
+(%m, %init, %0): 
+  C++ verify（affine.for，见 sigform._AFF：端口数 = map 维 + 符号数、memref 秩 = map 结果数、元素类型一致、区域终结子 ≡ 结果）
+  · %m ∈ memref
+  · elt(%m) ∈ float|vector
+  · rank(%m) = 1
+  · elt(%init) ∈ float
+  · elt(%m) = %init
+  · elt(%m) = %0
+  （消去：与 Φ 等价）
+
+# 缺口
+

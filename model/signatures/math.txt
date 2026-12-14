@@ -1,0 +1,351 @@
+# math：46 个 op 已入词汇，0 个缺口（由 model/gen_opsig.py 生成，勿手改）
+
+## math.absf
+(operand, result): 
+  FloatLike(operand)
+  ∧ result = operand
+  · operand ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+## math.absi
+(operand, result): 
+  SignlessIntegerOrIndexLike(operand)
+  ∧ result = operand
+  · operand ∈ int|index|tensor|vector, rank 不定, elt ∈ int|index
+  · result ∈ int|index|tensor|vector, rank 不定, elt ∈ int|index
+
+## math.acos
+(operand, result): 
+  FloatLike(operand)
+  ∧ result = operand
+  · operand ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+## math.acosh
+(operand, result): 
+  FloatLike(operand)
+  ∧ result = operand
+  · operand ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+## math.asin
+(operand, result): 
+  FloatLike(operand)
+  ∧ result = operand
+  · operand ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+## math.asinh
+(operand, result): 
+  FloatLike(operand)
+  ∧ result = operand
+  · operand ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+## math.atan2
+(lhs, rhs, result): 
+  FloatLike(lhs)
+  ∧ elt(lhs) = elt(result) = elt(rhs) ∧ shape(lhs) ~ shape(result) ~ shape(rhs)
+  ∧ elementwise(lhs, result, rhs)
+  ∧ result = lhs
+  · lhs ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · rhs ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+## math.atan
+(operand, result): 
+  FloatLike(operand)
+  ∧ result = operand
+  · operand ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+## math.atanh
+(operand, result): 
+  FloatLike(operand)
+  ∧ result = operand
+  · operand ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+## math.cbrt
+(operand, result): 
+  FloatLike(operand)
+  ∧ result = operand
+  · operand ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+## math.ceil
+(operand, result): 
+  FloatLike(operand)
+  ∧ result = operand
+  · operand ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+## math.clampf
+(value, min, max, result): 
+  FloatLike(value)
+  ∧ elt(max) = elt(min) = elt(result) = elt(value) ∧ shape(max) ~ shape(min) ~ shape(result) ~ shape(value)
+  ∧ elementwise(max, min, result, value)
+  ∧ result = value
+  · value ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · min ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · max ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+## math.copysign
+(lhs, rhs, result): 
+  FloatLike(lhs)
+  ∧ elt(lhs) = elt(result) = elt(rhs) ∧ shape(lhs) ~ shape(result) ~ shape(rhs)
+  ∧ elementwise(lhs, result, rhs)
+  ∧ result = lhs
+  · lhs ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · rhs ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+## math.cos
+(operand, result): 
+  FloatLike(operand)
+  ∧ result = operand
+  · operand ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+## math.cosh
+(operand, result): 
+  FloatLike(operand)
+  ∧ result = operand
+  · operand ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+## math.ctlz
+(operand, result): 
+  SignlessIntegerOrIndexLike(operand)
+  ∧ result = operand
+  · operand ∈ int|index|tensor|vector, rank 不定, elt ∈ int|index
+  · result ∈ int|index|tensor|vector, rank 不定, elt ∈ int|index
+
+## math.cttz
+(operand, result): 
+  SignlessIntegerOrIndexLike(operand)
+  ∧ result = operand
+  · operand ∈ int|index|tensor|vector, rank 不定, elt ∈ int|index
+  · result ∈ int|index|tensor|vector, rank 不定, elt ∈ int|index
+
+## math.ctpop
+(operand, result): 
+  SignlessIntegerOrIndexLike(operand)
+  ∧ result = operand
+  · operand ∈ int|index|tensor|vector, rank 不定, elt ∈ int|index
+  · result ∈ int|index|tensor|vector, rank 不定, elt ∈ int|index
+
+## math.erf
+(operand, result): 
+  FloatLike(operand)
+  ∧ result = operand
+  · operand ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+## math.erfc
+(operand, result): 
+  FloatLike(operand)
+  ∧ result = operand
+  · operand ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+## math.exp2
+(operand, result): 
+  FloatLike(operand)
+  ∧ result = operand
+  · operand ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+## math.expm1
+(operand, result): 
+  FloatLike(operand)
+  ∧ result = operand
+  · operand ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+## math.exp
+(operand, result): 
+  FloatLike(operand)
+  ∧ result = operand
+  · operand ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+## math.fpowi
+(lhs, rhs, result): 
+  FloatLike(lhs)
+  ∧ SignlessIntegerOrIndexLike(rhs)
+  ∧ shape(lhs) ~ shape(result) ~ shape(rhs)
+  ∧ lhs = result
+  ∧ elementwise(lhs, result, rhs)
+  · lhs ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · rhs ∈ int|index|tensor|vector, rank 不定, elt ∈ int|index
+  · result ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+## math.floor
+(operand, result): 
+  FloatLike(operand)
+  ∧ result = operand
+  · operand ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+## math.fma
+(a, b, c, result): 
+  FloatLike(a)
+  ∧ elt(a) = elt(b) = elt(c) = elt(result) ∧ shape(a) ~ shape(b) ~ shape(c) ~ shape(result)
+  ∧ elementwise(a, b, c, result)
+  ∧ result = a
+  · a ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · b ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · c ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+## math.ipowi
+(lhs, rhs, result): 
+  SignlessIntegerOrIndexLike(lhs)
+  ∧ elt(lhs) = elt(result) = elt(rhs) ∧ shape(lhs) ~ shape(result) ~ shape(rhs)
+  ∧ elementwise(lhs, result, rhs)
+  ∧ result = lhs
+  · lhs ∈ int|index|tensor|vector, rank 不定, elt ∈ int|index
+  · rhs ∈ int|index|tensor|vector, rank 不定, elt ∈ int|index
+  · result ∈ int|index|tensor|vector, rank 不定, elt ∈ int|index
+
+## math.isfinite
+(operand, result): 
+  FloatLike(operand)
+  ∧ result = i1same(operand)
+  · operand ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ int|tensor|vector, rank 不定, elt ∈ int
+
+## math.isinf
+(operand, result): 
+  FloatLike(operand)
+  ∧ result = i1same(operand)
+  · operand ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ int|tensor|vector, rank 不定, elt ∈ int
+
+## math.isnan
+(operand, result): 
+  FloatLike(operand)
+  ∧ result = i1same(operand)
+  · operand ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ int|tensor|vector, rank 不定, elt ∈ int
+
+## math.isnormal
+(operand, result): 
+  FloatLike(operand)
+  ∧ result = i1same(operand)
+  · operand ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ int|tensor|vector, rank 不定, elt ∈ int
+
+## math.log10
+(operand, result): 
+  FloatLike(operand)
+  ∧ result = operand
+  · operand ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+## math.log1p
+(operand, result): 
+  FloatLike(operand)
+  ∧ result = operand
+  · operand ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+## math.log2
+(operand, result): 
+  FloatLike(operand)
+  ∧ result = operand
+  · operand ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+## math.log
+(operand, result): 
+  FloatLike(operand)
+  ∧ result = operand
+  · operand ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+## math.powf
+(lhs, rhs, result): 
+  FloatLike(lhs)
+  ∧ elt(lhs) = elt(result) = elt(rhs) ∧ shape(lhs) ~ shape(result) ~ shape(rhs)
+  ∧ elementwise(lhs, result, rhs)
+  ∧ result = lhs
+  · lhs ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · rhs ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+## math.roundeven
+(operand, result): 
+  FloatLike(operand)
+  ∧ result = operand
+  · operand ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+## math.round
+(operand, result): 
+  FloatLike(operand)
+  ∧ result = operand
+  · operand ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+## math.rsqrt
+(operand, result): 
+  FloatLike(operand)
+  ∧ result = operand
+  · operand ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+## math.sin
+(operand, result): 
+  FloatLike(operand)
+  ∧ result = operand
+  · operand ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+## math.sincos
+(operand, sin, cos): 
+  FloatLike(operand)
+  ∧ operand = sin = cos
+  · operand ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · sin ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · cos ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+## math.sinh
+(operand, result): 
+  FloatLike(operand)
+  ∧ result = operand
+  · operand ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+## math.sqrt
+(operand, result): 
+  FloatLike(operand)
+  ∧ result = operand
+  · operand ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+## math.tan
+(operand, result): 
+  FloatLike(operand)
+  ∧ result = operand
+  · operand ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+## math.tanh
+(operand, result): 
+  FloatLike(operand)
+  ∧ result = operand
+  · operand ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+## math.trunc
+(operand, result): 
+  FloatLike(operand)
+  ∧ result = operand
+  · operand ∈ float|tensor|vector, rank 不定, elt ∈ float
+  · result ∈ float|tensor|vector, rank 不定, elt ∈ float
+
+# 缺口
+

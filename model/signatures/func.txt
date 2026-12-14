@@ -1,0 +1,33 @@
+# func：5 个 op 已入词汇，0 个缺口（由 model/gen_opsig.py 生成，勿手改）
+
+## func.call_indirect
+(callee, callee_operands, results): 
+  FunctionType(callee) ∧ callee_operands ≡ inputs(callee) ∧ results ≡ results(callee)
+  · callee ∈ function
+  · callee_operands ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+  · results ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+
+## func.call   属性实例 {'callee_type': '(i32) -> (f32)'}
+(operands, v): 
+  operands ≡ inputs(callee_type) ∧ results ≡ results(callee_type)（callee_type = 被调 func 的 function_type）
+  · operands ∈ int
+  · v ∈ float
+
+## func.constant   属性实例 {'function_type': '(i32, index) -> (f32)'}
+(v): 
+  v = function_type（被引用 func 的函数类型，图给定）
+  · v ∈ function
+
+## func.func   属性实例 {'function_type': '(i32) -> (tensor<?xf32>)'}   区域实例 (body.arg0) … func.return(body.ret0)
+(body.arg0, body.ret0): 
+  入口块参数 ≡ inputs(function_type) ∧ 各 func.return 操作数 ≡ results(function_type)
+  · body.arg0 ∈ int
+  · body.ret0 ∈ tensor, rank=1, d0=?, elt ∈ float
+
+## func.return
+(operands): 
+  
+  · operands ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+
+# 缺口
+

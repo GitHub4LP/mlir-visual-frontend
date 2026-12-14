@@ -1,0 +1,195 @@
+# tensor：21 个 op 已入词汇，0 个缺口（由 model/gen_opsig.py 生成，勿手改）
+
+## tensor.bitcast
+(source, dest): 
+  C++ verify
+  · source ∈ tensor, rank 不定, elt ∈ int|float
+  · dest ∈ tensor, rank 不定, elt ∈ int|float
+
+## tensor.cast
+(source, dest): 
+  tcast(source, dest)
+  · source ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+  · dest ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+
+## tensor.collapse_shape   属性实例 {'reassociation': '[[0, 1], [2], [3, 4, 5]]'}
+(src, result): 
+  C++ verify
+  · src ∈ tensor, rank=6, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, d4≥0|?, d5≥0|?, elt ∈ int|index|float|complex
+  · result ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|index|float|complex
+
+## tensor.concat   属性实例 {'dim': '2 : i64'}
+(inputs, result): 
+  AnyRankedTensor(inputs)
+  ∧ AnyRankedTensor(result)
+  ∧ rank(inputsᵢ) = rank(result) ∧ elt 相同 ∧ dim < rank(result) ∧ 非 dim 维两两相容 ∧ dim(result, dim) = Σᵢ dim(inputsᵢ, dim)（有 ? 则不约束）
+  · inputs ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+  · result ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+
+## tensor.dim
+(source, index, result): 
+  AnyNon0RankedOrUnrankedTensor(source)
+  ∧ Index(index)
+  ∧ Index(result)
+  · source ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+  · index ∈ index
+  · result ∈ index
+
+## tensor.empty
+(dynamicSizes, result): 
+  Index(dynamicSizes)
+  ∧ AnyRankedTensor(result)
+  ∧ ndyn(result) = 1
+  · dynamicSizes ∈ index
+  · result ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+
+## tensor.expand_shape   属性实例 {'reassociation': '[[0, 1], [2], [3, 4, 5]]', 'static_output_shape': 'array<i64: -9223372036854775808, 4, 7, 1, 3, 1>'}
+(src, output_shape, result): 
+  Index(output_shape)
+  ∧ rank(result) = #static_output_shape ∧ 1 = static_output_shape 中 ? 的个数 ∧ 按 reassociation：dim(src, k) = ∏ 组 k 内 dim(result)（组内有 ? 则为 ?）∧ elt 相同
+  · src ∈ tensor, rank=3, d0≥0|?, d1≥0|?, d2≥0|?, elt ∈ int|index|float|complex
+  · output_shape ∈ index
+  · result ∈ tensor, rank=6, d0≥0|?, d1≥0|?, d2≥0|?, d3≥0|?, d4≥0|?, d5≥0|?, elt ∈ int|index|float|complex
+
+## tensor.extract
+(tensor, indices, result): 
+  AnyRankedTensor(tensor)
+  ∧ Index(indices)
+  ∧ result = elt(tensor)
+  ∧ rank(tensor) = 1
+  · tensor ∈ tensor, rank=1, d0≥0|?, elt ∈ int|index|float|complex
+  · indices ∈ index
+  · result ∈ int|index|float|complex|vector, rank 不定, elt ∈ int|index|float
+
+## tensor.extract_slice   属性实例 {'static_offsets': 'array<i64: -9223372036854775808, 1, 0, 0, 2, 0>', 'static_sizes': 'array<i64: -9223372036854775808, 1, 3, 1, 1000, 1>', 'static_strides': 'array<i64: -9223372036854775808, 1, 1, 1, 1, 2>'}
+(source, offsets, sizes, strides, result): 
+  Index(offsets)
+  ∧ Index(sizes)
+  ∧ Index(strides)
+  ∧ extract_slice[offsets=[?,1,0,0,2,0]; sizes=[?,1,3,1,1000,1]; strides=[?,1,1,1,1,2]](source, offsets, sizes, strides, result)
+  · source ∈ tensor, rank=6, d0≥0|?, d1≥2|?, d2≥3|?, d3≥1|?, d4≥1002|?, d5≥1|?, elt ∈ int|index|float|complex
+  · offsets ∈ index
+  · sizes ∈ index
+  · strides ∈ index
+  · result ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+
+## tensor.from_elements
+(elements, result): 
+  elements = SmallVector<Type,2>(cast<RankedTensorType>().getNumElements,cast<RankedTensorType>().getElementType(result)
+  · elements ∈ int|index|float|complex|vector, rank 不定, elt ∈ int|index|float
+  · result ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+
+## tensor.gather   属性实例 {'gather_dims': 'array<i64: 1, 3>'}
+(source, indices, result): 
+  «ranked tensor of signless integer or index values»(indices)
+  ∧ gather_dims 严格递增且 < rank(source) ∧ dim(indices, rank(indices)−1) = #gather_dims ∧ result = tensor<dims(indices)[:-1] ++ dims(source)（gather_dims 处为 1 或删去）, elt(source), enc(source)>
+  · source ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+  · indices ∈ tensor, rank 不定, elt ∈ int|index
+  · result ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+
+## tensor.generate   区域实例 (body.i0) … tensor.yield(body.yield)
+(dynamicExtents, result, body.i0, body.yield): 
+  Index(dynamicExtents)
+  ∧ AnyRankedTensor(result)
+  ∧ ndyn(result) = 1 ∧ 块参数皆 index 且个数 = rank(result) ∧ yield = elt(result)
+  · dynamicExtents ∈ index
+  · result ∈ tensor, rank=1, d0=?, elt ∈ int|index|float|complex
+  · body.i0 ∈ index
+  · body.yield ∈ int|index|float|complex|vector, rank 不定, elt ∈ int|index|float
+
+## tensor.insert
+(scalar, dest, indices, result): 
+  AnyRankedTensor(dest)
+  ∧ Index(indices)
+  ∧ result = dest
+  ∧ scalar = elt(dest)
+  ∧ rank(dest) = 1
+  · scalar ∈ int|index|float|complex|vector, rank 不定, elt ∈ int|index|float
+  · dest ∈ tensor, rank=1, d0≥0|?, elt ∈ int|index|float|complex
+  · indices ∈ index
+  · result ∈ tensor, rank=1, d0≥0|?, elt ∈ int|index|float|complex
+
+## tensor.insert_slice   属性实例 {'static_offsets': 'array<i64: -9223372036854775808, 1, 0, 0, 2, 0>', 'static_sizes': 'array<i64: -9223372036854775808, 1, 3, 1, 1000, 1>', 'static_strides': 'array<i64: -9223372036854775808, 1, 1, 1, 1, 2>'}
+(source, dest, offsets, sizes, strides, result): 
+  Index(offsets)
+  ∧ Index(sizes)
+  ∧ Index(strides)
+  ∧ insert_slice[offsets=[?,1,0,0,2,0]; sizes=[?,1,3,1,1000,1]; strides=[?,1,1,1,1,2]](source, dest, offsets, sizes, strides, result)
+  · source ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+  · dest ∈ tensor, rank=6, d0≥0|?, d1≥2|?, d2≥3|?, d3≥1|?, d4≥1002|?, d5≥1|?, elt ∈ int|index|float|complex
+  · offsets ∈ index
+  · sizes ∈ index
+  · strides ∈ index
+  · result ∈ tensor, rank=6, d0≥0|?, d1≥2|?, d2≥3|?, d3≥1|?, d4≥1002|?, d5≥1|?, elt ∈ int|index|float|complex
+
+## tensor.pad   属性实例 {'static_low': 'array<i64: 1, -9223372036854775808>', 'static_high': 'array<i64: 2, 0>'}   区域实例 (body.i0, body.i1) … tensor.yield(body.yield)
+(source, low, high, result, body.i0, body.i1, body.yield): 
+  AnyRankedTensor(source)
+  ∧ Index(low)
+  ∧ Index(high)
+  ∧ AnyRankedTensor(result)
+  ∧ |static_low| = |static_high| = rank(source) = rank(result) ∧ 块参数皆 index 且个数 = rank ∧ yield = elt(result) ∧ dim(result,i) = dim(source,i)+low_i+high_i（任一为 ? 则不限）
+  · source ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|index|float|complex
+  · low ∈ index
+  · high ∈ index
+  · result ∈ tensor, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|index|float|complex
+  · body.i0 ∈ index
+  · body.i1 ∈ index
+  · body.yield ∈ int|index|float|complex|vector, rank 不定, elt ∈ int|index|float
+
+## tensor.parallel_insert_slice   属性实例 {'static_offsets': 'array<i64: -9223372036854775808, 1, 0, 0, 2, 0>', 'static_sizes': 'array<i64: -9223372036854775808, 1, 3, 1, 1000, 1>', 'static_strides': 'array<i64: -9223372036854775808, 1, 1, 1, 1, 2>'}
+(source, dest, offsets, sizes, strides): 
+  Index(offsets)
+  ∧ Index(sizes)
+  ∧ Index(strides)
+  ∧ 同 tensor.insert_slice 的 verifyInsertSliceOp 与越界判定（无结果；dest 即被更新者）
+  · source ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+  · dest ∈ tensor, rank=6, d0≥0|?, d1≥2|?, d2≥3|?, d3≥1|?, d4≥1002|?, d5≥1|?, elt ∈ int|index|float|complex
+  · offsets ∈ index
+  · sizes ∈ index
+  · strides ∈ index
+
+## tensor.rank
+(tensor, v): 
+  AnyTensor(tensor)
+  ∧ Index(v)
+  · tensor ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+  · v ∈ index
+
+## tensor.reshape
+(source, shape, result): 
+  AnyTensor(source)
+  ∧ «1D tensor of signless integer or index values»(shape)
+  ∧ AnyTensor(result)
+  ∧ elt(source) = elt(result) ∧ (result 有秩 ⇒ dim(shape, 0) = rank(result) ∧ (两端静态 ⇒ numel(source) = numel(result)))
+  · source ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+  · shape ∈ tensor, rank=1, d0≥0|?, elt ∈ int|index
+  · result ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+
+## tensor.scatter   属性实例 {'scatter_dims': 'array<i64: 0, 2>', 'unique': 'unit'}
+(source, dest, indices, result): 
+  «ranked tensor of signless integer or index values»(indices)
+  ∧ AnyRankedTensor(result)
+  ∧ unique ∧ scatter_dims 严格递增且 < rank(dest) ∧ dim(indices, rank(indices)−1) = #scatter_dims ∧ source = tensor<dims(indices)[:-1] ++ dims(dest)（scatter_dims 处为 1 或删去）, elt(dest), enc(dest)>
+  · source ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+  · dest ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+  · indices ∈ tensor, rank 不定, elt ∈ int|index
+  · result ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+
+## tensor.splat
+(input, dynamicSizes, aggregate): 
+  Index(dynamicSizes)
+  ∧ AnyRankedTensor(aggregate)
+  ∧ input = elt(aggregate)
+  ∧ ndyn(aggregate) = 1
+  · input ∈ int|index|float|complex|vector, rank 不定, elt ∈ int|index|float
+  · dynamicSizes ∈ index
+  · aggregate ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+
+## tensor.yield
+(value): 
+  
+  · value ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+
+# 缺口
+

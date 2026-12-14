@@ -1,0 +1,10 @@
+{
+ "scf.index_switch": {
+  "cases": "array<i64: 3>"
+ },
+ "scf.forall": {
+  "staticLowerBound": "array<i64: -9223372036854775808>",
+  "staticUpperBound": "array<i64: -9223372036854775808>",
+  "staticStep": "array<i64: -9223372036854775808>"
+ }
+}

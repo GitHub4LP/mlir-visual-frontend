@@ -61,7 +61,7 @@ _ID = [0]
 def import_op(op, st, bnames):
     """MLIR Operation → core 节点（递归）。st: AsmState；bnames: Block → 名字（按出现顺序分配）。"""
     import mlir.ir as ir
-    nm = lambda v: v.get_name(st)
+    nm = lambda v: _uname(v, st)
     attrs = {na.name if hasattr(na, 'name') else na: None for na in op.attributes}
     out_a = {}
     for k in attrs:
@@ -98,6 +98,17 @@ def import_op(op, st, bnames):
     _ID[0] += 1
     return node(f'{op.name}#{_ID[0]}', op.name, ins=ins, outs=outs, props=props, regions=regions, succs=succs)
 
+_UN = [{}, {}]   # 12-12：同级区域的块参数在 AsmState 中重名（如 scf.reduce 各区域的 %arg6）⇒ 按值改为全模块唯一名
+def _uname(v, st):
+    by_v, by_n = _UN
+    try: k = hash(v)
+    except TypeError: k = None
+    for x, n in by_v.get(k, []):
+        if x == v: return n
+    n0 = v.get_name(st); n = n0; i = 0
+    while n in by_n: i += 1; n = f'{n0}_{i}'
+    by_n[n] = True; by_v.setdefault(k, []).append((v, n)); return n
+
 def bname(b, bnames):
     """Block 没有稳定的 Python 身份：用相等比较找回已登记的同一个块。"""
     for k, n in bnames:
@@ -106,8 +117,24 @@ def bname(b, bnames):
 
 def import_module(m):
     import mlir.ir as ir
-    st = ir.AsmState(m.operation, use_local_scope=True); bnames = []
-    return import_op(m.operation, st, bnames)
+    st = ir.AsmState(m.operation, use_local_scope=True); bnames = []; _UN[0] = {}; _UN[1] = {}
+    return _resolve_syms(import_op(m.operation, st, bnames))
+
+def _walk(n):
+    yield n
+    for r in n.get('regions', []):
+        for b in r:
+            for o in b['ops']: yield from _walk(o)
+def _resolve_syms(root):
+    """12-13：符号引用的图给定参数：func.call 的 callee_type、func.constant 的 function_type = 被引用 func.func 的 function_type。"""
+    fts = {}
+    for n in _walk(root):
+        a = n['props'].get('_attrs', {})
+        if n['op'] == 'func.func' and 'sym_name' in a and 'function_type' in a: fts['@' + a['sym_name'].strip('"')] = a['function_type']
+    for n in _walk(root):
+        a = n['props'].get('_attrs', {}); k = {'func.call': ('callee', 'callee_type'), 'func.constant': ('value', 'function_type')}.get(n['op'])
+        if k and a.get(k[0]) in fts and k[1] not in a: a[k[1]] = fts[a[k[0]]]
+    return root
 
 # ── core 图（导入得到的）→ MLIR 通用形式。属性原样回发；值名、块名照用。
 def emit_generic(n, ind='', loc=False):
