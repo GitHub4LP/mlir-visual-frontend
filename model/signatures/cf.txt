@@ -1,0 +1,11 @@
+# cf：1 个 op 已入词汇，3 个缺口（由 model/gen_opsig.py 生成，勿手改）
+
+## cf.assert
+(arg): 
+  I1(arg)
+  · arg ∈ int
+
+# 缺口
+- cf.br：('declared', ['接口 verify: BranchOpInterface::Trait'])
+- cf.cond_br：('declared', ['接口 verify: BranchOpInterface::Trait', '接口 verify: WeightedBranchOpInterface::Trait'])
+- cf.switch：('declared', ['C++ verify()', '接口 verify: BranchOpInterface::Trait'])

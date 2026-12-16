@@ -1,0 +1,1 @@
+{"func.func": {"function_type": "(i32) -> (tensor<?xf32>)"}, "func.call": {"callee_type": "(i32) -> (f32)"}, "func.constant": {"function_type": "(i32, index) -> (f32)"}}

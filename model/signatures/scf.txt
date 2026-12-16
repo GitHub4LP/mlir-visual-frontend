@@ -1,0 +1,117 @@
+# scf：12 个 op 已入词汇，0 个缺口（由 model/gen_opsig.py 生成，勿手改）
+
+## scf.condition
+(condition, args): 
+  I1(condition)
+  · condition ∈ int
+  · args ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+
+## scf.execute_region   区域实例 () … scf.yield(body.yield0)
+(v, body.yield0): 
+  body 入口块无参数 ∧ body.yield… ≡ results
+  · v ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+  · body.yield0 ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+
+## scf.for   区域实例 (body.iv, body.iter0) … scf.yield(body.yield0)
+(lowerBound, upperBound, step, initArgs, results, body.iv, body.iter0, body.yield0): 
+  AnySignlessIntegerOrIndex(lowerBound)
+  ∧ lowerBound = upperBound = step
+  ∧ body 块参数 = (body.iv, body.iter…) ∧ body.iv = lowerBound ∧ initArgs ≡ results ≡ body.iter… ≡ body.yield…（≡：个数同、逐个相等；x… 指该区域端口组）∧ 终结子为 scf.yield
+  · lowerBound ∈ int|index
+  · upperBound ∈ int|index
+  · step ∈ int|index
+  · initArgs ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+  · results ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+  · body.iv ∈ int|index
+  · body.iter0 ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+  · body.yield0 ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+
+## scf.forall   属性实例 {'staticLowerBound': 'array<i64: -9223372036854775808>', 'staticUpperBound': 'array<i64: -9223372036854775808>', 'staticStep': 'array<i64: -9223372036854775808>'}   区域实例 (body.iv0, body.out0) … scf.forall.in_parallel()
+(dynamicLowerBound, dynamicUpperBound, dynamicStep, outputs, results, body.iv0, body.out0): 
+  Index(dynamicLowerBound)
+  ∧ Index(dynamicUpperBound)
+  ∧ Index(dynamicStep)
+  ∧ AnyRankedTensor(outputs)
+  ∧ dps(outputs, results)
+  ∧ #dynamicLowerBound、#dynamicUpperBound、#dynamicStep 各 = 对应静态表中 kDynamic 个数 ∧ 三个静态表等长（= 循环维数 n）∧ mapping 为空或 n 项 ∧ #results = #outputs ∧ (body.iv…, body.out…) = (n 个 index, outputs) ∧ 终结子为 scf.forall.in_parallel
+  · dynamicLowerBound ∈ index
+  · dynamicUpperBound ∈ index
+  · dynamicStep ∈ index
+  · outputs ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+  · results ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+  · body.iv0 ∈ index
+  · body.out0 ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+
+## scf.if   区域实例 () … scf.yield(then.yield0) | () … scf.yield(else.yield0)
+(condition, results, then.yield0, else.yield0): 
+  I1(condition)
+  ∧ then.yield… ≡ results ∧ else.yield… ≡ results ∧ (results 非空 ⇒ 有 else 区域) ∧ then 以 scf.yield 结尾
+  · condition ∈ int
+  · results ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+  · then.yield0 ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+  · else.yield0 ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+
+## scf.forall.in_parallel   区域实例 () … None()
+(): 
+  
+
+
+## scf.index_switch   属性实例 {'cases': 'array<i64: 3>'}   区域实例 () … scf.yield(default.yield0) | () … scf.yield(case0.yield0)
+(arg, results, default.yield0, case0.yield0): 
+  Index(arg)
+  ∧ #cases = case 区域个数 ∧ cases 互异 ∧ default.yield… ≡ results ∧ 各 caseK.yield… ≡ results
+  · arg ∈ index
+  · results ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+  · default.yield0 ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+  · case0.yield0 ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+
+## scf.parallel   区域实例 (body.iv0) … scf.reduce(body.red0)
+(lowerBound, upperBound, step, initVals, results, body.iv0, body.red0, red.lhs, red.rhs, red.ret): 
+  Index(lowerBound)
+  ∧ Index(upperBound)
+  ∧ Index(step)
+  ∧ #step ≥ 1 ∧ body.iv… = #step 个 index ∧ 终结子为 scf.reduce ∧ body.red… ≡ results ∧ #initVals = #results（MLIR 不比较 #lowerBound、#upperBound 与 #step；常量 step > 0 为值约束，不入类型词汇）
+  ∧ 区域个数 = #operands ∧ 第 i 区域单块、red.lhs = red.rhs = operands[i] ∧ 以 scf.reduce.return 结尾且 red.ret = red.lhs
+  · lowerBound ∈ index
+  · upperBound ∈ index
+  · step ∈ index
+  · initVals ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+  · results ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+  · body.iv0 ∈ index
+  · body.red0 ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+  · red.lhs ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+  · red.rhs ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+  · red.ret ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+
+## scf.reduce   区域实例 (red.lhs, red.rhs) … scf.reduce.return(red.ret)
+(operands, red.lhs, red.rhs, red.ret): 
+  区域个数 = #operands ∧ 第 i 区域单块、red.lhs = red.rhs = operands[i] ∧ 以 scf.reduce.return 结尾且 red.ret = red.lhs
+  · operands ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+  · red.lhs ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+  · red.rhs ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+  · red.ret ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+
+## scf.reduce.return
+(result): 
+  
+  · result ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+
+## scf.while   区域实例 (before.arg0) … scf.condition(before.cond, before.cond0) | (after.arg0) … scf.yield(after.yield0)
+(inits, results, before.arg0, before.cond, before.cond0, after.arg0, after.yield0): 
+  inits ≡ before.arg… ≡ after.yield… ∧ before.cond0… ≡ results ≡ after.arg… ∧ before 以 scf.condition 结尾（before.cond 为其条件）
+  ∧ I1(before.cond)
+  · inits ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+  · results ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+  · before.arg0 ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+  · before.cond ∈ int
+  · before.cond0 ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+  · after.arg0 ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+  · after.yield0 ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+
+## scf.yield
+(results): 
+  
+  · results ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+
+# 缺口
+

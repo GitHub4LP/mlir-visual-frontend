@@ -1,0 +1,15 @@
+# 规则用到符号下标列（尾对齐、符号偏移拼接、末维）的 op：秩 ≤ W 时精确，秩 > W 时偏窄（误拒侧）。W = TYCOL_W，默认 8。
+# 由 dev/sig/rank_window.py 生成（sigform.SHIFT_OPS），勿手改；说明见 spec §12.5。
+- affine：无
+- arith：无
+- cf：无
+- complex：无
+- func：无
+- index：无
+- linalg：linalg.pack、linalg.unpack
+- math：无
+- memref：无
+- scf：无
+- tensor：tensor.extract_slice、tensor.gather、tensor.insert_slice、tensor.parallel_insert_slice、tensor.scatter
+- ub：无
+- vector：vector.bitcast、vector.broadcast、vector.deinterleave、vector.interleave、vector.load、vector.store、vector.transfer_read、vector.transfer_write、vector.type_cast

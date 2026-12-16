@@ -1,0 +1,60 @@
+{
+ "vector.transpose": {
+  "permutation": "array<i64: 1, 0>"
+ },
+ "vector.reduction": {
+  "kind": "#vector.kind<add>"
+ },
+ "vector.extract": {
+  "static_position": "array<i64: 1, -9223372036854775808>"
+ },
+ "vector.insert": {
+  "static_position": "array<i64: 1, -9223372036854775808>"
+ },
+ "vector.shuffle": {
+  "mask": "array<i64: 0, 3, -1>"
+ },
+ "vector.outerproduct": {
+  "kind": "#vector.kind<add>"
+ },
+ "vector.constant_mask": {
+  "mask_dim_sizes": "array<i64: 2, 3>"
+ },
+ "vector.scan": {
+  "reduction_dim": "1 : i64",
+  "kind": "#vector.kind<add>",
+  "inclusive": "true"
+ },
+ "vector.transfer_read": {
+  "permutation_map": "affine_map<(d0) -> (0, d0)>",
+  "in_bounds": "[true, false]"
+ },
+ "vector.transfer_write": {
+  "permutation_map": "affine_map<(d0) -> (d0)>",
+  "in_bounds": "[false]"
+ },
+ "vector.extract_strided_slice": {
+  "offsets": "[1 : i64]",
+  "sizes": "[2 : i64]",
+  "strides": "[1 : i64]"
+ },
+ "vector.insert_strided_slice": {
+  "offsets": "[0 : i64, 1 : i64]",
+  "strides": "[1 : i64]"
+ },
+ "vector.scalable.extract": {
+  "pos": "4 : i64"
+ },
+ "vector.scalable.insert": {
+  "pos": "4 : i64"
+ },
+ "vector.multi_reduction": {
+  "kind": "#vector.kind<add>",
+  "reduction_dims": "array<i64: 1>"
+ },
+ "vector.contract": {
+  "indexing_maps": "[affine_map<(d0, d1, d2) -> (d0, d2)>, affine_map<(d0, d1, d2) -> (d2, d1)>, affine_map<(d0, d1, d2) -> (d0, d1)>]",
+  "iterator_types": "[#vector.iterator_type<parallel>, #vector.iterator_type<parallel>, #vector.iterator_type<reduction>]",
+  "kind": "#vector.kind<add>"
+ }
+}

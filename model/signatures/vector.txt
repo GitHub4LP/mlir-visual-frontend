@@ -1,0 +1,372 @@
+# vector：39 个 op 已入词汇，0 个缺口（由 model/gen_opsig.py 生成，勿手改）
+
+## vector.vscale
+(res): 
+  Index(res)
+  · res ∈ index
+
+## vector.bitcast
+(source, result): 
+  AnyVectorOfAnyRank(source)
+  ∧ AnyVectorOfAnyRank(result)
+  ∧ rank(source) = rank(result)
+  ∧ i < rank−1: dim 同 ∧ (rank(source)=0 ? bits(elt) 同 : bits(elt(source))·末维(source) = bits(elt(result))·末维(result))
+  · source ∈ vector, rank 不定, elt ∈ int|index|float
+  · result ∈ vector, rank 不定, elt ∈ int|index|float
+
+## vector.broadcast
+(source, vector): 
+  elt(vector) = elt(source)
+  ∧ broadcastable(source → vector)
+  · source ∈ int|index|float|vector, rank 不定, elt ∈ int|index|float
+  · vector ∈ vector, rank 不定, elt ∈ int|index|float
+
+## vector.compressstore
+(base, indices, mask, valueToStore): 
+  AnyMemRef(base)
+  ∧ Index(indices)
+  ∧ «fixed-length vector of 1-bit signless integer values»(mask)
+  ∧ AnyVectorOfNonZeroRank(valueToStore)
+  ∧ elt(valueToStore) = elt(base) ∧ rank(base) = 1 ∧ dim(valueToStore,0) = dim(mask,0)
+  · base ∈ memref, rank=1, d0≥0|?, elt ∈ int|index|float
+  · indices ∈ index
+  · mask ∈ vector, rank 不定, elt ∈ int
+  · valueToStore ∈ vector, rank 不定, elt ∈ int|index|float
+
+## vector.constant_mask   属性实例 {'mask_dim_sizes': 'array<i64: 2, 3>'}
+(v): 
+  «vector of 1-bit signless integer values»(v)
+  ∧ rank(v)=0 ? mask_dim_sizes ∈ {[0],[1]} : |mask_dim_sizes| = rank(v) ∧ 0 ≤ m_i ≤ dim(v,i) ∧ 可伸缩维 m_i ∈ {0, dim} ∧ 零则全零
+  · v ∈ vector, rank=2, d0≥2, d1≥3, elt ∈ int
+
+## vector.contract   属性实例 {'indexing_maps': '[affine_map<(d0, d1, d2) -> (d0, d2)>, affine_map<(d0, d1, d2) -> (d2, d1)>, affine_map<(d0, d1, d2) -> (d0, d1)>]', 'iterator_types': '[#vector.iterator_type<parallel>, #vector.iterator_type<parallel>, #vector.iterator_type<reduction>]', 'kind': '#vector.kind<add>'}
+(lhs, rhs, acc, v): 
+  映射为无符号的投影排列且各有 #迭代 个输入 ∧ rank(lhs)、rank(rhs) = 映射结果数 ∧ 至少一对收缩维 ∧ 同一迭代维在 lhs、rhs、acc 上的维相等 ∧ 无自由/批维时 acc、v 非 vector，否则 acc = v = vector<ext∘M2, elt(v), scalable(v)> ∧ kind 支持 elt(v) ∧ elt(lhs) 为整数则无符号性
+  ∧ 映射为无符号的投影排列且各有 #迭代 个输入 ∧ rank(lhs)、rank(rhs) = 映射结果数 ∧ 至少一对收缩维 ∧ 同一迭代维在 lhs、rhs、acc 上的维相等 ∧ 无自由/批维时 acc、v 非 vector，否则 acc = v = vector<ext∘M2, elt(v), scalable(v)> ∧ kind 支持 elt(v) ∧ elt(lhs) 为整数则无符号性
+  · lhs ∈ vector, rank=2, d0≥1, d1≥1, elt ∈ int|index|float
+  · rhs ∈ vector, rank=2, d0≥1, d1≥1, elt ∈ int|index|float
+  · acc ∈ vector, rank=2, d0≥1, d1≥1, elt ∈ int|index|float
+  · v ∈ vector, rank=2, d0≥1, d1≥1, elt ∈ int|index|float
+
+## vector.create_mask
+(operands, v): 
+  Index(operands)
+  ∧ «vector of 1-bit signless integer values»(v)
+  ∧ rank(v)=0 ? 1 = 1 : 1 = rank(v)
+  · operands ∈ index
+  · v ∈ vector, rank 不定, elt ∈ int
+
+## vector.deinterleave
+(source, res1, res2): 
+  AnyVectorOfNonZeroRank(source)
+  ∧ AnyVectorOfNonZeroRank(res1)
+  ∧ 末维(source) 偶 ∧ res1 = source 末维减半（≤0 则不变）∧ res2 = res1
+  ∧ res1 = res2
+  · source ∈ vector, rank 不定, elt ∈ int|index|float
+  · res1 ∈ vector, rank 不定, elt ∈ int|index|float
+  · res2 ∈ vector, rank 不定, elt ∈ int|index|float
+
+## vector.expandload
+(base, indices, mask, pass_thru, result): 
+  AnyMemRef(base)
+  ∧ Index(indices)
+  ∧ «fixed-length vector of 1-bit signless integer values»(mask)
+  ∧ AnyVectorOfNonZeroRank(pass_thru)
+  ∧ elt(result) = elt(base) ∧ rank(base) = 1 ∧ dim(result,0) = dim(mask,0) ∧ pass_thru = result
+  · base ∈ memref, rank=1, d0≥0|?, elt ∈ int|index|float
+  · indices ∈ index
+  · mask ∈ vector, rank 不定, elt ∈ int
+  · pass_thru ∈ vector, rank 不定, elt ∈ int|index|float
+  · result ∈ vector, rank 不定, elt ∈ int|index|float
+
+## vector.extract   属性实例 {'static_position': 'array<i64: 1, -9223372036854775808>'}
+(source, dynamic_position, result): 
+  AnyVectorOfAnyRank(source)
+  ∧ Index(dynamic_position)
+  ∧ result ≃ (k = rank(source) ? elt(source) : vector<dims(source)[k:], scalable(source)[k:]>)（≃：相等，或一方为 vector<1xT> 另一方为 T）∧ (result:vector ⇒ rank(result) ≠ 0) ∧ 1 = #动态位置 ∧ |position| ≤ rank(source) ∧ 静态位置 p_i ∈ [0, dim(source,i)) ∪ {−1}
+  · source ∈ vector, rank 不定, elt ∈ int|index|float
+  · dynamic_position ∈ index
+  · result ∈ int|index|float|vector, rank 不定, elt ∈ int|index|float
+
+## vector.extract_strided_slice   属性实例 {'offsets': '[1 : i64]', 'sizes': '[2 : i64]', 'strides': '[1 : i64]'}
+(source, v): 
+  AnyVectorOfNonZeroRank(source)
+  ∧ |offsets|=|sizes|=|strides|=k ≤ rank(source) ∧ 0≤off_i<dim_i ∧ 1≤size_i≤dim_i ∧ off_i+size_i≤dim_i ∧ strides 全 1 ∧ v = vector<sizes ++ dims(source)[k:], elt(source), scalable(source)> ∧ 可伸缩维 size_i = dim_i
+  · source ∈ vector, rank 不定, elt ∈ int|index|float
+  · v ∈ vector, rank 不定, elt ∈ int|index|float
+
+## vector.fma
+(lhs, rhs, acc, result): 
+  «vector of floating-point values»(lhs)
+  ∧ lhs = rhs = acc = result
+  · lhs ∈ vector, rank 不定, elt ∈ float
+  · rhs ∈ vector, rank 不定, elt ∈ float
+  · acc ∈ vector, rank 不定, elt ∈ float
+  · result ∈ vector, rank 不定, elt ∈ float
+
+## vector.from_elements
+(elements, dest): 
+  AnyFixedVectorOfAnyRank(dest)
+  ∧ ¬scalable(dest) ∧ numel(dest) = 1 ∧ elementsᵢ = elt(dest)
+  · elements ∈ int|index|float
+  · dest ∈ vector, rank 不定, elt ∈ int|index|float
+
+## vector.gather
+(base, offsets, indices, mask, pass_thru, result): 
+  Index(offsets)
+  ∧ «vector of integer or index values»(indices)
+  ∧ «vector of 1-bit signless integer values»(mask)
+  ∧ AnyVectorOfNonZeroRank(pass_thru)
+  ∧ base : memref|ranked tensor ∧ elt(result) = elt(base) ∧ rank(base) = 1 ∧ shape(result) = shape(indices) = shape(mask) ∧ pass_thru = result
+  · base ∈ tensor|memref, rank=1, d0≥0|?, elt ∈ int|index|float
+  · offsets ∈ index
+  · indices ∈ vector, rank 不定, elt ∈ int|index
+  · mask ∈ vector, rank 不定, elt ∈ int
+  · pass_thru ∈ vector, rank 不定, elt ∈ int|index|float
+  · result ∈ vector, rank 不定, elt ∈ int|index|float
+
+## vector.insert   属性实例 {'static_position': 'array<i64: 1, -9223372036854775808>'}
+(valueToStore, dest, dynamic_position, result): 
+  AnyVectorOfAnyRank(dest)
+  ∧ Index(dynamic_position)
+  ∧ elt(result) = elt(valueToStore)
+  ∧ dest = result
+  ∧ (valueToStore:vector ⇒ rank(valueToStore) ≠ 0) ∧ 1 = #动态位置 ∧ |position| ≤ rank(dest) ∧ rank(dest) = (valueToStore:vector ? rank(valueToStore) : 0) + |position| ∧ 静态位置 p_i ∈ [0, dim(dest,i)) ∪ {−1}
+  · valueToStore ∈ int|index|float|tensor|memref|vector, rank 不定, elt ∈ int|index|float
+  · dest ∈ vector, rank 不定, elt ∈ int|index|float
+  · dynamic_position ∈ index
+  · result ∈ vector, rank 不定, elt ∈ int|index|float
+
+## vector.insert_strided_slice   属性实例 {'offsets': '[0 : i64, 1 : i64]', 'strides': '[1 : i64]'}
+(valueToStore, dest, result): 
+  AnyVectorOfNonZeroRank(valueToStore)
+  ∧ AnyVectorOfNonZeroRank(dest)
+  ∧ elt(result) = elt(valueToStore)
+  ∧ dest = result
+  ∧ |offsets| = rank(dest) ∧ |strides| = rank(valueToStore) ≤ rank(dest) ∧ strides 全 1 ∧ 0≤off_i<dim(dest,i) ∧ off_i + (0…0 ++ dims(valueToStore))_i ≤ dim(dest,i) ∧ 尾对齐处 scalable 同、可伸缩维 dim 同
+  · valueToStore ∈ vector, rank=1, d0≥1, elt ∈ int|index|float
+  · dest ∈ vector, rank=2, d0≥1, d1≥2, elt ∈ int|index|float
+  · result ∈ vector, rank=2, d0≥1, d1≥2, elt ∈ int|index|float
+
+## vector.interleave
+(lhs, rhs, result): 
+  AnyVectorOfAnyRank(lhs)
+  ∧ AnyVectorOfNonZeroRank(result)
+  ∧ lhs = rhs
+  ∧ result = (lhs 为 0 维 ? vector<2xelt> : lhs 末维翻倍)
+  · lhs ∈ vector, rank 不定, elt ∈ int|index|float
+  · rhs ∈ vector, rank 不定, elt ∈ int|index|float
+  · result ∈ vector, rank 不定, elt ∈ int|index|float
+
+## vector.load
+(base, indices, result): 
+  AnyMemRef(base)
+  ∧ Index(indices)
+  ∧ AnyVectorOfAnyRank(result)
+  ∧ (¬scalable(result) ∧ (rank(result)=0 ∨ numel(result)=1) ∨ lastUnitStride(base)) ∧ rank(base) ≥ rank(result) ∧ (elt(base):vector ? elt(base) = result : elt(result) = elt(base)) ∧ rank(base) = 1
+  · base ∈ memref, rank=1, d0≥0|?, elt ∈ int|index|float
+  · indices ∈ index
+  · result ∈ vector, rank 不定, elt ∈ int|index|float
+
+## vector.mask   区域实例 () … vector.yield(body.yield0)
+(mask, passthru, results, body.yield0): 
+  «vector of 1-bit signless integer values»(mask)
+  · mask ∈ vector, rank 不定, elt ∈ int
+  · passthru ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+  · results ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+  · body.yield0 ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+
+## vector.maskedload
+(base, indices, mask, pass_thru, result): 
+  AnyMemRef(base)
+  ∧ Index(indices)
+  ∧ «vector of 1-bit signless integer values»(mask)
+  ∧ AnyVectorOfNonZeroRank(pass_thru)
+  ∧ elt(result) = elt(base) ∧ rank(base) = 1 ∧ shape(result) = shape(mask) ∧ pass_thru = result
+  · base ∈ memref, rank=1, d0≥0|?, elt ∈ int|index|float
+  · indices ∈ index
+  · mask ∈ vector, rank 不定, elt ∈ int
+  · pass_thru ∈ vector, rank 不定, elt ∈ int|index|float
+  · result ∈ vector, rank 不定, elt ∈ int|index|float
+
+## vector.maskedstore
+(base, indices, mask, valueToStore): 
+  AnyMemRef(base)
+  ∧ Index(indices)
+  ∧ «vector of 1-bit signless integer values»(mask)
+  ∧ AnyVectorOfNonZeroRank(valueToStore)
+  ∧ elt(valueToStore) = elt(base) ∧ rank(base) = 1 ∧ shape(valueToStore) = shape(mask)
+  · base ∈ memref, rank=1, d0≥0|?, elt ∈ int|index|float
+  · indices ∈ index
+  · mask ∈ vector, rank 不定, elt ∈ int
+  · valueToStore ∈ vector, rank 不定, elt ∈ int|index|float
+
+## vector.multi_reduction   属性实例 {'kind': '#vector.kind<add>', 'reduction_dims': 'array<i64: 1>'}
+(source, acc, dest): 
+  AnyVectorOfNonZeroRank(source)
+  ∧ dest = acc
+  ∧ dest = vector<dims(source) 删去 reduction_dims, elt(source), scalable 随之>（全删则为 elt(source)）
+  · source ∈ vector, rank 不定, elt ∈ int|index|float
+  · acc ∈ vector, rank 不定, elt ∈ int|index|float
+  · dest ∈ vector, rank 不定, elt ∈ int|index|float
+
+## vector.outerproduct   属性实例 {'kind': '#vector.kind<add>'}
+(lhs, rhs, acc, v): 
+  AnyVectorOfNonZeroRank(lhs)
+  ∧ AnyVectorOfNonZeroRank(acc)
+  ∧ elt(v) = elt(lhs)
+  ∧ elt(v) = elt(rhs)
+  ∧ rank(lhs)=1 ∧ (rhs:vector ? rank(rhs)=1 ∧ rank(v)=2 ∧ dim(v,0)=dim(lhs,0) ∧ dim(v,1)=dim(rhs,0) ∧ ¬(scalable(lhs) ∧ ¬scalable(rhs)) : rank(v)=1 ∧ dim(v,0)=dim(lhs,0)) ∧ acc = v ∧ kind 支持 elt(v)
+  · lhs ∈ vector, rank=1, d0≥1, elt ∈ int|index|float
+  · rhs ∈ int|index|float|tensor|memref|vector, rank 不定, elt ∈ int|index|float
+  · acc ∈ vector, rank 不定, elt ∈ int|index|float
+  · v ∈ vector, rank 不定, elt ∈ int|index|float
+
+## vector.print
+(source): 
+  anonymous_785(source)
+  · source ∈ int|index|float|vector, rank 不定, elt ∈ int|index|float
+
+## vector.reduction   属性实例 {'kind': '#vector.kind<add>'}
+(vector, acc, dest): 
+  AnyVectorOfAnyRank(vector)
+  ∧ elt(dest) = elt(vector)
+  ∧ acc = dest
+  ∧ rank(vector) ≤ 1 ∧ combiningKind 支持 dest 的元素（属性给定）
+  · vector ∈ vector, rank 不定, elt ∈ int|index|float
+  · acc ∈ int|index|float
+  · dest ∈ int|index|float
+
+## vector.scalable.extract   属性实例 {'pos': '4 : i64'}
+(source, result): 
+  « of ranks 1»(source)
+  ∧ « of ranks 1»(result)
+  ∧ elt(source) = elt(result)
+  ∧ ¬scalable(result) ∧ pos mod dim(result,0) = 0
+  · source ∈ vector, rank=1, d0≥1, elt ∈ int|index|float
+  · result ∈ vector, rank=1, d0≥1, elt ∈ int|index|float
+
+## vector.scalable.insert   属性实例 {'pos': '4 : i64'}
+(valueToStore, dest, result): 
+  « of ranks 1»(valueToStore)
+  ∧ « of ranks 1»(dest)
+  ∧ elt(valueToStore) = elt(dest)
+  ∧ dest = result
+  ∧ ¬scalable(valueToStore) ∧ pos mod dim(valueToStore,0) = 0
+  · valueToStore ∈ vector, rank=1, d0≥1, elt ∈ int|index|float
+  · dest ∈ vector, rank=1, d0≥1, elt ∈ int|index|float
+  · result ∈ vector, rank=1, d0≥1, elt ∈ int|index|float
+
+## vector.scan   属性实例 {'reduction_dim': '1 : i64', 'kind': '#vector.kind<add>', 'inclusive': 'true'}
+(source, initial_value, dest, accumulated_value): 
+  AnyVectorOfNonZeroRank(source)
+  ∧ AnyVectorOfAnyRank(initial_value)
+  ∧ source = dest
+  ∧ initial_value = accumulated_value
+  ∧ reduction_dim < rank(source) ∧ shape(initial_value) = shape(source) 删去 reduction_dim ∧ kind 支持 elt(dest)
+  · source ∈ vector, rank 不定, elt ∈ int|index|float
+  · initial_value ∈ vector, rank 不定, elt ∈ int|index|float
+  · dest ∈ vector, rank 不定, elt ∈ int|index|float
+  · accumulated_value ∈ vector, rank 不定, elt ∈ int|index|float
+
+## vector.scatter
+(base, offsets, indices, mask, valueToStore, result): 
+  Index(offsets)
+  ∧ «vector of integer or index values»(indices)
+  ∧ «vector of 1-bit signless integer values»(mask)
+  ∧ AnyVectorOfNonZeroRank(valueToStore)
+  ∧ AnyRankedTensor(result)
+  ∧ base : memref|ranked tensor ∧ elt(valueToStore) = elt(base) ∧ rank(base) = 1 ∧ shape(valueToStore) = shape(indices) = shape(mask)
+  · base ∈ tensor|memref, rank=1, d0≥0|?, elt ∈ int|index|float
+  · offsets ∈ index
+  · indices ∈ vector, rank 不定, elt ∈ int|index
+  · mask ∈ vector, rank 不定, elt ∈ int
+  · valueToStore ∈ vector, rank 不定, elt ∈ int|index|float
+  · result ∈ tensor, rank 不定, elt ∈ int|index|float|complex
+
+## vector.shape_cast
+(source, result): 
+  AnyVectorOfAnyRank(source)
+  ∧ AnyVectorOfAnyRank(result)
+  ∧ numel(source) = numel(result) ∧ nscalable(source) = nscalable(result)
+  · source ∈ vector(未判定)
+  · result ∈ vector, rank 不定, elt ∈ int|index|float
+
+## vector.shuffle   属性实例 {'mask': 'array<i64: 0, 3, -1>'}
+(v1, v2, vector): 
+  AnyFixedVectorOfAnyRank(v1)
+  ∧ AnyFixedVectorOfAnyRank(v2)
+  ∧ elt(vector) = elt(v2)
+  ∧ vector = vector<|mask| ++ dims(v1)[1:], elt(v1)>（非可伸缩）∧ (rank(v1)=rank(v2)=0 ∧ rank(vector)=1 ∨ rank 皆同) ∧ i≥1: dim 皆同 ∧ dim(vector,0) = |mask| > 0 ∧ mask 元素 ∈ [0, n₀+n₁) ∪ {−1}
+  · v1 ∈ vector, rank 不定, elt ∈ int|index|float
+  · v2 ∈ vector, rank 不定, elt ∈ int|index|float
+  · vector ∈ vector, rank 不定, elt ∈ int|index|float
+
+## vector.step
+(result): 
+  «vector of index values of ranks 1»(result)
+  · result ∈ vector, rank=1, d0≥1, elt ∈ index
+
+## vector.store
+(valueToStore, base, indices): 
+  AnyVectorOfAnyRank(valueToStore)
+  ∧ AnyMemRef(base)
+  ∧ Index(indices)
+  ∧ (¬scalable(valueToStore) ∧ (rank(valueToStore)=0 ∨ numel(valueToStore)=1) ∨ lastUnitStride(base)) ∧ rank(base) ≥ rank(valueToStore) ∧ (elt(base):vector ? elt(base) = valueToStore : elt(valueToStore) = elt(base)) ∧ rank(base) = 1
+  · valueToStore ∈ vector, rank 不定, elt ∈ int|index|float
+  · base ∈ memref, rank=1, d0≥0|?, elt ∈ int|index|float
+  · indices ∈ index
+
+## vector.to_elements
+(source, elements): 
+  AnyVectorOfAnyRank(source)
+  ∧ ¬scalable(source) ∧ numel(source) = 1 ∧ elementsᵢ = elt(source)
+  · source ∈ vector, rank 不定, elt ∈ int|index|float
+  · elements ∈ int|index|float
+
+## vector.transfer_read   属性实例 {'permutation_map': 'affine_map<(d0) -> (0, d0)>', 'in_bounds': '[true, false]'}
+(base, indices, padding, mask, vector): 
+  Index(indices)
+  ∧ AnyVectorOfAnyRank(vector)
+  ∧ 1 = rank(base) ∧ transfer[map=affine_map<(d0) -> (0, d0)>, in_bounds=[true, false]](源 base, padding padding, 掩码 mask, 向量 vector)
+  · base ∈ tensor|memref|index(未判定), rank=1, d0≥0|?, elt ∈ int|index|float
+  · indices ∈ index
+  · padding ∈ int|index|float
+  · mask ∈ vector, rank=1, d0≥1, elt ∈ int
+  · vector ∈ vector, rank=2, d0≥1, d1≥1, elt ∈ int|index|float
+
+## vector.transfer_write   属性实例 {'permutation_map': 'affine_map<(d0) -> (d0)>', 'in_bounds': '[false]'}
+(valueToStore, base, indices, mask, result): 
+  AnyVectorOfAnyRank(valueToStore)
+  ∧ Index(indices)
+  ∧ 1 = rank(base) ∧ transfer[map=affine_map<(d0) -> (d0)>, in_bounds=[false]](向量 valueToStore, 目标 base, 掩码 mask) ∧ (base:tensor ⇔ 有结果 = base)
+  · valueToStore ∈ vector, rank=1, d0≥1, elt ∈ int|index|float
+  · base ∈ tensor, rank=1, d0≥0|?, elt ∈ int|index|float|complex
+  · indices ∈ index
+  · mask ∈ vector, rank=1, d0≥1, elt ∈ int
+  · result ∈ tensor, rank=1, d0≥0|?, elt ∈ int|index|float|complex
+
+## vector.transpose   属性实例 {'permutation': 'array<i64: 1, 0>'}
+(vector, result): 
+  AnyVectorOfAnyRank(vector)
+  ∧ AnyVectorOfAnyRank(result)
+  ∧ elt(result) = elt(vector)
+  ∧ transpose[perm=[1, 0]](vector, result)
+  · vector ∈ vector, rank=2, d0≥1, d1≥1, elt ∈ int|index|float
+  · result ∈ vector, rank=2, d0≥1, d1≥1, elt ∈ int|index|float
+
+## vector.type_cast
+(memref, result): 
+  «statically shaped memref of any type values»(memref)
+  ∧ AnyMemRef(result)
+  ∧ canonicalIdentity(layout(memref)) ∧ identity(layout(result)) ∧ space 同 ∧ 底层标量同 ∧ 拼接形状(memref 维 ++ 元素 vector 维)相同
+  · memref ∈ memref, rank 不定, elt ∈ int|index|float|complex
+  · result ∈ memref, rank 不定, elt ∈ int|index|float|complex
+
+## vector.yield
+(operands): 
+  
+  · operands ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+
+# 缺口
+

@@ -1,0 +1,108 @@
+# affine：14 个 op 已入词汇，0 个缺口（由 model/gen_opsig.py 生成，勿手改）
+
+## affine.apply   属性实例 {'map': 'affine_map<(d0) -> (d0 * 2)>'}
+(mapOperands, v): 
+  Index(mapOperands)
+  ∧ Index(v)
+  · mapOperands ∈ index
+  · v ∈ index
+
+## affine.delinearize_index   属性实例 {'static_basis': 'array<i64: 4, -9223372036854775808>'}
+(linear_index, dynamic_basis, multi_index): 
+  #结果(输入)索引 ∈ {#static_basis, #static_basis+1} ∧ #dynamic_basis = static_basis 中 ? 的个数
+  · linear_index ∈ 
+  · dynamic_basis ∈ 
+  · multi_index ∈ 
+
+## affine.for   属性实例 {'lowerBoundMap': 'affine_map<(d0) -> (d0)>', 'upperBoundMap': 'affine_map<(d0) -> (d0 + 8)>', 'step': '1 : index'}   区域实例 (body.iv, body.iter0) … affine.yield(body.yield0)
+(lowerBoundOperands, upperBoundOperands, inits, results, body.iv, body.iter0, body.yield0): 
+  C++ verify（affine.for，见 sigform._AFF：端口数 = map 维 + 符号数、memref 秩 = map 结果数、元素类型一致、区域终结子 ≡ 结果）
+  · lowerBoundOperands ∈ index
+  · upperBoundOperands ∈ index
+  · inits ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+  · results ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+  · body.iv ∈ index
+  · body.iter0 ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+  · body.yield0 ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+
+## affine.if   属性实例 {'condition': 'affine_set<(d0) : (d0 - 10 >= 0)>'}   区域实例 () … affine.yield(then.yield0) | () … affine.yield(else.yield0)
+(v, results, then.yield0, else.yield0): 
+  C++ verify（affine.if，见 sigform._AFF：端口数 = map 维 + 符号数、memref 秩 = map 结果数、元素类型一致、区域终结子 ≡ 结果）
+  · v ∈ index
+  · results ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+  · then.yield0 ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+  · else.yield0 ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+
+## affine.linearize_index   属性实例 {'static_basis': 'array<i64: 4, -9223372036854775808>'}
+(multi_index, dynamic_basis, linear_index): 
+  #结果(输入)索引 ∈ {#static_basis, #static_basis+1} ∧ #dynamic_basis = static_basis 中 ? 的个数
+  · multi_index ∈ 
+  · dynamic_basis ∈ 
+  · linear_index ∈ 
+
+## affine.load   属性实例 {'map': 'affine_map<(d0) -> (d0, d0 + 1)>'}
+(memref, indices, result): 
+  C++ verify（affine.load，见 sigform._AFF：端口数 = map 维 + 符号数、memref 秩 = map 结果数、元素类型一致、区域终结子 ≡ 结果）
+  · memref ∈ memref, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|index|float|complex
+  · indices ∈ index
+  · result ∈ int|index|float|complex|memref|vector, rank 不定, elt ∈ int|index|float|complex
+
+## affine.max   属性实例 {'map': 'affine_map<(d0) -> (d0, 16)>'}
+(operands, v): 
+  Index(operands)
+  ∧ Index(v)
+  · operands ∈ index
+  · v ∈ index
+
+## affine.min   属性实例 {'map': 'affine_map<(d0) -> (d0, 16)>'}
+(operands, v): 
+  Index(operands)
+  ∧ Index(v)
+  · operands ∈ index
+  · v ∈ index
+
+## affine.parallel   属性实例 {'lowerBoundsMap': 'affine_map<() -> (0, 0)>', 'lowerBoundsGroups': 'dense<1> : tensor<2xi32>', 'upperBoundsMap': 'affine_map<()[s0] -> (s0, 8)>', 'upperBoundsGroups': 'dense<1> : tensor<2xi32>', 'steps': '[1, 1]', 'reductions': '[0]'}   区域实例 (body.iv0, body.iv1) … affine.yield(body.yield0)
+(mapOperands, results, body.iv0, body.iv1, body.yield0): 
+  C++ verify（affine.parallel，见 sigform._AFF：端口数 = map 维 + 符号数、memref 秩 = map 结果数、元素类型一致、区域终结子 ≡ 结果）
+  · mapOperands ∈ index
+  · results ∈ float
+  · body.iv0 ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+  · body.iv1 ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+  · body.yield0 ∈ float
+
+## affine.prefetch   属性实例 {'map': 'affine_map<(d0) -> (d0)>', 'isWrite': 'false', 'localityHint': '3 : i32', 'isDataCache': 'true'}
+(memref, indices): 
+  C++ verify（affine.prefetch，见 sigform._AFF：端口数 = map 维 + 符号数、memref 秩 = map 结果数、元素类型一致、区域终结子 ≡ 结果）
+  · memref ∈ memref, rank=1, d0≥0|?, elt ∈ int|index|float|complex
+  · indices ∈ index
+
+## affine.store   属性实例 {'map': 'affine_map<(d0) -> (d0, d0 + 1)>'}
+(value, memref, indices): 
+  C++ verify（affine.store，见 sigform._AFF：端口数 = map 维 + 符号数、memref 秩 = map 结果数、元素类型一致、区域终结子 ≡ 结果）
+  · value ∈ int|index|float|complex|memref|vector, rank 不定, elt ∈ int|index|float|complex
+  · memref ∈ memref, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|index|float|complex
+  · indices ∈ index
+
+## affine.vector_load   属性实例 {'map': 'affine_map<(d0) -> (d0, d0 + 1)>'}
+(memref, indices, result): 
+  AnyVectorOfNonZeroRank(result)
+  ∧ C++ verify（affine.vector_load，见 sigform._AFF：端口数 = map 维 + 符号数、memref 秩 = map 结果数、元素类型一致、区域终结子 ≡ 结果）
+  · memref ∈ memref, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|index|float
+  · indices ∈ index
+  · result ∈ vector, rank 不定, elt ∈ int|index|float
+
+## affine.vector_store   属性实例 {'map': 'affine_map<(d0) -> (d0, d0 + 1)>'}
+(value, memref, indices): 
+  AnyVectorOfNonZeroRank(value)
+  ∧ C++ verify（affine.vector_store，见 sigform._AFF：端口数 = map 维 + 符号数、memref 秩 = map 结果数、元素类型一致、区域终结子 ≡ 结果）
+  · value ∈ vector, rank 不定, elt ∈ int|index|float
+  · memref ∈ memref, rank=2, d0≥0|?, d1≥0|?, elt ∈ int|index|float
+  · indices ∈ index
+
+## affine.yield
+(operands): 
+  
+  · operands ∈ int|index|float|complex|none|function|tensor|memref|vector, rank 不定, elt ∈ int|index|float|complex
+
+# 缺口
+
