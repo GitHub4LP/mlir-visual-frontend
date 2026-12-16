@@ -64,7 +64,7 @@ _TOK = re.compile(r'''
  | (?P<chr>'(?:\\.|[^'\\])')
  | (?P<num>0[xX][0-9a-fA-F]+[uUlL]*|\d+(?:\.\d+)?[uUlLfF]*)
  | (?P<id>(?:::)?[A-Za-z_]\w*(?:::~?[A-Za-z_]\w*)*)
- | (?P<op>->|\+\+|--|<<=|>>=|<=|>=|==|!=|&&|\|\||\+=|-=|\*=|/=|::|<<|[-+*/%<>=!&|^~?:;,.(){}\[\]])
+ | (?P<op>->|\+\+|--|<<=|>>=|<=|>=|==|!=|&&|\|\||\+=|-=|\*=|/=|\|=|&=|\^=|::|<<|[-+*/%<>=!&|^~?:;,.(){}\[\]])
 ''', re.S | re.X)
 
 def lex(s):
@@ -262,7 +262,7 @@ class P:
         return e
     def assign(self):
         l = self.ternary()
-        if self.pk()[0] == 'op' and self.pk()[1] in ('=', '+=', '-=', '*=', '/='):
+        if self.pk()[0] == 'op' and self.pk()[1] in ('=', '+=', '-=', '*=', '/=', '|=', '&=', '^='):
             op = self.nx()[1]; r = self.assign(); return ('assign', op, l, r)
         return l
     def ternary(self):
@@ -350,6 +350,7 @@ class P:
             elif self.isop('.') and self.isop('.', 1): return e     # 包展开 x...（由 args 处理）
             elif self.isop('.') or self.isop('->'):
                 self.nx(); nm = self.nx()[1]
+                if nm == 'template': nm = self.nx()[1]          # x.template f<T>(…)
                 if self.isop('<') and nm in TEMPLATE_FNS: targs = self._targs(); e = ('mem', e, nm, targs)
                 elif self.isop('<'):                       # 第 95 轮：成员函数模板 x.f<T>(…)（如 lookupNearestSymbolFrom<GridOp>）：模板实参后紧跟 '(' 才认
                     j = self.i
@@ -384,7 +385,7 @@ def _dialect_files(dia):
     # 第 82 轮：方言共用的工具源（Dialect/Utils/ReshapeOpsUtils.{h,cpp}）排在方言自身文件之后，同名时方言文件优先
     return sorted(set(out)) + [os.path.join(CPP_DIR, x) for x in SHARED_SRC if os.path.exists(os.path.join(CPP_DIR, x))]
 
-SHARED_SRC = ('Utils_ReshapeOpsUtils.h', 'Utils_ReshapeOpsUtils.cpp') + tuple(sorted(os.path.basename(f) for f in glob.glob(os.path.join(CPP_DIR, 'Interfaces_*.cpp'))))
+SHARED_SRC = ('Utils_ReshapeOpsUtils.h', 'Utils_ReshapeOpsUtils.cpp', 'IR_BuiltinTypes.cpp') + tuple(sorted(os.path.basename(f) for f in glob.glob(os.path.join(CPP_DIR, 'Interfaces_*.cpp'))))
 # 第 83 轮：mlir/lib/Interfaces/*.cpp（接口 verify 的自由函数，如 verifyOffsetSizeAndStrideOp、verifyCastInterfaceOp）同样排在方言文件之后
 
 @functools.lru_cache(None)
@@ -470,7 +471,7 @@ def find_functions(dia, name, extra=()):
     for f in files:
         if not os.path.exists(f): continue
         s = _file(f)
-        for m in re.finditer(r'(template\s*<([^>]*)>\s*)?(?:static\s+|inline\s+)*(?:[\w:]+(?:<[^;{}()]*>)?[\s\*&]+)(?:\w+::)*\b' + re.escape(name) + r'\s*\(((?:[^()]|\([^()]*\))*)\)\s*\{', s):
+        for m in re.finditer(r'(template\s*<((?:[^<>]|<[^<>]*>)*)>\s*)?(?:static\s+|inline\s+)*(?:[\w:]+(?:<[^;{}()]*>)?[\s\*&]+)(?:\w+::)*\b' + re.escape(name) + r'\s*\(((?:[^()]|\([^()]*\))*)\)\s*\{', s):
             tps = [x.split()[-1] + ('...' if '...' in x else '') for x in (m.group(2) or '').split(',') if x.strip()]
             out.append((tps, m.group(3), _body_at(s, m.end())))
     return out
@@ -573,7 +574,13 @@ def iface_methods(dia, opname):
     """接口方法的缺省体（methodBody / defaultBody；$_op ⇒ 自身）：{名字: (参数表, 体)}，先出现者优先。"""
     import odsjson as O
     d = O.records(dia); out = {}
-    for t, rec in op_ifaces(dia, opname):
+    recs = list(op_ifaces(dia, opname)); i_ = 0
+    while i_ < len(recs):                                                    # 基接口（baseInterfaces，如 LinalgOp ⊃ IndexingMapOpInterface）的方法排在后面
+        for b in recs[i_][1].get('baseInterfaces') or []:
+            bn = b.get('def') if isinstance(b, dict) else b; br = d.get(bn)
+            if isinstance(br, dict) and br.get('methods') is not None and all(br is not r_ for _, r_ in recs): recs.append((bn, br))
+        i_ += 1
+    for t, rec in recs:
         for m in rec.get('methods') or []:
             mm = d.get(m['def']) if isinstance(m, dict) and 'def' in m else m
             if not isinstance(mm, dict) or not mm.get('name'): continue
@@ -1208,8 +1215,8 @@ class Interp:
                 a, b = _num(self.ev(e[2], env)), _num(self.ev(e[3], env))
                 # 第 98 轮：逐项求值（原字典字面量会先算全部分支：x += 0 也触发除零判拒）；整数除法按 C++ 截断、不经浮点
                 op_ = e[1]
-                if op_ not in ('+=', '-=', '*=', '/='): raise CppUnknown(f'复合赋值 {op_}')
-                v = a + b if op_ == '+=' else a - b if op_ == '-=' else a * b if op_ == '*=' else _tdiv(a, b)
+                if op_ not in ('+=', '-=', '*=', '/=', '|=', '&=', '^='): raise CppUnknown(f'复合赋值 {op_}')
+                v = a + b if op_ == '+=' else a - b if op_ == '-=' else a * b if op_ == '*=' else _tdiv(a, b) if op_ == '/=' else a | b if op_ == '|=' else a & b if op_ == '&=' else a ^ b
             self.store(e[2], v, env); return v
         if k == 'cast_c':
             v_ = self.ev(e[2], env)

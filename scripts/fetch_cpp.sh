@@ -84,6 +84,8 @@ for p in \
   mlir/lib/Interfaces/ViewLikeInterface.cpp \
   mlir/lib/IR/Operation.cpp \
   mlir/lib/IR/SymbolTable.cpp \
+  mlir/lib/IR/BuiltinTypes.cpp \
+  mlir/lib/IR/BuiltinTypeInterfaces.cpp \
   mlir/lib/Dialect/Utils/StaticValueUtils.cpp \
 ; do f=$(echo $p | sed "s#mlir/lib/Dialect/##; s#mlir/include/mlir/Dialect/##; s#mlir/lib/##; s#/#_#g"); [ -s "$f" ] || curl -sfL "https://raw.githubusercontent.com/llvm/llvm-project/$C/$p" -o "$f"; done
 ls *.cpp | wc -l

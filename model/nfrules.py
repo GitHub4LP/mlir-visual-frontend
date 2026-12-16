@@ -339,8 +339,12 @@ def _dps(S):
     """verifyDestinationStyleOpInterface：每个 init 是 tensor 或 memref（含无秩）；tensor 结果个数 = tensor init 个数；
     第 i 个 init 若为 tensor，则第 i 个结果存在且类型与之相同（getTiedOpResult 按 init 下标取结果；越界为断言，按拒绝）。"""
     g = dps_init_group(S)
-    if g is None: return None
     outs = [nm for nm, *_ in S['outs']]
+    txt = (_op_record(S['op']) or {}).get('extraClassDeclaration') or ''
+    if g is None and _re.search(r'getDpsInitsMutable\(\)\s*\{\s*return\s+MutableOperandRange\(getOperation\(\),\s*/\*start=\*/\d+,\s*/\*length=\*/0\);', txt):   # 无 init
+        f0 = lambda *R: not any(t[0] == 'tensor' for grp in R for t in grp); f0._noinit = True
+        return [_r(outs, 'DPS：无 init ⇒ 无 tensor 结果', f0)] if outs else []
+    if g is None: return None
     def f(I, *R):
         res = [t for grp in R for t in grp]
         if any(t[0] not in ('tensor', 'memref') for t in I): return False
@@ -357,6 +361,8 @@ def apply(S, reg=None):
     S = dict(S); S['rel'] = list(S['rel']); S.setdefault('nf_covered', [])
     if S['op'] in reg:
         covers, mk = reg[S['op']]
+        import sys as _sys
+        if S['op'] in getattr(_sys.modules.get('sigform'), 'CPPCOMP_NF', ()): covers = covers - set(IFACE)   # C++ verify 已改走编译：接口 verify 仍按 IFACE 通用规则单独施加
         S['rel'] += mk(S)
         S['nf_covered'] = S['nf_covered'] + [d for d in S['declared'] if d in covers]
         S['declared'] = [d for d in S['declared'] if d not in covers]
@@ -366,6 +372,9 @@ def apply(S, reg=None):
         for d in [d for d in S['declared'] if d in IFACE]:
             rs = IFACE[d](S)
             if rs is None: continue
+            for r_ in rs:
+                try: r_[4]._iface = True                                    # 接口通用规则标记（不随 op 的 C++ verify 替换）
+                except (AttributeError, IndexError, TypeError): pass
             S['rel'] += rs; S['nf_covered'].append(d); S['declared'] = [x for x in S['declared'] if x != d]
     return S
 
@@ -1008,7 +1017,15 @@ for _op in ('linalg.matmul', 'linalg.batch_matmul', 'linalg.batch_reduce_matmul'
     CANDIDATES[_op] = ({'C++ verify()'}, _hand_cxx_rules); REG[_op] = CANDIDATES[_op]
 
 _linalg_iface0, _contr_iface0 = _linalg_iface, _contr_iface
+def _hand_iface(S):
+    """linalg.transpose/broadcast 的 LinalgOp 接口部分（op 的 C++ verify 改走编译时单独施加）：同 _transpose_rules/_broadcast_rules 去掉 C++ 部分。"""
+    mk = {'linalg.transpose': _transpose_rules, 'linalg.broadcast': _broadcast_rules}[S['op']]
+    (_, refs, txt, f, a), = [(x[0], [n for _, n in x[1]], x[3], x[4], x[5]) for x in mk(S)]
+    def g(*args): return f(*args)          # Python 层：仍用合取全式（蕴含接口部分），符号层见 sigform._g_hand_iface
+    return [_r(refs, 'LinalgOp 接口（' + S['op'] + '）：操作数纯 tensor 或纯 memref、均为有秩 shaped、元素类型一致（区域块参数由构造器给出）', g, attrs=True)]
 def _linalg_iface(S):
+    import sys as _sys
+    if S['op'] in ('linalg.transpose', 'linalg.broadcast') and S['op'] in getattr(_sys.modules.get('sigform'), 'CPPCOMP_NF', ()): return _hand_iface(S)
     return _hand_linalg(S) if S['op'] in HAND5 else _linalg_iface0(S)
 def _contr_iface(S):
     return _hand_contr(S) if S['op'] in HAND5 else _contr_iface0(S)
@@ -1126,6 +1143,7 @@ def _softmax_rules(S):
             return 0 <= dim[0] < len(_shpv(I[0]))
         except _Crash: return False
     def e(I, O): return len(I) == len(O) == 1 and TS.shaped(I[0]) and TS.shaped(O[0]) and I[0][2] == O[0][2]
+    e._iface = True                                     # ODS trait 规则（非 C++ verify），不随 C++ verify 编译替换
     return [_r(['input', 'output'], 'elt(input) = elt(output)（TCopVTEtIsSameAs<0,1>）', e),
             _r(['input', 'output', 'result'], 'linalg.softmax：input/output 有秩且逐维相容；0 ≤ dimension < rank(input)', f, attrs=True)]
 

@@ -260,7 +260,11 @@ def rel(k, groups, opd, res, x):
         return z3.Or(c[0] == Ty.I(1, SIGNLESS), z3.And(ranked(c[0]), ranked(r[0]), dims_eq(c[0], r[0])))
     if k == 'nf':
         q = x[4].__qualname__.split('.<locals>')[0]
-        if q in ('rule', 'rule_iface', 'rule_infer') and _CUR_OP[0] in OPRULE: return OPRULE[_CUR_OP[0]](*groups)
+        if q in ('rule', 'rule_iface', 'rule_infer') and _CUR_OP[0] in OPRULE: return _oprule(_CUR_OP[0], OPRULE)(*groups)
+        iface_ = getattr(x[4], '_iface', False) or q in {g.__name__ for g in NF.IFACE.values()}                          # 接口通用规则（nfrules.apply 经 IFACE 施加者）不随 op 的 C++ verify 替换
+        if _NF_OFF[0] == _CUR_OP[0] and not iface_: return z3.BoolVal(True)         # 判等价用：关掉该 op 的 nf 人工规则
+        if _NF_ODS[0] == _CUR_OP[0] and (iface_ or _NF_ODS[1]): return z3.BoolVal(True)   # 判等价用：关掉接口人工规则（[1] 为真时连同 C++ 人工规则）
+        if not iface_ and _CUR_OP[0] in CPPCOMP_NF and _os.environ.get('CPPCOMP', '1') == '1': return _oprule(_CUR_OP[0], {})(*groups)   # nf 人工规则已由 C++ 编译取代的 op（双向判等价后）
         if q in _NFG: return _NFG[q](x[4])(*groups)          # 第 107 轮：端口组整体传入（可变组、属性参数）
         return nf_rule(x[4])(*[g[0] for g in groups])
     raise Untranslated(('rel', k))
@@ -316,7 +320,7 @@ def phi_g(dialect, opname, G_in, G_out, U, skip_cpp=False, allow_regions=False, 
     if castdecl: extra = [CASTDECL[opname](G_in[0][0], G_out[0][0])]          # 第 107 轮：CastOpInterface 宽度变化类
     if opname in EXTRARULE: extra.append(EXTRARULE[opname](*G_in, *G_out))
     if S['declared'] and opname in DECLRULE:     # 12-12 B：ODS 未接入 nfrules 的 C++ verify，按族归类
-        extra = [DECLRULE[opname](*G_in, *G_out)]
+        extra = [_oprule(opname, DECLRULE)(*G_in, *G_out)]
     elif S['declared'] and not castdecl: raise Untranslated(('declared', S['declared']))
     unk = [u for u in S['unknown'] if (opname, u.split(':')[0].replace('属性约束 ', '')) not in ATTRPRED_CPP]
     if unk: raise Untranslated(('unknown', str(unk)[:80]))
@@ -356,6 +360,20 @@ def phi_g(dialect, opname, G_in, G_out, U, skip_cpp=False, allow_regions=False, 
         if opname in DECLRULE or opname in EXTRARULE: LAB.append((_gdoc(OPDOC.get(opname, 'C++ verify'), G_in + G_out), e))
         else: LAB.append((('cast', [G_in[0][0], G_out[0][0]]), e))
     return z3.And(*cs, *extra), S
+def _oprule(op, tab):
+    """C++ verify 规则：cppcomp 从 C++ 源编译的公式只在两种情形下取代人工归类条目 tab[op]：
+    该 op 无人工条目，或已与人工条目判等价并删条目（CPPCOMP_ONLY）。未判等价者用人工条目（编译结果可能缺 verifyRegions 等）。
+    CPPCOMP=0 关闭（只用人工条目，供对照）。CPPCOMP_SRC 记每个 op 实际用的来源。"""
+    if _os.environ.get('CPPCOMP', '1') != '1' or op in tab and op not in CPPCOMP_ONLY: CPPCOMP_SRC[op] = 'manual'; return tab[op]
+    def f(*g):
+        import cppcomp
+        try:
+            r = cppcomp.compile_verify(op.split('.')[0], op)(*g); CPPCOMP_SRC[op] = 'compiled'; return r
+        except Untranslated as e:
+            if op not in tab: raise
+            CPPCOMP_SRC[op] = ('manual', e.args[0]); return tab[op](*g)
+    return f
+CPPCOMP_SRC = {}
 def _cname(dialect, cn):
     """端口约束的呈现名：具名约束用其名；匿名约束用其 summary。"""
     if not cn.startswith('anonymous_'): return cn
@@ -464,6 +482,7 @@ def _in_bounds(t, o, sz, st):
         if sz[i] != D and st[i] != D: c.append(o[i] + (sz[i] - 1) * st[i] < d)
         cs.append(z3.Implies(d != -1, z3.And(*c)))
     return z3.And(*cs)
+# 下两条为 C++ verify 编译取代前的人工规则：tensor 两 op 已走 cppcomp（_NFG_CC）；_g_insert_slice 仍供 parallel_insert_slice 用
 def _g_extract_slice(f):
     def r(Src, O_, Z, T, R):
         if len(Src) != 1 or len(R) != 1: return z3.BoolVal(False)
@@ -483,6 +502,8 @@ def _g_insert_slice(f):
         return z3.And(isT(d0), rk(d0) == len(sz), R[0] == d0, _rank_reduced(NF._dims_of(sz), el(d0), Src[0]), _in_bounds(d0, o, sz, st))
     return r
 _CUR_OP = [None]
+_NF_OFF = [None]
+_NF_ODS = [None, False]
 def _numdyn(t):        # 动态维个数（计数原子；rk ≤ W 时精确，rk > W 时尾部按复制列计）
     e = z3.Sum([z3.If(z3.And(i < rk(t), DIMS[i](t) == -1), 1, 0) for i in range(RMAX)])
     return e + z3.If(rk(t) > RMAX, (rk(t) - RMAX) * z3.If(DIMS[RMAX - 1](t) == -1, 1, 0), 0)
@@ -564,17 +585,9 @@ def _select(C, T, F_, R):
     c, r = C[0], R[0]
     return z3.Or(c == Ty.I(1, SIGNLESS), z3.And(z3.Or(isT(r), isV(r)), c == i1same(r)))
 OPRULE = {
-    'arith.select': _select,
     'arith.constant': lambda *G: z3.And(*[z3.Implies(isI(t), signless_int(t)) for g in G for t in g]),   # 值属性种类由图给定（具体检查）
     'arith.scaling_extf': lambda *G: CASTDECL['arith.scaling_extf'](G[0][0], G[-1][0]),     # verifyExtOp ≡ 同一宽度规则
-    'arith.scaling_truncf': lambda *G: CASTDECL['arith.scaling_truncf'](G[0][0], G[-1][0]),
     'tensor.gather': _gather, 'tensor.scatter': _scatter,
-    'tensor.collapse_shape': lambda Src, R: _reshape_like(Src[0], R[0], _reassoc()),
-    'tensor.expand_shape': _expand,
-    'tensor.extract': lambda T, Ix, R: rk(T[0]) == len(Ix),
-    'tensor.insert': lambda Sc, D, Ix, R: rk(D[0]) == len(Ix),
-    'tensor.empty': lambda Ds, R: _numdyn(R[0]) == len(Ds),
-    'tensor.splat': lambda X, Ds, R: _numdyn(R[0]) == len(Ds),
     'tensor.reshape': _reshape, 'tensor.concat': _concat, 'tensor.bitcast': _bitcast_t,
 }
 SHIFT_OPS = set()      # 12-14：用到符号下标列（尾对齐/符号偏移拼接）的 op：秩 > W 时判定偏窄（误拒侧），秩 ≤ W 时精确（spec §12.5）
@@ -614,7 +627,12 @@ def _g_transpose(f):   # permutation 为图给定常量：rk 相同 = |p|，p �
         return z3.And(rk(a) == len(p), rk(b) == len(p), *[_col(b, i) == _col(a, p[i]) for i in range(len(p))])
     return r
 _NFG = {'_load': _g_load, '_store': _g_load, '_bcast': _g_bcast, '_shape_cast': _g_shape_cast, '_transpose': _g_transpose,
-        '_tcast': _g_tcast, '_dim': _g_dim, '_dps': _g_dps, '_extract_slice': _g_extract_slice, '_insert_slice': _g_insert_slice}
+        '_tcast': _g_tcast, '_dim': _g_dim, '_dps': _g_dps}
+# nf 层人工规则（nfrules / _NFG）已与 cppcomp 编译结果双向判等价的 op：改用编译结果（CPPCOMP=0 时仍用人工规则作对照）
+CPPCOMP_NF = ['arith.bitcast', 'arith.extf', 'arith.extsi', 'arith.extui', 'arith.fptosi', 'arith.fptoui', 'arith.index_cast', 'arith.index_castui',
+              'arith.sitofp', 'arith.truncf', 'arith.trunci', 'arith.uitofp', 'memref.load', 'memref.store', 'tensor.cast', 'tensor.dim', 'tensor.extract_slice', 'tensor.insert_slice',
+              'vector.broadcast', 'vector.shape_cast', 'vector.transpose', 'vector.transfer_read', 'vector.transfer_write', 'linalg.transpose', 'linalg.softmax', 'linalg.matmul', 'linalg.batch_matmul', 'linalg.batch_reduce_matmul', 'linalg.contract', 'linalg.winograd_filter_transform', 'linalg.winograd_input_transform', 'linalg.winograd_output_transform', 'linalg.pack', 'linalg.unpack']
+CPPCOMP_NF += [x for x in _os.environ.get('CPPCOMP_NF_EXTRA', '').split(',') if x]   # 判等价试验用
 
 # ── 12-12 B（按 C++ 校验函数分族归类，人工；每条注明来源函数）：memref 族 ──
 # layout 查询：isIdentity ⇔ lk = 0；getStridesAndOffset：lk 0 为行主序规范步长，lk 1 为显式，lk 2 查驻留表（线性单结果 affine_map 可得，否则失败）。
@@ -684,19 +702,12 @@ def _reinterpret(S, O_, Z, T, R):   # ReinterpretCastOp::verify
 OPRULE.update({
     'memref.alloc': lambda Ds, Sy, M: z3.And(isM(M[0]), _numdyn(M[0]) == len(Ds), z3.If(_is_id(M[0]), len(Sy) == 0, _nsym(M[0]) == len(Sy))),   # verifyAllocLikeOp
     'memref.alloca': lambda Ds, Sy, M: z3.And(isM(M[0]), _numdyn(M[0]) == len(Ds), z3.If(_is_id(M[0]), len(Sy) == 0, _nsym(M[0]) == len(Sy))),  # 同上；祖先 AutomaticAllocationScope 为上下文条件，不在类型签名
-    'memref.prefetch': lambda M, Ix: rk(M[0]) == len(Ix),
-    'memref.assume_alignment': lambda M, R: z3.BoolVal(_pow2(int(_re.sub(r'\D', '', _attr('alignment').split(':')[0]) or 0))),
-    'memref.atomic_rmw': _rmw,
-    'memref.realloc': lambda S, Dz, R: z3.And(_is_id(S[0]), _is_id(R[0]), Ty.ms(S[0]) == Ty.ms(R[0]), el(S[0]) == el(R[0]), (_numdyn(R[0]) > 0) == (len(Dz) > 0)),
     'memref.distinct_objects': lambda O_, R: z3.And(z3.BoolVal(len(O_) == len(R) and len(O_) > 0), *[a == b for a, b in zip(O_, R)]),   # verify + inferReturnTypes（结果类型 = 操作数类型）
     'memref.reshape': lambda S, Sh, R: z3.And(el(S[0]) == el(R[0]), z3.Implies(isM(S[0]), _is_id(S[0])),
                                               z3.Implies(_ranked_m(R[0]), z3.And(_is_id(R[0]), DIMS[0](Sh[0]) != -1, DIMS[0](Sh[0]) == rk(R[0])))),
-    'memref.view': lambda S, B, Z, R: z3.And(_is_id(S[0]), _is_id(R[0]), Ty.ms(S[0]) == Ty.ms(R[0]), _numdyn(R[0]) == len(Z)),
     'memref.cast': _mcast, 'memref.memory_space_cast': _mscast,
-    'memref.dim': lambda S, I, R: R[0] == Ty.Idx,
     'memref.extract_strided_metadata': lambda S, B, O_, Z, T: z3.And(_ranked_m(S[0]), rk(S[0]) == len(Z), rk(S[0]) == len(T),
         isM(B[0]), rk(B[0]) == 0, el(B[0]) == el(S[0]), Ty.ms(B[0]) == Ty.ms(S[0]), _is_id(B[0]), *[t == Ty.Idx for t in O_ + Z + T]),
-    'memref.reinterpret_cast': _reinterpret,
 })
 
 DECLRULE = {'memref.alloca': OPRULE['memref.alloca']}
@@ -750,17 +761,10 @@ def _comb_ok(k, e):
     if k in ('minnumf', 'maxnumf', 'minimumf', 'maximumf'): return isF(e)
     return z3.BoolVal(False)
 OPRULE.update({
-    'vector.load': lambda B, Ix, R: _ls(R[0], B[0], Ix),
-    'vector.store': lambda V, B, Ix: _ls(V[0], B[0], Ix),
-    'vector.maskedload': lambda B, Ix, Mk, P, R: z3.And(el(R[0]) == el(B[0]), rk(B[0]) == len(Ix), _shape_eq(R[0], Mk[0]), R[0] == P[0]),
-    'vector.maskedstore': lambda B, Ix, Mk, V: z3.And(el(V[0]) == el(B[0]), rk(B[0]) == len(Ix), _shape_eq(V[0], Mk[0])),
-    'vector.compressstore': lambda B, Ix, Mk, V: z3.And(el(V[0]) == el(B[0]), rk(B[0]) == len(Ix), DIMS[0](V[0]) == DIMS[0](Mk[0])),
-    'vector.expandload': lambda B, Ix, Mk, P, R: z3.And(el(R[0]) == el(B[0]), rk(B[0]) == len(Ix), DIMS[0](R[0]) == DIMS[0](Mk[0]), R[0] == P[0]),
     'vector.gather': lambda B, O_, Iv, Mk, P, R: z3.And(z3.Or(isM(B[0]), z3.And(isT(B[0]), rk(B[0]) >= 0)), el(R[0]) == el(B[0]), rk(B[0]) == len(O_),
                                                        _shape_eq(R[0], Iv[0]), _shape_eq(R[0], Mk[0]), R[0] == P[0]),
     'vector.scatter': lambda B, O_, Iv, Mk, V, *R: z3.And(z3.Or(isM(B[0]), z3.And(isT(B[0]), rk(B[0]) >= 0)), el(V[0]) == el(B[0]), rk(B[0]) == len(O_),
                                                          _shape_eq(V[0], Iv[0]), _shape_eq(V[0], Mk[0])),
-    'vector.reduction': lambda V, A, D: z3.And(rk(V[0]) <= 1, _comb_ok(_kind(), D[0])),
 })
 OPDOC.update({
     'vector.load': '(¬scalable($2) ∧ (rank($2)=0 ∨ numel($2)=1) ∨ lastUnitStride($0)) ∧ rank($0) ≥ rank($2) ∧ (elt($0):vector ? elt($0) = $2 : elt($2) = elt($0)) ∧ rank($0) = #$1',
@@ -821,6 +825,18 @@ def _cmask(R):
                 z3.BoolVal(not zero))
     return z3.If(rk(r) == 0, z3.BoolVal(len(m) == 1 and m[0] in (0, 1)), nd)
 def _dlbits(e): return z3.If(isI(e), Ty.iw(e), z3.If(isIdx(e), 64, fwidth(e)))
+def _p2c(x):           # llvm::PowerOf2Ceil（x ≤ 2^24 时精确；整数位宽上限 2^24 ⇒ 字节数 ≤ 2^21）
+    e = z3.IntVal(1 << 24)
+    for k in range(23, -1, -1): e = z3.If(x <= (1 << k), 1 << k, e)
+    return z3.If(x <= 0, 0, e)
+def dl_bits(e):
+    """DataLayout 默认（无 DLTI 规格）下的 getTypeSizeInBits（DataLayoutInterfaces.cpp getDefaultTypeSizeInBits）；−1 表 reportMissingDataLayout（致命 ⇒ 拒绝）。
+    complex<x>：alignTo(b, 8·P2C(⌈b/8⌉)) + b = 8·P2C(⌈b/8⌉) + b（b > 0 时对齐量 ≥ b）。实现 VectorElementTypeInterface 的外部类型（!llvm.ptr、!ptr.ptr）按其 DataLayoutTypeInterface 缺省 64 位；
+    其他外部类型按缺布局计（个别实现 DataLayoutTypeInterface 的外部类型因此偏误拒，披露）。vector/shaped 等此处不用。"""
+    def sc(t): return z3.If(isI(t), Ty.iw(t), z3.If(isIdx(t), 64, z3.If(isF(t), fwidth(t), -1)))
+    ci = Ty.ci(e); b = sc(ci)
+    return z3.If(Ty.is_Cx(e), z3.If(b < 0, -1, 8 * _p2c((b + 7) / 8) + b),
+                 z3.If(z3.And(Ty.is_Ext(e), Ty.ve(e)), 64, sc(e)))
 def _vbitcast(S, R):
     s, r = S[0], R[0]
     c = [z3.Implies(i < rk(s) - 1, DIMS[i](s) == DIMS[i](r)) for i in range(RMAX)]
@@ -835,7 +851,21 @@ def _canon_id(t):      # canonicalizeStridedLayout 后为恒等：lk=0，或步�
     # 规范式的符号自内向外编号；strided 属性与 lx=0 的规范文本按维序编号 ⇒ 仅 ≤1 个符号步长时二者一致。驻留的非规范文本（lx ≥ 1）按非恒等计（披露）。
     nd = z3.Sum([z3.If(z3.And(i < rk(t), F.STR[i](t) == F.KDYN), 1, 0) for i in range(RMAX)])
     form = z3.Or(Ty.lk(t) == 1, z3.And(Ty.lk(t) == 2, Ty.lx(t) == 0, Ty.lso(t) == 1))
-    return z3.Or(Ty.lk(t) == 0, z3.And(form, Ty.off(t) == 0, nd <= 1, *[z3.Implies(i < rk(t), F.STR[i](t) == _canon_stride(t, i)) for i in range(RMAX)]))
+    # 恰 1 个符号步长（仅 d0）时：规范式的仿射部分若与平坦重构同构（秩 2；或秩 3 且 dim2 = 1，operator+ 把 d2 + d1 排成 d1 + d2），
+    # simplifyAffineExpr 提前返回平坦式（d0*s0 在末），strided 侧走半仿射排序（d0*s0 在首）⇒ 不化为恒等（AffineExpr.cpp simplifyAffineExpr/orderCommutativeArgs）
+    one_bad = z3.Or(rk(t) == 2, z3.And(rk(t) == 3, DIMS[2](t) == 1))
+    return z3.Or(Ty.lk(t) == 0, z3.And(form, Ty.off(t) == 0, nd <= 1, z3.Or(nd == 0, z3.Not(one_bad)), *[z3.Implies(i < rk(t), F.STR[i](t) == _canon_stride(t, i)) for i in range(RMAX)]))
+def _canon_ty_eq(a, b):
+    """原语：a.canonicalizeStridedLayout() == b.canonicalizeStridedLayout()（MemRefType，BuiltinTypes.cpp）。
+    非布局字段相同；布局：两侧都化为恒等，或都不化为恒等且规范后的单结果 affine_map 相同——
+    同为 strided 属性（lk=1），或可转换形式（lk 1/2 规范文本 lx=0、lso=1）且偏移非 ?（符号编号方案一致，见 _mtranspose）时按步长/偏移/符号数比较；其余按布局字段全同。"""
+    ca, cb = _canon_id(a), _canon_id(b)
+    kc = lambda t: z3.Or(Ty.lk(t) == 1, z3.And(Ty.lk(t) == 2, Ty.lx(t) == 0, Ty.lso(t) == 1))
+    _, sa, oa = _so(a); _, sb, ob = _so(b)
+    same_map = z3.And(kc(a), kc(b), z3.Or(z3.And(Ty.lk(a) == 1, Ty.lk(b) == 1), oa != F.KDYN), oa == ob, Ty.ls(a) == Ty.ls(b),
+                      *[z3.Implies(i < rk(a), sa[i] == sb[i]) for i in range(RMAX)])
+    base = z3.And(Ty.sk(a) == Ty.sk(b), rk(a) == rk(b), el(a) == el(b), Ty.ms(a) == Ty.ms(b), *[z3.Implies(i < rk(a), DIMS[i](a) == DIMS[i](b)) for i in range(RMAX)])
+    return z3.And(base, z3.If(ca, cb, z3.And(z3.Not(cb), z3.Or(_lay_eq(a, b), same_map))))
 def _type_cast(M, R):
     s, r = M[0], R[0]
     sc = lambda t: z3.If(isV(el(t)), el(el(t)), el(t))
@@ -851,8 +881,6 @@ def _scan(S, I, D, A):
     c.append(_comb_ok(_kind(), el(D[0])))
     return z3.And(*c)
 OPRULE.update({'vector.extract': _extract, 'vector.insert': _insert, 'vector.shuffle': _shuffle, 'vector.outerproduct': _outer,
-               'vector.constant_mask': _cmask,
-               'vector.create_mask': lambda O_, R: z3.If(rk(R[0]) == 0, len(O_) == 1, rk(R[0]) == len(O_)),
                'vector.bitcast': _vbitcast, 'vector.type_cast': _type_cast, 'vector.scan': _scan})
 OPDOC.update({
     'vector.extract': '$2 ≃ (k = rank($0) ? elt($0) : vector<dims($0)[k:], scalable($0)[k:]>)（≃：相等，或一方为 vector<1xT> 另一方为 T）∧ ($2:vector ⇒ rank($2) ≠ 0) ∧ #$1 = #动态位置 ∧ |position| ≤ rank($0) ∧ 静态位置 p_i ∈ [0, dim($0,i)) ∪ {−1}',
@@ -886,11 +914,12 @@ def _transfer_common(S, V, Mk, write):
     last = lambda t: _col(t, rk(t) - 1)
     c = [z3.Or(isM(s), z3.And(isT(s), rk(s) >= 0)), z3.BoolVal(ns == 0), rk(s) == n_in, z3.BoolVal(nres == nib), z3.BoolVal(proj)]
     U32 = 2 ** 32; u = lambda x: x % U32                      # C++ 以 unsigned 计算位宽乘积（回绕）；除数为 0 ⇒ 崩溃 ⇒ 拒绝
-    sv = u(_dlbits(el(et)) * last(et))
-    vecel = z3.And(sv != 0, u(_dlbits(el(v)) * last(v)) % sv == 0,   # 0 维元素 vector 上 back() 未定义（排除）
+    B = dl_bits                                               # 缺布局（−1）⇒ 致命 ⇒ 拒绝
+    sv = u(B(el(et)) * last(et))
+    vecel = z3.And(B(el(et)) >= 0, B(el(v)) >= 0, sv != 0, u(B(el(v)) * last(v)) % sv == 0,   # 0 维元素 vector 上 back() 未定义（排除）
                    rk(et) > 0, rk(et) <= rk(v), rk(v) - rk(et) == nres, z3.BoolVal(not Mk))
     minor = z3.If(rk(v) == 0, 1, last(v))
-    scal = z3.And(u(_dlbits(et)) != 0, u(_dlbits(el(v)) * minor) % u(_dlbits(et)) == 0, rk(v) == nres)
+    scal = z3.And(B(el(v)) >= 0, B(et) > 0, u(B(el(v)) * minor) % B(et) == 0, rk(v) == nres)
     c.append(z3.If(isV(et), vecel, scal))
     if Mk:   # 推断掩码：按所用输入维升序取其结果位置的向量维（含可伸缩标志）；为空时为 vector<1xi1>
         used = sorted((d, k) for k, d in enumerate(pos) if d is not None); m = Mk[0]
@@ -903,7 +932,7 @@ def _g_transfer_read(f):
     def r(S, Ix, P, Mk, V):
         c = _transfer_common(S, V, Mk, False) + [rk(S[0]) == len(Ix)]
         et = el(S[0]); p = P[0]
-        c.append(z3.If(isV(et), et == p, z3.And(z3.Or(isI(p), isIdx(p), isF(p)), p == et)))   # VectorType::isValidElementType（U 内）
+        c.append(z3.If(isV(et), et == p, z3.And(z3.Or(isI(p), isIdx(p), isF(p), z3.And(isExt(p), Ty.ve(p))), p == et)))   # VectorType::isValidElementType = isa<VectorElementTypeInterface>
         return z3.And(*c)
     return r
 def _g_transfer_write(f):
@@ -1028,7 +1057,6 @@ XATOM.update({
     'vector.deinterleave': lambda S, R1, R2: z3.And(_col(S[0], rk(S[0]) - 1) % 2 == 0, _half(S[0], R1[0])),
     'vector.interleave': lambda L, Rh, R: _double(L[0], R[0]),
     'vector.from_elements': lambda E, D: _count_types(D, E),
-    'vector.to_elements': lambda S, E: _count_types(S, E),
     'vector.print': lambda *G: z3.BoolVal('stringLiteral' not in _CUR_ATTRS[0] or (not G[0] and 'punctuation' not in _CUR_ATTRS[0])),
 })
 OPRULE.update({'vector.to_elements': lambda S, E: _count_types(S, E), 'vector.multi_reduction': _mred})
@@ -1105,7 +1133,8 @@ def _canon_list(ds, st, off):     # (dims, strides, offset) 是否为规范行�
         prod = z3.IntVal(1)
         for d in rest: prod = prod * d
         cs.append(st[i] == z3.If(poison, F.KDYN, prod))
-    cs.append(z3.Sum([z3.If(x == F.KDYN, 1, 0) for x in st] or [z3.IntVal(0)]) <= 1)
+    nd_ = z3.Sum([z3.If(x == F.KDYN, 1, 0) for x in st] or [z3.IntVal(0)])
+    cs.append(z3.Or(nd_ == 0, z3.And(nd_ == 1, *([z3.BoolVal(False)] if n == 2 else [z3.Not(ds[2] == 1)] if n == 3 else []))))   # 1 个符号步长时的例外同 _canon_id
     return z3.And(*cs)
 def _mtranspose(S, R):
     a = _CUR_ATTRS[0]
@@ -1613,6 +1642,7 @@ def _g_linalg_iface(f):
         return _linalg_struct(list(I) + list(O), _lin_maps(), nit, None if b is None else b['args'])
     return r
 def _g_dps(f):
+    if getattr(f, '_noinit', False): return lambda *R: z3.And(*[z3.Not(isT(t)) for g in R for t in g])   # 无 init（getDpsInitsMutable 长度 0）
     def r(I, *R):
         res = [t for g in R for t in g]
         cs = [z3.Or(isT(t), isM(t)) for t in I]
@@ -1856,7 +1886,13 @@ def _g_broadcast(f):
             cs.append(z3.Implies(i < rk(b), _col(b, i) == _col(a, k))); k += 1
         return z3.And(*cs)
     return r
-_NFG.update({'_hand': _g_hand, '_transpose_rules': _g_transpose, '_broadcast_rules': _g_broadcast})
+def _g_hand_iface(f):
+    def r(A, B, R):
+        if len(A) != 1 or len(B) != 1: return z3.BoolVal(False)
+        a, b = A[0], B[0]
+        return z3.And(_pure([a, b]), _shpd(a), _shpd(b), el(a) == el(b))
+    return r
+_NFG.update({'_hand': _g_hand, '_transpose_rules': _g_transpose, '_broadcast_rules': _g_broadcast, '_hand_iface': _g_hand_iface})
 # 12-13：linalg.matmul / batch_matmul / batch_reduce_matmul / contract（nfrules HAND5 的符号版）。映射取自 indexing_maps 属性或 C++ 默认映射（具体量）；
 # C++ 校验（_matmul_cxx：verifyExtendedMatmulSemantic 等，只看映射 ⇒ 具体判定；_contract_cxx：ContractOp::verify，映射结果数 = shaped 秩 ⇒ 符号）；
 # 体由 regionBuilder 生成：out = add(out, mul(cast(a→out), cast(b→out)))（MatmulOp/BatchMatmulOp/BatchReduceMatmulOp/ContractOp::regionBuilder），复用 _named_body。
@@ -2118,3 +2154,17 @@ _AFF2 = {'affine.delinearize_index': lambda L, D, M: _aff_basis(len(M), len(D), 
          'affine.linearize_index': lambda M, D, L: _aff_basis(len(M), len(D), False)}       # AffineLinearizeIndexOp::verify
 for _o, _f in _AFF2.items(): OPRULE[_o] = _f; OPDOC[_o] = '#结果(输入)索引 ∈ {#static_basis, #static_basis+1} ∧ #dynamic_basis = static_basis 中 ? 的个数'
 ATTRPRED_CPP[('affine.linearize_index', 'disjoint')] = lambda a: True     # UnitProp：仅有无，无谓词
+
+# 12-14 cppcomp：以下 op 的 C++ verify 由 cppcomp 从 C++ 源编译（dev/sig/cppcomp_eq.py 判定与原人工条目 z3 等价后删去人工条目）。
+# 编译失败即 Untranslated，不退回人工。说明文本 OPDOC 仍为人工记法（待由编译结果生成）。
+_CPP_WAS_O = ['affine.delinearize_index', 'affine.linearize_index', 'affine.max', 'affine.min', 'arith.constant', 'arith.scaling_extf', 'arith.scaling_truncf', 'arith.select', 'complex.constant', 'memref.assume_alignment', 'memref.dma_wait', 'memref.prefetch', 'memref.realloc', 'memref.reshape', 'memref.view', 'tensor.empty', 'tensor.extract', 'tensor.insert', 'tensor.reshape', 'tensor.splat', 'vector.compressstore', 'vector.create_mask', 'vector.expandload', 'vector.gather', 'vector.load', 'vector.maskedload', 'vector.maskedstore', 'vector.reduction', 'vector.scatter', 'vector.store', 'vector.shuffle', 'index.casts', 'index.castu', 'memref.cast', 'memref.memory_space_cast', 'tensor.bitcast', 'vector.to_elements', 'memref.extract_strided_metadata', 'vector.extract', 'vector.insert', 'vector.outerproduct', 'vector.constant_mask', 'complex.bitcast', 'vector.extract_strided_slice', 'vector.insert_strided_slice', 'tensor.expand_shape', 'tensor.collapse_shape', 'memref.dma_start', 'affine.load', 'affine.store', 'affine.vector_load', 'affine.vector_store', 'affine.apply', 'vector.bitcast', 'affine.prefetch', 'memref.transpose', 'vector.type_cast', 'memref.reinterpret_cast', 'memref.subview', 'memref.atomic_rmw', 'tensor.concat', 'memref.dim', 'memref.distinct_objects', 'vector.contract', 'memref.alloc', 'memref.collapse_shape', 'memref.expand_shape']
+_CPP_WAS_D = ['affine.max', 'affine.min', 'affine.load', 'affine.store', 'affine.vector_load', 'affine.vector_store', 'affine.apply', 'vector.bitcast', 'affine.prefetch', 'memref.transpose', 'vector.type_cast', 'memref.subview', 'vector.contract']
+CPPCOMP_ONLY = ['affine.apply', 'affine.delinearize_index', 'affine.linearize_index', 'affine.load', 'affine.max', 'affine.min', 'affine.prefetch', 'affine.store', 'affine.vector_load', 'affine.vector_store', 'arith.constant', 'arith.scaling_extf', 'arith.scaling_truncf', 'arith.select', 'complex.bitcast', 'complex.constant', 'index.casts', 'index.castu', 'memref.alloc', 'memref.assume_alignment', 'memref.atomic_rmw', 'memref.cast', 'memref.collapse_shape', 'memref.dim', 'memref.distinct_objects', 'memref.dma_start', 'memref.dma_wait', 'memref.expand_shape', 'memref.extract_strided_metadata', 'memref.memory_space_cast', 'memref.prefetch', 'memref.realloc', 'memref.reinterpret_cast', 'memref.reshape', 'memref.subview', 'memref.transpose', 'memref.view', 'tensor.bitcast', 'tensor.collapse_shape', 'tensor.concat', 'tensor.empty', 'tensor.expand_shape', 'tensor.extract', 'tensor.insert', 'tensor.reshape', 'tensor.splat', 'vector.bitcast', 'vector.compressstore', 'vector.constant_mask', 'vector.contract', 'vector.create_mask', 'vector.expandload', 'vector.extract', 'vector.extract_strided_slice', 'vector.gather', 'vector.insert', 'vector.insert_strided_slice', 'vector.load', 'vector.maskedload', 'vector.maskedstore', 'vector.outerproduct', 'vector.reduction', 'vector.scatter', 'vector.shuffle', 'vector.store', 'vector.type_cast']
+def _compiled_only(op):
+    def f(*g):
+        import cppcomp
+        CPPCOMP_SRC[op] = 'compiled'; return cppcomp.compile_verify(op.split('.')[0], op)(*g)
+    return f
+for _k in CPPCOMP_ONLY:
+    if _k in OPRULE or _k in _CPP_WAS_O: OPRULE[_k] = _compiled_only(_k)
+    if _k in DECLRULE or _k in _CPP_WAS_D: DECLRULE[_k] = _compiled_only(_k)
