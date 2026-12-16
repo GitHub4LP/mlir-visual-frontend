@@ -2,9 +2,10 @@
 # 随机图：k 个已翻译的 arith op，输入取已有值或新外部参数；结果全作内部值（另随机暴露若干为外部结果）。
 import sys, random, collections, json, z3
 sys.setrecursionlimit(20000)
-import sigform as SF, tyform as F, typesig as TS, odsjson as J, oracle as OR, lazy as LZ
+import sigform as SF, typesig as TS, odsjson as J, oracle as OR
 import sigform_test as T0   # 复用 rnd / OK_ATTR（导入时不跑：见 __main__ 守卫）
-LZ.DIMHI = 64; U = SF.make_U(3)
+F = SF.F
+U = SF.make_U(3)
 OPS = [op for op in J.ops('arith') if op not in ('arith.constant', 'arith.select', 'arith.scaling_extf', 'arith.scaling_truncf')]
 def build(rng, k):
     nodes, vals, ext = [], [], []

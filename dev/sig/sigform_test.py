@@ -2,15 +2,13 @@
 # 用法：PYTHONPATH=model:work/dev97 python3 work/dev97/sigform_test.py arith [每 op 样本数]
 import sys, re, random, collections, json, z3
 sys.setrecursionlimit(20000)
-import sigform as SF, tyform as F, typesig as TS, odsjson as J, oracle as OR, lazy as LZ
-import os; CPP = os.environ.get('SF_CPP') == '1'
+import sigform as SF, typesig as TS, odsjson as J, oracle as OR
+import os
 dia = sys.argv[1]; N = int(sys.argv[2]) if len(sys.argv) > 2 else 40
-LZ.DIMHI = 64
 U = SF.make_U(3)
 F = SF.F
 def DEC(m, P):
-    v = m.eval(P, model_completion=True)
-    return F.decode(v, m) if SF.SEQ else F.decode(v)
+    return F.decode(m.eval(P, model_completion=True))
 OK_ATTR = {'arith.cmpi': '{predicate = 0 : i64}', 'arith.cmpf': '{predicate = 1 : i64}'}
 ATTRS = json.load(open(os.environ['SF_ATTRS'])) if os.environ.get('SF_ATTRS') else {}   # op → {属性名: 文本}
 for _o, _a in ATTRS.items():
@@ -82,16 +80,7 @@ if __name__ == '__main__':
         Pi = [z3.Const(f'{op}_i{j}', F.Ty) for j in range(ni)]; Po = [z3.Const(f'{op}_o{j}', F.Ty) for j in range(no)]
         try: Phi, S = SF.phi_g(dia, op, [[p] for p in Pi], [[p] for p in Po], U, attrs=ATTRS.get(op))
         except SF.Untranslated as e:
-            Phi = None
-            if CPP and e.args[0][0] == 'nf':
-                import sigcpp as SCP
-                try:
-                    rl, why = SCP.translate(op, tlim=60, attrs=ATTRS.get(op))
-                    if rl is not None:
-                        Phi = z3.And(SF.phi_g(dia, op, [[p] for p in Pi], [[p] for p in Po], U, skip_cpp=True)[0], SCP.phi_cpp(op, U, Pi + Po, rl)); st['C++ 翻译'] += 1
-                    else: e = SF.Untranslated(('cpp', why))
-                except SF.Untranslated as e2: e = e2
-            if Phi is None: untr[op] = str(e.args[0])[:160]; st['未翻译'] += 1; continue
+            untr[op] = str(e.args[0])[:160]; st['未翻译'] += 1; continue
         except Exception as e: untr[op] = 'EXC ' + repr(e)[:160]; st['未翻译'] += 1; continue
         st['已翻译'] += 1
         s = z3.Solver(); s.set('timeout', 20000); s.add(Phi)

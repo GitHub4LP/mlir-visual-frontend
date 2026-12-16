@@ -1,24 +1,17 @@
 # 第 104 轮：签名 → 声明式公式 Φ_op（需求 2 / 4 / 5）。
 # 输入是模型已有的声明式签名 odssig.sig（ODS 端口约束 Pred 树、关系词汇、推断规则、nf 规则组合子），
-# 逐“词汇项”而非逐 op 编译成 z3 公式；类型是 tyform.Ty（z3 代数数据类型）。不做任何符号执行或枚举。
+# 逐“词汇项”而非逐 op 编译成 z3 公式；类型是 tycol.Ty（z3 代数数据类型）。不做任何符号执行或枚举。
 #   Φ_op(P_in, P_out) = ⋀ 端口约束 ∧ ⋀ 关系 ∧ ⋀ 推断等式 ∧ ⋀ C++ 规则（nf 组合子）∧ ⋀ U 良构
 # 翻译不了的词汇项抛 Untranslated（列名单，不近似）。复合：Φ_graph = ∃内部值. ⋀ Φ_op[端口↦值变量]。
 import re, z3
 import odsjson as J, odssig as O, typesig as TS, nfrules as NF
-import vocab as LZ, vocab as SS     # 12-13：常量表；旧的有界路径（tyform）仅在 TYCOL=0 时导入
+import vocab as LZ, vocab as SS     # 常量表（见 vocab.py）
 
 import os as _os
-SEQ = _os.environ.get('TYSEQ') == '1'          # 第 106 轮：无界形状（tyseq：维序列）；默认仍为有界 tyform
-COL = _os.environ.get('TYCOL', '1') == '1'     # 12-12 起默认（模型即秩无界词汇）；第 107 轮：秩无关抽象（tycol，W 见证列）；沿用有界路径的逐列公式
-if not COL: import tyform as F
-if COL:
-    import tycol as F
-    Ty = F.Ty; DIMS = F.DIMS; RMAX = F.W
-elif SEQ:
-    import tyseq as F
-    Ty = F.Ty; DIMS = None; RMAX = None
-else:
-    Ty = F.Ty; DIMS = F.DIMS; RMAX = F.RMAX
+import tycol as F
+SEQ = False
+COL = True
+Ty = F.Ty; DIMS = F.DIMS; RMAX = F.W
 class Untranslated(Exception): pass
 
 # ── 内建类型查询（z3）──
