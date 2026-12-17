@@ -13,6 +13,7 @@ from .constraints import (
     And,
     Constraint,
     ContainerEq,
+    ElemEq,
     ElemKindIn,
     EncodingEq,
     Eq,
@@ -22,10 +23,11 @@ from .constraints import (
     ScalableEq,
     ShapeEq,
     Signless,
+    SliceShape,
     WidthOrder,
 )
 from .schema import PortGroup, RegionFlow, SymbolRole
-from .types import FnT, TVar
+from .types import AttrVar, FnT, TVar
 
 
 # ---------------------------------------------------------------------------
@@ -257,3 +259,42 @@ def expand_dps_constraints(
             f"Mixed tensor/memref DPS tying on {opname}",
         ))
     return cs, opqs
+
+
+# ---------------------------------------------------------------------------
+# 5. OffsetSizeAndStrideOpInterface: SliceShape + element/container matching
+# ---------------------------------------------------------------------------
+
+_OSS_OPS = {
+    "tensor.extract_slice": ("source", "result"),
+    "tensor.insert_slice": ("dest", "source"),
+    "memref.subview": ("source", "result"),
+}
+
+
+def apply_offset_size_stride_interface(
+    opname: str,
+    inputs: List[PortGroup],
+    outputs: List[PortGroup],
+    constraints: List[Constraint],
+) -> bool:
+    """Attach SliceShape + ElemEq + ContainerEq for OffsetSizeAndStrideOpInterface ops."""
+    pair = _OSS_OPS.get(opname)
+    if pair is None:
+        return False
+    src_p, dst_p = pair
+    all_names = {p.name for p in inputs + outputs}
+    if src_p not in all_names or dst_p not in all_names:
+        return False
+    constraints.extend([
+        ContainerEq(TVar(src_p), TVar(dst_p)),
+        ElemEq(TVar(src_p), TVar(dst_p)),
+        SliceShape(
+            TVar(src_p),
+            TVar(dst_p),
+            AttrVar("static_offsets"),
+            AttrVar("static_sizes"),
+            AttrVar("static_strides"),
+        ),
+    ])
+    return True

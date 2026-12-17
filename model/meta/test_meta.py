@@ -782,6 +782,63 @@ class TestODSAdapter(unittest.TestCase):
         self.assertEqual(check_instance(s2, {"in0": "i1", "in1": "i32", "in2": "i32"}, {out2: "i32"}).status, "reject")
         self.assertEqual(check_instance(s2, {"in0": "i32", "in1": "f32", "in2": "f32"}, {out2: "f32"}).status, "reject")
 
+        # Shape primitives ground evaluation: Permute, BroadcastTail, Concat, RankReduce, ReshapeGroup, NumelEq, SliceShape
+        from meta import (
+            AttrVal,
+            BroadcastTail,
+            Concat,
+            NumelEq,
+            Permute,
+            RankReduce,
+            ReshapeGroup,
+            SliceShape,
+            simplify,
+            UnsatError,
+        )
+        t234 = parse_type("tensor<2x3x4xf32>")
+        t423 = parse_type("tensor<4x2x3xf32>")
+        t324 = parse_type("tensor<3x2x4xf32>")
+        simplify([Permute(t234, t423, AttrVal((2, 0, 1)))])
+        with self.assertRaises(UnsatError):
+            simplify([Permute(t234, t324, AttrVal((2, 0, 1)))])
+
+        simplify([BroadcastTail(parse_type("tensor<1x4xf32>"), parse_type("tensor<3x1xf32>"), parse_type("tensor<3x4xf32>"))])
+        with self.assertRaises(UnsatError):
+            simplify([BroadcastTail(parse_type("tensor<2x4xf32>"), parse_type("tensor<3x4xf32>"), parse_type("tensor<3x4xf32>"))])
+
+        simplify([Concat((parse_type("tensor<2x4xf32>"), parse_type("tensor<3x4xf32>")), parse_type("tensor<5x4xf32>"), AttrVal(0))])
+        with self.assertRaises(UnsatError):
+            simplify([Concat((parse_type("tensor<2x4xf32>"), parse_type("tensor<3x4xf32>")), parse_type("tensor<6x4xf32>"), AttrVal(0))])
+
+        simplify([RankReduce(parse_type("tensor<1x4x1x8xf32>"), parse_type("tensor<4x8xf32>"))])
+        with self.assertRaises(UnsatError):
+            simplify([RankReduce(parse_type("tensor<2x4x8xf32>"), parse_type("tensor<4x8xf32>"))])
+
+        simplify([ReshapeGroup(parse_type("tensor<2x3x4xf32>"), parse_type("tensor<6x4xf32>"), AttrVal(((0, 1), (2,))))])
+        with self.assertRaises(UnsatError):
+            simplify([ReshapeGroup(parse_type("tensor<2x3x4xf32>"), parse_type("tensor<5x4xf32>"), AttrVal(((0, 1), (2,))))])
+
+        simplify([NumelEq(parse_type("tensor<2x3x4xf32>"), parse_type("tensor<6x4xf32>"))])
+        with self.assertRaises(UnsatError):
+            simplify([NumelEq(parse_type("tensor<2x3x4xf32>"), parse_type("tensor<6x5xf32>"))])
+
+        # SliceShape on real ODS tensor.extract_slice (rank-reducing & out-of-bounds rejection)
+        ex_s = reg.get("tensor.extract_slice").schema
+        v_ok = check_instance(
+            ex_s,
+            {"source": "tensor<4x8xf32>"},
+            {"result": "tensor<4xf32>"},
+            {"static_offsets": (0, 2), "static_sizes": (1, 4), "static_strides": (1, 1), "operandSegmentSizes": (1, 0, 0, 0)},
+        )
+        self.assertEqual(v_ok.status, "unknown")  # cpp.verify remains Opaque, SliceShape passes
+        v_oob = check_instance(
+            ex_s,
+            {"source": "tensor<4x8xf32>"},
+            {"result": "tensor<4xf32>"},
+            {"static_offsets": (0, 6), "static_sizes": (1, 4), "static_strides": (1, 1), "operandSegmentSizes": (1, 0, 0, 0)},
+        )
+        self.assertEqual(v_oob.status, "reject")
+
         print(f"\nODS Differential checked: {checked} arith + {cast_checked} cast + {rep1.checked} ir-slice = {checked + cast_checked + rep1.checked} cases (0 false accept, 0 false reject)")
         print("ODS Import Ledgers:")
         for dia, info in ledgers.items():

@@ -19,6 +19,8 @@ from .constraints import (
     AttrDomain,
     AttrEq,
     Bitwidth,
+    BroadcastTail,
+    Concat,
     Constraint,
     ContainerEq,
     DimCmp,
@@ -31,14 +33,19 @@ from .constraints import (
     KindIn,
     LayoutIdentity,
     MemspaceEq,
+    NumelEq,
     Opaque,
     Or,
+    Permute,
     RankCmp,
     RankEq,
+    RankReduce,
+    ReshapeGroup,
     ScalableEq,
     ShapeCompat,
     ShapeEq,
     Signless,
+    SliceShape,
     WidthOrder,
 )
 from .types import (
@@ -148,6 +155,27 @@ def _shape_compat_ground(s1: Shape, s2: Shape) -> Optional[bool]:
             return None
         return True
     return None
+
+
+def _rank_reduce_dims(src: Tuple[Dim, ...], dst: Tuple[Dim, ...]) -> bool:
+    """True iff `dst` can be obtained from `src` by dropping unit/dynamic dims and matching remaining dims."""
+    m, n = len(src), len(dst)
+    if n > m:
+        return False
+    dp = [[False] * (n + 1) for _ in range(m + 1)]
+    dp[0][0] = True
+    for i in range(1, m + 1):
+        si = src[i - 1]
+        droppable = isinstance(si, DynDim) or (isinstance(si, StaticDim) and si.val == 1)
+        dp[i][0] = dp[i - 1][0] and droppable
+        for j in range(1, n + 1):
+            if droppable and dp[i - 1][j]:
+                dp[i][j] = True
+            elif dp[i - 1][j - 1]:
+                dj = dst[j - 1]
+                if isinstance(si, DynDim) or isinstance(dj, DynDim) or si == dj:
+                    dp[i][j] = True
+    return dp[m][n]
 
 
 def _unify_types(
@@ -399,6 +427,147 @@ def _eval_ground(c: Constraint) -> Optional[bool]:
                 d = c.t.shape.dims[axis]
                 if isinstance(d, StaticDim):
                     return _cmp_int(d.val, c.op, val)
+        return None
+
+    if isinstance(c, Permute):
+        if isinstance(c.src, ShapedT) and isinstance(c.dst, ShapedT):
+            if isinstance(c.src.shape, Ranked) and isinstance(c.dst.shape, Ranked) and isinstance(c.perm, AttrVal):
+                perm = c.perm.value
+                if not isinstance(perm, tuple) or not all(isinstance(x, int) for x in perm):
+                    return False
+                n = len(c.src.shape.dims)
+                if len(c.dst.shape.dims) != n or len(perm) != n or sorted(perm) != list(range(n)):
+                    return False
+                for i, p in enumerate(perm):
+                    ds, dd = c.src.shape.dims[p], c.dst.shape.dims[i]
+                    if isinstance(ds, StaticDim) and isinstance(dd, StaticDim) and ds.val != dd.val:
+                        return False
+                return True
+        return None
+
+    if isinstance(c, BroadcastTail):
+        if isinstance(c.a, ShapedT) and isinstance(c.b, ShapedT) and isinstance(c.out, ShapedT):
+            if isinstance(c.a.shape, Ranked) and isinstance(c.b.shape, Ranked) and isinstance(c.out.shape, Ranked):
+                da, db, do = c.a.shape.dims, c.b.shape.dims, c.out.shape.dims
+                r = max(len(da), len(db))
+                if len(do) != r:
+                    return False
+                pa = (StaticDim(1),) * (r - len(da)) + da
+                pb = (StaticDim(1),) * (r - len(db)) + db
+                for x, y, z in zip(pa, pb, do):
+                    if isinstance(x, StaticDim) and isinstance(y, StaticDim):
+                        if x.val != y.val and x.val != 1 and y.val != 1:
+                            return False
+                        exp = max(x.val, y.val)
+                        if isinstance(z, StaticDim) and z.val != exp:
+                            return False
+                return True
+        return None
+
+    if isinstance(c, Concat):
+        if isinstance(c.out, ShapedT) and isinstance(c.out.shape, Ranked) and isinstance(c.axis, AttrVal):
+            ax = c.axis.value
+            if not isinstance(ax, int) or ax < 0 or ax >= len(c.out.shape.dims):
+                return False
+            if all(isinstance(inp, ShapedT) and isinstance(inp.shape, Ranked) for inp in c.inputs):
+                r = len(c.out.shape.dims)
+                acc = 0
+                all_static = True
+                for inp in c.inputs:
+                    assert isinstance(inp, ShapedT) and isinstance(inp.shape, Ranked)
+                    if len(inp.shape.dims) != r:
+                        return False
+                    for i, (di, do) in enumerate(zip(inp.shape.dims, c.out.shape.dims)):
+                        if i == ax:
+                            if isinstance(di, StaticDim):
+                                acc += di.val
+                            else:
+                                all_static = False
+                        elif isinstance(di, StaticDim) and isinstance(do, StaticDim) and di.val != do.val:
+                            return False
+                out_ax = c.out.shape.dims[ax]
+                if all_static and isinstance(out_ax, StaticDim) and acc != out_ax.val:
+                    return False
+                return True
+        return None
+
+    if isinstance(c, RankReduce):
+        if isinstance(c.src, ShapedT) and isinstance(c.dst, ShapedT):
+            if isinstance(c.src.shape, Ranked) and isinstance(c.dst.shape, Ranked):
+                return _rank_reduce_dims(c.src.shape.dims, c.dst.shape.dims)
+        return None
+
+    if isinstance(c, ReshapeGroup):
+        if isinstance(c.src, ShapedT) and isinstance(c.dst, ShapedT):
+            if isinstance(c.src.shape, Ranked) and isinstance(c.dst.shape, Ranked) and isinstance(c.reassociation, AttrVal):
+                groups = c.reassociation.value
+                if not isinstance(groups, tuple):
+                    return False
+                s_dims, d_dims = c.src.shape.dims, c.dst.shape.dims
+                hi, lo = (s_dims, d_dims) if len(s_dims) >= len(d_dims) else (d_dims, s_dims)
+                if len(groups) != len(lo):
+                    return False
+                flat: List[int] = []
+                for g in groups:
+                    if not isinstance(g, tuple) or not g or not all(isinstance(x, int) for x in g):
+                        return False
+                    flat.extend(g)
+                if flat != list(range(len(hi))):
+                    return False
+                for g, ld in zip(groups, lo):
+                    prod = 1
+                    all_st = True
+                    for idx in g:
+                        hd = hi[idx]
+                        if isinstance(hd, StaticDim):
+                            prod *= hd.val
+                        else:
+                            all_st = False
+                    if all_st and isinstance(ld, StaticDim) and prod != ld.val:
+                        return False
+                return True
+        return None
+
+    if isinstance(c, NumelEq):
+        if isinstance(c.a, ShapedT) and isinstance(c.b, ShapedT):
+            if isinstance(c.a.shape, Ranked) and isinstance(c.b.shape, Ranked):
+                if all(isinstance(d, StaticDim) for d in c.a.shape.dims) and all(isinstance(d, StaticDim) for d in c.b.shape.dims):
+                    pa = 1
+                    for d in c.a.shape.dims:
+                        assert isinstance(d, StaticDim)
+                        pa *= d.val
+                    pb = 1
+                    for d in c.b.shape.dims:
+                        assert isinstance(d, StaticDim)
+                        pb *= d.val
+                    return pa == pb
+        return None
+
+    if isinstance(c, SliceShape):
+        if isinstance(c.src, ShapedT) and isinstance(c.dst, ShapedT):
+            if isinstance(c.src.shape, Ranked) and isinstance(c.dst.shape, Ranked) and isinstance(c.sizes, AttrVal):
+                sizes = c.sizes.value
+                if not isinstance(sizes, tuple) or len(sizes) != len(c.src.shape.dims):
+                    return False
+                # Negative size denotes dynamic (ShapedType::kDynamic = -9223372036854775808)
+                mid: List[Dim] = []
+                offs = c.offsets.value if isinstance(c.offsets, AttrVal) and isinstance(c.offsets.value, tuple) else None
+                strs = c.strides.value if isinstance(c.strides, AttrVal) and isinstance(c.strides.value, tuple) else None
+                for i, (sd, sz) in enumerate(zip(c.src.shape.dims, sizes)):
+                    if not isinstance(sz, int):
+                        return False
+                    if sz < 0:
+                        mid.append(DynDim())
+                    else:
+                        mid.append(StaticDim(sz))
+                        if offs is not None and strs is not None and i < len(offs) and i < len(strs):
+                            off, st = offs[i], strs[i]
+                            if isinstance(off, int) and isinstance(st, int) and off >= 0 and st >= 0:
+                                if st == 0:
+                                    return False
+                                if isinstance(sd, StaticDim) and sz > 0 and off + (sz - 1) * st >= sd.val:
+                                    return False
+                return _rank_reduce_dims(tuple(mid), c.dst.shape.dims)
         return None
 
     if isinstance(c, LayoutIdentity):
