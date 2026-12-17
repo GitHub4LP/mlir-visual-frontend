@@ -10,3 +10,10 @@ fi
 
 echo "==> Running model/meta unit & MLIR differential tests..."
 PYTHONPATH=model "$PY" -W ignore::ResourceWarning -m unittest discover -s model/meta -v
+
+LEAN_BIN="${LEAN:-$(command -v lean || echo "$HOME/.elan/bin/lean")}"
+if [ -x "$LEAN_BIN" ]; then
+  echo "==> Machine-checking Lean 4 formal proofs (formal/MetaModel.lean)..."
+  "$LEAN_BIN" formal/MetaModel.lean
+  echo "Lean 4 formal verification: OK"
+fi
