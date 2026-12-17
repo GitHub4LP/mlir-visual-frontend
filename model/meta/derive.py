@@ -44,7 +44,7 @@ from .schema import (
     TraitsSpec,
 )
 from .simplify import SimplifyResult, UnsatError, simplify
-from .types import AttrTerm, AttrVal, AttrVar, TVar, TypeTerm
+from .types import AttrTerm, AttrVal, AttrVar, FnT, TVar, TypeTerm
 
 
 def _bind_port_groups(
@@ -141,6 +141,52 @@ def _resolve_flow_endpoint(
                 return term.inputs[int(spec[:-1]) :]
             return (term.inputs[int(spec)],)
     raise ValueError(f"Unknown RegionFlow endpoint: {ep!r}")
+
+
+def _collect_cfg_branch_constraints(
+    graph: GraphImpl,
+    name: str,
+) -> List[Constraint]:
+    """Enforce BranchOpInterface operand -> successor block argument type flow in multi-block regions."""
+    out: List[Constraint] = []
+
+    def walk(reg: Region) -> None:
+        blk_map = {b.name: b for b in reg.blocks}
+        for blk in reg.blocks:
+            for n in blk.nodes:
+                if n.successors:
+                    for sname in n.successors:
+                        if sname not in blk_map:
+                            raise UnsatError(f"{name}: node {n.id} ({n.op}) references unknown successor block {sname!r}")
+                    props = n.prop_dict()
+                    seg = props.get("operandSegmentSizes")
+                    if len(n.successors) == 1 and seg is None:
+                        target_args = blk_map[n.successors[0]].args
+                        if len(n.inputs) != len(target_args):
+                            raise UnsatError(
+                                f"{name}: node {n.id} ({n.op}) branch arity mismatch {len(n.inputs)} -> {n.successors[0]}({len(target_args)})"
+                            )
+                        for iv, ba in zip(n.inputs, target_args):
+                            out.append(Eq(TVar(iv), TVar(ba)))
+                    elif isinstance(seg, tuple) and len(seg) >= len(n.successors):
+                        # Trailing segments correspond to successor operands (e.g. cf.cond_br: (1, k_true, k_false))
+                        succ_segs = seg[-len(n.successors) :]
+                        offset = sum(seg[: -len(n.successors)])
+                        for sname, k in zip(n.successors, succ_segs):
+                            s_vals = n.inputs[offset : offset + k]
+                            offset += k
+                            target_args = blk_map[sname].args
+                            if len(s_vals) != len(target_args):
+                                raise UnsatError(
+                                    f"{name}: node {n.id} ({n.op}) branch arity mismatch {len(s_vals)} -> {sname}({len(target_args)})"
+                                )
+                            for iv, ba in zip(s_vals, target_args):
+                                out.append(Eq(TVar(iv), TVar(ba)))
+                for sr in n.regions:
+                    walk(sr)
+
+    walk(graph.body)
+    return out
 
 
 def _collect_structure_and_captures(
@@ -295,7 +341,7 @@ def derive_composite(
 
     # Track lifted attribute specs (merged across all lift sites)
     lifted_specs: Dict[str, List[AttrSpec]] = {}
-    constraints: List[Constraint] = list(user_constraints)
+    constraints: List[Constraint] = list(user_constraints) + _collect_cfg_branch_constraints(graph, name)
     opaques: List[Opaque] = []
     raw_effects: List[Tuple[str, Effect, Optional[str]]] = []  # (node_id, effect, ssa_target)
     may_ub = False
@@ -402,6 +448,11 @@ def derive_composite(
                     else (f"${ref_term.name}" if isinstance(ref_term, AttrVar) else str(ref_term))
                 )
                 exp_sig = srole.expected_sig.subst(tmap, amap) if srole.expected_sig is not None else None
+                if exp_sig is None and n.op == "func.call":
+                    exp_sig = FnT(
+                        tuple(TVar(v) for v in n.inputs),
+                        tuple(TVar(v) for v in n.outputs),
+                    )
                 free_syms.append((ref_key, exp_sig))
                 if ref_term is not None and exp_sig is not None:
                     constraints.append(SymSig(ref_term, exp_sig))

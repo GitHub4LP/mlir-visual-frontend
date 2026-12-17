@@ -839,6 +839,91 @@ class TestODSAdapter(unittest.TestCase):
         )
         self.assertEqual(v_oob.status, "reject")
 
+        # 1. Multi-block CFG BranchOpInterface type flow (cf.cond_br -> ^bb1(arg), ^bb2(arg))
+        from meta import (
+            AttrSpec,
+            Bitwidth,
+            KindIn,
+            Op,
+            PortGroup,
+            PrimitiveImpl,
+            Schema,
+            Signless,
+            StructureSpec,
+            TraitsSpec,
+        )
+        cond_br_op = Op(
+            schema=Schema(
+                name="cf.cond_br",
+                inputs=(PortGroup("condition", "one"), PortGroup("trueDestOperands", "var"), PortGroup("falseDestOperands", "var")),
+                outputs=(),
+                attrs=(AttrSpec("operandSegmentSizes", required=True),),
+                constraints=(KindIn(TVar("condition"), frozenset({"int"})), Signless(TVar("condition")), Bitwidth(TVar("condition"), "==", 1)),
+                structure=StructureSpec(has_successors=True),
+                traits=TraitsSpec(derived=frozenset({"IsTerminator"})),
+            ),
+            impl=PrimitiveImpl("cf", "cond_br"),
+        )
+        reg.register(cond_br_op)
+        g_cfg = GraphImpl(
+            inputs=("c", "x", "y"),
+            outputs=("res",),
+            body=Region((
+                Block("bb0", (), (
+                    Node("br0", "cf.cond_br", ("c", "x", "y"), (), props={"operandSegmentSizes": (1, 1, 1)}, successors=("bb1", "bb2")),
+                )),
+                Block("bb1", ("bx",), (
+                    Node("a1", "arith.addi", ("bx", "bx"), ("res",)),
+                )),
+                Block("bb2", ("by",), (
+                    Node("a2", "arith.addf", ("by", "by"), ("r2",)),
+                )),
+            )),
+        )
+        s_cfg = derive_composite("ods.cfg_branch", g_cfg, reg).schema
+        self.assertTrue(s_cfg.structure.needs_ssacfg)
+        self.assertEqual(check_instance(s_cfg, {"c": "i1", "x": "i32", "y": "f32"}, {"res": "i32"}).status, "accept")
+        self.assertEqual(check_instance(s_cfg, {"c": "i1", "x": "f32", "y": "f32"}, {"res": "f32"}).status, "reject")
+        self.assertEqual(check_instance(s_cfg, {"c": "i1", "x": "i32", "y": "i32"}, {"res": "i32"}).status, "reject")
+
+        # 2. HasRecursiveMemoryEffects: scf.if containing memref.store bubbles Write(buf) up
+        g_rec_eff = GraphImpl(
+            inputs=("c", "v", "buf"),
+            outputs=(),
+            body=_single_block([
+                Node(
+                    "if_w", "scf.if", ("c",), (),
+                    regions=(
+                        Region((Block("then", (), (
+                            Node("st", "memref.store", ("v", "buf"), ()),
+                            Node("y0", "scf.yield", (), ()),
+                        )),)),
+                        Region((Block("else", (), (
+                            Node("y1", "scf.yield", (), ()),
+                        )),)),
+                    ),
+                ),
+            ]),
+        )
+        s_rec_eff = derive_composite("ods.cond_store", g_rec_eff, reg).schema
+        self.assertFalse(s_rec_eff.effects.is_pure())
+        self.assertTrue(any(e.kind == "Write" and e.target == "buf" for e in s_rec_eff.effects.effects))
+
+        # 3. Real ODS func.call symbol signature coupling (Attr <-> Symbol -> Type)
+        g_call = GraphImpl(
+            inputs=("a", "b"),
+            outputs=("y",),
+            body=_single_block([
+                Node("c0", "func.call", ("a", "b"), ("y",), props={"callee": "helper"}),
+            ]),
+        )
+        s_call = derive_composite("ods.call_helper", g_call, reg).schema
+        self.assertTrue(any(sym == "helper" for sym, _ in s_call.free_syms))
+        sym_tab = {"helper": "(i32, f32) -> (f64)"}
+        self.assertEqual(check_instance(s_call, {"a": "i32", "b": "f32"}, {"y": "f64"}, sym_table=sym_tab).status, "accept")
+        self.assertEqual(check_instance(s_call, {"a": "i64", "b": "f32"}, {"y": "f64"}, sym_table=sym_tab).status, "reject")
+        self.assertEqual(check_instance(s_call, {"a": "i32", "b": "f32"}, {"y": "i32"}, sym_table=sym_tab).status, "reject")
+
         print(f"\nODS Differential checked: {checked} arith + {cast_checked} cast + {rep1.checked} ir-slice = {checked + cast_checked + rep1.checked} cases (0 false accept, 0 false reject)")
         print("ODS Import Ledgers:")
         for dia, info in ledgers.items():
