@@ -1071,6 +1071,94 @@ class TestODSAdapter(unittest.TestCase):
             r2 = jit_run_i32(dist_dst, "dist_dst", sample)
             self.assertEqual(r1, r2, f"MLIR JIT mismatch on {sample}: {r1} != {r2}")
 
+        # 7. Cross-dialect scf.if -> arith.select & Verify-Before-Rewrite engine + MLIR re-emission + JIT
+        from meta.ir_bridge import emit_mlir_func_i32, verify_mlir_src
+        from meta.rewrite import RewriteRule, apply_rule, apply_rules, certify_rule
+
+        if find_lean_bin() is not None:
+            # 7a. Cross-dialect scf.if <-> arith.select & sinking equivalence
+            if_src = """
+            func.func @if_sink(%c: i1, %a: i32, %b: i32, %d: i32) -> i32 {
+              %r = scf.if %c -> (i32) {
+                %t = arith.addi %a, %b : i32
+                scf.yield %t : i32
+              } else {
+                %f = arith.addi %a, %d : i32
+                scf.yield %f : i32
+              }
+              return %r : i32
+            }
+            """
+            sel_dst = """
+            func.func @sel_sink(%c: i1, %a: i32, %b: i32, %d: i32) -> i32 {
+              %s = arith.select %c, %b, %d : i32
+              %r = arith.addi %a, %s : i32
+              return %r : i32
+            }
+            """
+            g_ifs, _, _ = parse_mlir_func_to_graph(if_src)
+            g_seld, _, _ = parse_mlir_func_to_graph(sel_dst)
+            ok_if, out_if = verify_lean_code(export_arith_equiv_proof("scf_if_to_select_sink", g_ifs, g_seld))
+            self.assertTrue(ok_if, f"Lean 4 failed scf.if -> arith.select sink proof: {out_if}")
+
+            # 7b. Signed vs unsigned comparison must be rejected by Lean 4!
+            cmp_slt = """
+            func.func @cmp_s(%a: i32, %b: i32) -> i32 {
+              %c = arith.cmpi slt, %a, %b : i32
+              %r = arith.select %c, %a, %b : i32
+              return %r : i32
+            }
+            """
+            cmp_ult = """
+            func.func @cmp_u(%a: i32, %b: i32) -> i32 {
+              %c = arith.cmpi ult, %a, %b : i32
+              %r = arith.select %c, %a, %b : i32
+              return %r : i32
+            }
+            """
+            g_cs, _, _ = parse_mlir_func_to_graph(cmp_slt)
+            g_cu, _, _ = parse_mlir_func_to_graph(cmp_ult)
+            ok_cmp, _ = verify_lean_code(export_arith_equiv_proof("slt_vs_ult", g_cs, g_cu))
+            self.assertFalse(ok_cmp, "Lean 4 must reject slt == ult")
+
+            # 7c. Verify-Before-Rewrite engine on 5-op program -> 2-op program -> re-emit MLIR -> JIT
+            rule_dist = certify_rule(RewriteRule("factor_dist", g_ds, g_dd), reg)
+            rule_xor = certify_rule(RewriteRule("xor_cancel", g_xs, g_xd), reg)
+            rule_bad = certify_rule(RewriteRule("bad_factor", g_db, g_dd), reg)
+            self.assertTrue(rule_dist.certified, rule_dist.reason)
+            self.assertTrue(rule_xor.certified, rule_xor.reason)
+            self.assertFalse(rule_bad.certified)
+
+            prog_src = """
+            func.func @prog_orig(%a: i32, %b: i32, %c: i32, %k: i32) -> i32 attributes { llvm.emit_c_interface } {
+              %m1 = arith.muli %a, %b : i32
+              %m2 = arith.muli %a, %c : i32
+              %sum = arith.addi %m1, %m2 : i32
+              %x1 = arith.xori %sum, %k : i32
+              %x2 = arith.xori %x1, %k : i32
+              return %x2 : i32
+            }
+            """
+            g_prog, _, _ = parse_mlir_func_to_graph(prog_src)
+            self.assertEqual(len(g_prog.body.blocks[0].nodes), 5)
+
+            # Uncertified rule MUST be refused
+            with self.assertRaises(ValueError):
+                apply_rule(g_prog, rule_bad)
+
+            # Certified rules shrink 5 ops -> 2 ops
+            g_opt, applied = apply_rules(g_prog, [rule_dist, rule_xor])
+            self.assertEqual(set(applied), {"factor_dist", "xor_cancel"})
+            self.assertEqual(len(g_opt.body.blocks[0].nodes), 2)
+
+            # Re-emit optimized GraphImpl as real MLIR, verify, and JIT-compare bit-for-bit!
+            opt_mlir = emit_mlir_func_i32(g_opt, "prog_opt")
+            self.assertTrue(verify_mlir_src(opt_mlir), f"Re-emitted MLIR failed verify:\n{opt_mlir}")
+            for sample in ((7, 3, 5, 99), (-11, 23, -17, 0x5555), (0x7FFFFFFF, 2, 3, -1)):
+                v_orig = jit_run_i32(prog_src, "prog_orig", sample)
+                v_opt = jit_run_i32(opt_mlir, "prog_opt", sample)
+                self.assertEqual(v_orig, v_opt, f"JIT mismatch after verified rewrite on {sample}")
+
         print(f"\nODS Differential checked: {checked} arith + {cast_checked} cast + {rep1.checked} ir-slice = {checked + cast_checked + rep1.checked} cases (0 false accept, 0 false reject)")
         print("ODS Import Ledgers:")
         for dia, info in ledgers.items():

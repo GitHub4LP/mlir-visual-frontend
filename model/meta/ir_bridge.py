@@ -150,6 +150,43 @@ def verify_mlir_src(mlir_src: str) -> bool:
             return False
 
 
+def emit_mlir_func_i32(graph: GraphImpl, func_name: str, *, c_interface: bool = True) -> str:
+    """Emit a single-block pure `i32` `GraphImpl` as executable MLIR `func.func` text."""
+    if len(graph.body.blocks) != 1:
+        raise ValueError("emit_mlir_func_i32 requires a single-block GraphImpl")
+    bool_vals: set[str] = set()
+    for n in graph.all_nodes():
+        if n.op in ("arith.select", "scf.if") and n.inputs:
+            bool_vals.add(n.inputs[0])
+        if n.op == "arith.cmpi" and n.outputs:
+            bool_vals.add(n.outputs[0])
+
+    def ty_of(v: str) -> str:
+        return "i1" if v in bool_vals else "i32"
+
+    in_sig = ", ".join(f"%{v}: {ty_of(v)}" for v in graph.inputs)
+    out_sig = ", ".join(ty_of(v) for v in graph.outputs)
+    attr_str = " attributes { llvm.emit_c_interface }" if c_interface else ""
+    lines = [f"func.func @{func_name}({in_sig}) -> ({out_sig}){attr_str} {{"]
+    for n in graph.body.blocks[0].nodes:
+        if n.op in ("arith.addi", "arith.subi", "arith.muli", "arith.andi", "arith.ori", "arith.xori"):
+            o = n.outputs[0]
+            lines.append(f"  %{o} = {n.op} %{n.inputs[0]}, %{n.inputs[1]} : i32")
+        elif n.op == "arith.constant":
+            o = n.outputs[0]
+            val = n.prop_dict().get("value", 0)
+            lines.append(f"  %{o} = arith.constant {val} : i32")
+        elif n.op == "arith.select":
+            o = n.outputs[0]
+            lines.append(f"  %{o} = arith.select %{n.inputs[0]}, %{n.inputs[1]}, %{n.inputs[2]} : i32")
+        else:
+            raise ValueError(f"Unsupported op in emit_mlir_func_i32: {n.op!r}")
+    ret_vals = ", ".join(f"%{v}" for v in graph.outputs)
+    lines.append(f"  return {ret_vals} : {out_sig}")
+    lines.append("}")
+    return "\n".join(lines)
+
+
 def jit_run_i32(mlir_src: str, func_name: str, args: Sequence[int]) -> int:
     """Lower a single-result `i32` MLIR `func.func` to LLVM and execute via MLIR ExecutionEngine."""
     import ctypes

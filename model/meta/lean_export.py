@@ -145,40 +145,138 @@ _ARITH_BINOP_LEAN = {
     "arith.xori": "^^^",
 }
 
+_CMPI_PRED_MAP = {
+    0: "eq", "eq": "eq",
+    1: "ne", "ne": "ne",
+    2: "slt", "slt": "slt",
+    3: "sle", "sle": "sle",
+    4: "sgt", "sgt": "sgt",
+    5: "sge", "sge": "sge",
+    6: "ult", "ult": "ult",
+    7: "ule", "ule": "ule",
+    8: "ugt", "ugt": "ugt",
+    9: "uge", "uge": "uge",
+}
+
+
+def _infer_bool_inputs(graph: GraphImpl) -> set[str]:
+    """Identify graph inputs used as boolean conditions (`arith.select` / `scf.if`)."""
+    bool_vals: set[str] = set()
+    for n in graph.all_nodes():
+        if n.op in ("arith.select", "scf.if") and n.inputs:
+            bool_vals.add(n.inputs[0])
+    return bool_vals & set(graph.inputs)
+
+
+def _cmpi_lean_expr(pred: object, lhs: str, rhs: str) -> str:
+    p = _CMPI_PRED_MAP.get(pred)  # type: ignore[arg-type]
+    if p is None:
+        raise ValueError(f"Unsupported arith.cmpi predicate: {pred!r}")
+    if p == "eq":
+        return f"({lhs} == {rhs})"
+    if p == "ne":
+        return f"({lhs} != {rhs})"
+    if p == "slt":
+        return f"BitVec.slt {lhs} {rhs}"
+    if p == "sle":
+        return f"BitVec.sle {lhs} {rhs}"
+    if p == "sgt":
+        return f"BitVec.slt {rhs} {lhs}"
+    if p == "sge":
+        return f"BitVec.sle {rhs} {lhs}"
+    if p == "ult":
+        return f"BitVec.ult {lhs} {rhs}"
+    if p == "ule":
+        return f"BitVec.ule {lhs} {rhs}"
+    if p == "ugt":
+        return f"BitVec.ult {rhs} {lhs}"
+    return f"BitVec.ule {rhs} {lhs}"
+
+
+def _emit_block_lean(
+    nodes: Sequence,
+    env: dict[str, str],
+    ret_vals: Sequence[str],
+    indent: str = "  ",
+) -> str:
+    lines: List[str] = []
+    local_env = dict(env)
+    for n in nodes:
+        if n.op == "scf.yield":
+            continue
+        if n.op in _ARITH_BINOP_LEAN:
+            if len(n.inputs) != 2 or len(n.outputs) != 1:
+                raise ValueError(f"Unexpected arity on {n.op}")
+            lhs = local_env[n.inputs[0]]
+            rhs = local_env[n.inputs[1]]
+            out = _ident(n.outputs[0])
+            op_sym = _ARITH_BINOP_LEAN[n.op]
+            lines.append(f"{indent}let {out} : BitVec w := {lhs} {op_sym} {rhs}")
+            local_env[n.outputs[0]] = out
+        elif n.op == "arith.constant":
+            val = n.prop_dict().get("value")
+            if isinstance(val, bool):
+                out = _ident(n.outputs[0])
+                lines.append(f"{indent}let {out} : Bool := {'true' if val else 'false'}")
+                local_env[n.outputs[0]] = out
+            elif isinstance(val, int):
+                out = _ident(n.outputs[0])
+                expr = f"BitVec.ofNat w {val}" if val >= 0 else f"-(BitVec.ofNat w {-val})"
+                lines.append(f"{indent}let {out} : BitVec w := {expr}")
+                local_env[n.outputs[0]] = out
+            else:
+                raise ValueError(f"Unsupported constant value for BitVec export: {val!r}")
+        elif n.op == "arith.cmpi":
+            if len(n.inputs) != 2 or len(n.outputs) != 1:
+                raise ValueError("Unexpected arity on arith.cmpi")
+            lhs = local_env[n.inputs[0]]
+            rhs = local_env[n.inputs[1]]
+            out = _ident(n.outputs[0])
+            pred = n.prop_dict().get("predicate")
+            lines.append(f"{indent}let {out} : Bool := {_cmpi_lean_expr(pred, lhs, rhs)}")
+            local_env[n.outputs[0]] = out
+        elif n.op == "arith.select":
+            if len(n.inputs) != 3 or len(n.outputs) != 1:
+                raise ValueError("Unexpected arity on arith.select")
+            c, t, f = local_env[n.inputs[0]], local_env[n.inputs[1]], local_env[n.inputs[2]]
+            out = _ident(n.outputs[0])
+            lines.append(f"{indent}let {out} : BitVec w := if {c} then {t} else {f}")
+            local_env[n.outputs[0]] = out
+        elif n.op == "scf.if":
+            if len(n.inputs) != 1 or len(n.outputs) != 1 or len(n.regions) != 2:
+                raise ValueError("Only single-result two-branch scf.if is supported for Lean export")
+            cond = local_env[n.inputs[0]]
+            out = _ident(n.outputs[0])
+            t_blk = n.regions[0].blocks[0]
+            e_blk = n.regions[1].blocks[0]
+            t_yield = t_blk.nodes[-1].inputs
+            e_yield = e_blk.nodes[-1].inputs
+            t_body = _emit_block_lean(t_blk.nodes, local_env, t_yield, indent + "    ")
+            e_body = _emit_block_lean(e_blk.nodes, local_env, e_yield, indent + "    ")
+            lines.append(f"{indent}let {out} : BitVec w := if {cond} then")
+            lines.append(f"{indent}  (\n{t_body}\n{indent}  )")
+            lines.append(f"{indent}else")
+            lines.append(f"{indent}  (\n{e_body}\n{indent}  )")
+            local_env[n.outputs[0]] = out
+        else:
+            raise ValueError(f"Unsupported op for BitVec equivalence export: {n.op!r}")
+
+    if len(ret_vals) == 1:
+        ret = local_env[ret_vals[0]]
+    else:
+        ret = "(" + ", ".join(local_env[o] for o in ret_vals) + ")"
+    lines.append(f"{indent}{ret}")
+    return "\n".join(lines)
+
 
 def _graph_to_lean_bitvec_body(graph: GraphImpl, param_names: Sequence[str]) -> str:
-    """Lower a single-block pure integer arith GraphImpl into a Lean 4 BitVec w expression."""
+    """Lower a single-block pure integer/control-flow GraphImpl into a Lean 4 BitVec w body."""
     if len(graph.body.blocks) != 1:
         raise ValueError("BitVec export requires a single-block GraphImpl")
     if len(graph.inputs) != len(param_names):
         raise ValueError("Input arity mismatch")
     env = {g_in: p for g_in, p in zip(graph.inputs, param_names)}
-    lines: List[str] = []
-    for n in graph.body.blocks[0].nodes:
-        if n.op in _ARITH_BINOP_LEAN:
-            if len(n.inputs) != 2 or len(n.outputs) != 1:
-                raise ValueError(f"Unexpected arity on {n.op}")
-            lhs = env[n.inputs[0]]
-            rhs = env[n.inputs[1]]
-            out = _ident(n.outputs[0])
-            op_sym = _ARITH_BINOP_LEAN[n.op]
-            lines.append(f"  let {out} : BitVec w := {lhs} {op_sym} {rhs}")
-            env[n.outputs[0]] = out
-        elif n.op == "arith.constant":
-            val = n.prop_dict().get("value")
-            if not isinstance(val, int):
-                raise ValueError(f"Unsupported constant value for BitVec export: {val!r}")
-            out = _ident(n.outputs[0])
-            lines.append(f"  let {out} : BitVec w := BitVec.ofInt w ({val})")
-            env[n.outputs[0]] = out
-        else:
-            raise ValueError(f"Unsupported op for BitVec equivalence export: {n.op!r}")
-    if len(graph.outputs) == 1:
-        ret = env[graph.outputs[0]]
-    else:
-        ret = "(" + ", ".join(env[o] for o in graph.outputs) + ")"
-    lines.append(f"  {ret}")
-    return "\n".join(lines)
+    return _emit_block_lean(graph.body.blocks[0].nodes, env, graph.outputs, indent="  ")
 
 
 def export_arith_equiv_proof(
@@ -188,14 +286,24 @@ def export_arith_equiv_proof(
 ) -> str:
     """Emit a width-polymorphic (`∀ w : Nat, BitVec w`) Lean 4 rewrite equivalence proof.
 
-    Certifies that two pure integer MLIR `GraphImpl`s compute identical two's-complement
-    results for every bitwidth `w` and all inputs (zero `sorry`).
+    Supports pure integer `arith` ops (`addi`/`subi`/`muli`/`andi`/`ori`/`xori`/
+    `constant`/`cmpi`/`select`) and structured `scf.if` + `scf.yield`.
+    Certifies exact two's-complement equivalence for every bitwidth `w` (zero `sorry`).
     """
     if len(src_graph.inputs) != len(dst_graph.inputs) or len(src_graph.outputs) != len(dst_graph.outputs):
         raise ValueError("Source and target graphs must have matching input/output arities")
     ns = _ident(name)
     params = [f"x{i}" for i in range(len(src_graph.inputs))]
-    param_sig = " ".join(f"({p} : BitVec w)" for p in params)
+    src_bools = _infer_bool_inputs(src_graph)
+    dst_bools = _infer_bool_inputs(dst_graph)
+    bool_idx = {
+        i for i, (si, di) in enumerate(zip(src_graph.inputs, dst_graph.inputs))
+        if si in src_bools or di in dst_bools
+    }
+    param_sig = " ".join(
+        f"({p} : Bool)" if i in bool_idx else f"({p} : BitVec w)"
+        for i, p in enumerate(params)
+    )
     param_call = " ".join(params)
     ret_ty = "BitVec w" if len(src_graph.outputs) == 1 else " × ".join("BitVec w" for _ in src_graph.outputs)
 

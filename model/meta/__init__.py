@@ -41,6 +41,7 @@ from .constraints import (
 )
 from .derive import derive_composite
 from .query import PortSummary, ai_spec, connectable, port_summary, suggest_ops, type_connectable
+from .rewrite import RewriteRule, apply_rule, apply_rules, certify_rule
 from .schema import (
     AttrSpec,
     Block,
@@ -97,10 +98,10 @@ __all__ = [
     "Implements", "IndexT", "IndexingMap", "IntT", "IsStatic", "KindIn",
     "LayoutIdentity", "MemspaceEq", "Node", "NoneT", "NumelEq",
     "Op", "Opaque", "Or", "Permute", "PortGroup", "PortSummary", "Pred", "PrimitiveImpl",
-    "RankCmp", "RankEq", "RankReduce", "Ranked", "Region", "RegionFlow", "RegionSpec", "Registry", "ReshapeGroup",
+    "RankCmp", "RankEq", "RankReduce", "Ranked", "Region", "RegionFlow", "RegionSpec", "Registry", "ReshapeGroup", "RewriteRule",
     "ScalableEq", "Schema", "SegSize", "Shape", "ShapeCompat", "ShapeEq", "ShapeVar", "ShapedT",
     "Signless", "SimplifyResult", "SliceShape", "StaticDim", "StructureSpec", "SymSig", "SymbolEntry", "SymbolRole", "SymbolTable",
     "TVar", "TraitsSpec", "TypeTerm", "Unranked", "UnsatError", "Verdict", "WidthOrder",
-    "ai_spec", "check_instance", "connectable", "derive_composite", "inline_graph", "parse_type",
+    "ai_spec", "apply_rule", "apply_rules", "certify_rule", "check_instance", "connectable", "derive_composite", "inline_graph", "parse_type",
     "port_summary", "resolve_symbol", "simplify", "suggest_ops", "type_connectable", "verify_module_symbols",
 ]
