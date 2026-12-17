@@ -334,9 +334,16 @@ def emit_mlir_linalg_func(
 def jit_run_i32(mlir_src: str, func_name: str, args: Sequence[int]) -> int:
     """Lower a single-result `i32` MLIR `func.func` to LLVM and execute via MLIR ExecutionEngine."""
     import ctypes
+    import os
     from mlir import ir
     from mlir.execution_engine import ExecutionEngine
     from mlir.passmanager import PassManager
+
+    shared_libs: List[str] = []
+    if getattr(ir, "__file__", None):
+        c_runner = os.path.join(os.path.dirname(ir.__file__), "_mlir_libs", "libmlir_c_runner_utils.so")
+        if os.path.isfile(c_runner):
+            shared_libs.append(c_runner)
 
     with ir.Context() as ctx:
         mod = ir.Module.parse(mlir_src, ctx)
@@ -345,6 +352,8 @@ def jit_run_i32(mlir_src: str, func_name: str, args: Sequence[int]) -> int:
             "builtin.module("
             "one-shot-bufferize{bufferize-function-boundaries},"
             "convert-linalg-to-loops,"
+            "expand-strided-metadata,"
+            "lower-affine,"
             "convert-scf-to-cf,"
             "convert-cf-to-llvm,"
             "convert-arith-to-llvm,"
@@ -355,7 +364,7 @@ def jit_run_i32(mlir_src: str, func_name: str, args: Sequence[int]) -> int:
             ctx,
         )
         pm.run(mod.operation)
-        ee = ExecutionEngine(mod, opt_level=2)
+        ee = ExecutionEngine(mod, opt_level=2, shared_libs=shared_libs)
         c_args = [ctypes.pointer(ctypes.c_int32(a)) for a in args]
         c_res = ctypes.c_int32(0)
         ee.invoke(func_name, *c_args, ctypes.pointer(c_res))

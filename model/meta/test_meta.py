@@ -1465,6 +1465,100 @@ class TestODSAdapter(unittest.TestCase):
                 vp = jit_run_i32(mod_opt, "run_mm_pipe_opt", vec18)
                 self.assertEqual(vo, vp, f"Non-square tensor rewrite JIT mismatch: {vo} != {vp}")
 
+            # 10. Verified 3D (M, N, K) & (N, M, K) Non-Dividing Loop Tiling + Interchange:
+            #     Lean 4 TilingSem certification -> MLIR emission -> MLIR Verifier
+            #     -> 6-dim Schema derivation (Pure) -> one-shot-bufferize -> LLVM JIT!
+            from meta.tiling import tile_matmul_func
+
+            mm_5x7x6_src = """
+            func.func @mm_orig_5x7x6(%A: tensor<5x7xi32>, %B: tensor<7x6xi32>, %C: tensor<5x6xi32>) -> tensor<5x6xi32> {
+              %y = linalg.matmul ins(%A, %B : tensor<5x7xi32>, tensor<7x6xi32>) outs(%C : tensor<5x6xi32>) -> tensor<5x6xi32>
+              return %y : tensor<5x6xi32>
+            }
+            """
+            res_mnk = tile_matmul_func(mm_5x7x6_src, "mm_tiled_mnk", tile_sizes=(2, 4, 3), order="MNK", registry=reg)
+            res_nmk = tile_matmul_func(mm_5x7x6_src, "mm_tiled_nmk", tile_sizes=(3, 2, 5), order="NMK", registry=reg)
+            res_bad = tile_matmul_func(mm_5x7x6_src, "mm_tiled_bad", tile_sizes=(2, 0, 3), order="MNK", registry=reg)
+
+            self.assertTrue(res_mnk.certified, res_mnk.reason)
+            self.assertTrue(res_nmk.certified, res_nmk.reason)
+            self.assertFalse(res_bad.certified, "Lean 4 must reject zero tile size (infinite loop)")
+            self.assertIsNotNone(res_mnk.schema)
+            self.assertIsNotNone(res_nmk.schema)
+            self.assertIn("Pure", res_mnk.schema.traits.derived)
+            self.assertIn("Pure", res_nmk.schema.traits.derived)
+
+            # Bit-exact differential LLVM JIT check across ALL 30 entries (5x6) of orig vs MNK vs NMK
+            tiling_diff_mod = (
+                mm_5x7x6_src
+                + "\n"
+                + res_mnk.mlir_src
+                + "\n"
+                + res_nmk.mlir_src
+                + """
+                func.func @diff_tiled_5x7x6(%seed: i32) -> i32 attributes { llvm.emit_c_interface } {
+                  %c0 = arith.constant 0 : index
+                  %c1 = arith.constant 1 : index
+                  %c5 = arith.constant 5 : index
+                  %c6 = arith.constant 6 : index
+                  %z = arith.constant 0 : i32
+                  %k1 = arith.constant 17 : i32
+                  %k2 = arith.constant 31 : i32
+                  %k3 = arith.constant 13 : i32
+                  %A0 = tensor.generate {
+                  ^bb0(%i: index, %j: index):
+                    %ii = arith.index_cast %i : index to i32
+                    %jj = arith.index_cast %j : index to i32
+                    %t0 = arith.muli %ii, %k1 : i32
+                    %t1 = arith.addi %t0, %jj : i32
+                    %v = arith.addi %t1, %seed : i32
+                    tensor.yield %v : i32
+                  } : tensor<5x7xi32>
+                  %B0 = tensor.generate {
+                  ^bb0(%i: index, %j: index):
+                    %ii = arith.index_cast %i : index to i32
+                    %jj = arith.index_cast %j : index to i32
+                    %t0 = arith.muli %ii, %k2 : i32
+                    %t1 = arith.subi %t0, %jj : i32
+                    %v = arith.muli %t1, %seed : i32
+                    tensor.yield %v : i32
+                  } : tensor<7x6xi32>
+                  %C0 = tensor.generate {
+                  ^bb0(%i: index, %j: index):
+                    %ii = arith.index_cast %i : index to i32
+                    %jj = arith.index_cast %j : index to i32
+                    %t0 = arith.muli %ii, %k3 : i32
+                    %t1 = arith.addi %t0, %jj : i32
+                    %v = arith.xori %t1, %seed : i32
+                    tensor.yield %v : i32
+                  } : tensor<5x6xi32>
+                  %Y0 = func.call @mm_orig_5x7x6(%A0, %B0, %C0) : (tensor<5x7xi32>, tensor<7x6xi32>, tensor<5x6xi32>) -> tensor<5x6xi32>
+                  %Y1 = func.call @mm_tiled_mnk(%A0, %B0, %C0) : (tensor<5x7xi32>, tensor<7x6xi32>, tensor<5x6xi32>) -> tensor<5x6xi32>
+                  %Y2 = func.call @mm_tiled_nmk(%A0, %B0, %C0) : (tensor<5x7xi32>, tensor<7x6xi32>, tensor<5x6xi32>) -> tensor<5x6xi32>
+                  %diff = scf.for %i = %c0 to %c5 step %c1 iter_args(%acc_i = %z) -> (i32) {
+                    %d2 = scf.for %j = %c0 to %c6 step %c1 iter_args(%acc_j = %acc_i) -> (i32) {
+                      %v0 = tensor.extract %Y0[%i, %j] : tensor<5x6xi32>
+                      %v1 = tensor.extract %Y1[%i, %j] : tensor<5x6xi32>
+                      %v2 = tensor.extract %Y2[%i, %j] : tensor<5x6xi32>
+                      %x1 = arith.xori %v0, %v1 : i32
+                      %x2 = arith.xori %v0, %v2 : i32
+                      %x12 = arith.ori %x1, %x2 : i32
+                      %o = arith.ori %acc_j, %x12 : i32
+                      scf.yield %o : i32
+                    }
+                    scf.yield %d2 : i32
+                  }
+                  return %diff : i32
+                }
+                """
+            )
+            for seed in (1, -42, 0x7FFFFFFF):
+                self.assertEqual(
+                    jit_run_i32(tiling_diff_mod, "diff_tiled_5x7x6", (seed,)),
+                    0,
+                    f"3D tiled matmul JIT mismatch for seed={seed}",
+                )
+
         print(f"\nODS Differential checked: {checked} arith + {cast_checked} cast + {rep1.checked} ir-slice = {checked + cast_checked + rep1.checked} cases (0 false accept, 0 false reject)")
         print("ODS Import Ledgers:")
         for dia, info in ledgers.items():

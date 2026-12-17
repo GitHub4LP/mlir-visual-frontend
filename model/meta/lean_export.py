@@ -537,3 +537,53 @@ def export_linalg_graph_equiv_proof(
                 used_dims.append(d)
 
     return export_linalg_equiv_proof(name, used_dims, param_decls, lhs_expr, rhs_expr)
+
+
+# ---------------------------------------------------------------------------
+# 3D (M, N, K) / (N, M, K) Loop Tiling & Interchange Lean 4 Certificates
+# ---------------------------------------------------------------------------
+
+def _tiling_sem_prelude() -> str:
+    """Load `formal/TilingSem.lean` so generated tiling certificates are standalone."""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    path = os.path.join(root, "formal", "TilingSem.lean")
+    with open(path, "r", encoding="utf-8") as f:
+        return f.read()
+
+
+def export_matmul_tiling_proof(
+    name: str,
+    tm: int,
+    tn: int,
+    tk: int,
+    order: str = "MNK",
+) -> str:
+    """Emit a standalone Lean 4 certificate proving 3D tiling soundness for `(tm, tn, tk)`.
+
+    Proves for ALL bitwidths `w : Nat` and ALL matrix dimensions `m, k, n : Nat`
+    (including non-dividing tail tiles) that the 3-level `scf.for` +
+    `tensor.extract_slice` + `linalg.matmul` + `tensor.insert_slice` tiled kernel
+    equals `matAdd C (matMul A B)` (0 `sorryAx`). Invalid tile sizes (`<= 0`)
+    fail Lean 4 kernel type-checking.
+    """
+    if order not in ("MNK", "NMK"):
+        raise ValueError(f"Unsupported tiling loop order: {order!r} (expected 'MNK' or 'NMK')")
+    if tm < 0 or tn < 0 or tk < 0:
+        raise ValueError(f"Tile sizes must be non-negative Nat literals, got {(tm, tn, tk)}")
+    ns = _ident(name)
+    fn_name = "tiledMatMulMNK" if order == "MNK" else "tiledMatMulNMK"
+    thm_name = "tiledMatMulMNK_eq" if order == "MNK" else "tiledMatMulNMK_eq"
+    return f"""{_tiling_sem_prelude()}
+
+namespace {ns}_TilingCert
+open TilingSem
+
+theorem matmul_tiling_certified (w m k n : Nat)
+    (A : Mat m k (BitVec w)) (B : Mat k n (BitVec w)) (C : Mat m n (BitVec w)) :
+    {fn_name} {tm} {tn} {tk} (by decide) (by decide) (by decide) A B C = matAdd C (matMul A B) :=
+  {thm_name} {tm} {tn} {tk} (by decide) (by decide) (by decide) A B C
+
+#print axioms matmul_tiling_certified
+
+end {ns}_TilingCert
+"""
