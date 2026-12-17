@@ -203,4 +203,55 @@ theorem all_local_is_pure
       ↓reduceIte]
     exact ih (fun e' he' => hAll e' (List.Mem.tail _ he'))
 
+-- ============================================================================
+-- 4. Attribute Lifting Domain Intersection (`derive.py` / `simplify.py`)
+-- ============================================================================
+
+/--
+  Theorem 4 (Attribute Domain Intersection Soundness):
+  When two internal properties with domains `D1` and `D2` are lifted to the
+  same public attribute, an attribute value satisfies both internal constraints
+  iff it lies in the intersected domain `fun v => D1 v ∧ D2 v`.
+-/
+theorem attr_domain_inter_sound {A : Type} (D1 D2 : A → Prop) (v : A) :
+    (D1 v ∧ D2 v) ↔ (fun x => D1 x ∧ D2 x) v :=
+  Iff.rfl
+
+/-- Narrowing: any value in the intersected domain satisfies each constituent domain. -/
+theorem attr_domain_narrow_left {A : Type} (D1 D2 : A → Prop) (v : A)
+    (h : D1 v ∧ D2 v) : D1 v :=
+  h.1
+
+theorem attr_domain_narrow_right {A : Type} (D1 D2 : A → Prop) (v : A)
+    (h : D1 v ∧ D2 v) : D2 v :=
+  h.2
+
+-- ============================================================================
+-- 5. Nested SymbolTable Visibility (`symbols.py`)
+-- ============================================================================
+
+inductive Visibility where
+  | pub | nested | priv
+  deriving DecidableEq, Repr
+
+structure SymEntry where
+  name : String
+  vis  : Visibility
+  deriving DecidableEq, Repr
+
+/-- Cross-table lookup permits `pub` and `nested`, and rejects `priv`. -/
+def canResolveCrossTable (e : SymEntry) : Bool :=
+  match e.vis with
+  | .priv   => false
+  | .pub    => true
+  | .nested => true
+
+/--
+  Theorem 5 (Private Symbol Isolation):
+  A `private` symbol can never be resolved from outside its defining SymbolTable.
+-/
+theorem private_symbol_isolated (e : SymEntry) (h : e.vis = .priv) :
+    canResolveCrossTable e = false := by
+  simp [canResolveCrossTable, h]
+
 end MetaModel

@@ -553,11 +553,30 @@ class TestODSAdapter(unittest.TestCase):
                 Node("ld", "memref.load", ("buf",), ("out",)),
             ]),
         )
-        comp_mem = derive_composite("ods.scratch_id", g_mem, reg).schema
+        comp_mem_op = derive_composite("ods.scratch_id", g_mem, reg)
+        comp_mem = comp_mem_op.schema
         self.assertEqual(comp_mem.effects.effects, ())
         self.assertIn("Pure", comp_mem.traits.derived)
         self.assertTrue(comp_mem.structure.alloc_scope)
         self.assertEqual(comp_mem.structure.escaping_allocs, ())
+
+        # Live Python -> Lean 4 proof obligation export & machine-check (when lean is available)
+        from meta.lean_export import export_pure_effect_proof, find_lean_bin, verify_lean_code
+        if find_lean_bin() is not None:
+            lean_src = export_pure_effect_proof(comp_mem_op, reg)
+            ok, out = verify_lean_code(lean_src)
+            self.assertTrue(ok, f"Lean 4 failed to certify ods.scratch_id Pure: {out}")
+            # Negative check: escaping alloca must NOT be certifiable as Pure by Lean 4
+            g_esc = GraphImpl(
+                inputs=(),
+                outputs=("buf",),
+                body=_single_block([
+                    Node("a", "memref.alloca", (), ("buf",), props={"operandSegmentSizes": (0, 0)}),
+                ]),
+            )
+            esc_op = derive_composite("ods.esc_alloc", g_esc, reg)
+            ok_esc, _ = verify_lean_code(export_pure_effect_proof(esc_op, reg))
+            self.assertFalse(ok_esc, "Lean 4 must reject false Pure claim on escaping alloca")
 
         # Batch differential check on all fully-declarative arith binary/unary ops vs real MLIR verifier
         sample_types = ("i1", "i32", "i64", "f32", "f64", "index", "tensor<4xi32>", "tensor<4xf32>", "vector<4xi32>")
