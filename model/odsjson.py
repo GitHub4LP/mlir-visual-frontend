@@ -119,7 +119,12 @@ def leaves(d, name, out):
 # ── 内建类型模型的原子（与方言无关）：C++ 片段 → 类型项上的谓词 ────────────────────
 # 11 个方言、305 个 op 的全部端口类型约束只用到下面这些原子和 2 个变换（odsjson_test L0 统计）。
 # 它们是内建类型系统的查询，不是任何方言的语义；登记一次，所有方言共用。
-from typesig import shaped, ranked, elt as _elt
+try:
+    from typesig import shaped, ranked, elt as _elt
+except ImportError:
+    shaped = lambda t: t[0] in ('tensor', 'memref', 'vector')
+    ranked = lambda t: shaped(t) and t[1] is not None
+    _elt = lambda t: t[2] if shaped(t) else t
 _I = lambda t: t[0] == 'i'
 ATOM_RE = [   # (正则, 由匹配组生成谓词)；作用于规范化（去空白）后的文本
     (r'\(true\)', lambda: lambda t: True),
