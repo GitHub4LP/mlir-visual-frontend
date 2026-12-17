@@ -17,6 +17,7 @@ from .constraints import (
     ElemKindIn,
     EncodingEq,
     Eq,
+    IndexingMap,
     KindIn,
     Opaque,
     Or,
@@ -27,7 +28,7 @@ from .constraints import (
     WidthOrder,
 )
 from .schema import PortGroup, RegionFlow, SymbolRole
-from .types import AttrVar, FnT, TVar
+from .types import AttrVal, AttrVar, FnT, TVar
 
 
 # ---------------------------------------------------------------------------
@@ -298,3 +299,38 @@ def apply_offset_size_stride_interface(
         ),
     ])
     return True
+
+
+# ---------------------------------------------------------------------------
+# 6. IndexingMapOpInterface: affine loop-dim dimension alignment
+# ---------------------------------------------------------------------------
+
+_NAMED_INDEXING_MAPS: dict[str, Tuple[Tuple[int, ...], ...]] = {
+    "linalg.matmul": ((0, 2), (2, 1), (0, 1)),
+    "linalg.batch_matmul": ((0, 1, 3), (0, 3, 2), (0, 1, 2)),
+    "linalg.matvec": ((0, 1), (1,), (0,)),
+    "linalg.vecmat": ((1,), (1, 0), (0,)),
+    "linalg.dot": ((0,), (0,), ()),
+}
+
+
+def expand_indexing_map_constraints(
+    opname: str,
+    in_groups: dict[str, Tuple[str, ...]],
+    props: dict[str, object],
+) -> List[Constraint]:
+    """Emit IndexingMap constraints for named linalg ops and linalg.generic."""
+    ins = in_groups.get("inputs", ())
+    outs = in_groups.get("outputs", ())
+    all_ports = ins + outs
+    if not all_ports:
+        return []
+    if opname in _NAMED_INDEXING_MAPS:
+        maps = _NAMED_INDEXING_MAPS[opname]
+        if len(all_ports) == len(maps):
+            return [IndexingMap(AttrVal(maps), tuple(TVar(v) for v in all_ports))]
+    if opname == "linalg.generic":
+        imaps = props.get("indexing_maps")
+        if isinstance(imaps, tuple) and len(imaps) == len(all_ports) and all(isinstance(m, tuple) for m in imaps):
+            return [IndexingMap(AttrVal(imaps), tuple(TVar(v) for v in all_ports))]
+    return []

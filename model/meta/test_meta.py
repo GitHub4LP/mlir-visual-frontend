@@ -680,6 +680,15 @@ class TestODSAdapter(unittest.TestCase):
             ).status,
             "reject",
         )
+        # Mismatch in contraction dim (A: 4x8, B: 9x16) is immediately rejected by IndexingMap!
+        self.assertEqual(
+            check_instance(
+                comp_mm_t,
+                {"A": "tensor<4x8xf32>", "B": "tensor<9x16xf32>", "C": "tensor<4x16xf32>", "bias": "tensor<4x16xf32>"},
+                {"Y": "tensor<4x16xf32>"},
+            ).status,
+            "reject",
+        )
         # Memref in tensor-result mode is rejected by declarative DPS!
         self.assertEqual(
             check_instance(

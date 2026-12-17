@@ -29,6 +29,7 @@ from .constraints import (
     EncodingEq,
     Eq,
     Implements,
+    IndexingMap,
     IsStatic,
     KindIn,
     LayoutIdentity,
@@ -573,6 +574,31 @@ def _eval_ground(c: Constraint) -> Optional[bool]:
                                 if isinstance(sd, StaticDim) and sz > 0 and off + (sz - 1) * st >= sd.val:
                                     return False
                 return _rank_reduce_dims(tuple(mid), c.dst.shape.dims)
+        return None
+
+    if isinstance(c, IndexingMap):
+        if isinstance(c.maps_attr, AttrVal) and isinstance(c.maps_attr.value, tuple):
+            maps = c.maps_attr.value
+            if len(maps) != len(c.ports):
+                return False
+            # Each map entry is a tuple of loop-dim indices (int) or None for non-trivial affine exprs
+            loop_dim_val: Dict[int, int] = {}
+            all_ranked = True
+            for m, pt in zip(maps, c.ports):
+                if not isinstance(m, tuple):
+                    return None
+                if not isinstance(pt, ShapedT) or not isinstance(pt.shape, Ranked):
+                    all_ranked = False
+                    continue
+                if len(pt.shape.dims) != len(m):
+                    return False
+                for loop_idx, d in zip(m, pt.shape.dims):
+                    if isinstance(loop_idx, int) and isinstance(d, StaticDim):
+                        prev = loop_dim_val.get(loop_idx)
+                        if prev is not None and prev != d.val:
+                            return False
+                        loop_dim_val[loop_idx] = d.val
+            return True if all_ranked else None
         return None
 
     if isinstance(c, LayoutIdentity):
