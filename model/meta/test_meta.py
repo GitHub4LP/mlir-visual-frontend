@@ -525,7 +525,73 @@ class TestODSAdapter(unittest.TestCase):
         fc = reg.get("func.call").schema
         self.assertTrue(any(r.kind == "user" for r in fc.symbols))
 
-        print("\nODS Import Ledgers:")
+        # Import memref, vector, linalg, affine as well
+        for dia in ("memref", "vector", "linalg", "affine"):
+            ledgers[dia] = import_dialect(dia, reg)
+            self.assertGreater(ledgers[dia]["total"], 0)
+
+        # Verify interface verify opaque names are real interface names (not "Trait")
+        for nm in reg.names():
+            for o in reg.get(nm).schema.traits.opaque:
+                self.assertNotEqual(o.id, "iface.verify:Trait", f"Bad iface name on {nm}")
+
+        # Verify real ODS MemoryEffects decorators on memref.alloca / load / store
+        alloca_s = reg.get("memref.alloca").schema
+        load_s = reg.get("memref.load").schema
+        store_s = reg.get("memref.store").schema
+        self.assertTrue(any(e.kind == "Alloc" and e.resource == "AutomaticAllocationScope" and e.target == "memref" for e in alloca_s.effects.effects))
+        self.assertTrue(any(e.kind == "Read" and e.target == "memref" for e in load_s.effects.effects))
+        self.assertTrue(any(e.kind == "Write" and e.target == "memref" for e in store_s.effects.effects))
+
+        # Compose real ODS memref.alloca + store + load (0-D) -> local effect elimination derives Pure!
+        g_mem = GraphImpl(
+            inputs=("v",),
+            outputs=("out",),
+            body=_single_block([
+                Node("a", "memref.alloca", (), ("buf",), props={"operandSegmentSizes": (0, 0)}),
+                Node("st", "memref.store", ("v", "buf"), ()),
+                Node("ld", "memref.load", ("buf",), ("out",)),
+            ]),
+        )
+        comp_mem = derive_composite("ods.scratch_id", g_mem, reg).schema
+        self.assertEqual(comp_mem.effects.effects, ())
+        self.assertIn("Pure", comp_mem.traits.derived)
+        self.assertTrue(comp_mem.structure.alloc_scope)
+        self.assertEqual(comp_mem.structure.escaping_allocs, ())
+
+        # Batch differential check on all fully-declarative arith binary/unary ops vs real MLIR verifier
+        sample_types = ("i1", "i32", "i64", "f32", "f64", "index", "tensor<4xi32>", "tensor<4xf32>", "vector<4xi32>")
+        checked = 0
+        for nm in sorted(n for n in reg.names() if n.startswith("arith.")):
+            s = reg.get(nm).schema
+            if s.traits.opaque or s.structure.regions or any(a.required for a in s.attrs):
+                continue
+            if not all(p.arity == "one" for p in s.inputs + s.outputs) or len(s.outputs) != 1 or len(s.inputs) not in (1, 2):
+                continue
+            for t in sample_types:
+                ins_map = {p.name: t for p in s.inputs}
+                outs_map = {s.outputs[0].name: t}
+                v = check_instance(s, ins_map, outs_map)
+                arg_str = ", ".join(f"%a{i}: {t}" for i in range(len(s.inputs)))
+                use_str = ", ".join(f"%a{i}" for i in range(len(s.inputs)))
+                in_ty_str = ", ".join(t for _ in s.inputs)
+                src = f'func.func @f({arg_str}) -> {t} {{\n  %r = "{nm}"({use_str}) : ({in_ty_str}) -> ({t})\n  return %r : {t}\n}}'
+                mlir_ok = True
+                with ir.Context() as ctx:
+                    try:
+                        mod = ir.Module.parse(src, ctx)
+                        mod.operation.verify()
+                    except Exception:
+                        mlir_ok = False
+                checked += 1
+                if v.status == "accept":
+                    self.assertTrue(mlir_ok, f"False accept on {nm}({t})")
+                elif v.status == "reject":
+                    self.assertFalse(mlir_ok, f"False reject on {nm}({t}): {v}")
+        self.assertGreater(checked, 200)
+
+        print(f"\nODS Differential checked: {checked} cases (0 false accept, 0 false reject)")
+        print("ODS Import Ledgers:")
         for dia, info in ledgers.items():
             print(" ", info)
 
