@@ -14,11 +14,13 @@ from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from .constraints import (
+    And,
     AttrCmp,
     AttrDomain,
     AttrEq,
     Bitwidth,
     Constraint,
+    ContainerEq,
     DimCmp,
     ElemEq,
     ElemKindIn,
@@ -30,6 +32,7 @@ from .constraints import (
     LayoutIdentity,
     MemspaceEq,
     Opaque,
+    Or,
     RankCmp,
     RankEq,
     ScalableEq,
@@ -343,6 +346,20 @@ def _eval_ground(c: Constraint) -> Optional[bool]:
                     return True
         return None
 
+    if isinstance(c, ContainerEq):
+        if c.a == c.b:
+            return True
+        ka, kb = c.a.kind(), c.b.kind()
+        if ka is None or kb is None:
+            return None
+        sa = ka in ("tensor", "memref", "vector")
+        sb = kb in ("tensor", "memref", "vector")
+        if not sa and not sb:
+            return True
+        if sa and sb:
+            return ka == kb
+        return False
+
     if isinstance(c, ShapeEq):
         if c.a == c.b:
             return True
@@ -350,6 +367,14 @@ def _eval_ground(c: Constraint) -> Optional[bool]:
             if not c.a.shape.free_avars() and not c.b.shape.free_avars():
                 if not isinstance(c.a.shape, ShapeVar) and not isinstance(c.b.shape, ShapeVar):
                     return c.a.shape == c.b.shape
+        ka, kb = c.a.kind(), c.b.kind()
+        if ka is not None and kb is not None:
+            sa = ka in ("tensor", "memref", "vector")
+            sb = kb in ("tensor", "memref", "vector")
+            if not sa and not sb:
+                return True
+            if sa != sb:
+                return False
         return None
 
     if isinstance(c, ShapeCompat):
@@ -387,6 +412,12 @@ def _eval_ground(c: Constraint) -> Optional[bool]:
         if isinstance(c.a, ShapedT) and isinstance(c.b, ShapedT):
             key = "encoding" if isinstance(c, EncodingEq) else ("space" if isinstance(c, MemspaceEq) else "scalable")
             return c.a.mod_dict().get(key) == c.b.mod_dict().get(key)
+        ka, kb = c.a.kind(), c.b.kind()
+        if ka is not None and kb is not None:
+            sa = ka in ("tensor", "memref", "vector")
+            sb = kb in ("tensor", "memref", "vector")
+            if not sa and not sb:
+                return True
         return None
 
     if isinstance(c, AttrDomain):
@@ -403,6 +434,26 @@ def _eval_ground(c: Constraint) -> Optional[bool]:
             if c.op == "!=":
                 return c.lhs.value != c.rhs.value
         return None
+
+    if isinstance(c, And):
+        any_unknown = False
+        for cl in c.clauses:
+            ev = _eval_ground(cl)
+            if ev is False:
+                return False
+            if ev is None:
+                any_unknown = True
+        return None if any_unknown else True
+
+    if isinstance(c, Or):
+        any_unknown = False
+        for b in c.branches:
+            ev = _eval_ground(b)
+            if ev is True:
+                return True
+            if ev is None:
+                any_unknown = True
+        return None if any_unknown else False
 
     return None
 
@@ -561,7 +612,7 @@ def _prune_subsumed(cons: List[Constraint]) -> List[Constraint]:
     out: List[Constraint] = []
     seen: Set[Constraint] = set()
     for c in cons:
-        if isinstance(c, (ElemEq, RankEq, ShapeEq, ShapeCompat, EncodingEq, MemspaceEq, ScalableEq)):
+        if isinstance(c, (ElemEq, RankEq, ShapeEq, ShapeCompat, ContainerEq, EncodingEq, MemspaceEq, ScalableEq)):
             if (c.a, c.b) in eq_pairs:
                 continue
         if isinstance(c, (RankEq, ShapeCompat)):
@@ -712,8 +763,8 @@ def simplify(
         if not changed:
             break
 
-    # Transitive elimination of internal variables in ElemEq / ShapeEq / RankEq
-    for rel_cls in (ElemEq, ShapeEq, RankEq):
+    # Transitive elimination of internal variables in ElemEq / ShapeEq / RankEq / ContainerEq
+    for rel_cls in (ElemEq, ShapeEq, RankEq, ContainerEq):
         work = _elim_binary_internal(work, rel_cls, ext_t)
 
     # Re-evaluate ground after transitive collapse

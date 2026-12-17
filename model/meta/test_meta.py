@@ -590,7 +590,85 @@ class TestODSAdapter(unittest.TestCase):
                     self.assertFalse(mlir_ok, f"False reject on {nm}({t}): {v}")
         self.assertGreater(checked, 200)
 
-        print(f"\nODS Differential checked: {checked} cases (0 false accept, 0 false reject)")
+        # Batch differential check on all 12 declarative arith cast ops (src != dst pairs!)
+        cast_ops = (
+            "arith.extsi", "arith.extui", "arith.trunci",
+            "arith.extf", "arith.truncf",
+            "arith.sitofp", "arith.uitofp", "arith.fptosi", "arith.fptoui",
+            "arith.index_cast", "arith.index_castui", "arith.bitcast",
+        )
+        cast_pairs = (
+            ("i8", "i32"), ("i32", "i8"), ("i32", "i32"), ("i1", "i32"),
+            ("f16", "f32"), ("f32", "f16"), ("f32", "f32"), ("f16", "bf16"),
+            ("i32", "f32"), ("f32", "i32"), ("i1", "f32"), ("i32", "f64"),
+            ("index", "i32"), ("i32", "index"), ("index", "index"), ("index", "f32"),
+            ("tensor<4xi8>", "tensor<4xi32>"), ("tensor<4xi32>", "tensor<4xf32>"),
+            ("tensor<4xi8>", "vector<4xi32>"), ("tensor<4xi8>", "tensor<8xi32>"),
+            ("vector<4xf16>", "vector<4xf32>"), ("vector<4xi32>", "vector<4xf32>"),
+            ("tensor<4xindex>", "tensor<4xi64>"),
+        )
+        cast_checked = 0
+        for nm in cast_ops:
+            s = reg.get(nm).schema
+            self.assertEqual(s.traits.opaque, (), f"{nm} should be fully declarative")
+            in_p, out_p = s.inputs[0].name, s.outputs[0].name
+            for ti, to in cast_pairs:
+                v = check_instance(s, {in_p: ti}, {out_p: to})
+                src = f'func.func @f(%a: {ti}) -> {to} {{\n  %r = "{nm}"(%a) : ({ti}) -> ({to})\n  return %r : {to}\n}}'
+                mlir_ok = True
+                with ir.Context() as ctx:
+                    try:
+                        mod = ir.Module.parse(src, ctx)
+                        mod.operation.verify()
+                    except Exception:
+                        mlir_ok = False
+                cast_checked += 1
+                if v.status == "accept":
+                    self.assertTrue(mlir_ok, f"False accept on {nm}({ti} -> {to})")
+                elif v.status == "reject":
+                    self.assertFalse(mlir_ok, f"False reject on {nm}({ti} -> {to}): {v}")
+        self.assertEqual(cast_checked, len(cast_ops) * len(cast_pairs))
+
+        # Real ODS scf.if RegionFlow composition
+        scf_if = reg.get("scf.if").schema
+        self.assertEqual(len(scf_if.structure.flows), 2)
+        g_if = GraphImpl(
+            inputs=("cond", "x", "y"),
+            outputs=("res",),
+            body=_single_block([
+                Node(
+                    "if0", "scf.if", ("cond",), ("res",),
+                    regions=(
+                        Region((Block("then", (), (Node("t0", "scf.yield", ("x",), ()),)),)),
+                        Region((Block("else", (), (Node("e0", "scf.yield", ("y",), ()),)),)),
+                    ),
+                ),
+            ]),
+        )
+        comp_if = derive_composite("ods.select_like", g_if, reg).schema
+        self.assertEqual(check_instance(comp_if, {"cond": "i1", "x": "i32", "y": "i32"}, {"res": "i32"}).status, "unknown")
+        self.assertEqual(check_instance(comp_if, {"cond": "i1", "x": "i32", "y": "f32"}, {"res": "i32"}).status, "reject")
+
+        # Query layer: port_summary, connectable, suggest_ops (native + composite isomorphically), ai_spec
+        from meta.query import ai_spec, connectable, port_summary, suggest_ops, type_connectable
+        reg.register(derive_composite("ods.fma_reg", g, reg))
+        ps = port_summary(reg.get("arith.extsi").schema, "in")
+        self.assertIn("width<out", ps.relations)
+        self.assertIn("container_eq:out", ps.relations)
+        self.assertEqual(connectable(reg.get("arith.addi").schema, "result", reg.get("arith.addf").schema, "lhs").status, "reject")
+        self.assertEqual(connectable(reg.get("arith.addi").schema, "result", reg.get("ods.fma_reg").schema, "a").status, "accept")
+        self.assertEqual(type_connectable(parse_type("f32"), reg.get("arith.addf").schema, "lhs").status, "accept")
+        self.assertEqual(type_connectable(parse_type("i32"), reg.get("arith.addf").schema, "lhs").status, "reject")
+        hits = suggest_ops(reg, parse_type("i32"), pure_only=True, include_unknown=False)
+        hit_ops = {op for op, _, _ in hits}
+        self.assertIn("arith.addi", hit_ops)
+        self.assertIn("ods.fma_reg", hit_ops)
+        self.assertNotIn("arith.addf", hit_ops)
+        spec = ai_spec(reg.get("ods.fma_reg").schema)
+        self.assertEqual(spec["op"], "ods.fma_reg")
+        self.assertIn("Pure", spec["traits"])
+
+        print(f"\nODS Differential checked: {checked} arith + {cast_checked} cast = {checked + cast_checked} cases (0 false accept, 0 false reject)")
         print("ODS Import Ledgers:")
         for dia, info in ledgers.items():
             print(" ", info)

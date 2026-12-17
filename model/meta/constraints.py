@@ -192,6 +192,16 @@ class RankCmp(Constraint):
 
 
 @dataclass(frozen=True)
+class ContainerEq(Constraint):
+    """Both types are scalars, or both are ShapedT with the same container kind (tensor/memref/vector)."""
+    a: TypeTerm
+    b: TypeTerm
+
+    def pretty(self) -> str:
+        return f"container({self.a.pretty()}) = container({self.b.pretty()})"
+
+
+@dataclass(frozen=True)
 class ShapeEq(Constraint):
     a: TypeTerm
     b: TypeTerm
@@ -363,6 +373,11 @@ class Pred(Constraint):
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "args", tuple(_freeze(a) for a in self.args))
+
+
+@dataclass(frozen=True)
+class And(Constraint):
+    clauses: Tuple[Constraint, ...]
 
 
 @dataclass(frozen=True)

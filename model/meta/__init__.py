@@ -1,6 +1,7 @@
 """Unified 6-dimensional metamodel package (spec/unified-metamodel.md)."""
 from .check import Verdict, check_instance, inline_graph
 from .constraints import (
+    And,
     AttrCmp,
     AttrDomain,
     AttrEq,
@@ -8,6 +9,7 @@ from .constraints import (
     BroadcastTail,
     Concat,
     Constraint,
+    ContainerEq,
     DimCmp,
     ElemEq,
     ElemKindIn,
@@ -38,6 +40,7 @@ from .constraints import (
     WidthOrder,
 )
 from .derive import derive_composite
+from .query import PortSummary, ai_spec, connectable, port_summary, suggest_ops, type_connectable
 from .schema import (
     AttrSpec,
     Block,
@@ -85,17 +88,18 @@ from .types import (
 )
 
 __all__ = [
-    "AttrCmp", "AttrDomain", "AttrEq", "AttrSpec", "AttrTerm", "AttrVal", "AttrVar",
-    "Bitwidth", "Block", "BroadcastTail", "ComplexT", "Concat", "Constraint",
+    "And", "AttrCmp", "AttrDomain", "AttrEq", "AttrSpec", "AttrTerm", "AttrVal", "AttrVar",
+    "Bitwidth", "Block", "BroadcastTail", "ComplexT", "Concat", "Constraint", "ContainerEq",
     "Dim", "DimCmp", "DimVar", "DynDim",
     "Effect", "EffectsSpec", "ElemEq", "ElemKindIn", "EncodingEq", "Eq", "ExtT", "ExternalImpl",
     "FloatT", "FnT", "GraphImpl",
     "Implements", "IndexT", "IndexingMap", "IntT", "IsStatic", "KindIn",
     "LayoutIdentity", "MemspaceEq", "Node", "NoneT", "NumelEq",
-    "Op", "Opaque", "Or", "Permute", "PortGroup", "Pred", "PrimitiveImpl",
+    "Op", "Opaque", "Or", "Permute", "PortGroup", "PortSummary", "Pred", "PrimitiveImpl",
     "RankCmp", "RankEq", "RankReduce", "Ranked", "Region", "RegionFlow", "RegionSpec", "Registry", "ReshapeGroup",
     "ScalableEq", "Schema", "SegSize", "Shape", "ShapeCompat", "ShapeEq", "ShapeVar", "ShapedT",
     "Signless", "SimplifyResult", "SliceShape", "StaticDim", "StructureSpec", "SymSig", "SymbolRole",
     "TVar", "TraitsSpec", "TypeTerm", "Unranked", "UnsatError", "Verdict", "WidthOrder",
-    "check_instance", "derive_composite", "inline_graph", "parse_type", "simplify",
+    "ai_spec", "check_instance", "connectable", "derive_composite", "inline_graph", "parse_type",
+    "port_summary", "simplify", "suggest_ops", "type_connectable",
 ]

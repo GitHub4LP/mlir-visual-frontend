@@ -492,18 +492,28 @@ def parse_type(s: str) -> TypeTerm:
                         mods.append(("mod", seg))
             if main.startswith("*x"):
                 return ShapedT(c, Unranked(), parse_type(main[2:]), tuple(sorted(mods)))
-            toks = main.split("x")
-            if len(toks) == 1:
-                return ShapedT(c, Ranked(()), parse_type(toks[0]), tuple(sorted(mods)))
             dims: list[Dim] = []
-            for d in toks[:-1]:
-                if d == "?":
+            rest = main
+            while True:
+                idx = rest.find("x")
+                if idx == -1:
+                    break
+                head = rest[:idx]
+                if head == "?":
                     dims.append(DynDim())
-                elif d.isdigit():
-                    dims.append(StaticDim(int(d)))
+                    rest = rest[idx + 1 :]
+                elif head.isdigit():
+                    dims.append(StaticDim(int(head)))
+                    rest = rest[idx + 1 :]
+                elif head.startswith("[") and head.endswith("]") and head[1:-1].isdigit():
+                    dims.append(StaticDim(int(head[1:-1])))
+                    rest = rest[idx + 1 :]
+                elif head.isidentifier() and rest not in ("index", "none") and not rest.startswith("complex<"):
+                    dims.append(DimVar(head))
+                    rest = rest[idx + 1 :]
                 else:
-                    dims.append(DimVar(d))
-            return ShapedT(c, Ranked(tuple(dims)), parse_type(toks[-1]), tuple(sorted(mods)))
+                    break
+            return ShapedT(c, Ranked(tuple(dims)), parse_type(rest), tuple(sorted(mods)))
     if s.startswith("(") and "->" in s:
         lhs, rhs = s.split("->", 1)
         lhs = lhs.strip()[1:-1].strip()

@@ -30,6 +30,7 @@ from .constraints import (
     Signless,
     WidthOrder,
 )
+from .interfaces import apply_cast_interface, enrich_symbol_roles, region_flows_for
 from .schema import (
     AttrSpec,
     Effect,
@@ -202,12 +203,12 @@ def _translate_type_constraint(
         return [KindIn(target, frozenset({"int", "index", "tensor", "vector"})), ElemKindIn(target, frozenset({"int", "index"}))], True
     if rec_name == "BitcastTypeConstraint":
         return [KindIn(target, frozenset({"int", "float", "tensor", "vector"})), ElemKindIn(target, frozenset({"int", "float"}))], True
-    if "SignlessIntegerLike" in rec_name or "SignlessIntegerOrIndex" in rec_name or "SignlessIntOrIndex" in rec_name:
+    if "SignlessIntegerLike" in rec_name:
+        return [KindIn(target, frozenset({"int", "tensor", "vector"})), ElemKindIn(target, frozenset({"int"})), Signless(target)], True
+    if "SignlessIntegerOrIndex" in rec_name or "SignlessIntOrIndex" in rec_name:
         if "Like" in rec_name:
             return [KindIn(target, frozenset({"int", "index", "tensor", "vector"})), ElemKindIn(target, frozenset({"int", "index"}))], True
-        if "Index" in rec_name:
-            return [KindIn(target, frozenset({"int", "index"})), ElemKindIn(target, frozenset({"int", "index"}))], True
-        return [KindIn(target, frozenset({"int"})), Signless(target)], True
+        return [KindIn(target, frozenset({"int", "index"})), ElemKindIn(target, frozenset({"int", "index"}))], True
     if rec_name in ("FloatLike", "AnyFloatLike"):
         return [KindIn(target, frozenset({"float", "tensor", "vector"})), ElemKindIn(target, frozenset({"float"}))], True
     if rec_name == "AnyFloat":
@@ -521,6 +522,12 @@ def import_op(dialect: str, opname: str) -> Op:
             has_recursive_mem = True
         elif trait_str in ("AlwaysSpeculatableImplTrait", "AlwaysSpeculatable"):
             derived_traits.add("Speculatable")
+        elif trait_str in ("IsTerminator", "ReturnLike"):
+            derived_traits.add(trait_str)
+        elif trait_str == "NoTerminator":
+            derived_traits.add("NoTerminator")
+        elif trait_str == "Commutative":
+            derived_traits.add("Commutative")
         elif "OpInterfaceTrait" in sc or "InterfaceTrait" in sc or "DeclareOpInterfaceMethods" in sc:
             it = iface_by_trait.get(trait_str) or tr
             short = _short_iface_name(trait_str)
@@ -535,11 +542,22 @@ def import_op(dialect: str, opname: str) -> Op:
     if rec.get("hasRegionVerifier"):
         opaques.append(Opaque(f"cpp.verifyRegions:{opname}", all_port_terms, "C++ Op::verifyRegions()"))
 
+    # Apply general declarative interface rules (reduces boilerplate Opaques cleanly)
+    if "CastOpInterface" in parametric_traits:
+        if apply_cast_interface(opname, inputs, outputs, constraints, opaques):
+            derived_traits.add("AllShapesMatch")
+            opaques = [
+                o for o in opaques
+                if o.id not in ("iface.verify:CastOpInterface", f"cpp.verify:{opname}")
+            ]
+
     # Structure
     reg_args = O.dag_args(rec.get("regions"))
     regions = tuple(RegionSpec(nm or f"region{i}", "Graph" if _has_iface(closure, "HasOnlyGraphRegion") else "SSACFG") for i, (_, nm) in enumerate(reg_args))
+    flows = region_flows_for(opname)
     structure = StructureSpec(
         regions=regions,
+        flows=flows,
         isolated_from_above=_has_iface(closure, "IsIsolatedFromAbove"),
         alloc_scope=_has_iface(closure, "AutomaticAllocationScope"),
         has_successors=bool(O.dag_args(rec.get("successors"))),
@@ -555,6 +573,7 @@ def import_op(dialect: str, opname: str) -> Op:
         symbols.append(SymbolRole("table"))
     if _has_iface(closure, "SymbolUserOpInterface"):
         symbols.append(SymbolRole("user"))
+    symbols = enrich_symbol_roles(opname, symbols)
 
     # Effects: combine port-level MemoryEffects decorators + op-level MemoryEffects trait
     all_effs = tuple(dict.fromkeys(port_effects + effects))
