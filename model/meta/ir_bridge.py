@@ -150,6 +150,28 @@ def verify_mlir_src(mlir_src: str) -> bool:
             return False
 
 
+def jit_run_i32(mlir_src: str, func_name: str, args: Sequence[int]) -> int:
+    """Lower a single-result `i32` MLIR `func.func` to LLVM and execute via MLIR ExecutionEngine."""
+    import ctypes
+    from mlir import ir
+    from mlir.execution_engine import ExecutionEngine
+    from mlir.passmanager import PassManager
+
+    with ir.Context() as ctx:
+        mod = ir.Module.parse(mlir_src, ctx)
+        mod.operation.verify()
+        pm = PassManager.parse(
+            "builtin.module(convert-arith-to-llvm,convert-func-to-llvm,reconcile-unrealized-casts)",
+            ctx,
+        )
+        pm.run(mod.operation)
+        ee = ExecutionEngine(mod, opt_level=2)
+        c_args = [ctypes.pointer(ctypes.c_int32(a)) for a in args]
+        c_res = ctypes.c_int32(0)
+        ee.invoke(func_name, *c_args, ctypes.pointer(c_res))
+        return int(c_res.value)
+
+
 @dataclass(frozen=True)
 class DiffReport:
     name: str

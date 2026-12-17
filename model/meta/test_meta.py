@@ -1005,6 +1005,72 @@ class TestODSAdapter(unittest.TestCase):
         self.assertIsNotNone(resolve_symbol(root_tbl, "@sub::@priv_fn")[1])  # private blocked cross-table
         self.assertIsNotNone(resolve_symbol(root_tbl, "@sub::@missing")[1])
 
+        # 6. End-to-end verified rewrite loop: MLIR IR -> 6-dim Schema -> Lean 4 BitVec w proof -> MLIR LLVM JIT
+        from meta.ir_bridge import jit_run_i32
+        from meta.lean_export import export_arith_equiv_proof
+
+        dist_src = """
+        func.func @dist_src(%a: i32, %b: i32, %c: i32) -> i32 attributes { llvm.emit_c_interface } {
+          %m1 = arith.muli %a, %b : i32
+          %m2 = arith.muli %a, %c : i32
+          %y = arith.addi %m1, %m2 : i32
+          return %y : i32
+        }
+        """
+        dist_dst = """
+        func.func @dist_dst(%a: i32, %b: i32, %c: i32) -> i32 attributes { llvm.emit_c_interface } {
+          %s = arith.addi %b, %c : i32
+          %y = arith.muli %a, %s : i32
+          return %y : i32
+        }
+        """
+        dist_bad = """
+        func.func @dist_bad(%a: i32, %b: i32, %c: i32) -> i32 attributes { llvm.emit_c_interface } {
+          %m1 = arith.muli %a, %b : i32
+          %y = arith.addi %m1, %c : i32
+          return %y : i32
+        }
+        """
+        g_ds, _, _ = parse_mlir_func_to_graph(dist_src)
+        g_dd, _, _ = parse_mlir_func_to_graph(dist_dst)
+        g_db, _, _ = parse_mlir_func_to_graph(dist_bad)
+        s_ds = derive_composite("rw.dist_src", g_ds, reg).schema
+        s_dd = derive_composite("rw.dist_dst", g_dd, reg).schema
+        self.assertIn("Pure", s_ds.traits.derived)
+        self.assertIn("Pure", s_dd.traits.derived)
+        self.assertEqual(s_ds.traits.opaque, ())
+        self.assertEqual(s_dd.traits.opaque, ())
+
+        # Lean 4 polymorphic BitVec w proof (valid rewrite accepted, invalid rewrite rejected)
+        if find_lean_bin() is not None:
+            ok_dist, out_dist = verify_lean_code(export_arith_equiv_proof("dist", g_ds, g_dd))
+            self.assertTrue(ok_dist, f"Lean 4 failed distributivity proof: {out_dist}")
+            ok_bad, _ = verify_lean_code(export_arith_equiv_proof("dist_bad", g_db, g_dd))
+            self.assertFalse(ok_bad, "Lean 4 must reject invalid rewrite a*b+c = a*(b+c)")
+
+            xor_src = """
+            func.func @xor_src(%a: i32, %b: i32) -> i32 {
+              %t = arith.xori %a, %b : i32
+              %y = arith.xori %t, %b : i32
+              return %y : i32
+            }
+            """
+            xor_dst = """
+            func.func @xor_dst(%a: i32, %b: i32) -> i32 {
+              return %a : i32
+            }
+            """
+            g_xs, _, _ = parse_mlir_func_to_graph(xor_src)
+            g_xd, _, _ = parse_mlir_func_to_graph(xor_dst)
+            ok_xor, out_xor = verify_lean_code(export_arith_equiv_proof("xor_cancel", g_xs, g_xd))
+            self.assertTrue(ok_xor, f"Lean 4 failed xor cancellation proof: {out_xor}")
+
+        # Real MLIR -> LLVM lowering + JIT execution (including overflow wraparound edge cases)
+        for sample in ((7, 3, 5), (-13, 42, -9), (0x7FFFFFFF, 2, 3), (-0x80000000, 3, 5)):
+            r1 = jit_run_i32(dist_src, "dist_src", sample)
+            r2 = jit_run_i32(dist_dst, "dist_dst", sample)
+            self.assertEqual(r1, r2, f"MLIR JIT mismatch on {sample}: {r1} != {r2}")
+
         print(f"\nODS Differential checked: {checked} arith + {cast_checked} cast + {rep1.checked} ir-slice = {checked + cast_checked + rep1.checked} cases (0 false accept, 0 false reject)")
         print("ODS Import Ledgers:")
         for dia, info in ledgers.items():

@@ -122,9 +122,102 @@ def verify_lean_code(code: str, lean_bin: Optional[str] = None) -> Tuple[bool, s
     try:
         proc = subprocess.run([exe, path], capture_output=True, text=True, timeout=60)
         out = (proc.stdout + "\n" + proc.stderr).strip()
-        return proc.returncode == 0, out
+        if proc.returncode != 0 or "sorryAx" in out:
+            return False, out
+        return True, out
     finally:
         try:
             os.unlink(path)
         except OSError:
             pass
+
+
+# ---------------------------------------------------------------------------
+# Width-polymorphic BitVec w equivalence certificates for pure arith rewrites
+# ---------------------------------------------------------------------------
+
+_ARITH_BINOP_LEAN = {
+    "arith.addi": "+",
+    "arith.subi": "-",
+    "arith.muli": "*",
+    "arith.andi": "&&&",
+    "arith.ori": "|||",
+    "arith.xori": "^^^",
+}
+
+
+def _graph_to_lean_bitvec_body(graph: GraphImpl, param_names: Sequence[str]) -> str:
+    """Lower a single-block pure integer arith GraphImpl into a Lean 4 BitVec w expression."""
+    if len(graph.body.blocks) != 1:
+        raise ValueError("BitVec export requires a single-block GraphImpl")
+    if len(graph.inputs) != len(param_names):
+        raise ValueError("Input arity mismatch")
+    env = {g_in: p for g_in, p in zip(graph.inputs, param_names)}
+    lines: List[str] = []
+    for n in graph.body.blocks[0].nodes:
+        if n.op in _ARITH_BINOP_LEAN:
+            if len(n.inputs) != 2 or len(n.outputs) != 1:
+                raise ValueError(f"Unexpected arity on {n.op}")
+            lhs = env[n.inputs[0]]
+            rhs = env[n.inputs[1]]
+            out = _ident(n.outputs[0])
+            op_sym = _ARITH_BINOP_LEAN[n.op]
+            lines.append(f"  let {out} : BitVec w := {lhs} {op_sym} {rhs}")
+            env[n.outputs[0]] = out
+        elif n.op == "arith.constant":
+            val = n.prop_dict().get("value")
+            if not isinstance(val, int):
+                raise ValueError(f"Unsupported constant value for BitVec export: {val!r}")
+            out = _ident(n.outputs[0])
+            lines.append(f"  let {out} : BitVec w := BitVec.ofInt w ({val})")
+            env[n.outputs[0]] = out
+        else:
+            raise ValueError(f"Unsupported op for BitVec equivalence export: {n.op!r}")
+    if len(graph.outputs) == 1:
+        ret = env[graph.outputs[0]]
+    else:
+        ret = "(" + ", ".join(env[o] for o in graph.outputs) + ")"
+    lines.append(f"  {ret}")
+    return "\n".join(lines)
+
+
+def export_arith_equiv_proof(
+    name: str,
+    src_graph: GraphImpl,
+    dst_graph: GraphImpl,
+) -> str:
+    """Emit a width-polymorphic (`∀ w : Nat, BitVec w`) Lean 4 rewrite equivalence proof.
+
+    Certifies that two pure integer MLIR `GraphImpl`s compute identical two's-complement
+    results for every bitwidth `w` and all inputs (zero `sorry`).
+    """
+    if len(src_graph.inputs) != len(dst_graph.inputs) or len(src_graph.outputs) != len(dst_graph.outputs):
+        raise ValueError("Source and target graphs must have matching input/output arities")
+    ns = _ident(name)
+    params = [f"x{i}" for i in range(len(src_graph.inputs))]
+    param_sig = " ".join(f"({p} : BitVec w)" for p in params)
+    param_call = " ".join(params)
+    ret_ty = "BitVec w" if len(src_graph.outputs) == 1 else " × ".join("BitVec w" for _ in src_graph.outputs)
+
+    src_body = _graph_to_lean_bitvec_body(src_graph, params)
+    dst_body = _graph_to_lean_bitvec_body(dst_graph, params)
+
+    return f"""-- Auto-generated width-polymorphic Lean 4 equivalence certificate `{name}`
+namespace {ns}_Equiv
+
+def evalSrc (w : Nat) {param_sig} : {ret_ty} :=
+{src_body}
+
+def evalDst (w : Nat) {param_sig} : {ret_ty} :=
+{dst_body}
+
+/-- Machine-checked equivalence for ALL bitwidths `w : Nat` (MLIR signless integer semantics). -/
+theorem rewrite_equiv_certified (w : Nat) {param_sig} :
+    evalSrc w {param_call} = evalDst w {param_call} := by
+  unfold evalSrc evalDst
+  grind
+
+#print axioms rewrite_equiv_certified
+
+end {ns}_Equiv
+"""
