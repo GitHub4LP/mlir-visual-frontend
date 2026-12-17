@@ -42,9 +42,11 @@ def _py_attr(attr: Any) -> Any:
     if isinstance(attr, ir.ArrayAttr):
         return tuple(_py_attr(a) for a in attr)
     s = str(attr)
-    # Strip dialect enum wrappers like `#arith.fastmath<none>` -> "none"
+    # Strip dialect enum wrappers like `#arith.fastmath<none>` -> "none" or `#index<cmp_predicate eq>` -> "eq"
     if s.startswith("#") and "<" in s and s.endswith(">"):
         inner = s[s.index("<") + 1 : -1].strip()
+        if " " in inner and "," not in inner:
+            return inner.split()[-1]
         return inner
     return s
 
