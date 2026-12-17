@@ -20,9 +20,16 @@ def _py_attr(attr: Any) -> Any:
     """Convert an mlir.ir.Attribute to a simple Python value when possible."""
     from mlir import ir
 
+    if isinstance(attr, ir.UnitAttr):
+        return True
     if isinstance(attr, ir.BoolAttr):
         return bool(attr.value)
     if isinstance(attr, ir.IntegerAttr):
+        try:
+            if hasattr(attr.type, "width") and attr.type.width > 64:
+                return str(attr)
+        except Exception:
+            pass
         return int(attr.value)
     if isinstance(attr, ir.StringAttr):
         return str(attr.value)

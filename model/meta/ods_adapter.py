@@ -341,8 +341,11 @@ def _attr_spec_from_ods(d: dict, con: str, name: str) -> AttrSpec:
                 v = er.get("str") or er.get("symbol")
                 if v is not None:
                     vals.append(v)
+                iv = er.get("value")
+                if isinstance(iv, int):
+                    vals.append(iv)
         if vals:
-            domain = ("enum", tuple(vals))
+            domain = ("enum", tuple(dict.fromkeys(vals)))
             if isinstance(dflt, str) and dflt not in vals:
                 tail = dflt.split("::")[-1]
                 if tail in vals:
@@ -491,15 +494,23 @@ def import_op(dialect: str, opname: str) -> Op:
                     constraints.append(ShapeEq(TVar(all_single[0]), TVar(p)))
         elif any(k in sc for k in ("AllTypesMatch", "AllElementTypesMatch", "AllRanksMatch", "AllShapesMatch")):
             vals = tr.get("values") or []
+            port_names = {p.name for p in inputs + outputs}
             if len(vals) >= 2:
-                cls = Eq if "AllTypesMatch" in sc else (ElemEq if "AllElementTypesMatch" in sc else (RankEq if "AllRanksMatch" in sc else ShapeEq))
-                for v in vals[1:]:
-                    constraints.append(cls(TVar(vals[0]), TVar(v)))
+                if any(v not in port_names for v in vals):
+                    opaques.append(Opaque(f"ods.AllTypesMatch:{opname}", all_port_terms, f"attr-port match {vals}"))
+                else:
+                    cls = Eq if "AllTypesMatch" in sc else (ElemEq if "AllElementTypesMatch" in sc else (RankEq if "AllRanksMatch" in sc else ShapeEq))
+                    for v in vals[1:]:
+                        constraints.append(cls(TVar(vals[0]), TVar(v)))
         elif "TypesMatchWith" in sc:
             xf = _norm(tr.get("transformer") or "")
             lhs, rhs = tr.get("lhs"), tr.get("rhs")
+            port_names = {p.name for p in inputs + outputs}
             if lhs and rhs:
-                if xf in ("$_self", "::llvm::cast<Type>($_self)"):
+                if lhs not in port_names or rhs not in port_names:
+                    # One side is an attribute (e.g. TypedAttr `value` on arith.constant)
+                    opaques.append(Opaque(f"ods.TypesMatchWith:{opname}", all_port_terms, f"attr-port match {lhs}<->{rhs}"))
+                elif xf in ("$_self", "::llvm::cast<Type>($_self)"):
                     constraints.append(Eq(TVar(lhs), TVar(rhs)))
                 elif "getElementType()" in xf:
                     constraints.append(ElemEq(TVar(lhs), TVar(rhs)))
