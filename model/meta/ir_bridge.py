@@ -187,19 +187,77 @@ def emit_mlir_func_i32(graph: GraphImpl, func_name: str, *, c_interface: bool = 
     return "\n".join(lines)
 
 
+_CMPI_PRED_TO_STR = {
+    0: "eq", "eq": "eq",
+    1: "ne", "ne": "ne",
+    2: "slt", "slt": "slt",
+    3: "sle", "sle": "sle",
+    4: "sgt", "sgt": "sgt",
+    5: "sge", "sge": "sge",
+    6: "ult", "ult": "ult",
+    7: "ule", "ule": "ule",
+    8: "ugt", "ugt": "ugt",
+    9: "uge", "uge": "uge",
+}
+
+
+def _parse_tensor_nd_shape(ty_str: str) -> Tuple[Tuple[int, ...], str]:
+    """Parse static N-D `tensor<D0xD1x...xElem>` (or scalar `Elem`) -> `(dims, elem)`."""
+    t = parse_type(ty_str)
+    if isinstance(t, ShapedT) and t.container == "tensor" and isinstance(t.shape, Ranked):
+        dims: List[int] = []
+        for d in t.shape.dims:
+            if not isinstance(d, StaticDim):
+                raise ValueError(f"Expected static tensor dims, got {ty_str!r}")
+            dims.append(d.val)
+        return tuple(dims), t.elem.pretty()
+    if not isinstance(t, ShapedT):
+        return (), t.pretty()
+    raise ValueError(f"Expected static tensor or scalar type, got {ty_str!r}")
+
+
 def _parse_tensor2d_shape(ty_str: str) -> Tuple[int, int, str]:
     """Parse `tensor<RxCxElem>` -> `(R, C, elem)`."""
-    t = parse_type(ty_str)
-    if (
-        not isinstance(t, ShapedT)
-        or t.container != "tensor"
-        or not isinstance(t.shape, Ranked)
-        or len(t.shape.dims) != 2
-        or not isinstance(t.shape.dims[0], StaticDim)
-        or not isinstance(t.shape.dims[1], StaticDim)
-    ):
+    dims, elem = _parse_tensor_nd_shape(ty_str)
+    if len(dims) != 2:
         raise ValueError(f"Expected static 2D tensor type, got {ty_str!r}")
-    return t.shape.dims[0].val, t.shape.dims[1].val, t.elem.pretty()
+    return dims[0], dims[1], elem
+
+
+def _fmt_nd_tensor(dims: Tuple[int, ...], elem: str) -> str:
+    if not dims:
+        return f"tensor<{elem}>"
+    return "tensor<" + "x".join(str(d) for d in dims) + f"x{elem}>"
+
+
+def _fmt_affine_map(n_loops: int, dims: Sequence[int]) -> str:
+    lhs = ", ".join(f"d{i}" for i in range(n_loops))
+    rhs = ", ".join(f"d{p}" for p in dims)
+    return f"affine_map<({lhs}) -> ({rhs})>"
+
+
+def _emit_generic_body_lines(blk: Block, elem_ty: str, indent: str = "    ") -> List[str]:
+    out_lines: List[str] = []
+    args_sig = ", ".join(f"%{a}: {elem_ty}" for a in blk.args)
+    out_lines.append(f"  ^bb0({args_sig}):")
+    for bn in blk.nodes:
+        if bn.op in ("arith.addi", "arith.subi", "arith.muli", "arith.andi", "arith.ori", "arith.xori"):
+            out_lines.append(f"{indent}%{bn.outputs[0]} = {bn.op} %{bn.inputs[0]}, %{bn.inputs[1]} : {elem_ty}")
+        elif bn.op == "arith.constant":
+            val = bn.prop_dict().get("value", 0)
+            out_lines.append(f"{indent}%{bn.outputs[0]} = arith.constant {val} : {elem_ty}")
+        elif bn.op == "arith.cmpi":
+            pred = _CMPI_PRED_TO_STR[bn.prop_dict()["predicate"]]
+            out_lines.append(f"{indent}%{bn.outputs[0]} = arith.cmpi {pred}, %{bn.inputs[0]}, %{bn.inputs[1]} : {elem_ty}")
+        elif bn.op == "arith.select":
+            out_lines.append(
+                f"{indent}%{bn.outputs[0]} = arith.select %{bn.inputs[0]}, %{bn.inputs[1]}, %{bn.inputs[2]} : {elem_ty}"
+            )
+        elif bn.op == "linalg.yield":
+            out_lines.append(f"{indent}linalg.yield %{bn.inputs[0]} : {elem_ty}")
+        else:
+            raise ValueError(f"Unsupported op in linalg.generic body emission: {bn.op!r}")
+    return out_lines
 
 
 def emit_mlir_linalg_func(
@@ -209,30 +267,30 @@ def emit_mlir_linalg_func(
     *,
     c_interface: bool = False,
 ) -> str:
-    """Emit a single-block pure tensor `linalg` `GraphImpl` as valid MLIR `func.func` text.
+    """Emit a single-block pure tensor `linalg` / `linalg.generic` `GraphImpl` as valid MLIR text.
 
-    Automatically infers concrete 2D `tensor<RxCxT>` types for every intermediate
+    Automatically infers concrete N-D `tensor<...xT>` types for every intermediate
     SSA value (including `tensor.empty()`) from `in_types`.
     """
     if len(graph.body.blocks) != 1:
         raise ValueError("emit_mlir_linalg_func requires a single-block GraphImpl")
     nodes = graph.body.blocks[0].nodes
 
-    shapes: Dict[str, Tuple[int, int]] = {}
+    shapes: Dict[str, Tuple[int, ...]] = {}
     elem_ty: Optional[str] = None
     for inp in graph.inputs:
-        r, c, elem = _parse_tensor2d_shape(in_types[inp])
-        shapes[inp] = (r, c)
+        dims, elem = _parse_tensor_nd_shape(in_types[inp])
+        shapes[inp] = dims
         if elem_ty is None:
             elem_ty = elem
     if elem_ty is None:
         elem_ty = "i32"
 
-    # Forward + backward fixpoint shape inference (resolves tensor.empty & linalg.fill)
-    for _ in range(len(nodes) + 2):
+    # Forward + backward fixpoint N-D shape inference (resolves tensor.empty & linalg.fill)
+    for _ in range(len(nodes) + 4):
         changed = False
 
-        def set_sh(v: str, sh: Tuple[int, int]) -> None:
+        def set_sh(v: str, sh: Tuple[int, ...]) -> None:
             nonlocal changed
             if v not in shapes:
                 shapes[v] = sh
@@ -262,14 +320,17 @@ def emit_mlir_linalg_func(
             elif n.op == "linalg.transpose":
                 src, dst = n.inputs
                 out = n.outputs[0]
+                perm = n.prop_dict().get("permutation", (1, 0))
                 if src in shapes:
-                    r, c = shapes[src]
-                    set_sh(dst, (c, r))
-                    set_sh(out, (c, r))
+                    sh = tuple(shapes[src][p] for p in perm)
+                    set_sh(dst, sh)
+                    set_sh(out, sh)
                 elif out in shapes:
-                    r, c = shapes[out]
-                    set_sh(src, (c, r))
-                    set_sh(dst, (r, c))
+                    inv = [0] * len(perm)
+                    for q, p in enumerate(perm):
+                        inv[p] = shapes[out][q]
+                    set_sh(src, tuple(inv))
+                    set_sh(dst, shapes[out])
             elif n.op == "linalg.fill":
                 _, dst = n.inputs
                 out = n.outputs[0]
@@ -277,12 +338,31 @@ def emit_mlir_linalg_func(
                     set_sh(dst, shapes[out])
                 elif dst in shapes:
                     set_sh(out, shapes[dst])
+            elif n.op == "linalg.generic":
+                props = n.prop_dict()
+                imaps = props["indexing_maps"]
+                itypes = props["iterator_types"]
+                n_loops = len(itypes)
+                loop_sz: List[Optional[int]] = [None] * n_loops
+                out_v = n.outputs[0]
+                # Gather known loop sizes from any known operand or result
+                pairs = list(zip(n.inputs, imaps)) + [(out_v, imaps[-1])]
+                for v, m in pairs:
+                    if v in shapes:
+                        for q, p in enumerate(m):
+                            if loop_sz[p] is None:
+                                loop_sz[p] = shapes[v][q]
+                            elif loop_sz[p] != shapes[v][q]:
+                                raise ValueError(f"linalg.generic dim conflict on axis {p}: {loop_sz[p]} vs {shapes[v][q]}")
+                # Propagate known loop sizes back to operands/result whose map dims are all known
+                for v, m in pairs:
+                    if v not in shapes and all(loop_sz[p] is not None for p in m):
+                        set_sh(v, tuple(int(loop_sz[p]) for p in m))  # type: ignore[arg-type]
         if not changed:
             break
 
     def tty(v: str) -> str:
-        r, c = shapes[v]
-        return f"tensor<{r}x{c}x{elem_ty}>"
+        return _fmt_nd_tensor(shapes[v], elem_ty)
 
     in_sig = ", ".join(f"%{v}: {tty(v)}" for v in graph.inputs)
     out_sig = ", ".join(tty(v) for v in graph.outputs)
@@ -322,6 +402,31 @@ def emit_mlir_linalg_func(
             lines.append(
                 f"  %{o} = linalg.matmul ins(%{a}, %{b} : {tty(a)}, {tty(b)}) outs(%{c} : {tty(c)}) -> {tty(o)}"
             )
+        elif n.op == "linalg.generic":
+            props = n.prop_dict()
+            imaps = props["indexing_maps"]
+            itypes = props["iterator_types"]
+            n_loops = len(itypes)
+            maps_str = ", ".join(_fmt_affine_map(n_loops, m) for m in imaps)
+            iters_str = ", ".join(f'"{it}"' for it in itypes)
+            ins_vals = n.inputs[:-1]
+            out_init = n.inputs[-1]
+            o = n.outputs[0]
+            ins_part = (
+                "ins("
+                + ", ".join(f"%{v}" for v in ins_vals)
+                + " : "
+                + ", ".join(tty(v) for v in ins_vals)
+                + ") "
+                if ins_vals
+                else ""
+            )
+            lines.append(
+                f"  %{o} = linalg.generic {{indexing_maps = [{maps_str}], iterator_types = [{iters_str}]}} "
+                f"{ins_part}outs(%{out_init} : {tty(out_init)}) {{"
+            )
+            lines.extend(_emit_generic_body_lines(n.regions[0].blocks[0], elem_ty))
+            lines.append(f"  }} -> {tty(o)}")
         else:
             raise ValueError(f"Unsupported op in emit_mlir_linalg_func: {n.op!r}")
 

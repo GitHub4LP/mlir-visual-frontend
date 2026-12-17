@@ -15,6 +15,7 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 from .derive import derive_composite
 from .lean_export import (
     export_arith_equiv_proof,
+    export_linalg_generic_equiv_proof,
     export_linalg_graph_equiv_proof,
     find_lean_bin,
     verify_lean_code,
@@ -26,6 +27,7 @@ _PURE_PAYLOAD_REGION_OPS = frozenset({
     "linalg.add",
     "linalg.fill",
     "linalg.transpose",
+    "linalg.generic",
 })
 
 _STRUCTURAL_NULLARY_OPS = frozenset({
@@ -64,11 +66,12 @@ def certify_rule(rule: RewriteRule, registry: Registry, lean_bin: Optional[str] 
         return replace(rule, certified=False, reason="Replacement introduces potential UB")
 
     try:
-        uses_linalg = any(
-            n.op.startswith("linalg.")
-            for n in (*rule.pattern.all_nodes(), *rule.replacement.all_nodes())
-        )
-        if uses_linalg:
+        all_nodes = (*rule.pattern.all_nodes(), *rule.replacement.all_nodes())
+        uses_generic = any(n.op == "linalg.generic" for n in all_nodes)
+        uses_linalg = any(n.op.startswith("linalg.") for n in all_nodes)
+        if uses_generic:
+            lean_code = export_linalg_generic_equiv_proof(rule.name, rule.pattern, rule.replacement)
+        elif uses_linalg:
             lean_code = export_linalg_graph_equiv_proof(rule.name, rule.pattern, rule.replacement)
         else:
             lean_code = export_arith_equiv_proof(rule.name, rule.pattern, rule.replacement)
@@ -86,12 +89,33 @@ def certify_rule(rule: RewriteRule, registry: Registry, lean_bin: Optional[str] 
 
 
 def _node_props_match(pat_node: Node, tgt_node: Node) -> bool:
-    """Check key semantic properties (e.g. constant value, cmpi predicate, transpose perm) match."""
+    """Check key semantic properties (value, predicate, permutation, indexing_maps, iterator_types)."""
     pp = pat_node.prop_dict()
     tp = tgt_node.prop_dict()
-    for k in ("value", "predicate", "permutation"):
+    for k in ("value", "predicate", "permutation", "indexing_maps", "iterator_types"):
         if k in pp and pp[k] != tp.get(k):
             return False
+    return True
+
+
+def _regions_iso_match(r1: Region, r2: Region) -> bool:
+    """Check alpha-equivalent structural match of two single-block payload regions."""
+    if len(r1.blocks) != 1 or len(r2.blocks) != 1:
+        return False
+    b1, b2 = r1.blocks[0], r2.blocks[0]
+    if len(b1.args) != len(b2.args) or len(b1.nodes) != len(b2.nodes):
+        return False
+    vmap: Dict[str, str] = {a1: a2 for a1, a2 in zip(b1.args, b2.args)}
+    for n1, n2 in zip(b1.nodes, b2.nodes):
+        if n1.op != n2.op or len(n1.inputs) != len(n2.inputs) or len(n1.outputs) != len(n2.outputs):
+            return False
+        if n1.regions or n2.regions or not _node_props_match(n1, n2):
+            return False
+        for i1, i2 in zip(n1.inputs, n2.inputs):
+            if vmap.get(i1) != i2:
+                return False
+        for o1, o2 in zip(n1.outputs, n2.outputs):
+            vmap[o1] = o2
     return True
 
 
@@ -152,6 +176,9 @@ def _match_single_output_pattern(
             return False
         if (pn.regions or tn.regions) and pn.op not in _PURE_PAYLOAD_REGION_OPS:
             return False
+        if pn.op == "linalg.generic":
+            if len(pn.regions) != 1 or len(tn.regions) != 1 or not _regions_iso_match(pn.regions[0], tn.regions[0]):
+                return False
         if not _node_props_match(pn, tn):
             return False
         binding[p_val] = t_val

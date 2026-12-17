@@ -1559,6 +1559,312 @@ class TestODSAdapter(unittest.TestCase):
                     f"3D tiled matmul JIT mismatch for seed={seed}",
                 )
 
+            # 11. `linalg.generic` Affine Indexing & Parallel/Reduction Fusion:
+            #     Mixed-rank tensors + broadcast + transpose + ReLU + zero-copy transpose-matmul
+            #     + scaled reduction -> Lean 4 (all dims, all w, 0 sorry) -> Rewrite -> MLIR -> JIT!
+
+            # 11a. Transpose + 1D Broadcast Bias + ReLU -> Single Fused `linalg.generic`
+            g_tbr_pat, _, _ = parse_mlir_func_to_graph("""
+            func.func @pat(%A: tensor<2x2xi32>, %bias: tensor<2xi32>) -> tensor<2x2xi32> {
+              %e1 = tensor.empty() : tensor<2x2xi32>
+              %At = linalg.transpose ins(%A : tensor<2x2xi32>) outs(%e1 : tensor<2x2xi32>) permutation = [1, 0]
+              %e2 = tensor.empty() : tensor<2x2xi32>
+              %added = linalg.generic {
+                indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d1)>, affine_map<(d0, d1) -> (d0, d1)>],
+                iterator_types = ["parallel", "parallel"]
+              } ins(%At, %bias : tensor<2x2xi32>, tensor<2xi32>) outs(%e2 : tensor<2x2xi32>) {
+              ^bb0(%a: i32, %b: i32, %o: i32):
+                %s = arith.addi %a, %b : i32
+                linalg.yield %s : i32
+              } -> tensor<2x2xi32>
+              %e3 = tensor.empty() : tensor<2x2xi32>
+              %relu = linalg.generic {
+                indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>],
+                iterator_types = ["parallel", "parallel"]
+              } ins(%added : tensor<2x2xi32>) outs(%e3 : tensor<2x2xi32>) {
+              ^bb0(%x: i32, %o: i32):
+                %z = arith.constant 0 : i32
+                %pos = arith.cmpi sgt, %x, %z : i32
+                %r = arith.select %pos, %x, %z : i32
+                linalg.yield %r : i32
+              } -> tensor<2x2xi32>
+              return %relu : tensor<2x2xi32>
+            }
+            """)
+            g_tbr_rep, _, _ = parse_mlir_func_to_graph("""
+            func.func @rep(%A: tensor<2x2xi32>, %bias: tensor<2xi32>) -> tensor<2x2xi32> {
+              %e = tensor.empty() : tensor<2x2xi32>
+              %y = linalg.generic {
+                indexing_maps = [affine_map<(d0, d1) -> (d1, d0)>, affine_map<(d0, d1) -> (d1)>, affine_map<(d0, d1) -> (d0, d1)>],
+                iterator_types = ["parallel", "parallel"]
+              } ins(%A, %bias : tensor<2x2xi32>, tensor<2xi32>) outs(%e : tensor<2x2xi32>) {
+              ^bb0(%a: i32, %b: i32, %o: i32):
+                %z = arith.constant 0 : i32
+                %s = arith.addi %a, %b : i32
+                %pos = arith.cmpi sgt, %s, %z : i32
+                %r = arith.select %pos, %s, %z : i32
+                linalg.yield %r : i32
+              } -> tensor<2x2xi32>
+              return %y : tensor<2x2xi32>
+            }
+            """)
+            # Negative 1: wrong ReLU predicate (ugt instead of sgt)
+            g_tbr_bad_ugt, _, _ = parse_mlir_func_to_graph("""
+            func.func @bad_ugt(%A: tensor<2x2xi32>, %bias: tensor<2xi32>) -> tensor<2x2xi32> {
+              %e = tensor.empty() : tensor<2x2xi32>
+              %y = linalg.generic {
+                indexing_maps = [affine_map<(d0, d1) -> (d1, d0)>, affine_map<(d0, d1) -> (d1)>, affine_map<(d0, d1) -> (d0, d1)>],
+                iterator_types = ["parallel", "parallel"]
+              } ins(%A, %bias : tensor<2x2xi32>, tensor<2xi32>) outs(%e : tensor<2x2xi32>) {
+              ^bb0(%a: i32, %b: i32, %o: i32):
+                %z = arith.constant 0 : i32
+                %s = arith.addi %a, %b : i32
+                %pos = arith.cmpi ugt, %s, %z : i32
+                %r = arith.select %pos, %s, %z : i32
+                linalg.yield %r : i32
+              } -> tensor<2x2xi32>
+              return %y : tensor<2x2xi32>
+            }
+            """)
+            # Negative 2: wrong broadcast axis (d0 instead of d1)
+            g_tbr_bad_axis, _, _ = parse_mlir_func_to_graph("""
+            func.func @bad_axis(%A: tensor<2x2xi32>, %bias: tensor<2xi32>) -> tensor<2x2xi32> {
+              %e = tensor.empty() : tensor<2x2xi32>
+              %y = linalg.generic {
+                indexing_maps = [affine_map<(d0, d1) -> (d1, d0)>, affine_map<(d0, d1) -> (d0)>, affine_map<(d0, d1) -> (d0, d1)>],
+                iterator_types = ["parallel", "parallel"]
+              } ins(%A, %bias : tensor<2x2xi32>, tensor<2xi32>) outs(%e : tensor<2x2xi32>) {
+              ^bb0(%a: i32, %b: i32, %o: i32):
+                %z = arith.constant 0 : i32
+                %s = arith.addi %a, %b : i32
+                %pos = arith.cmpi sgt, %s, %z : i32
+                %r = arith.select %pos, %s, %z : i32
+                linalg.yield %r : i32
+              } -> tensor<2x2xi32>
+              return %y : tensor<2x2xi32>
+            }
+            """)
+
+            rule_tbr = certify_rule(RewriteRule("fuse_tr_bias_relu", g_tbr_pat, g_tbr_rep), reg)
+            rule_tbr_bad1 = certify_rule(RewriteRule("bad_relu_ugt", g_tbr_pat, g_tbr_bad_ugt), reg)
+            rule_tbr_bad2 = certify_rule(RewriteRule("bad_bias_axis", g_tbr_pat, g_tbr_bad_axis), reg)
+            self.assertTrue(rule_tbr.certified, rule_tbr.reason)
+            self.assertFalse(rule_tbr_bad1.certified, "Lean 4 must reject ugt vs sgt in ReLU fusion")
+            self.assertFalse(rule_tbr_bad2.certified, "Lean 4 must reject wrong broadcast axis in generic fusion")
+
+            # Apply certified fusion to non-square 3x5 matrix + 3-elem bias -> 5x3 output, re-emit & JIT!
+            tbr_orig_src = """
+            func.func @tbr_orig(%A: tensor<3x5xi32>, %bias: tensor<3xi32>) -> tensor<5x3xi32> {
+              %e1 = tensor.empty() : tensor<5x3xi32>
+              %At = linalg.transpose ins(%A : tensor<3x5xi32>) outs(%e1 : tensor<5x3xi32>) permutation = [1, 0]
+              %e2 = tensor.empty() : tensor<5x3xi32>
+              %added = linalg.generic {
+                indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d1)>, affine_map<(d0, d1) -> (d0, d1)>],
+                iterator_types = ["parallel", "parallel"]
+              } ins(%At, %bias : tensor<5x3xi32>, tensor<3xi32>) outs(%e2 : tensor<5x3xi32>) {
+              ^bb0(%a: i32, %b: i32, %o: i32):
+                %s = arith.addi %a, %b : i32
+                linalg.yield %s : i32
+              } -> tensor<5x3xi32>
+              %e3 = tensor.empty() : tensor<5x3xi32>
+              %relu = linalg.generic {
+                indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>],
+                iterator_types = ["parallel", "parallel"]
+              } ins(%added : tensor<5x3xi32>) outs(%e3 : tensor<5x3xi32>) {
+              ^bb0(%x: i32, %o: i32):
+                %z = arith.constant 0 : i32
+                %pos = arith.cmpi sgt, %x, %z : i32
+                %r = arith.select %pos, %x, %z : i32
+                linalg.yield %r : i32
+              } -> tensor<5x3xi32>
+              return %relu : tensor<5x3xi32>
+            }
+            """
+            g_tbr_orig, tbr_in_types, _ = parse_mlir_func_to_graph(tbr_orig_src)
+            g_tbr_opt, tbr_applied = apply_rules(g_tbr_orig, [rule_tbr])
+            self.assertEqual(tbr_applied, ["fuse_tr_bias_relu"])
+            self.assertEqual(sum(1 for n in g_tbr_opt.body.blocks[0].nodes if n.op.startswith("linalg.")), 1)
+            tbr_opt_src = emit_mlir_linalg_func(g_tbr_opt, "tbr_opt", tbr_in_types)
+            self.assertTrue(verify_mlir_src(tbr_opt_src), f"Re-emitted fused generic failed verify:\n{tbr_opt_src}")
+
+            # 11b. Zero-copy Transpose-Matmul Contraction Fusion:
+            #      linalg.transpose(A) -> linalg.matmul(At, B, init=0) === single linalg.generic [(k,m),(k,n),(m,n)]
+            g_tmm_pat, _, _ = parse_mlir_func_to_graph("""
+            func.func @pat(%A: tensor<2x2xi32>, %B: tensor<2x2xi32>) -> tensor<2x2xi32> {
+              %z = arith.constant 0 : i32
+              %e1 = tensor.empty() : tensor<2x2xi32>
+              %At = linalg.transpose ins(%A : tensor<2x2xi32>) outs(%e1 : tensor<2x2xi32>) permutation = [1, 0]
+              %e2 = tensor.empty() : tensor<2x2xi32>
+              %i2 = linalg.fill ins(%z : i32) outs(%e2 : tensor<2x2xi32>) -> tensor<2x2xi32>
+              %y = linalg.matmul ins(%At, %B : tensor<2x2xi32>, tensor<2x2xi32>) outs(%i2 : tensor<2x2xi32>) -> tensor<2x2xi32>
+              return %y : tensor<2x2xi32>
+            }
+            """)
+            g_tmm_rep, _, _ = parse_mlir_func_to_graph("""
+            func.func @rep(%A: tensor<2x2xi32>, %B: tensor<2x2xi32>) -> tensor<2x2xi32> {
+              %z = arith.constant 0 : i32
+              %e = tensor.empty() : tensor<2x2xi32>
+              %i = linalg.fill ins(%z : i32) outs(%e : tensor<2x2xi32>) -> tensor<2x2xi32>
+              %y = linalg.generic {
+                indexing_maps = [affine_map<(d0, d1, d2) -> (d2, d0)>, affine_map<(d0, d1, d2) -> (d2, d1)>, affine_map<(d0, d1, d2) -> (d0, d1)>],
+                iterator_types = ["parallel", "parallel", "reduction"]
+              } ins(%A, %B : tensor<2x2xi32>, tensor<2x2xi32>) outs(%i : tensor<2x2xi32>) {
+              ^bb0(%a: i32, %b: i32, %c: i32):
+                %p = arith.muli %a, %b : i32
+                %s = arith.addi %c, %p : i32
+                linalg.yield %s : i32
+              } -> tensor<2x2xi32>
+              return %y : tensor<2x2xi32>
+            }
+            """)
+            rule_tmm = certify_rule(RewriteRule("fuse_trans_matmul_generic", g_tmm_pat, g_tmm_rep), reg)
+            self.assertTrue(rule_tmm.certified, rule_tmm.reason)
+
+            tmm_orig_src = """
+            func.func @tmm_orig(%A: tensor<5x3xi32>, %B: tensor<5x4xi32>) -> tensor<3x4xi32> {
+              %z = arith.constant 0 : i32
+              %e1 = tensor.empty() : tensor<3x5xi32>
+              %At = linalg.transpose ins(%A : tensor<5x3xi32>) outs(%e1 : tensor<3x5xi32>) permutation = [1, 0]
+              %e2 = tensor.empty() : tensor<3x4xi32>
+              %i2 = linalg.fill ins(%z : i32) outs(%e2 : tensor<3x4xi32>) -> tensor<3x4xi32>
+              %y = linalg.matmul ins(%At, %B : tensor<3x5xi32>, tensor<5x4xi32>) outs(%i2 : tensor<3x4xi32>) -> tensor<3x4xi32>
+              return %y : tensor<3x4xi32>
+            }
+            """
+            g_tmm_orig, tmm_in_types, _ = parse_mlir_func_to_graph(tmm_orig_src)
+            g_tmm_opt, tmm_applied = apply_rules(g_tmm_orig, [rule_tmm])
+            self.assertEqual(tmm_applied, ["fuse_trans_matmul_generic"])
+            self.assertEqual(sum(1 for n in g_tmm_opt.body.blocks[0].nodes if n.op == "linalg.transpose"), 0)
+            tmm_opt_src = emit_mlir_linalg_func(g_tmm_opt, "tmm_opt", tmm_in_types)
+            self.assertTrue(verify_mlir_src(tmm_opt_src), f"Re-emitted fused transpose-matmul failed verify:\n{tmm_opt_src}")
+
+            # 11c. Scaled Row-Sum Reduction Fusion: scale[i] * sum_k A[i, k] === sum_k (scale[i] * A[i, k])
+            g_red_src, _, _ = parse_mlir_func_to_graph("""
+            func.func @red_unfused(%A: tensor<4x6xi32>, %s: tensor<4xi32>) -> tensor<4xi32> {
+              %z = arith.constant 0 : i32
+              %e1 = tensor.empty() : tensor<4xi32>
+              %i1 = linalg.fill ins(%z : i32) outs(%e1 : tensor<4xi32>) -> tensor<4xi32>
+              %sum = linalg.generic {
+                indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0)>],
+                iterator_types = ["parallel", "reduction"]
+              } ins(%A : tensor<4x6xi32>) outs(%i1 : tensor<4xi32>) {
+              ^bb0(%a: i32, %acc: i32):
+                %nxt = arith.addi %acc, %a : i32
+                linalg.yield %nxt : i32
+              } -> tensor<4xi32>
+              %e2 = tensor.empty() : tensor<4xi32>
+              %y = linalg.generic {
+                indexing_maps = [affine_map<(d0) -> (d0)>, affine_map<(d0) -> (d0)>, affine_map<(d0) -> (d0)>],
+                iterator_types = ["parallel"]
+              } ins(%s, %sum : tensor<4xi32>, tensor<4xi32>) outs(%e2 : tensor<4xi32>) {
+              ^bb0(%sv: i32, %rv: i32, %o: i32):
+                %p = arith.muli %sv, %rv : i32
+                linalg.yield %p : i32
+              } -> tensor<4xi32>
+              return %y : tensor<4xi32>
+            }
+            """)
+            g_red_dst, _, _ = parse_mlir_func_to_graph("""
+            func.func @red_fused(%A: tensor<4x6xi32>, %s: tensor<4xi32>) -> tensor<4xi32> {
+              %z = arith.constant 0 : i32
+              %e = tensor.empty() : tensor<4xi32>
+              %i = linalg.fill ins(%z : i32) outs(%e : tensor<4xi32>) -> tensor<4xi32>
+              %y = linalg.generic {
+                indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0)>, affine_map<(d0, d1) -> (d0)>],
+                iterator_types = ["parallel", "reduction"]
+              } ins(%A, %s : tensor<4x6xi32>, tensor<4xi32>) outs(%i : tensor<4xi32>) {
+              ^bb0(%a: i32, %sv: i32, %acc: i32):
+                %p = arith.muli %sv, %a : i32
+                %nxt = arith.addi %acc, %p : i32
+                linalg.yield %nxt : i32
+              } -> tensor<4xi32>
+              return %y : tensor<4xi32>
+            }
+            """)
+            rule_red = certify_rule(RewriteRule("fuse_scaled_rowsum", g_red_src, g_red_dst), reg)
+            self.assertTrue(rule_red.certified, rule_red.reason)
+
+            # Differential LLVM JIT check for BOTH rewritten generic pipelines (tbr_orig vs tbr_opt & tmm_orig vs tmm_opt)
+            generic_diff_mod = (
+                tbr_orig_src + "\n" + tbr_opt_src + "\n" + tmm_orig_src + "\n" + tmm_opt_src + """
+                func.func @diff_generic_fusions(%seed: i32) -> i32 attributes { llvm.emit_c_interface } {
+                  %c0 = arith.constant 0 : index
+                  %c1 = arith.constant 1 : index
+                  %c3 = arith.constant 3 : index
+                  %c4 = arith.constant 4 : index
+                  %c5 = arith.constant 5 : index
+                  %z = arith.constant 0 : i32
+                  %k1 = arith.constant 19 : i32
+                  %k2 = arith.constant -7 : i32
+                  %k3 = arith.constant 23 : i32
+                  %A35 = tensor.generate {
+                  ^bb0(%i: index, %j: index):
+                    %ii = arith.index_cast %i : index to i32
+                    %jj = arith.index_cast %j : index to i32
+                    %t0 = arith.muli %ii, %k1 : i32
+                    %t1 = arith.subi %t0, %jj : i32
+                    %v = arith.addi %t1, %seed : i32
+                    tensor.yield %v : i32
+                  } : tensor<3x5xi32>
+                  %bias3 = tensor.generate {
+                  ^bb0(%i: index):
+                    %ii = arith.index_cast %i : index to i32
+                    %v = arith.muli %ii, %k2 : i32
+                    tensor.yield %v : i32
+                  } : tensor<3xi32>
+                  %R1 = func.call @tbr_orig(%A35, %bias3) : (tensor<3x5xi32>, tensor<3xi32>) -> tensor<5x3xi32>
+                  %R2 = func.call @tbr_opt(%A35, %bias3) : (tensor<3x5xi32>, tensor<3xi32>) -> tensor<5x3xi32>
+                  %d_tbr = scf.for %i = %c0 to %c5 step %c1 iter_args(%ai = %z) -> (i32) {
+                    %dj = scf.for %j = %c0 to %c3 step %c1 iter_args(%aj = %ai) -> (i32) {
+                      %v1 = tensor.extract %R1[%i, %j] : tensor<5x3xi32>
+                      %v2 = tensor.extract %R2[%i, %j] : tensor<5x3xi32>
+                      %x = arith.xori %v1, %v2 : i32
+                      %o = arith.ori %aj, %x : i32
+                      scf.yield %o : i32
+                    }
+                    scf.yield %dj : i32
+                  }
+                  %A53 = tensor.generate {
+                  ^bb0(%i: index, %j: index):
+                    %ii = arith.index_cast %i : index to i32
+                    %jj = arith.index_cast %j : index to i32
+                    %t0 = arith.muli %ii, %k3 : i32
+                    %t1 = arith.addi %t0, %jj : i32
+                    %v = arith.xori %t1, %seed : i32
+                    tensor.yield %v : i32
+                  } : tensor<5x3xi32>
+                  %B54 = tensor.generate {
+                  ^bb0(%i: index, %j: index):
+                    %ii = arith.index_cast %i : index to i32
+                    %jj = arith.index_cast %j : index to i32
+                    %t0 = arith.muli %ii, %k1 : i32
+                    %t1 = arith.subi %t0, %jj : i32
+                    %v = arith.muli %t1, %seed : i32
+                    tensor.yield %v : i32
+                  } : tensor<5x4xi32>
+                  %M1 = func.call @tmm_orig(%A53, %B54) : (tensor<5x3xi32>, tensor<5x4xi32>) -> tensor<3x4xi32>
+                  %M2 = func.call @tmm_opt(%A53, %B54) : (tensor<5x3xi32>, tensor<5x4xi32>) -> tensor<3x4xi32>
+                  %d_all = scf.for %i = %c0 to %c3 step %c1 iter_args(%ai = %d_tbr) -> (i32) {
+                    %dj = scf.for %j = %c0 to %c4 step %c1 iter_args(%aj = %ai) -> (i32) {
+                      %v1 = tensor.extract %M1[%i, %j] : tensor<3x4xi32>
+                      %v2 = tensor.extract %M2[%i, %j] : tensor<3x4xi32>
+                      %x = arith.xori %v1, %v2 : i32
+                      %o = arith.ori %aj, %x : i32
+                      scf.yield %o : i32
+                    }
+                    scf.yield %dj : i32
+                  }
+                  return %d_all : i32
+                }
+                """
+            )
+            for seed in (-15, 3, 0x7FFFFFFF):
+                self.assertEqual(
+                    jit_run_i32(generic_diff_mod, "diff_generic_fusions", (seed,)),
+                    0,
+                    f"linalg.generic fusion JIT mismatch for seed={seed}",
+                )
+
         print(f"\nODS Differential checked: {checked} arith + {cast_checked} cast + {rep1.checked} ir-slice = {checked + cast_checked + rep1.checked} cases (0 false accept, 0 false reject)")
         print("ODS Import Ledgers:")
         for dia, info in ledgers.items():

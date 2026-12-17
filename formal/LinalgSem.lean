@@ -48,6 +48,12 @@ theorem sumFin_zero {w n : Nat} : sumFin (fun _ : Fin n => (0#w)) = 0#w := by
     simp only [sumFin, ih]
     grind
 
+theorem bv_mul_add {w : Nat} (a b c : BitVec w) : a * (b + c) = a * b + a * c := by
+  grind
+
+theorem bv_add_mul {w : Nat} (a b c : BitVec w) : (a + b) * c = a * c + b * c := by
+  grind
+
 theorem sumFin_comm {w m n : Nat} (f : Fin m → Fin n → BitVec w) :
     sumFin (fun i => sumFin (fun j => f i j)) =
     sumFin (fun j => sumFin (fun i => f i j)) := by

@@ -202,7 +202,7 @@ def _emit_block_lean(
     lines: List[str] = []
     local_env = dict(env)
     for n in nodes:
-        if n.op == "scf.yield":
+        if n.op in ("scf.yield", "linalg.yield"):
             continue
         if n.op in _ARITH_BINOP_LEAN:
             if len(n.inputs) != 2 or len(n.outputs) != 1:
@@ -537,6 +537,409 @@ def export_linalg_graph_equiv_proof(
                 used_dims.append(d)
 
     return export_linalg_equiv_proof(name, used_dims, param_decls, lhs_expr, rhs_expr)
+
+
+# ---------------------------------------------------------------------------
+# Arbitrary-rank `linalg.generic` (affine indexing_maps + parallel/reduction
+# + arith/scf payload regions) Lean 4 equivalence certificates
+# ---------------------------------------------------------------------------
+
+def _lean_nd_tensor_type(dims: Sequence[str]) -> str:
+    if not dims:
+        return "BitVec w"
+    return " → ".join(f"Fin {d}" for d in dims) + " → BitVec w"
+
+
+def _lean_apply_indices(expr: str, idx_vars: Sequence[str]) -> str:
+    if not idx_vars:
+        return expr
+    return "(" + expr + " " + " ".join(idx_vars) + ")"
+
+
+def _infer_generic_shapes(
+    src_graph: GraphImpl,
+    dst_graph: GraphImpl,
+) -> Tuple[_DimUF, List[Tuple[str, ...]], dict[str, Tuple[str, ...]], dict[str, Tuple[str, ...]], Tuple[str, ...]]:
+    """Two-graph arbitrary-rank symbolic shape inference via union-find."""
+    uf = _DimUF()
+    n_in = len(src_graph.inputs)
+    in_shapes: List[Optional[Tuple[str, ...]]] = [None] * n_in
+    src_shapes: dict[str, Tuple[str, ...]] = {}
+    dst_shapes: dict[str, Tuple[str, ...]] = {}
+
+    def unify_shapes(a: Tuple[str, ...], b: Tuple[str, ...], ctx: str) -> None:
+        if len(a) != len(b):
+            raise ValueError(f"Rank mismatch in {ctx}: {len(a)} vs {len(b)}")
+        for da, db in zip(a, b):
+            uf.union(da, db)
+
+    def ensure_sh(sh_map: dict[str, Tuple[str, ...]], v: str, rank: int, ctx: str) -> Tuple[str, ...]:
+        if v not in sh_map:
+            sh_map[v] = tuple(uf.fresh() for _ in range(rank))
+        elif len(sh_map[v]) != rank:
+            raise ValueError(f"Rank mismatch on {v!r} in {ctx}: {len(sh_map[v])} vs {rank}")
+        return sh_map[v]
+
+    def sync_inputs() -> None:
+        for i in range(n_in):
+            si, di = src_graph.inputs[i], dst_graph.inputs[i]
+            cur = in_shapes[i]
+            for m, k in ((src_shapes, si), (dst_shapes, di)):
+                if k in m:
+                    if cur is None:
+                        cur = m[k]
+                    else:
+                        unify_shapes(cur, m[k], f"input {i}")
+            if cur is not None:
+                in_shapes[i] = cur
+                src_shapes[si] = cur
+                dst_shapes[di] = cur
+
+    def step_graph(graph: GraphImpl, sh_map: dict[str, Tuple[str, ...]]) -> bool:
+        before = len(sh_map)
+        for n in graph.body.blocks[0].nodes:
+            if n.op == "arith.constant":
+                continue
+            elif n.op == "tensor.empty":
+                continue
+            elif n.op == "linalg.fill":
+                _, dst = n.inputs
+                out = n.outputs[0]
+                if out in sh_map and dst not in sh_map:
+                    sh_map[dst] = sh_map[out]
+                elif dst in sh_map and out not in sh_map:
+                    sh_map[out] = sh_map[dst]
+                elif out in sh_map and dst in sh_map:
+                    unify_shapes(sh_map[out], sh_map[dst], "linalg.fill")
+            elif n.op == "linalg.add":
+                x, y, dst = n.inputs
+                out = n.outputs[0]
+                known = next((sh_map[v] for v in (x, y, dst, out) if v in sh_map), None)
+                if known is not None:
+                    for v in (x, y, dst, out):
+                        s = ensure_sh(sh_map, v, len(known), "linalg.add")
+                        unify_shapes(s, known, "linalg.add")
+            elif n.op == "linalg.transpose":
+                src, dst = n.inputs
+                out = n.outputs[0]
+                perm = n.prop_dict().get("permutation")
+                if not isinstance(perm, (tuple, list)):
+                    raise ValueError(f"linalg.transpose missing permutation: {perm!r}")
+                rank = len(perm)
+                ss = ensure_sh(sh_map, src, rank, "linalg.transpose src")
+                sd = ensure_sh(sh_map, dst, rank, "linalg.transpose dst")
+                so = ensure_sh(sh_map, out, rank, "linalg.transpose out")
+                for q, p in enumerate(perm):
+                    uf.union(sd[q], ss[p])
+                    uf.union(so[q], ss[p])
+            elif n.op == "linalg.matmul":
+                a, b, c = n.inputs
+                out = n.outputs[0]
+                sa = ensure_sh(sh_map, a, 2, "linalg.matmul A")
+                sb = ensure_sh(sh_map, b, 2, "linalg.matmul B")
+                sc = ensure_sh(sh_map, c, 2, "linalg.matmul C")
+                so = ensure_sh(sh_map, out, 2, "linalg.matmul out")
+                uf.union(sa[1], sb[0])
+                uf.union(sc[0], sa[0])
+                uf.union(sc[1], sb[1])
+                uf.union(so[0], sa[0])
+                uf.union(so[1], sb[1])
+            elif n.op == "linalg.generic":
+                props = n.prop_dict()
+                imaps = props.get("indexing_maps")
+                itypes = props.get("iterator_types")
+                if not isinstance(imaps, (tuple, list)) or not isinstance(itypes, (tuple, list)):
+                    raise ValueError("linalg.generic missing indexing_maps or iterator_types")
+                if len(imaps) != len(n.inputs) or len(n.outputs) != 1:
+                    raise ValueError("Only single-output linalg.generic is supported")
+                n_loops = len(itypes)
+                loop_dims = [uf.fresh() for _ in range(n_loops)]
+                for op_v, m in zip(n.inputs, imaps):
+                    if not isinstance(m, (tuple, list)) or any(not isinstance(p, int) or p < 0 or p >= n_loops for p in m):
+                        raise ValueError(f"Unsupported affine indexing map in linalg.generic: {m!r}")
+                    sh = ensure_sh(sh_map, op_v, len(m), "linalg.generic operand")
+                    for q, p in enumerate(m):
+                        uf.union(sh[q], loop_dims[p])
+                out_map = imaps[-1]
+                so = ensure_sh(sh_map, n.outputs[0], len(out_map), "linalg.generic result")
+                for q, p in enumerate(out_map):
+                    uf.union(so[q], loop_dims[p])
+            else:
+                raise ValueError(f"Unsupported op for linalg.generic Lean export: {n.op!r}")
+        return len(sh_map) != before
+
+    max_iters = len(src_graph.body.blocks[0].nodes) + len(dst_graph.body.blocks[0].nodes) + 4
+    for _ in range(max_iters):
+        c1 = step_graph(src_graph, src_shapes)
+        c2 = step_graph(dst_graph, dst_shapes)
+        sync_inputs()
+        so_k = src_graph.outputs[0]
+        do_k = dst_graph.outputs[0]
+        if so_k in src_shapes and do_k in dst_shapes:
+            unify_shapes(src_shapes[so_k], dst_shapes[do_k], "graph outputs")
+        elif so_k in src_shapes:
+            dst_shapes[do_k] = src_shapes[so_k]
+            c2 = True
+        elif do_k in dst_shapes:
+            src_shapes[so_k] = dst_shapes[do_k]
+            c1 = True
+        if not (c1 or c2):
+            break
+
+    # Resolve canonical dim names everywhere
+    final_in: List[Tuple[str, ...]] = []
+    for i in range(n_in):
+        sh = in_shapes[i]
+        if sh is None:
+            # Unused input: default to 0D scalar BitVec w
+            sh = ()
+        final_in.append(tuple(uf.find(d) for d in sh))
+
+    final_src = {k: tuple(uf.find(d) for d in v) for k, v in src_shapes.items()}
+    final_dst = {k: tuple(uf.find(d) for d in v) for k, v in dst_shapes.items()}
+    out_sh = final_src[src_graph.outputs[0]]
+    return uf, final_in, final_src, final_dst, out_sh
+
+
+def _lower_generic_graph(
+    graph: GraphImpl,
+    params: Sequence[str],
+    sh_map: dict[str, Tuple[str, ...]],
+) -> str:
+    """Lower a single-block mixed `linalg.generic` + named `linalg` GraphImpl to Lean 4."""
+    exprs: dict[str, str] = {g_in: p for g_in, p in zip(graph.inputs, params)}
+    scalars: dict[str, int] = {}
+    uid = [0]
+
+    def fresh_idx(prefix: str) -> str:
+        uid[0] += 1
+        return f"{prefix}_{uid[0]}"
+
+    def require_init(v: str, ctx: str) -> str:
+        if v not in exprs or exprs[v] == "__EMPTY__":
+            raise ValueError(f"Uninitialized tensor {v!r} read by {ctx}")
+        return exprs[v]
+
+    for n in graph.body.blocks[0].nodes:
+        if n.op == "arith.constant":
+            val = n.prop_dict().get("value")
+            if isinstance(val, bool) or not isinstance(val, int):
+                raise ValueError(f"Unsupported constant in linalg.generic export: {val!r}")
+            scalars[n.outputs[0]] = val
+        elif n.op == "tensor.empty":
+            exprs[n.outputs[0]] = "__EMPTY__"
+        elif n.op == "linalg.fill":
+            val_v, _ = n.inputs
+            if scalars.get(val_v) != 0:
+                raise ValueError("Only zero-fill (`arith.constant 0`) is supported in linalg.generic export")
+            out = n.outputs[0]
+            dims = sh_map[out]
+            if not dims:
+                exprs[out] = "(0#w)"
+            else:
+                binders = " ".join(f"(_ : Fin {d})" for d in dims)
+                exprs[out] = f"(fun {binders} => (0#w))"
+        elif n.op == "linalg.add":
+            x, y, _ = n.inputs
+            out = n.outputs[0]
+            xe = require_init(x, "linalg.add")
+            ye = require_init(y, "linalg.add")
+            dims = sh_map[out]
+            idxs = [fresh_idx("i") for _ in dims]
+            if not dims:
+                exprs[out] = f"({xe} + {ye})"
+            else:
+                binders = " ".join(f"({iv} : Fin {d})" for iv, d in zip(idxs, dims))
+                exprs[out] = f"(fun {binders} => ({_lean_apply_indices(xe, idxs)} + {_lean_apply_indices(ye, idxs)}))"
+        elif n.op == "linalg.transpose":
+            src, _ = n.inputs
+            out = n.outputs[0]
+            se = require_init(src, "linalg.transpose")
+            perm = n.prop_dict()["permutation"]
+            out_dims = sh_map[out]
+            o_idxs = [fresh_idx("i") for _ in out_dims]
+            # Inverse perm: output dim q corresponds to input dim perm[q]
+            src_idxs = [""] * len(perm)
+            for q, p in enumerate(perm):
+                src_idxs[p] = o_idxs[q]
+            binders = " ".join(f"({iv} : Fin {d})" for iv, d in zip(o_idxs, out_dims))
+            exprs[out] = f"(fun {binders} => {_lean_apply_indices(se, src_idxs)})"
+        elif n.op == "linalg.matmul":
+            a, b, c = n.inputs
+            out = n.outputs[0]
+            ae = require_init(a, "linalg.matmul lhs")
+            be = require_init(b, "linalg.matmul rhs")
+            ce = require_init(c, "linalg.matmul outs")
+            m_d, k_d = sh_map[a]
+            _, n_d = sh_map[b]
+            i_v, j_v, r_v = fresh_idx("i"), fresh_idx("j"), fresh_idx("r")
+            exprs[out] = (
+                f"(fun ({i_v} : Fin {m_d}) ({j_v} : Fin {n_d}) => "
+                f"({_lean_apply_indices(ce, (i_v, j_v))} + "
+                f"sumFin (fun ({r_v} : Fin {k_d}) => "
+                f"{_lean_apply_indices(ae, (i_v, r_v))} * {_lean_apply_indices(be, (r_v, j_v))})))"
+            )
+        elif n.op == "linalg.generic":
+            props = n.prop_dict()
+            imaps = props["indexing_maps"]
+            itypes = props["iterator_types"]
+            n_loops = len(itypes)
+            out = n.outputs[0]
+            blk = n.regions[0].blocks[0]
+            if not blk.nodes or blk.nodes[-1].op != "linalg.yield" or len(blk.nodes[-1].inputs) != 1:
+                raise ValueError("linalg.generic region must end with single-value linalg.yield")
+            yield_v = blk.nodes[-1].inputs[0]
+            out_arg = blk.args[-1]
+            out_init_v = n.inputs[-1]
+            out_map = imaps[-1]
+
+            # Determine canonical dim for each loop axis from operands
+            loop_dims: List[Optional[str]] = [None] * n_loops
+            for op_v, m in zip(n.inputs, imaps):
+                sh = sh_map[op_v]
+                for q, p in enumerate(m):
+                    loop_dims[p] = sh[q]
+            if any(d is None for d in loop_dims):
+                raise ValueError("Unbound loop dimension in linalg.generic")
+            loop_dims_ok = [d for d in loop_dims if d is not None]
+
+            # Check if out_arg is read anywhere in the payload body
+            out_arg_uses = sum(1 for bn in blk.nodes for iv in bn.inputs if iv == out_arg)
+            if out_arg_uses > 0:
+                require_init(out_init_v, "linalg.generic outs accumulator")
+
+            red_axes = [idx for idx, it in enumerate(itypes) if it == "reduction"]
+            par_axes = [idx for idx, it in enumerate(itypes) if it == "parallel"]
+            if len(red_axes) + len(par_axes) != n_loops:
+                raise ValueError(f"Unsupported iterator_types in linalg.generic: {itypes!r}")
+
+            if len(red_axes) == 0:
+                # All-parallel linalg.generic
+                if sorted(out_map) != list(range(n_loops)):
+                    raise ValueError(f"Output map must be a bijection over parallel dims, got {out_map!r}")
+                o_idxs = [fresh_idx("o") for _ in out_map]
+                loop_idx_var: dict[int, str] = {p: o_idxs[q] for q, p in enumerate(out_map)}
+                body_env: dict[str, str] = {}
+                for k_i, (op_v, m) in enumerate(zip(n.inputs[:-1], imaps[:-1])):
+                    oe = require_init(op_v, f"linalg.generic input {k_i}")
+                    body_env[blk.args[k_i]] = _lean_apply_indices(oe, [loop_idx_var[p] for p in m])
+                if out_arg_uses > 0:
+                    oe = require_init(out_init_v, "linalg.generic outs")
+                    body_env[out_arg] = _lean_apply_indices(oe, [loop_idx_var[p] for p in out_map])
+                body_lean = _emit_block_lean(blk.nodes[:-1], body_env, (yield_v,), indent="    ")
+                if not out_map:
+                    exprs[out] = f"(\n{body_lean}\n  )"
+                else:
+                    binders = " ".join(f"({iv} : Fin {loop_dims_ok[p]})" for iv, p in zip(o_idxs, out_map))
+                    exprs[out] = f"(fun {binders} =>\n{body_lean}\n  )"
+            elif len(red_axes) == 1:
+                # Single-reduction additive linalg.generic: yield = out_arg + term(inputs)
+                r_axis = red_axes[0]
+                if sorted(out_map) != par_axes:
+                    raise ValueError(f"Reduction output map must biject parallel dims, got {out_map!r}")
+                if out_arg_uses != 1:
+                    raise ValueError("Reduction linalg.generic must use output accumulator exactly once")
+                # Locate the accumulating arith.addi producing yield_v
+                acc_node = None
+                acc_idx = -1
+                for bi, bn in enumerate(blk.nodes[:-1]):
+                    if bn.outputs and bn.outputs[0] == yield_v:
+                        acc_node = bn
+                        acc_idx = bi
+                        break
+                if acc_node is None or acc_node.op != "arith.addi" or out_arg not in acc_node.inputs:
+                    raise ValueError("Only additive (`arith.addi`) single-reduction linalg.generic is supported")
+                term_v = acc_node.inputs[1] if acc_node.inputs[0] == out_arg else acc_node.inputs[0]
+                o_idxs = [fresh_idx("o") for _ in out_map]
+                r_idx = fresh_idx("r")
+                loop_idx_var = {p: o_idxs[q] for q, p in enumerate(out_map)}
+                loop_idx_var[r_axis] = r_idx
+                body_env = {}
+                for k_i, (op_v, m) in enumerate(zip(n.inputs[:-1], imaps[:-1])):
+                    oe = require_init(op_v, f"linalg.generic input {k_i}")
+                    body_env[blk.args[k_i]] = _lean_apply_indices(oe, [loop_idx_var[p] for p in m])
+                init_e = require_init(out_init_v, "linalg.generic reduction outs")
+                init_indexed = _lean_apply_indices(init_e, [loop_idx_var[p] for p in out_map])
+                term_nodes = [bn for bi, bn in enumerate(blk.nodes[:-1]) if bi != acc_idx]
+                term_lean = _emit_block_lean(term_nodes, body_env, (term_v,), indent="      ")
+                red_expr = f"({init_indexed} + sumFin (fun ({r_idx} : Fin {loop_dims_ok[r_axis]}) =>\n{term_lean}\n    ))"
+                if not out_map:
+                    exprs[out] = red_expr
+                else:
+                    binders = " ".join(f"({iv} : Fin {loop_dims_ok[p]})" for iv, p in zip(o_idxs, out_map))
+                    exprs[out] = f"(fun {binders} => {red_expr})"
+            else:
+                raise ValueError(f"Only 0 or 1 reduction dimensions are supported, got {len(red_axes)}")
+        else:
+            raise ValueError(f"Unsupported op for linalg.generic Lean export: {n.op!r}")
+
+    return require_init(graph.outputs[0], "graph output")
+
+
+def export_linalg_generic_equiv_proof(
+    name: str,
+    src_graph: GraphImpl,
+    dst_graph: GraphImpl,
+) -> str:
+    """Emit a rank-, dimension-, & bitwidth-polymorphic Lean 4 proof for `linalg.generic` graphs.
+
+    Supports mixed-rank `0D/1D/2D/3D/...` tensors, arbitrary affine projection /
+    transpose / broadcast `indexing_maps`, `arith` + `scf.if` payload bodies,
+    parallel & single-reduction iterators, and interop with named `linalg` ops
+    (`fill`, `add`, `transpose`, `matmul`). Zero `sorryAx`.
+    """
+    if len(src_graph.inputs) != len(dst_graph.inputs) or len(src_graph.outputs) != len(dst_graph.outputs):
+        raise ValueError("Source and target graphs must have matching input/output arities")
+    if len(src_graph.body.blocks) != 1 or len(dst_graph.body.blocks) != 1 or len(src_graph.outputs) != 1:
+        raise ValueError("linalg.generic export requires single-block, single-output graphs")
+
+    _, in_shapes, src_shapes, dst_shapes, out_shape = _infer_generic_shapes(src_graph, dst_graph)
+    params = [f"x{i}" for i in range(len(src_graph.inputs))]
+    lhs_expr = _lower_generic_graph(src_graph, params, src_shapes)
+    rhs_expr = _lower_generic_graph(dst_graph, params, dst_shapes)
+
+    used_dims: List[str] = []
+    for sh in (*in_shapes, out_shape):
+        for d in sh:
+            if d not in used_dims:
+                used_dims.append(d)
+
+    ns = _ident(name)
+    dims_sig = " ".join(f"({d} : Nat)" for d in used_dims)
+    params_sig = " ".join(f"({p} : {_lean_nd_tensor_type(sh)})" for p, sh in zip(params, in_shapes))
+    param_call = " ".join(params)
+    dims_call = " ".join(used_dims)
+    ret_ty = _lean_nd_tensor_type(out_shape)
+    funext_line = (
+        "  funext " + " ".join(f"_o{i}" for i in range(len(out_shape)))
+        if out_shape
+        else ""
+    )
+
+    return f"""{_linalg_sem_prelude()}
+
+namespace {ns}_GenericEquiv
+open LinalgSem
+
+def evalSrc (w : Nat) {dims_sig} {params_sig} : {ret_ty} :=
+  {lhs_expr}
+
+def evalDst (w : Nat) {dims_sig} {params_sig} : {ret_ty} :=
+  {rhs_expr}
+
+/-- Machine-checked rank-, dimension-, and bitwidth-polymorphic `linalg.generic` equivalence. -/
+theorem generic_equiv_certified (w : Nat) {dims_sig} {params_sig} :
+    evalSrc w {dims_call} {param_call} = evalDst w {dims_call} {param_call} := by
+  unfold evalSrc evalDst
+{funext_line}
+  dsimp only
+  try simp only [bv_mul_add, bv_add_mul, sumFin_add, sumFin_mul_left, sumFin_mul_right, sumFin_zero]
+  try grind
+
+#print axioms generic_equiv_certified
+
+end {ns}_GenericEquiv
+"""
 
 
 # ---------------------------------------------------------------------------

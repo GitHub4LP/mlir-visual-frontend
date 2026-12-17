@@ -26,7 +26,7 @@ Every operation — whether a native MLIR op imported from ODS or a custom compo
   - `derive.py`, `check.py`, `symbols.py`: 6-dim composite op derivation, uniform 3-valued instance checking (`accept` / `reject` / `unknown`), nested `SymbolTable` & visibility rules.
   - `interfaces.py`, `ods_adapter.py`: Real MLIR ODS JSON importer & cross-dialect interface rules.
   - `ir_bridge.py`, `corpus_audit.py`: Real MLIR IR (`mlir.ir`) ↔ `GraphImpl` bridge, MLIR re-emission (`arith` & `linalg` tensors), LLVM JIT execution (`one-shot-bufferize` + `convert-linalg-to-loops` + `ExecutionEngine`), and batch mutation differential auditor.
-  - `lean_export.py`, `rewrite.py`, `tiling.py`: Live Python → Lean 4 certificate export (`Pure` effects, width-polymorphic `arith`/`scf.if` `BitVec w`, dimension- & bitwidth-polymorphic `linalg` graphs, 3D loop tiling/interchange), Verify-Before-Rewrite engine, and Verified MLIR Tiling Pass.
+  - `lean_export.py`, `rewrite.py`, `tiling.py`: Live Python → Lean 4 certificate export (`Pure` effects, width-polymorphic `arith`/`scf.if` `BitVec w`, dimension- & bitwidth-polymorphic `linalg` & arbitrary-rank `linalg.generic` affine fusion/reduction graphs, 3D loop tiling/interchange), Verify-Before-Rewrite engine, and Verified MLIR Tiling Pass.
   - `query.py`: Isomorphic `port_summary`, `connectable`, `suggest_ops`, `ai_spec`.
   - `smt.py`: Optional quantifier-free Z3 bridge.
   - `test_meta.py`: Unit, MLIR verifier differential, Lean 4 certification, and LLVM JIT test suite.
