@@ -329,3 +329,211 @@ theorem rewrite_equiv_certified (w : Nat) {param_sig} :
 
 end {ns}_Equiv
 """
+
+
+# ---------------------------------------------------------------------------
+# Dimension- & bitwidth-polymorphic Linalg tensor equivalence certificates
+# ---------------------------------------------------------------------------
+
+def _linalg_sem_prelude() -> str:
+    """Load `formal/LinalgSem.lean` so generated certificates are standalone."""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    path = os.path.join(root, "formal", "LinalgSem.lean")
+    with open(path, "r", encoding="utf-8") as f:
+        return f.read()
+
+
+def export_linalg_equiv_proof(
+    name: str,
+    dim_vars: Sequence[str],
+    param_decls: Sequence[Tuple[str, str, str]],  # (name, rows_dim, cols_dim)
+    lhs_expr: str,
+    rhs_expr: str,
+) -> str:
+    """Emit a standalone Lean 4 certificate proving `lhs_expr = rhs_expr` for ALL dims & bitwidths.
+
+    `lhs_expr` / `rhs_expr` use `LinalgSem.{matZero, matMul, matAdd, matTrans}`
+    over `Mat r c (BitVec w)`. Proved using the verified `LinalgSem` algebraic
+    laws + `grind` (0 `sorryAx`).
+    """
+    ns = _ident(name)
+    dims_sig = " ".join(f"({d} : Nat)" for d in dim_vars)
+    params_sig = " ".join(f"({p} : Mat {r} {c} (BitVec w))" for p, r, c in param_decls)
+    return f"""{_linalg_sem_prelude()}
+
+namespace {ns}_LinalgEquiv
+open LinalgSem
+
+theorem linalg_equiv_certified (w : Nat) {dims_sig} {params_sig} :
+    {lhs_expr} = {rhs_expr} := by
+  try simp only [
+    matAdd_zero_left, matAdd_zero_right, matMul_zero_left, matMul_zero_right,
+    matTrans_zero, matMul_assoc, matMul_add_left, matMul_add_right,
+    matTrans_matMul, matTrans_matAdd, matTrans_involutive
+  ]
+  try (funext i j; simp only [matAdd, matZero]; grind)
+
+#print axioms linalg_equiv_certified
+
+end {ns}_LinalgEquiv
+"""
+
+
+class _DimUF:
+    def __init__(self) -> None:
+        self._parent: dict[str, str] = {}
+        self._idx = 0
+
+    def fresh(self) -> str:
+        name = f"d{self._idx}"
+        self._idx += 1
+        self._parent[name] = name
+        return name
+
+    def find(self, x: str) -> str:
+        while self._parent[x] != x:
+            self._parent[x] = self._parent[self._parent[x]]
+            x = self._parent[x]
+        return x
+
+    def union(self, a: str, b: str) -> None:
+        ra, rb = self.find(a), self.find(b)
+        if ra != rb:
+            # Keep lexicographically smaller canonical dim name for determinism
+            if ra < rb:
+                self._parent[rb] = ra
+            else:
+                self._parent[ra] = rb
+
+
+def _lower_linalg_graph(
+    graph: GraphImpl,
+    uf: _DimUF,
+    in_shapes: Sequence[Tuple[str, str]],
+    params: Sequence[str],
+) -> Tuple[str, Tuple[str, str]]:
+    """Translate a single-block pure tensor `linalg` GraphImpl into a `LinalgSem` expression."""
+    if len(graph.body.blocks) != 1:
+        raise ValueError("LinalgSem export requires a single-block GraphImpl")
+    if len(graph.outputs) != 1:
+        raise ValueError("LinalgSem export requires a single-output GraphImpl")
+
+    exprs: dict[str, str] = {}
+    shapes: dict[str, Tuple[str, str]] = {}
+    scalars: dict[str, int] = {}
+
+    for g_in, p, sh in zip(graph.inputs, params, in_shapes):
+        exprs[g_in] = p
+        shapes[g_in] = sh
+
+    def require_init(v: str, ctx: str) -> str:
+        if v not in exprs or exprs[v] == "__EMPTY__":
+            raise ValueError(f"Uninitialized tensor {v!r} read by {ctx}")
+        return exprs[v]
+
+    for n in graph.body.blocks[0].nodes:
+        if n.op == "arith.constant":
+            val = n.prop_dict().get("value")
+            if isinstance(val, bool) or not isinstance(val, int):
+                raise ValueError(f"Unsupported scalar constant in LinalgSem export: {val!r}")
+            scalars[n.outputs[0]] = val
+        elif n.op == "tensor.empty":
+            if len(n.outputs) != 1:
+                raise ValueError("Unexpected arity on tensor.empty")
+            shapes[n.outputs[0]] = (uf.fresh(), uf.fresh())
+            exprs[n.outputs[0]] = "__EMPTY__"
+        elif n.op == "linalg.fill":
+            if len(n.inputs) != 2 or len(n.outputs) != 1:
+                raise ValueError("Unexpected arity on linalg.fill")
+            if scalars.get(n.inputs[0]) != 0:
+                raise ValueError("Only zero-fill (`arith.constant 0`) is supported in LinalgSem export")
+            dst = n.inputs[1]
+            shapes[n.outputs[0]] = shapes[dst]
+            exprs[n.outputs[0]] = "matZero"
+        elif n.op == "linalg.add":
+            if len(n.inputs) != 3 or len(n.outputs) != 1:
+                raise ValueError("Unexpected arity on linalg.add")
+            lhs, rhs, dst = n.inputs
+            le = require_init(lhs, "linalg.add")
+            re_ = require_init(rhs, "linalg.add")
+            rl, cl = shapes[lhs]
+            rr, cr = shapes[rhs]
+            rd, cd = shapes[dst]
+            uf.union(rl, rr)
+            uf.union(cl, cr)
+            uf.union(rl, rd)
+            uf.union(cl, cd)
+            shapes[n.outputs[0]] = (rl, cl)
+            exprs[n.outputs[0]] = f"(matAdd {le} {re_})"
+        elif n.op == "linalg.transpose":
+            if len(n.inputs) != 2 or len(n.outputs) != 1:
+                raise ValueError("Unexpected arity on linalg.transpose")
+            perm = n.prop_dict().get("permutation")
+            if tuple(perm) != (1, 0) if isinstance(perm, (tuple, list)) else True:
+                raise ValueError(f"Only 2D transpose permutation (1, 0) is supported, got {perm!r}")
+            src, dst = n.inputs
+            se = require_init(src, "linalg.transpose")
+            rs, cs = shapes[src]
+            rd, cd = shapes[dst]
+            uf.union(rd, cs)
+            uf.union(cd, rs)
+            shapes[n.outputs[0]] = (cs, rs)
+            exprs[n.outputs[0]] = f"(matTrans {se})"
+        elif n.op == "linalg.matmul":
+            if len(n.inputs) != 3 or len(n.outputs) != 1:
+                raise ValueError("Unexpected arity on linalg.matmul")
+            a, b, c = n.inputs
+            ae = require_init(a, "linalg.matmul lhs")
+            be = require_init(b, "linalg.matmul rhs")
+            # MLIR linalg.matmul accumulates into outs(c): C + A*B!
+            ce = require_init(c, "linalg.matmul outs accumulator")
+            ra, ca = shapes[a]
+            rb, cb = shapes[b]
+            rc, cc = shapes[c]
+            uf.union(ca, rb)
+            uf.union(rc, ra)
+            uf.union(cc, cb)
+            shapes[n.outputs[0]] = (ra, cb)
+            exprs[n.outputs[0]] = f"(matAdd {ce} (matMul {ae} {be}))"
+        else:
+            raise ValueError(f"Unsupported op for LinalgSem export: {n.op!r}")
+
+    out_v = graph.outputs[0]
+    out_expr = require_init(out_v, "graph output")
+    return out_expr, shapes[out_v]
+
+
+def export_linalg_graph_equiv_proof(
+    name: str,
+    src_graph: GraphImpl,
+    dst_graph: GraphImpl,
+) -> str:
+    """Emit a dimension- & bitwidth-polymorphic Lean 4 proof directly from two `linalg` GraphImpls.
+
+    Automatically infers symbolic matrix dimensions via union-find across
+    `linalg.{matmul, add, transpose, fill}` and faithfully models MLIR's
+    destination-passing accumulation (`linalg.matmul ins(A,B) outs(C)` = `C + A*B`).
+    """
+    if len(src_graph.inputs) != len(dst_graph.inputs) or len(src_graph.outputs) != len(dst_graph.outputs):
+        raise ValueError("Source and target graphs must have matching input/output arities")
+    uf = _DimUF()
+    params = [f"x{i}" for i in range(len(src_graph.inputs))]
+    in_shapes = [(uf.fresh(), uf.fresh()) for _ in params]
+
+    lhs_expr, (lr, lc) = _lower_linalg_graph(src_graph, uf, in_shapes, params)
+    rhs_expr, (rr, rc) = _lower_linalg_graph(dst_graph, uf, in_shapes, params)
+    # Reject mismatched output shapes that would silently constrain independent dims
+    # unless both graphs agree on output dimensions via unification
+    uf.union(lr, rr)
+    uf.union(lc, rc)
+
+    param_decls: List[Tuple[str, str, str]] = []
+    used_dims: List[str] = []
+    for p, (r, c) in zip(params, in_shapes):
+        rr_c, cc_c = uf.find(r), uf.find(c)
+        param_decls.append((p, rr_c, cc_c))
+        for d in (rr_c, cc_c):
+            if d not in used_dims:
+                used_dims.append(d)
+
+    return export_linalg_equiv_proof(name, used_dims, param_decls, lhs_expr, rhs_expr)

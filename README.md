@@ -11,21 +11,24 @@ Every operation — whether a native MLIR op imported from ODS or a custom compo
 3. **Regions & Structure**: `SSACFG` vs `Graph` regions, unified `RegionFlow`, multi-block CFG `BranchOpInterface` type flow, captures, `IsolatedFromAbove`, `AutomaticAllocationScope`.
 4. **Symbols**: `Definer / Table / User` roles, `free_syms` propagation, and `Attr <-> Symbol -> Type` signature coupling.
 5. **Effects & Semantics**: Port-targeted `MemoryEffects`, recursive region effect bubbling, sound non-escaping local allocation/read/write elimination (`Pure` / `Speculatable`).
-6. **Traits & Interfaces**: `Derived` (automatically inferred for composite ops), `Parametric` (`CastOpInterface`, `RegionBranchOpInterface`, `DestinationStyleOpInterface`, `OffsetSizeAndStrideOpInterface`, `SymbolUserOpInterface`), and explicit `Opaque` boundaries for long-tail C++ verifiers.
+6. **Traits & Interfaces**: `Derived` (automatically inferred for composite ops), `Parametric` (`CastOpInterface`, `RegionBranchOpInterface`, `DestinationStyleOpInterface`, `OffsetSizeAndStrideOpInterface`, `IndexingMapOpInterface`, `SymbolUserOpInterface`), and explicit `Opaque` boundaries for long-tail C++ verifiers.
 
 ## Directory Layout
 
 - `spec/unified-metamodel.md`: Core metamodel specification.
+- `formal/`: Pure Lean 4 formal verification (0 `sorry`, zero external dependencies):
+  - `MetaModel.lean`: Machine-checked soundness of core metamodel laws (substitution, nesting = inlining, local effect elimination, attr domain narrowing, private symbol isolation).
+  - `LinalgSem.lean`: Dimension- & bitwidth-polymorphic formal semantics (`∀ w m k l n`) of `linalg.{matmul, add, transpose, fill}` over `BitVec w`.
 - `model/meta/`:
   - `types.py`, `constraints.py`, `schema.py`: 6-dim IR & constraint primitives.
-  - `simplify.py`: Fast algebraic simplification, ground evaluation (including `Permute`, `BroadcastTail`, `Concat`, `RankReduce`, `ReshapeGroup`, `NumelEq`, `SliceShape`), domain intersection, variable elimination.
-  - `derive.py`: Full 6-dim composite op derivation (`derive_composite`).
-  - `check.py`: Uniform 3-valued instance checker (`accept` / `reject` / `unknown`) and graph inlining.
+  - `simplify.py`: Fast algebraic simplification, ground evaluation (`Permute`, `BroadcastTail`, `Concat`, `RankReduce`, `ReshapeGroup`, `NumelEq`, `SliceShape`, `IndexingMap`), domain intersection, variable elimination.
+  - `derive.py`, `check.py`, `symbols.py`: 6-dim composite op derivation, uniform 3-valued instance checking (`accept` / `reject` / `unknown`), nested `SymbolTable` & visibility rules.
   - `interfaces.py`, `ods_adapter.py`: Real MLIR ODS JSON importer & cross-dialect interface rules.
-  - `ir_bridge.py`, `corpus_audit.py`: Real MLIR IR (`mlir.ir`) -> `GraphImpl` bridge & batch mutation differential auditor.
+  - `ir_bridge.py`, `corpus_audit.py`: Real MLIR IR (`mlir.ir`) ↔ `GraphImpl` bridge, MLIR re-emission (`arith` & `linalg` tensors), LLVM JIT execution (`one-shot-bufferize` + `convert-linalg-to-loops` + `ExecutionEngine`), and batch mutation differential auditor.
+  - `lean_export.py`, `rewrite.py`: Live Python → Lean 4 certificate export (`Pure` effects, width-polymorphic `arith`/`scf.if` `BitVec w`, dimension- & bitwidth-polymorphic `linalg` graphs) and Verify-Before-Rewrite engine.
   - `query.py`: Isomorphic `port_summary`, `connectable`, `suggest_ops`, `ai_spec`.
   - `smt.py`: Optional quantifier-free Z3 bridge.
-  - `test_meta.py`: Unit & MLIR verifier differential test suite.
+  - `test_meta.py`: Unit, MLIR verifier differential, Lean 4 certification, and LLVM JIT test suite.
 - `model/odsjson.py`: TableGen JSON loader.
 - `scripts/check_all.sh`: Verification entrypoint.
 - `legacy/`: Archived earlier-generation prototypes (`legacy/model/`, `legacy/dev/`).

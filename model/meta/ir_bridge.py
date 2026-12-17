@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 from .check import Verdict, check_instance
 from .derive import derive_composite
 from .schema import Block, GraphImpl, Node, Region, Registry, Schema
-from .types import TypeTerm, parse_type
+from .types import Ranked, ShapedT, StaticDim, TypeTerm, parse_type
 
 
 def _py_attr(attr: Any) -> Any:
@@ -187,6 +187,150 @@ def emit_mlir_func_i32(graph: GraphImpl, func_name: str, *, c_interface: bool = 
     return "\n".join(lines)
 
 
+def _parse_tensor2d_shape(ty_str: str) -> Tuple[int, int, str]:
+    """Parse `tensor<RxCxElem>` -> `(R, C, elem)`."""
+    t = parse_type(ty_str)
+    if (
+        not isinstance(t, ShapedT)
+        or t.container != "tensor"
+        or not isinstance(t.shape, Ranked)
+        or len(t.shape.dims) != 2
+        or not isinstance(t.shape.dims[0], StaticDim)
+        or not isinstance(t.shape.dims[1], StaticDim)
+    ):
+        raise ValueError(f"Expected static 2D tensor type, got {ty_str!r}")
+    return t.shape.dims[0].val, t.shape.dims[1].val, t.elem.pretty()
+
+
+def emit_mlir_linalg_func(
+    graph: GraphImpl,
+    func_name: str,
+    in_types: Mapping[str, str],
+    *,
+    c_interface: bool = False,
+) -> str:
+    """Emit a single-block pure tensor `linalg` `GraphImpl` as valid MLIR `func.func` text.
+
+    Automatically infers concrete 2D `tensor<RxCxT>` types for every intermediate
+    SSA value (including `tensor.empty()`) from `in_types`.
+    """
+    if len(graph.body.blocks) != 1:
+        raise ValueError("emit_mlir_linalg_func requires a single-block GraphImpl")
+    nodes = graph.body.blocks[0].nodes
+
+    shapes: Dict[str, Tuple[int, int]] = {}
+    elem_ty: Optional[str] = None
+    for inp in graph.inputs:
+        r, c, elem = _parse_tensor2d_shape(in_types[inp])
+        shapes[inp] = (r, c)
+        if elem_ty is None:
+            elem_ty = elem
+    if elem_ty is None:
+        elem_ty = "i32"
+
+    # Forward + backward fixpoint shape inference (resolves tensor.empty & linalg.fill)
+    for _ in range(len(nodes) + 2):
+        changed = False
+
+        def set_sh(v: str, sh: Tuple[int, int]) -> None:
+            nonlocal changed
+            if v not in shapes:
+                shapes[v] = sh
+                changed = True
+            elif shapes[v] != sh:
+                raise ValueError(f"Shape conflict on {v}: {shapes[v]} vs {sh}")
+
+        for n in nodes:
+            if n.op == "linalg.matmul":
+                a, b, c = n.inputs
+                out = n.outputs[0]
+                if a in shapes and b in shapes:
+                    if shapes[a][1] != shapes[b][0]:
+                        raise ValueError(f"Matmul contracting dim mismatch: {shapes[a]} x {shapes[b]}")
+                    sh = (shapes[a][0], shapes[b][1])
+                    set_sh(out, sh)
+                    set_sh(c, sh)
+            elif n.op == "linalg.add":
+                x, y, dst = n.inputs
+                out = n.outputs[0]
+                sh = shapes.get(x) or shapes.get(y) or shapes.get(dst) or shapes.get(out)
+                if sh is not None:
+                    set_sh(x, sh)
+                    set_sh(y, sh)
+                    set_sh(dst, sh)
+                    set_sh(out, sh)
+            elif n.op == "linalg.transpose":
+                src, dst = n.inputs
+                out = n.outputs[0]
+                if src in shapes:
+                    r, c = shapes[src]
+                    set_sh(dst, (c, r))
+                    set_sh(out, (c, r))
+                elif out in shapes:
+                    r, c = shapes[out]
+                    set_sh(src, (c, r))
+                    set_sh(dst, (r, c))
+            elif n.op == "linalg.fill":
+                _, dst = n.inputs
+                out = n.outputs[0]
+                if out in shapes:
+                    set_sh(dst, shapes[out])
+                elif dst in shapes:
+                    set_sh(out, shapes[dst])
+        if not changed:
+            break
+
+    def tty(v: str) -> str:
+        r, c = shapes[v]
+        return f"tensor<{r}x{c}x{elem_ty}>"
+
+    in_sig = ", ".join(f"%{v}: {tty(v)}" for v in graph.inputs)
+    out_sig = ", ".join(tty(v) for v in graph.outputs)
+    attr_str = " attributes { llvm.emit_c_interface }" if c_interface else ""
+    lines = [f"func.func @{func_name}({in_sig}) -> ({out_sig}){attr_str} {{"]
+
+    for n in nodes:
+        if n.op == "arith.constant":
+            val = n.prop_dict().get("value", 0)
+            lines.append(f"  %{n.outputs[0]} = arith.constant {val} : {elem_ty}")
+        elif n.op == "tensor.empty":
+            o = n.outputs[0]
+            lines.append(f"  %{o} = tensor.empty() : {tty(o)}")
+        elif n.op == "linalg.fill":
+            val_v, dst_v = n.inputs
+            o = n.outputs[0]
+            lines.append(
+                f"  %{o} = linalg.fill ins(%{val_v} : {elem_ty}) outs(%{dst_v} : {tty(dst_v)}) -> {tty(o)}"
+            )
+        elif n.op == "linalg.add":
+            x, y, dst = n.inputs
+            o = n.outputs[0]
+            lines.append(
+                f"  %{o} = linalg.add ins(%{x}, %{y} : {tty(x)}, {tty(y)}) outs(%{dst} : {tty(dst)}) -> {tty(o)}"
+            )
+        elif n.op == "linalg.transpose":
+            src, dst = n.inputs
+            o = n.outputs[0]
+            perm = n.prop_dict().get("permutation", (1, 0))
+            perm_s = ", ".join(str(p) for p in perm)
+            lines.append(
+                f"  %{o} = linalg.transpose ins(%{src} : {tty(src)}) outs(%{dst} : {tty(dst)}) permutation = [{perm_s}]"
+            )
+        elif n.op == "linalg.matmul":
+            a, b, c = n.inputs
+            o = n.outputs[0]
+            lines.append(
+                f"  %{o} = linalg.matmul ins(%{a}, %{b} : {tty(a)}, {tty(b)}) outs(%{c} : {tty(c)}) -> {tty(o)}"
+            )
+        else:
+            raise ValueError(f"Unsupported op in emit_mlir_linalg_func: {n.op!r}")
+
+    ret_vals = ", ".join(f"%{v}" for v in graph.outputs)
+    lines.append(f"  return {ret_vals} : {out_sig}")
+    lines.append("}")
+    return "\n".join(lines)
+
+
 def jit_run_i32(mlir_src: str, func_name: str, args: Sequence[int]) -> int:
     """Lower a single-result `i32` MLIR `func.func` to LLVM and execute via MLIR ExecutionEngine."""
     import ctypes
@@ -198,7 +342,16 @@ def jit_run_i32(mlir_src: str, func_name: str, args: Sequence[int]) -> int:
         mod = ir.Module.parse(mlir_src, ctx)
         mod.operation.verify()
         pm = PassManager.parse(
-            "builtin.module(convert-arith-to-llvm,convert-func-to-llvm,reconcile-unrealized-casts)",
+            "builtin.module("
+            "one-shot-bufferize{bufferize-function-boundaries},"
+            "convert-linalg-to-loops,"
+            "convert-scf-to-cf,"
+            "convert-cf-to-llvm,"
+            "convert-arith-to-llvm,"
+            "finalize-memref-to-llvm,"
+            "convert-func-to-llvm,"
+            "reconcile-unrealized-casts"
+            ")",
             ctx,
         )
         pm.run(mod.operation)

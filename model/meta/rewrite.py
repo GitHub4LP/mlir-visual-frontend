@@ -13,8 +13,25 @@ from dataclasses import dataclass, replace
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from .derive import derive_composite
-from .lean_export import export_arith_equiv_proof, find_lean_bin, verify_lean_code
+from .lean_export import (
+    export_arith_equiv_proof,
+    export_linalg_graph_equiv_proof,
+    find_lean_bin,
+    verify_lean_code,
+)
 from .schema import Block, GraphImpl, Node, Region, Registry
+
+_PURE_PAYLOAD_REGION_OPS = frozenset({
+    "linalg.matmul",
+    "linalg.add",
+    "linalg.fill",
+    "linalg.transpose",
+})
+
+_STRUCTURAL_NULLARY_OPS = frozenset({
+    "arith.constant",
+    "tensor.empty",
+})
 
 
 @dataclass(frozen=True)
@@ -47,7 +64,14 @@ def certify_rule(rule: RewriteRule, registry: Registry, lean_bin: Optional[str] 
         return replace(rule, certified=False, reason="Replacement introduces potential UB")
 
     try:
-        lean_code = export_arith_equiv_proof(rule.name, rule.pattern, rule.replacement)
+        uses_linalg = any(
+            n.op.startswith("linalg.")
+            for n in (*rule.pattern.all_nodes(), *rule.replacement.all_nodes())
+        )
+        if uses_linalg:
+            lean_code = export_linalg_graph_equiv_proof(rule.name, rule.pattern, rule.replacement)
+        else:
+            lean_code = export_arith_equiv_proof(rule.name, rule.pattern, rule.replacement)
     except Exception as e:
         return replace(rule, certified=False, reason=f"Lean export failed: {e}")
 
@@ -62,10 +86,10 @@ def certify_rule(rule: RewriteRule, registry: Registry, lean_bin: Optional[str] 
 
 
 def _node_props_match(pat_node: Node, tgt_node: Node) -> bool:
-    """Check key semantic properties (e.g. constant value, cmpi predicate) match."""
+    """Check key semantic properties (e.g. constant value, cmpi predicate, transpose perm) match."""
     pp = pat_node.prop_dict()
     tp = tgt_node.prop_dict()
-    for k in ("value", "predicate"):
+    for k in ("value", "predicate", "permutation"):
         if k in pp and pp[k] != tp.get(k):
             return False
     return True
@@ -101,7 +125,22 @@ def _match_single_output_pattern(
 
     def match_val(p_val: str, t_val: str) -> bool:
         if p_val in binding:
-            return binding[p_val] == t_val
+            if binding[p_val] == t_val:
+                return True
+            # Structural nullary pure ops (arith.constant, tensor.empty) match by value/op
+            pn_prev = pat_def.get(p_val)
+            tn_cur = tgt_def.get(t_val)
+            if (
+                pn_prev is not None
+                and tn_cur is not None
+                and pn_prev.op in _STRUCTURAL_NULLARY_OPS
+                and pn_prev.op == tn_cur.op
+                and not pn_prev.inputs
+                and not tn_cur.inputs
+                and _node_props_match(pn_prev, tn_cur)
+            ):
+                return True
+            return False
         if p_val in pat_inputs:
             binding[p_val] = t_val
             return True
@@ -109,7 +148,9 @@ def _match_single_output_pattern(
         tn = tgt_def.get(t_val)
         if pn is None or tn is None:
             return False
-        if pn.op != tn.op or len(pn.inputs) != len(tn.inputs) or pn.regions or tn.regions:
+        if pn.op != tn.op or len(pn.inputs) != len(tn.inputs):
+            return False
+        if (pn.regions or tn.regions) and pn.op not in _PURE_PAYLOAD_REGION_OPS:
             return False
         if not _node_props_match(pn, tn):
             return False
@@ -129,7 +170,7 @@ def _dce(nodes: Sequence[Node], outputs: Sequence[str]) -> Tuple[Node, ...]:
     live: Set[str] = set(outputs)
     kept: List[Node] = []
     for n in reversed(nodes):
-        if any(o in live for o in n.outputs) or n.regions or n.successors:
+        if any(o in live for o in n.outputs) or (n.regions and n.op not in _PURE_PAYLOAD_REGION_OPS) or n.successors:
             kept.append(n)
             live.update(n.inputs)
     kept.reverse()

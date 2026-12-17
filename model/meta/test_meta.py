@@ -1159,6 +1159,312 @@ class TestODSAdapter(unittest.TestCase):
                 v_opt = jit_run_i32(opt_mlir, "prog_opt", sample)
                 self.assertEqual(v_orig, v_opt, f"JIT mismatch after verified rewrite on {sample}")
 
+            # 8. Linalg tensor algebra: Lean 4 all-dim/all-bitwidth certificates + MLIR linalg->LLVM JIT
+            from meta.lean_export import export_linalg_equiv_proof
+
+            ok_lfuse, out_lfuse = verify_lean_code(export_linalg_equiv_proof(
+                "matmul_add_fusion",
+                ("m", "k", "n"),
+                (("A", "m", "k"), ("B", "k", "n"), ("C", "k", "n")),
+                "matAdd (matMul A B) (matMul A C)",
+                "matMul A (matAdd B C)",
+            ))
+            self.assertTrue(ok_lfuse, f"Lean 4 failed matmul+add fusion: {out_lfuse}")
+
+            ok_lassoc, out_lassoc = verify_lean_code(export_linalg_equiv_proof(
+                "matmul_assoc",
+                ("m", "k", "l", "n"),
+                (("A", "m", "k"), ("B", "k", "l"), ("C", "l", "n")),
+                "matMul (matMul A B) C",
+                "matMul A (matMul B C)",
+            ))
+            self.assertTrue(ok_lassoc, f"Lean 4 failed matmul assoc: {out_lassoc}")
+
+            ok_ltrans, out_ltrans = verify_lean_code(export_linalg_equiv_proof(
+                "matmul_trans_simp",
+                ("m", "k", "n"),
+                (("A", "k", "m"), ("B", "k", "n")),
+                "matTrans (matMul (matTrans A) B)",
+                "matMul (matTrans B) A",
+            ))
+            self.assertTrue(ok_ltrans, f"Lean 4 failed transpose-matmul simp: {out_ltrans}")
+
+            ok_lbad, _ = verify_lean_code(export_linalg_equiv_proof(
+                "matmul_noncomm",
+                ("n",),
+                (("A", "n", "n"), ("B", "n", "n")),
+                "matMul A B",
+                "matMul B A",
+            ))
+            self.assertFalse(ok_lbad, "Lean 4 must reject false matmul commutativity A*B = B*A")
+
+            # Real MLIR linalg.matmul + linalg.add lowering -> LLVM JIT: A*B + A*C vs A*(B+C)
+            linalg_unfused = """
+            func.func @mm_unfused(%a0: i32, %a1: i32, %a2: i32, %a3: i32,
+                                  %b0: i32, %b1: i32, %b2: i32, %b3: i32,
+                                  %c0v: i32, %c1v: i32, %c2v: i32, %c3v: i32) -> i32 attributes { llvm.emit_c_interface } {
+              %i0 = arith.constant 0 : index
+              %i1 = arith.constant 1 : index
+              %z = arith.constant 0 : i32
+              %A = memref.alloca() : memref<2x2xi32>
+              %B = memref.alloca() : memref<2x2xi32>
+              %C = memref.alloca() : memref<2x2xi32>
+              %P1 = memref.alloca() : memref<2x2xi32>
+              %P2 = memref.alloca() : memref<2x2xi32>
+              %Y = memref.alloca() : memref<2x2xi32>
+              memref.store %a0, %A[%i0, %i0] : memref<2x2xi32>
+              memref.store %a1, %A[%i0, %i1] : memref<2x2xi32>
+              memref.store %a2, %A[%i1, %i0] : memref<2x2xi32>
+              memref.store %a3, %A[%i1, %i1] : memref<2x2xi32>
+              memref.store %b0, %B[%i0, %i0] : memref<2x2xi32>
+              memref.store %b1, %B[%i0, %i1] : memref<2x2xi32>
+              memref.store %b2, %B[%i1, %i0] : memref<2x2xi32>
+              memref.store %b3, %B[%i1, %i1] : memref<2x2xi32>
+              memref.store %c0v, %C[%i0, %i0] : memref<2x2xi32>
+              memref.store %c1v, %C[%i0, %i1] : memref<2x2xi32>
+              memref.store %c2v, %C[%i1, %i0] : memref<2x2xi32>
+              memref.store %c3v, %C[%i1, %i1] : memref<2x2xi32>
+              linalg.fill ins(%z : i32) outs(%P1 : memref<2x2xi32>)
+              linalg.fill ins(%z : i32) outs(%P2 : memref<2x2xi32>)
+              linalg.matmul ins(%A, %B : memref<2x2xi32>, memref<2x2xi32>) outs(%P1 : memref<2x2xi32>)
+              linalg.matmul ins(%A, %C : memref<2x2xi32>, memref<2x2xi32>) outs(%P2 : memref<2x2xi32>)
+              linalg.add ins(%P1, %P2 : memref<2x2xi32>, memref<2x2xi32>) outs(%Y : memref<2x2xi32>)
+              %y0 = memref.load %Y[%i0, %i0] : memref<2x2xi32>
+              %y1 = memref.load %Y[%i0, %i1] : memref<2x2xi32>
+              %y2 = memref.load %Y[%i1, %i0] : memref<2x2xi32>
+              %y3 = memref.load %Y[%i1, %i1] : memref<2x2xi32>
+              %k1 = arith.constant 3 : i32
+              %k2 = arith.constant 7 : i32
+              %k3 = arith.constant 13 : i32
+              %t1 = arith.muli %y1, %k1 : i32
+              %t2 = arith.muli %y2, %k2 : i32
+              %t3 = arith.muli %y3, %k3 : i32
+              %s0 = arith.addi %y0, %t1 : i32
+              %s1 = arith.addi %s0, %t2 : i32
+              %s2 = arith.addi %s1, %t3 : i32
+              return %s2 : i32
+            }
+            """
+            linalg_fused = """
+            func.func @mm_fused(%a0: i32, %a1: i32, %a2: i32, %a3: i32,
+                                %b0: i32, %b1: i32, %b2: i32, %b3: i32,
+                                %c0v: i32, %c1v: i32, %c2v: i32, %c3v: i32) -> i32 attributes { llvm.emit_c_interface } {
+              %i0 = arith.constant 0 : index
+              %i1 = arith.constant 1 : index
+              %z = arith.constant 0 : i32
+              %A = memref.alloca() : memref<2x2xi32>
+              %B = memref.alloca() : memref<2x2xi32>
+              %C = memref.alloca() : memref<2x2xi32>
+              %S = memref.alloca() : memref<2x2xi32>
+              %Y = memref.alloca() : memref<2x2xi32>
+              memref.store %a0, %A[%i0, %i0] : memref<2x2xi32>
+              memref.store %a1, %A[%i0, %i1] : memref<2x2xi32>
+              memref.store %a2, %A[%i1, %i0] : memref<2x2xi32>
+              memref.store %a3, %A[%i1, %i1] : memref<2x2xi32>
+              memref.store %b0, %B[%i0, %i0] : memref<2x2xi32>
+              memref.store %b1, %B[%i0, %i1] : memref<2x2xi32>
+              memref.store %b2, %B[%i1, %i0] : memref<2x2xi32>
+              memref.store %b3, %B[%i1, %i1] : memref<2x2xi32>
+              memref.store %c0v, %C[%i0, %i0] : memref<2x2xi32>
+              memref.store %c1v, %C[%i0, %i1] : memref<2x2xi32>
+              memref.store %c2v, %C[%i1, %i0] : memref<2x2xi32>
+              memref.store %c3v, %C[%i1, %i1] : memref<2x2xi32>
+              linalg.add ins(%B, %C : memref<2x2xi32>, memref<2x2xi32>) outs(%S : memref<2x2xi32>)
+              linalg.fill ins(%z : i32) outs(%Y : memref<2x2xi32>)
+              linalg.matmul ins(%A, %S : memref<2x2xi32>, memref<2x2xi32>) outs(%Y : memref<2x2xi32>)
+              %y0 = memref.load %Y[%i0, %i0] : memref<2x2xi32>
+              %y1 = memref.load %Y[%i0, %i1] : memref<2x2xi32>
+              %y2 = memref.load %Y[%i1, %i0] : memref<2x2xi32>
+              %y3 = memref.load %Y[%i1, %i1] : memref<2x2xi32>
+              %k1 = arith.constant 3 : i32
+              %k2 = arith.constant 7 : i32
+              %k3 = arith.constant 13 : i32
+              %t1 = arith.muli %y1, %k1 : i32
+              %t2 = arith.muli %y2, %k2 : i32
+              %t3 = arith.muli %y3, %k3 : i32
+              %s0 = arith.addi %y0, %t1 : i32
+              %s1 = arith.addi %s0, %t2 : i32
+              %s2 = arith.addi %s1, %t3 : i32
+              return %s2 : i32
+            }
+            """
+            for mat_in in (
+                (1, 2, 3, 4, 5, 6, 7, 8, -2, 3, 9, -4),
+                (0x7FFFFFFF, -3, 5, 11, 2, -7, 13, 17, 19, -23, 29, 31),
+            ):
+                u_val = jit_run_i32(linalg_unfused, "mm_unfused", mat_in)
+                f_val = jit_run_i32(linalg_fused, "mm_fused", mat_in)
+                self.assertEqual(u_val, f_val, f"Linalg JIT mismatch on {mat_in}: {u_val} != {f_val}")
+
+            # 9. End-to-end Verify-Before-Rewrite on real tensor-mode MLIR Linalg IR:
+            #    Parse MLIR rules -> 6-dim Schema + Lean 4 LinalgSem (all dims, all w)
+            #    -> Apply certified rules to non-square (3x2, 3x4) tensor program
+            #    -> Re-emit MLIR -> MLIR Verifier -> one-shot-bufferize -> LLVM JIT!
+            from meta.ir_bridge import emit_mlir_linalg_func
+
+            # Rule A: matmul_add_fusion: A*B + A*C -> A*(B + C)
+            r_fuse_pat, _, _ = parse_mlir_func_to_graph("""
+            func.func @pat(%A: tensor<2x2xi32>, %B: tensor<2x2xi32>, %C: tensor<2x2xi32>) -> tensor<2x2xi32> {
+              %z = arith.constant 0 : i32
+              %e1 = tensor.empty() : tensor<2x2xi32>
+              %i1 = linalg.fill ins(%z : i32) outs(%e1 : tensor<2x2xi32>) -> tensor<2x2xi32>
+              %p1 = linalg.matmul ins(%A, %B : tensor<2x2xi32>, tensor<2x2xi32>) outs(%i1 : tensor<2x2xi32>) -> tensor<2x2xi32>
+              %e2 = tensor.empty() : tensor<2x2xi32>
+              %i2 = linalg.fill ins(%z : i32) outs(%e2 : tensor<2x2xi32>) -> tensor<2x2xi32>
+              %p2 = linalg.matmul ins(%A, %C : tensor<2x2xi32>, tensor<2x2xi32>) outs(%i2 : tensor<2x2xi32>) -> tensor<2x2xi32>
+              %e3 = tensor.empty() : tensor<2x2xi32>
+              %y = linalg.add ins(%p1, %p2 : tensor<2x2xi32>, tensor<2x2xi32>) outs(%e3 : tensor<2x2xi32>) -> tensor<2x2xi32>
+              return %y : tensor<2x2xi32>
+            }
+            """)
+            r_fuse_rep, _, _ = parse_mlir_func_to_graph("""
+            func.func @rep(%A: tensor<2x2xi32>, %B: tensor<2x2xi32>, %C: tensor<2x2xi32>) -> tensor<2x2xi32> {
+              %z = arith.constant 0 : i32
+              %e1 = tensor.empty() : tensor<2x2xi32>
+              %s = linalg.add ins(%B, %C : tensor<2x2xi32>, tensor<2x2xi32>) outs(%e1 : tensor<2x2xi32>) -> tensor<2x2xi32>
+              %e2 = tensor.empty() : tensor<2x2xi32>
+              %i = linalg.fill ins(%z : i32) outs(%e2 : tensor<2x2xi32>) -> tensor<2x2xi32>
+              %y = linalg.matmul ins(%A, %s : tensor<2x2xi32>, tensor<2x2xi32>) outs(%i : tensor<2x2xi32>) -> tensor<2x2xi32>
+              return %y : tensor<2x2xi32>
+            }
+            """)
+
+            # Rule B: transpose_matmul_left_trans: (A^T * B)^T -> B^T * A
+            r_tr_pat, _, _ = parse_mlir_func_to_graph("""
+            func.func @pat(%A: tensor<2x2xi32>, %B: tensor<2x2xi32>) -> tensor<2x2xi32> {
+              %z = arith.constant 0 : i32
+              %e1 = tensor.empty() : tensor<2x2xi32>
+              %At = linalg.transpose ins(%A : tensor<2x2xi32>) outs(%e1 : tensor<2x2xi32>) permutation = [1, 0]
+              %e2 = tensor.empty() : tensor<2x2xi32>
+              %i = linalg.fill ins(%z : i32) outs(%e2 : tensor<2x2xi32>) -> tensor<2x2xi32>
+              %p = linalg.matmul ins(%At, %B : tensor<2x2xi32>, tensor<2x2xi32>) outs(%i : tensor<2x2xi32>) -> tensor<2x2xi32>
+              %e3 = tensor.empty() : tensor<2x2xi32>
+              %y = linalg.transpose ins(%p : tensor<2x2xi32>) outs(%e3 : tensor<2x2xi32>) permutation = [1, 0]
+              return %y : tensor<2x2xi32>
+            }
+            """)
+            r_tr_rep, _, _ = parse_mlir_func_to_graph("""
+            func.func @rep(%A: tensor<2x2xi32>, %B: tensor<2x2xi32>) -> tensor<2x2xi32> {
+              %z = arith.constant 0 : i32
+              %e1 = tensor.empty() : tensor<2x2xi32>
+              %Bt = linalg.transpose ins(%B : tensor<2x2xi32>) outs(%e1 : tensor<2x2xi32>) permutation = [1, 0]
+              %e2 = tensor.empty() : tensor<2x2xi32>
+              %i = linalg.fill ins(%z : i32) outs(%e2 : tensor<2x2xi32>) -> tensor<2x2xi32>
+              %y = linalg.matmul ins(%Bt, %A : tensor<2x2xi32>, tensor<2x2xi32>) outs(%i : tensor<2x2xi32>) -> tensor<2x2xi32>
+              return %y : tensor<2x2xi32>
+            }
+            """)
+
+            # Negative rule 1: dropping non-zero DPS accumulator C in linalg.matmul ins(A, B) outs(C)
+            r_acc_pat, _, _ = parse_mlir_func_to_graph("""
+            func.func @pat(%A: tensor<2x2xi32>, %B: tensor<2x2xi32>, %C: tensor<2x2xi32>) -> tensor<2x2xi32> {
+              %y = linalg.matmul ins(%A, %B : tensor<2x2xi32>, tensor<2x2xi32>) outs(%C : tensor<2x2xi32>) -> tensor<2x2xi32>
+              return %y : tensor<2x2xi32>
+            }
+            """)
+            r_acc_bad, _, _ = parse_mlir_func_to_graph("""
+            func.func @bad(%A: tensor<2x2xi32>, %B: tensor<2x2xi32>, %C: tensor<2x2xi32>) -> tensor<2x2xi32> {
+              %z = arith.constant 0 : i32
+              %e = tensor.empty() : tensor<2x2xi32>
+              %i = linalg.fill ins(%z : i32) outs(%e : tensor<2x2xi32>) -> tensor<2x2xi32>
+              %y = linalg.matmul ins(%A, %B : tensor<2x2xi32>, tensor<2x2xi32>) outs(%i : tensor<2x2xi32>) -> tensor<2x2xi32>
+              return %y : tensor<2x2xi32>
+            }
+            """)
+
+            # Negative rule 2: reading uninitialized tensor.empty in linalg.matmul outs
+            r_uninit_pat, _, _ = parse_mlir_func_to_graph("""
+            func.func @bad_uninit(%A: tensor<2x2xi32>, %B: tensor<2x2xi32>) -> tensor<2x2xi32> {
+              %e = tensor.empty() : tensor<2x2xi32>
+              %y = linalg.matmul ins(%A, %B : tensor<2x2xi32>, tensor<2x2xi32>) outs(%e : tensor<2x2xi32>) -> tensor<2x2xi32>
+              return %y : tensor<2x2xi32>
+            }
+            """)
+
+            rule_lfuse = certify_rule(RewriteRule("linalg_matmul_add_fusion", r_fuse_pat, r_fuse_rep), reg)
+            rule_ltrans = certify_rule(RewriteRule("linalg_trans_matmul", r_tr_pat, r_tr_rep), reg)
+            rule_lbad_acc = certify_rule(RewriteRule("linalg_drop_accum", r_acc_pat, r_acc_bad), reg)
+            rule_lbad_uninit = certify_rule(RewriteRule("linalg_uninit_accum", r_uninit_pat, r_uninit_pat), reg)
+            self.assertTrue(rule_lfuse.certified, rule_lfuse.reason)
+            self.assertTrue(rule_ltrans.certified, rule_ltrans.reason)
+            self.assertFalse(rule_lbad_acc.certified, "Lean 4 must reject dropping DPS accumulator C")
+            self.assertFalse(rule_lbad_uninit.certified, "Must reject reading uninitialized tensor.empty in matmul")
+
+            # Apply BOTH certified rules to a NON-SQUARE (3x2, 3x2, 3x2) -> (2x2) tensor program!
+            # Computes ((A^T * B) + (A^T * C))^T  ==>  (B + C)^T * A
+            # Drops from 2 matmuls + 2 transposes + 1 add -> 1 add + 1 transpose + 1 matmul!
+            tensor_orig_src = """
+            func.func @mm_pipe_orig(%A: tensor<3x2xi32>, %B: tensor<3x2xi32>, %C: tensor<3x2xi32>) -> tensor<2x2xi32> {
+              %z = arith.constant 0 : i32
+              %et = tensor.empty() : tensor<2x3xi32>
+              %At = linalg.transpose ins(%A : tensor<3x2xi32>) outs(%et : tensor<2x3xi32>) permutation = [1, 0]
+              %e1 = tensor.empty() : tensor<2x2xi32>
+              %i1 = linalg.fill ins(%z : i32) outs(%e1 : tensor<2x2xi32>) -> tensor<2x2xi32>
+              %p1 = linalg.matmul ins(%At, %B : tensor<2x3xi32>, tensor<3x2xi32>) outs(%i1 : tensor<2x2xi32>) -> tensor<2x2xi32>
+              %e2 = tensor.empty() : tensor<2x2xi32>
+              %i2 = linalg.fill ins(%z : i32) outs(%e2 : tensor<2x2xi32>) -> tensor<2x2xi32>
+              %p2 = linalg.matmul ins(%At, %C : tensor<2x3xi32>, tensor<3x2xi32>) outs(%i2 : tensor<2x2xi32>) -> tensor<2x2xi32>
+              %e3 = tensor.empty() : tensor<2x2xi32>
+              %sum = linalg.add ins(%p1, %p2 : tensor<2x2xi32>, tensor<2x2xi32>) outs(%e3 : tensor<2x2xi32>) -> tensor<2x2xi32>
+              %e4 = tensor.empty() : tensor<2x2xi32>
+              %out = linalg.transpose ins(%sum : tensor<2x2xi32>) outs(%e4 : tensor<2x2xi32>) permutation = [1, 0]
+              return %out : tensor<2x2xi32>
+            }
+            """
+            g_torig, tin_types, _ = parse_mlir_func_to_graph(tensor_orig_src)
+            orig_mm_cnt = sum(1 for n in g_torig.body.blocks[0].nodes if n.op == "linalg.matmul")
+            orig_tr_cnt = sum(1 for n in g_torig.body.blocks[0].nodes if n.op == "linalg.transpose")
+            self.assertEqual((orig_mm_cnt, orig_tr_cnt), (2, 2))
+
+            g_topt, l_applied = apply_rules(g_torig, [rule_lfuse, rule_ltrans])
+            self.assertEqual(l_applied, ["linalg_matmul_add_fusion", "linalg_trans_matmul"])
+            opt_mm_cnt = sum(1 for n in g_topt.body.blocks[0].nodes if n.op == "linalg.matmul")
+            opt_tr_cnt = sum(1 for n in g_topt.body.blocks[0].nodes if n.op == "linalg.transpose")
+            self.assertEqual((opt_mm_cnt, opt_tr_cnt), (1, 1))
+
+            tensor_opt_src = emit_mlir_linalg_func(g_topt, "mm_pipe_opt", tin_types)
+            self.assertTrue(verify_mlir_src(tensor_opt_src), f"Re-emitted linalg MLIR failed verify:\n{tensor_opt_src}")
+
+            # JIT-execute BOTH original and rewritten non-square tensor pipelines via one-shot-bufferize -> LLVM!
+            def _wrap_3x2_harness(fn_src: str, fn_name: str) -> str:
+                return fn_src + f"""
+                func.func @run_{fn_name}(
+                    %a0: i32, %a1: i32, %a2: i32, %a3: i32, %a4: i32, %a5: i32,
+                    %b0: i32, %b1: i32, %b2: i32, %b3: i32, %b4: i32, %b5: i32,
+                    %c0: i32, %c1: i32, %c2: i32, %c3: i32, %c4: i32, %c5: i32) -> i32 attributes {{ llvm.emit_c_interface }} {{
+                  %i0 = arith.constant 0 : index
+                  %i1 = arith.constant 1 : index
+                  %A = tensor.from_elements %a0, %a1, %a2, %a3, %a4, %a5 : tensor<3x2xi32>
+                  %B = tensor.from_elements %b0, %b1, %b2, %b3, %b4, %b5 : tensor<3x2xi32>
+                  %C = tensor.from_elements %c0, %c1, %c2, %c3, %c4, %c5 : tensor<3x2xi32>
+                  %Y = func.call @{fn_name}(%A, %B, %C) : (tensor<3x2xi32>, tensor<3x2xi32>, tensor<3x2xi32>) -> tensor<2x2xi32>
+                  %y0 = tensor.extract %Y[%i0, %i0] : tensor<2x2xi32>
+                  %y1 = tensor.extract %Y[%i0, %i1] : tensor<2x2xi32>
+                  %y2 = tensor.extract %Y[%i1, %i0] : tensor<2x2xi32>
+                  %y3 = tensor.extract %Y[%i1, %i1] : tensor<2x2xi32>
+                  %k1 = arith.constant 3 : i32
+                  %k2 = arith.constant 7 : i32
+                  %k3 = arith.constant 13 : i32
+                  %t1 = arith.muli %y1, %k1 : i32
+                  %t2 = arith.muli %y2, %k2 : i32
+                  %t3 = arith.muli %y3, %k3 : i32
+                  %s0 = arith.addi %y0, %t1 : i32
+                  %s1 = arith.addi %s0, %t2 : i32
+                  %s2 = arith.addi %s1, %t3 : i32
+                  return %s2 : i32
+                }}
+                """
+
+            mod_orig = _wrap_3x2_harness(tensor_orig_src, "mm_pipe_orig")
+            mod_opt = _wrap_3x2_harness(tensor_opt_src, "mm_pipe_opt")
+            for vec18 in (
+                (1, 2, 3, 4, 5, 6, -2, 3, 7, -1, 4, 5, 9, -8, 2, 6, -3, 1),
+                (0x7FFFFFFF, -3, 5, 11, -13, 17, 2, -7, 13, 19, -23, 29, 31, -37, 41, -43, 47, 53),
+            ):
+                vo = jit_run_i32(mod_orig, "run_mm_pipe_orig", vec18)
+                vp = jit_run_i32(mod_opt, "run_mm_pipe_opt", vec18)
+                self.assertEqual(vo, vp, f"Non-square tensor rewrite JIT mismatch: {vo} != {vp}")
+
         print(f"\nODS Differential checked: {checked} arith + {cast_checked} cast + {rep1.checked} ir-slice = {checked + cast_checked + rep1.checked} cases (0 false accept, 0 false reject)")
         print("ODS Import Ledgers:")
         for dia, info in ledgers.items():
