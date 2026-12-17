@@ -1,0 +1,165 @@
+"""Bridge between real MLIR Python bindings (`mlir.ir`) and `model/meta` GraphImpl.
+
+Enables:
+  1. Importing real MLIR `func.func` bodies into `GraphImpl` for composite Schema derivation.
+  2. Emitting concrete MLIR IR for any `(GraphImpl, port_types)` instantiation.
+  3. Differential auditing of derived composite Schemas against the real MLIR verifier.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+
+from .check import Verdict, check_instance
+from .derive import derive_composite
+from .schema import Block, GraphImpl, Node, Region, Registry, Schema
+from .types import TypeTerm, parse_type
+
+
+def _py_attr(attr: Any) -> Any:
+    """Convert an mlir.ir.Attribute to a simple Python value when possible."""
+    from mlir import ir
+
+    if isinstance(attr, ir.BoolAttr):
+        return bool(attr.value)
+    if isinstance(attr, ir.IntegerAttr):
+        return int(attr.value)
+    if isinstance(attr, ir.StringAttr):
+        return str(attr.value)
+    if isinstance(attr, ir.FlatSymbolRefAttr):
+        return str(attr.value)
+    if isinstance(attr, ir.DenseI32ArrayAttr):
+        return tuple(int(x) for x in attr)
+    if isinstance(attr, ir.DenseI64ArrayAttr):
+        return tuple(int(x) for x in attr)
+    if isinstance(attr, ir.ArrayAttr):
+        return tuple(_py_attr(a) for a in attr)
+    s = str(attr)
+    # Strip dialect enum wrappers like `#arith.fastmath<none>` -> "none"
+    if s.startswith("#") and "<" in s and s.endswith(">"):
+        inner = s[s.index("<") + 1 : -1].strip()
+        return inner
+    return s
+
+
+def mlir_func_to_graph(func_op: Any) -> Tuple[GraphImpl, Dict[str, str], Dict[str, str]]:
+    """Convert a parsed MLIR `func.func` operation into a `GraphImpl`.
+
+    Returns (graph, orig_in_types, orig_out_types) where type dicts map
+    graph port names to MLIR type strings.
+    """
+    val_names: Dict[Any, str] = {}
+    counter = [0]
+
+    def vname(v: Any, hint: str = "v") -> str:
+        if v not in val_names:
+            counter[0] += 1
+            val_names[v] = f"{hint}{counter[0]}"
+        return val_names[v]
+
+    entry_region = func_op.regions[0]
+    entry_block = entry_region.blocks[0]
+    inputs: List[str] = []
+    in_types: Dict[str, str] = {}
+    for i, arg in enumerate(entry_block.arguments):
+        nm = f"in{i}"
+        val_names[arg] = nm
+        inputs.append(nm)
+        in_types[nm] = str(arg.type)
+
+    outputs: List[str] = []
+    out_types: Dict[str, str] = {}
+    node_id = [0]
+
+    def convert_region(mlir_reg: Any, is_top: bool = False) -> Region:
+        blocks: List[Block] = []
+        for bi, blk in enumerate(mlir_reg.blocks):
+            b_args: List[str] = []
+            if not (is_top and bi == 0):
+                for ai, a in enumerate(blk.arguments):
+                    b_args.append(vname(a, f"ba{bi}_{ai}_"))
+            nodes: List[Node] = []
+            for op in blk.operations:
+                opname = op.operation.name
+                if is_top and opname == "func.return":
+                    for oi, operand in enumerate(op.operands):
+                        nm = vname(operand)
+                        outputs.append(nm)
+                        out_types[nm] = str(operand.type)
+                    continue
+                node_id[0] += 1
+                nid = f"n{node_id[0]}"
+                n_ins = tuple(vname(x) for x in op.operands)
+                n_outs = tuple(vname(r, "r") for r in op.results)
+                props: Dict[str, Any] = {}
+                for attr_item in op.attributes:
+                    if isinstance(attr_item, str):
+                        props[attr_item] = _py_attr(op.attributes[attr_item])
+                    else:
+                        props[attr_item.name] = _py_attr(attr_item.attr)
+                sub_regs = tuple(convert_region(sr, is_top=False) for sr in op.regions)
+                nodes.append(Node(nid, opname, n_ins, n_outs, props=props, regions=sub_regs))
+            blocks.append(Block(f"bb{bi}", tuple(b_args), tuple(nodes)))
+        return Region(tuple(blocks))
+
+    body = convert_region(entry_region, is_top=True)
+    return GraphImpl(tuple(inputs), tuple(outputs), body), in_types, out_types
+
+
+def parse_mlir_func_to_graph(mlir_src: str) -> Tuple[GraphImpl, Dict[str, str], Dict[str, str]]:
+    """Parse an MLIR module containing a single `func.func` into a `GraphImpl`."""
+    from mlir import ir
+
+    with ir.Context() as ctx:
+        mod = ir.Module.parse(mlir_src, ctx)
+        mod.operation.verify()
+        for op in mod.body.operations:
+            if op.operation.name == "func.func":
+                return mlir_func_to_graph(op)
+    raise ValueError("No func.func found in MLIR source")
+
+
+def verify_mlir_src(mlir_src: str) -> bool:
+    """Return True iff MLIR parses and verifies `mlir_src` without error."""
+    from mlir import ir
+
+    with ir.Context() as ctx:
+        try:
+            mod = ir.Module.parse(mlir_src, ctx)
+            mod.operation.verify()
+            return True
+        except Exception:
+            return False
+
+
+@dataclass(frozen=True)
+class DiffReport:
+    name: str
+    checked: int
+    false_accepts: Tuple[str, ...]
+    false_rejects: Tuple[str, ...]
+    unknowns: int
+
+    @property
+    def ok(self) -> bool:
+        return not self.false_accepts and not self.false_rejects
+
+
+def diff_composite_cases(
+    schema: Schema,
+    cases: Sequence[Tuple[Mapping[str, str], Mapping[str, str], str]],
+) -> DiffReport:
+    """Differentially test `schema` against real MLIR verifier on `(in_types, out_types, mlir_src)` cases."""
+    fa: List[str] = []
+    fr: List[str] = []
+    unk = 0
+    for in_t, out_t, mlir_src in cases:
+        v: Verdict = check_instance(schema, in_t, out_t)
+        mlir_ok = verify_mlir_src(mlir_src)
+        if v.status == "accept" and not mlir_ok:
+            fa.append(f"False accept on in={dict(in_t)} out={dict(out_t)}")
+        elif v.status == "reject" and mlir_ok:
+            fr.append(f"False reject on in={dict(in_t)} out={dict(out_t)}: {v.reasons}")
+        elif v.status == "unknown":
+            unk += 1
+    return DiffReport(schema.name, len(cases), tuple(fa), tuple(fr), unk)

@@ -158,3 +158,102 @@ def enrich_symbol_roles(opname: str, roles: List[SymbolRole]) -> List[SymbolRole
         else:
             out.append(r)
     return out
+
+
+# ---------------------------------------------------------------------------
+# 4. DestinationStyleOpInterface: DPS init/dest <-> tied result law
+# ---------------------------------------------------------------------------
+
+_DPS_PORT_PAIRS = (
+    ("outputs", "result_tensors"),
+    ("outputs", "results"),
+    ("inits", "res0"),
+    ("init", "result"),
+    ("output", "result"),
+    ("dest", "result"),
+)
+
+
+def dps_port_pair(
+    inputs: List[PortGroup] | Tuple[PortGroup, ...],
+    outputs: List[PortGroup] | Tuple[PortGroup, ...],
+) -> tuple[str, str] | None:
+    in_names = {p.name for p in inputs}
+    out_names = {p.name for p in outputs}
+    for init_g, res_g in _DPS_PORT_PAIRS:
+        if init_g in in_names and res_g in out_names:
+            return (init_g, res_g)
+    return None
+
+
+def apply_dps_interface(
+    opname: str,
+    inputs: List[PortGroup],
+    outputs: List[PortGroup],
+    constraints: List[Constraint],
+) -> bool:
+    """Apply declarative DestinationStyleOpInterface rules at Schema import time.
+
+    For single-port DPS ops (`one -> one`), emits `Eq(init, result)` directly.
+    For variadic DPS ops (`outputs:var -> result_tensors:var`), returns True
+    because `expand_dps_constraints` enforces exact per-instance tying during
+    graph derivation (and re-attaches Opaque only for mixed tensor/memref cases).
+    """
+    pair = dps_port_pair(inputs, outputs)
+    if pair is None:
+        return False
+    in_map = {p.name: p for p in inputs}
+    out_map = {p.name: p for p in outputs}
+    init_g, res_g = pair
+    if in_map[init_g].arity == "one" and out_map[res_g].arity == "one":
+        constraints.extend([
+            KindIn(TVar(init_g), frozenset({"tensor", "memref"})),
+            KindIn(TVar(res_g), frozenset({"tensor"})),
+            Eq(TVar(init_g), TVar(res_g)),
+        ])
+        return True
+    return True
+
+
+def expand_dps_constraints(
+    opname: str,
+    inputs: Tuple[PortGroup, ...],
+    outputs: Tuple[PortGroup, ...],
+    in_groups: dict[str, Tuple[str, ...]],
+    out_groups: dict[str, Tuple[str, ...]],
+) -> Tuple[List[Constraint], List[Opaque]]:
+    """Enforce DestinationStyleOpInterface per-instance tying in a graph node.
+
+    Returns (constraints, fallback_opaques). Raises ValueError on impossible arity.
+    """
+    pair = dps_port_pair(inputs, outputs)
+    if pair is None:
+        return [], []
+    init_g, res_g = pair
+    inits = in_groups.get(init_g, ())
+    res = out_groups.get(res_g, ())
+    cs: List[Constraint] = []
+    opqs: List[Opaque] = []
+
+    for v in inits:
+        cs.append(KindIn(TVar(v), frozenset({"tensor", "memref"})))
+    for r in res:
+        cs.append(KindIn(TVar(r), frozenset({"tensor"})))
+
+    if len(res) > len(inits):
+        raise ValueError(f"{opname}: DPS tensor results ({len(res)}) exceed DPS inits ({len(inits)})")
+    if len(res) == 0:
+        for v in inits:
+            cs.append(KindIn(TVar(v), frozenset({"memref"})))
+    elif len(res) == len(inits):
+        for v, r in zip(inits, res):
+            cs.append(KindIn(TVar(v), frozenset({"tensor"})))
+            cs.append(Eq(TVar(v), TVar(r)))
+    else:
+        # Mixed tensor + memref DPS inits: sound fallback to Opaque
+        opqs.append(Opaque(
+            "iface.verify:DestinationStyleOpInterface",
+            tuple(TVar(x) for x in inits + res),
+            f"Mixed tensor/memref DPS tying on {opname}",
+        ))
+    return cs, opqs

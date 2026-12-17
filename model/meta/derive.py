@@ -24,6 +24,7 @@ from .constraints import (
     ShapeEq,
     SymSig,
 )
+from .interfaces import expand_dps_constraints
 from .schema import (
     AttrSpec,
     Block,
@@ -356,6 +357,17 @@ def derive_composite(
         # 3. Instantiate callee's type/attr constraints
         for c in callee.constraints:
             constraints.append(c.subst(tmap, amap))
+
+        # 3b. Expand parametric DestinationStyleOpInterface per-instance tying
+        if "DestinationStyleOpInterface" in callee.traits.parametric:
+            try:
+                dps_cs, dps_opqs = expand_dps_constraints(
+                    callee.name, callee.inputs, callee.outputs, in_g, out_g
+                )
+            except ValueError as e:
+                raise UnsatError(f"{name}: node {n.id} ({e})") from e
+            constraints.extend(dps_cs)
+            opaques.extend(dps_opqs)
 
         # 4. Instantiate RegionFlow constraints (unified region type flow)
         for rf in callee.structure.flows:

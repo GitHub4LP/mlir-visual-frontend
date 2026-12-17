@@ -649,6 +649,64 @@ class TestODSAdapter(unittest.TestCase):
         self.assertEqual(check_instance(comp_if, {"cond": "i1", "x": "i32", "y": "i32"}, {"res": "i32"}).status, "unknown")
         self.assertEqual(check_instance(comp_if, {"cond": "i1", "x": "i32", "y": "f32"}, {"res": "i32"}).status, "reject")
 
+        # DestinationStyleOpInterface: real ODS linalg.matmul (tensor mode vs buffer mode)
+        matmul_s = reg.get("linalg.matmul").schema
+        self.assertNotIn("iface.verify:DestinationStyleOpInterface", [o.id for o in matmul_s.traits.opaque])
+        # Tensor mode: outputs[0] == result_tensors[0] and both must be tensor
+        g_mm_t = GraphImpl(
+            inputs=("A", "B", "C", "bias"),
+            outputs=("Y",),
+            body=_single_block([
+                Node("mm", "linalg.matmul", ("A", "B", "C"), ("T",), props={"operandSegmentSizes": (2, 1)}),
+                Node("add", "arith.addf", ("T", "bias"), ("Y",)),
+            ]),
+        )
+        comp_mm_t = derive_composite("ods.matmul_bias", g_mm_t, reg).schema
+        # C == T == bias == Y, and all must be tensor<...xf*>!
+        self.assertEqual(
+            check_instance(
+                comp_mm_t,
+                {"A": "tensor<4x8xf32>", "B": "tensor<8x16xf32>", "C": "tensor<4x16xf32>", "bias": "tensor<4x16xf32>"},
+                {"Y": "tensor<4x16xf32>"},
+            ).status,
+            "unknown",  # LinalgOp/ContractionOpInterface remain honestly Opaque
+        )
+        # Mismatch between C and Y is immediately rejected by declarative DPS!
+        self.assertEqual(
+            check_instance(
+                comp_mm_t,
+                {"A": "tensor<4x8xf32>", "B": "tensor<8x16xf32>", "C": "tensor<4x16xf32>", "bias": "tensor<4x16xf32>"},
+                {"Y": "tensor<4x32xf32>"},
+            ).status,
+            "reject",
+        )
+        # Memref in tensor-result mode is rejected by declarative DPS!
+        self.assertEqual(
+            check_instance(
+                comp_mm_t,
+                {"A": "memref<4x8xf32>", "B": "memref<8x16xf32>", "C": "memref<4x16xf32>", "bias": "memref<4x16xf32>"},
+                {"Y": "memref<4x16xf32>"},
+            ).status,
+            "reject",
+        )
+        # Buffer mode: 0 result_tensors -> outputs[0] must be memref!
+        g_mm_b = GraphImpl(
+            inputs=("A", "B", "C"),
+            outputs=(),
+            body=_single_block([
+                Node("mm", "linalg.matmul", ("A", "B", "C"), (), props={"operandSegmentSizes": (2, 1)}),
+            ]),
+        )
+        comp_mm_b = derive_composite("ods.matmul_buf", g_mm_b, reg).schema
+        self.assertEqual(
+            check_instance(comp_mm_b, {"A": "memref<4x8xf32>", "B": "memref<8x16xf32>", "C": "memref<4x16xf32>"}, {}).status,
+            "unknown",
+        )
+        self.assertEqual(
+            check_instance(comp_mm_b, {"A": "tensor<4x8xf32>", "B": "tensor<8x16xf32>", "C": "tensor<4x16xf32>"}, {}).status,
+            "reject",
+        )
+
         # Query layer: port_summary, connectable, suggest_ops (native + composite isomorphically), ai_spec
         from meta.query import ai_spec, connectable, port_summary, suggest_ops, type_connectable
         reg.register(derive_composite("ods.fma_reg", g, reg))
@@ -668,7 +726,63 @@ class TestODSAdapter(unittest.TestCase):
         self.assertEqual(spec["op"], "ods.fma_reg")
         self.assertIn("Pure", spec["traits"])
 
-        print(f"\nODS Differential checked: {checked} arith + {cast_checked} cast = {checked + cast_checked} cases (0 false accept, 0 false reject)")
+        # Real MLIR IR -> GraphImpl -> derive_composite -> differential check vs MLIR verifier
+        from meta.ir_bridge import diff_composite_cases, parse_mlir_func_to_graph
+
+        # Slice 1: widened FMA (extsi + muli + addi) parsed directly from MLIR text
+        slice1_src = """
+        func.func @widen_fma(%a: i16, %b: i32, %c: i32) -> i32 {
+          %a32 = arith.extsi %a : i16 to i32
+          %m = arith.muli %a32, %b : i32
+          %y = arith.addi %m, %c : i32
+          return %y : i32
+        }
+        """
+        g1, in1, out1 = parse_mlir_func_to_graph(slice1_src)
+        s1 = derive_composite("ir.widen_fma", g1, reg).schema
+        self.assertIn("Pure", s1.traits.derived)
+        self.assertEqual(s1.traits.opaque, ())
+        out_p = s1.outputs[0].name
+        widen_cases = []
+        for ta, tb in (
+            ("i8", "i32"), ("i16", "i64"), ("i32", "i32"), ("i64", "i32"),
+            ("f16", "f32"), ("index", "i64"),
+            ("tensor<4xi8>", "tensor<4xi32>"), ("tensor<4xi32>", "tensor<4xi8>"),
+            ("tensor<4xi8>", "vector<4xi32>"), ("vector<4xi16>", "vector<4xi64>"),
+        ):
+            src = (
+                f'func.func @f(%a: {ta}, %b: {tb}, %c: {tb}) -> {tb} {{\n'
+                f'  %a2 = "arith.extsi"(%a) : ({ta}) -> ({tb})\n'
+                f'  %m = "arith.muli"(%a2, %b) : ({tb}, {tb}) -> ({tb})\n'
+                f'  %y = "arith.addi"(%m, %c) : ({tb}, {tb}) -> ({tb})\n'
+                f'  return %y : {tb}\n}}'
+            )
+            widen_cases.append(({"in0": ta, "in1": tb, "in2": tb}, {out_p: tb}, src))
+        rep1 = diff_composite_cases(s1, widen_cases)
+        self.assertTrue(rep1.ok, f"ir.widen_fma diff failed: {rep1}")
+        self.assertEqual(rep1.unknowns, 0)
+
+        # Slice 2: scf.if + arith.addf/subf parsed directly from MLIR text
+        slice2_src = """
+        func.func @cond_add_sub(%c: i1, %x: f32, %y: f32) -> f32 {
+          %r = scf.if %c -> (f32) {
+            %a = arith.addf %x, %y : f32
+            scf.yield %a : f32
+          } else {
+            %b = arith.subf %x, %y : f32
+            scf.yield %b : f32
+          }
+          return %r : f32
+        }
+        """
+        g2, _, _ = parse_mlir_func_to_graph(slice2_src)
+        s2 = derive_composite("ir.cond_add_sub", g2, reg).schema
+        out2 = s2.outputs[0].name
+        self.assertEqual(check_instance(s2, {"in0": "i1", "in1": "f64", "in2": "f64"}, {out2: "f64"}).status, "unknown")
+        self.assertEqual(check_instance(s2, {"in0": "i1", "in1": "i32", "in2": "i32"}, {out2: "i32"}).status, "reject")
+        self.assertEqual(check_instance(s2, {"in0": "i32", "in1": "f32", "in2": "f32"}, {out2: "f32"}).status, "reject")
+
+        print(f"\nODS Differential checked: {checked} arith + {cast_checked} cast + {rep1.checked} ir-slice = {checked + cast_checked + rep1.checked} cases (0 false accept, 0 false reject)")
         print("ODS Import Ledgers:")
         for dia, info in ledgers.items():
             print(" ", info)

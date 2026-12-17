@@ -30,7 +30,7 @@ from .constraints import (
     Signless,
     WidthOrder,
 )
-from .interfaces import apply_cast_interface, enrich_symbol_roles, region_flows_for
+from .interfaces import apply_cast_interface, apply_dps_interface, enrich_symbol_roles, region_flows_for
 from .schema import (
     AttrSpec,
     Effect,
@@ -550,6 +550,9 @@ def import_op(dialect: str, opname: str) -> Op:
                 o for o in opaques
                 if o.id not in ("iface.verify:CastOpInterface", f"cpp.verify:{opname}")
             ]
+    if "DestinationStyleOpInterface" in parametric_traits:
+        if apply_dps_interface(opname, inputs, outputs, constraints):
+            opaques = [o for o in opaques if o.id != "iface.verify:DestinationStyleOpInterface"]
 
     # Structure
     reg_args = O.dag_args(rec.get("regions"))
