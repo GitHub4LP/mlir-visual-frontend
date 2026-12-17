@@ -58,6 +58,9 @@ class AuditSummary:
     orig_accept: int = 0
     orig_unknown: int = 0
     orig_reject: int = 0
+    mut_checked: int = 0
+    mut_false_accept: int = 0
+    mut_false_reject: int = 0
     errors: List[Tuple[str, str, str]] = None  # type: ignore[assignment]
 
     def __post_init__(self) -> None:
@@ -65,7 +68,71 @@ class AuditSummary:
             self.errors = []
 
 
-def audit_mlir_file(path: str, reg: Registry, label: str, max_funcs: int = 200) -> AuditSummary:
+_MUTATION_TYPES = ("i1", "i32", "i64", "f32", "f64", "index", "tensor<4xi32>", "tensor<4xf32>")
+
+
+def _mutate_and_diff(
+    op: Any,
+    comp: Any,
+    in_t: Dict[str, str],
+    out_t: Dict[str, str],
+    summary: AuditSummary,
+    fname: str,
+) -> None:
+    """Mutate single-op / simple pure functions by replacing a port type and diff against MLIR verifier."""
+    from mlir import ir
+
+    if comp.traits.opaque or not in_t or not out_t:
+        return
+    # Only mutate functions where all body ops have no regions (clean textual type substitution)
+    blk = op.regions[0].blocks[0]
+    body_ops = [o for o in blk.operations if o.operation.name != "func.return"]
+    if len(body_ops) != 1 or body_ops[0].regions:
+        return
+    inner = body_ops[0]
+    opname = inner.operation.name
+    if inner.attributes:
+        return
+    # Build generic-form MLIR with mutated types for each port
+    in_names = list(in_t.keys())
+    out_names = list(out_t.keys())
+    if len(in_names) != len(inner.operands) or len(out_names) != len(inner.results):
+        return
+
+    for mt in _MUTATION_TYPES:
+        mut_in = dict(in_t)
+        mut_in[in_names[0]] = mt
+        v = check_instance(comp, mut_in, out_t)
+        arg_sig = ", ".join(f"%a{i}: {mut_in[k]}" for i, k in enumerate(in_names))
+        use_sig = ", ".join(f"%a{i}" for i in range(len(in_names)))
+        in_ty = ", ".join(mut_in[k] for k in in_names)
+        out_ty = ", ".join(out_t[k] for k in out_names)
+        res_bind = "%r" if len(out_names) == 1 else f"%r:{len(out_names)}"
+        ret_vals = "%r" if len(out_names) == 1 else ", ".join(f"%r#{i}" for i in range(len(out_names)))
+        src = (
+            f'func.func @m({arg_sig}) -> ({out_ty}) {{\n'
+            f'  {res_bind} = "{opname}"({use_sig}) : ({in_ty}) -> ({out_ty})\n'
+            f'  return {ret_vals} : {out_ty}\n}}'
+        )
+        mlir_ok = True
+        with ir.Context() as ctx:
+            try:
+                mod = ir.Module.parse(src, ctx)
+                mod.operation.verify()
+            except Exception:
+                mlir_ok = False
+        summary.mut_checked += 1
+        if v.status == "accept" and not mlir_ok:
+            summary.mut_false_accept += 1
+            if len(summary.errors) < 15:
+                summary.errors.append(("MUT_FALSE_ACCEPT", fname, f"in={mut_in} out={out_t}"))
+        elif v.status == "reject" and mlir_ok:
+            summary.mut_false_reject += 1
+            if len(summary.errors) < 15:
+                summary.errors.append(("MUT_FALSE_REJECT", fname, f"in={mut_in} out={out_t} | {v.reasons}"))
+
+
+def audit_mlir_file(path: str, reg: Registry, label: str, max_funcs: int = 200, mutate: bool = False) -> AuditSummary:
     from mlir import ir
 
     summary = AuditSummary(label=label)
@@ -106,6 +173,8 @@ def audit_mlir_file(path: str, reg: Registry, label: str, max_funcs: int = 200) 
                 v = check_instance(comp, in_t, out_t)
                 if v.status == "accept":
                     summary.orig_accept += 1
+                    if mutate:
+                        _mutate_and_diff(op, comp, in_t, out_t, summary, fname)
                 elif v.status == "unknown":
                     summary.orig_unknown += 1
                 else:
@@ -120,6 +189,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("files", nargs="+", help="Paths to .mlir files")
     ap.add_argument("--dialects", default="arith,scf,func,memref,tensor,vector,linalg,affine")
     ap.add_argument("--max-funcs", type=int, default=200)
+    ap.add_argument("--mutate", action="store_true", help="Run mutation differential checks against MLIR verifier")
     args = ap.parse_args(argv)
 
     reg = Registry()
@@ -129,13 +199,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     total_rejects = 0
     for path in args.files:
         label = os.path.basename(os.path.dirname(path)) + "/" + os.path.basename(path)
-        s = audit_mlir_file(path, reg, label, max_funcs=args.max_funcs)
-        total_rejects += s.orig_reject
+        s = audit_mlir_file(path, reg, label, max_funcs=args.max_funcs, mutate=args.mutate)
+        total_rejects += s.orig_reject + s.mut_false_accept + s.mut_false_reject
+        mut_str = f" | mut: {s.mut_checked} (FA={s.mut_false_accept}, FR={s.mut_false_reject})" if args.mutate else ""
         print(
             f"[{s.label}] funcs={s.total_funcs} parsed={s.parsed_funcs} "
             f"skipped_unreg={s.skipped_unregistered} derived_ok={s.derived_ok} "
             f"derived_err={s.derived_err} | orig: accept={s.orig_accept} "
-            f"unknown={s.orig_unknown} FALSE_REJECT={s.orig_reject}"
+            f"unknown={s.orig_unknown} FALSE_REJECT={s.orig_reject}{mut_str}"
         )
         for kind, fn, msg in s.errors:
             print(f"  {kind} {fn}: {msg}")

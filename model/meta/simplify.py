@@ -108,7 +108,12 @@ def _check_attr_domain(val: Any, domain: str, spec: Any) -> Optional[bool]:
     if domain == "any":
         return True
     if domain == "enum":
-        return val in spec
+        if val in spec:
+            return True
+        if isinstance(val, str) and "," in val:
+            parts = [p.strip() for p in val.split(",") if p.strip()]
+            return bool(parts) and all(p in spec for p in parts)
+        return False
     if domain == "bool":
         return isinstance(val, bool)
     if domain == "nonneg_int":
