@@ -39,6 +39,15 @@ def _py_attr(attr: Any) -> Any:
         return tuple(int(x) for x in attr)
     if isinstance(attr, ir.DenseI64ArrayAttr):
         return tuple(int(x) for x in attr)
+    if isinstance(attr, ir.AffineMapAttr):
+        amap = attr.value
+        res: List[Optional[int]] = []
+        for expr in amap.results:
+            if ir.AffineDimExpr.isinstance(expr):
+                res.append(int(ir.AffineDimExpr(expr).position))
+            else:
+                res.append(None)
+        return tuple(res)
     if isinstance(attr, ir.ArrayAttr):
         return tuple(_py_attr(a) for a in attr)
     s = str(attr)

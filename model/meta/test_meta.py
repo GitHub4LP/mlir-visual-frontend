@@ -933,6 +933,59 @@ class TestODSAdapter(unittest.TestCase):
         self.assertEqual(check_instance(s_call, {"a": "i64", "b": "f32"}, {"y": "f64"}, sym_table=sym_tab).status, "reject")
         self.assertEqual(check_instance(s_call, {"a": "i32", "b": "f32"}, {"y": "i32"}, sym_table=sym_tab).status, "reject")
 
+        # 4. Real MLIR linalg.generic AffineMapAttr -> IndexingMap dimension alignment
+        gen_src = """
+        #mapA = affine_map<(m, n, k) -> (m, k)>
+        #mapB = affine_map<(m, n, k) -> (k, n)>
+        #mapC = affine_map<(m, n, k) -> (m, n)>
+        func.func @generic_mm(%A: tensor<4x8xf32>, %B: tensor<8x16xf32>, %C: tensor<4x16xf32>) -> tensor<4x16xf32> {
+          %r = linalg.generic {
+            indexing_maps = [#mapA, #mapB, #mapC],
+            iterator_types = ["parallel", "parallel", "reduction"]
+          } ins(%A, %B : tensor<4x8xf32>, tensor<8x16xf32>) outs(%C : tensor<4x16xf32>) {
+          ^bb0(%a: f32, %b: f32, %c: f32):
+            %p = arith.mulf %a, %b : f32
+            %s = arith.addf %c, %p : f32
+            linalg.yield %s : f32
+          } -> tensor<4x16xf32>
+          return %r : tensor<4x16xf32>
+        }
+        """
+        g_gen, _, _ = parse_mlir_func_to_graph(gen_src)
+        s_gen = derive_composite("ir.generic_mm", g_gen, reg).schema
+        out_g = s_gen.outputs[0].name
+        self.assertEqual(
+            check_instance(
+                s_gen,
+                {"in0": "tensor<4x8xf32>", "in1": "tensor<8x16xf32>", "in2": "tensor<4x16xf32>"},
+                {out_g: "tensor<4x16xf32>"},
+            ).status,
+            "unknown",
+        )
+        self.assertEqual(
+            check_instance(
+                s_gen,
+                {"in0": "tensor<4x8xf32>", "in1": "tensor<9x16xf32>", "in2": "tensor<4x16xf32>"},
+                {out_g: "tensor<4x16xf32>"},
+            ).status,
+            "reject",
+        )
+
+        # 5. Nested SymbolTable & visibility rules (public / nested / private)
+        from meta.symbols import SymbolEntry, SymbolTable, resolve_symbol
+        root_tbl = SymbolTable()
+        sub_tbl = SymbolTable(name="sub")
+        root_tbl.define(SymbolEntry("sub", "public", op="builtin.module"))
+        root_tbl.children["sub"] = sub_tbl
+        sub_tbl.define(SymbolEntry("pub_fn", "public", parse_type("(i32) -> (i32)"), "func.func"))
+        sub_tbl.define(SymbolEntry("nest_fn", "nested", parse_type("(i32) -> (i32)"), "func.func"))
+        sub_tbl.define(SymbolEntry("priv_fn", "private", parse_type("(i32) -> (i32)"), "func.func"))
+        self.assertIsNotNone(sub_tbl.define(SymbolEntry("pub_fn", "public")))  # duplicate detected
+        self.assertIsNone(resolve_symbol(root_tbl, "@sub::@pub_fn")[1])
+        self.assertIsNone(resolve_symbol(root_tbl, "@sub::@nest_fn")[1])
+        self.assertIsNotNone(resolve_symbol(root_tbl, "@sub::@priv_fn")[1])  # private blocked cross-table
+        self.assertIsNotNone(resolve_symbol(root_tbl, "@sub::@missing")[1])
+
         print(f"\nODS Differential checked: {checked} arith + {cast_checked} cast + {rep1.checked} ir-slice = {checked + cast_checked + rep1.checked} cases (0 false accept, 0 false reject)")
         print("ODS Import Ledgers:")
         for dia, info in ledgers.items():

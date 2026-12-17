@@ -62,6 +62,7 @@ from .schema import (
     TraitsSpec,
 )
 from .simplify import SimplifyResult, UnsatError, simplify
+from .symbols import SymbolEntry, SymbolTable, resolve_symbol, verify_module_symbols
 from .types import (
     AttrTerm,
     AttrVal,
@@ -98,8 +99,8 @@ __all__ = [
     "Op", "Opaque", "Or", "Permute", "PortGroup", "PortSummary", "Pred", "PrimitiveImpl",
     "RankCmp", "RankEq", "RankReduce", "Ranked", "Region", "RegionFlow", "RegionSpec", "Registry", "ReshapeGroup",
     "ScalableEq", "Schema", "SegSize", "Shape", "ShapeCompat", "ShapeEq", "ShapeVar", "ShapedT",
-    "Signless", "SimplifyResult", "SliceShape", "StaticDim", "StructureSpec", "SymSig", "SymbolRole",
+    "Signless", "SimplifyResult", "SliceShape", "StaticDim", "StructureSpec", "SymSig", "SymbolEntry", "SymbolRole", "SymbolTable",
     "TVar", "TraitsSpec", "TypeTerm", "Unranked", "UnsatError", "Verdict", "WidthOrder",
     "ai_spec", "check_instance", "connectable", "derive_composite", "inline_graph", "parse_type",
-    "port_summary", "simplify", "suggest_ops", "type_connectable",
+    "port_summary", "resolve_symbol", "simplify", "suggest_ops", "type_connectable", "verify_module_symbols",
 ]
