@@ -1986,6 +1986,162 @@ class TestODSAdapter(unittest.TestCase):
                     f"Multi-stage verified pipeline JIT mismatch for seed={seed}",
                 )
 
+            # 13. Verified Strided Multi-Channel 2D Convolution (`conv2d -> im2col + 3D Non-Dividing Tiled Matmul`):
+            #     Single atomic Lean 4 certificate composing `ConvSem` (3-reduction-axis conv2d = im2col + matmul)
+            #     + `TilingSem` (3D non-dividing MNK/NMK loop tiling) + spatial bounds (`omega`), 0 sorryAx,
+            #     validated by real MLIR Verifier + 6-dim `Pure` + bit-exact LLVM JIT across all output elements.
+            from meta.conv_pass import Conv2dSpec, lower_conv2d_to_im2col_matmul
+
+            conv_s1 = Conv2dSpec(ih=4, iw=6, oh=3, ow=4, kh=2, kw=3, ic=2, oc=5, sh=1, sw=1)
+            conv_s2 = Conv2dSpec(ih=6, iw=7, oh=3, ow=3, kh=2, kw=3, ic=2, oc=4, sh=2, sw=2)
+            conv_oob = Conv2dSpec(ih=3, iw=6, oh=3, ow=4, kh=2, kw=3, ic=2, oc=5, sh=1, sw=1)
+
+            c_res1 = lower_conv2d_to_im2col_matmul(
+                conv_s1, "conv2d_s1_mnk", tile_sizes=(5, 3, 7), order="MNK", registry=reg,
+            )
+            c_res2 = lower_conv2d_to_im2col_matmul(
+                conv_s2, "conv2d_s2_nmk", tile_sizes=(4, 3, 5), order="NMK", registry=reg,
+            )
+            c_bad_oob = lower_conv2d_to_im2col_matmul(
+                conv_oob, "conv2d_bad_oob", tile_sizes=(5, 3, 7), order="MNK", registry=reg,
+            )
+            c_bad_tile = lower_conv2d_to_im2col_matmul(
+                conv_s1, "conv2d_bad_tile", tile_sizes=(5, 0, 7), order="MNK", registry=reg,
+            )
+
+            self.assertTrue(c_res1.certified, c_res1.reason)
+            self.assertTrue(c_res2.certified, c_res2.reason)
+            self.assertFalse(c_bad_oob.certified, "Out-of-bounds conv2d IH must be rejected by Lean 4")
+            self.assertFalse(c_bad_tile.certified, "Zero tile size in conv2d lowering must be rejected by Lean 4")
+            self.assertIsNotNone(c_res1.schema)
+            self.assertIn("Pure", c_res1.schema.traits.derived)
+            self.assertIsNotNone(c_res2.schema)
+            self.assertIn("Pure", c_res2.schema.traits.derived)
+
+            conv_diff_mod = (
+                c_res1.direct_mlir + "\n" + c_res1.lowered_mlir + "\n"
+                + c_res2.direct_mlir + "\n" + c_res2.lowered_mlir + """
+                func.func @diff_conv2d_s1_s2(%seed: i32) -> i32 attributes { llvm.emit_c_interface } {
+                  %c0 = arith.constant 0 : index
+                  %c1 = arith.constant 1 : index
+                  %c3 = arith.constant 3 : index
+                  %c4 = arith.constant 4 : index
+                  %c5 = arith.constant 5 : index
+                  %z = arith.constant 0 : i32
+                  %k1 = arith.constant 13 : i32
+                  %k2 = arith.constant 7 : i32
+                  %k3 = arith.constant 3 : i32
+                  %k4 = arith.constant -5 : i32
+                  %Img1 = tensor.generate {
+                  ^bb0(%h: index, %w: index, %c: index):
+                    %hi = arith.index_cast %h : index to i32
+                    %wi = arith.index_cast %w : index to i32
+                    %ci = arith.index_cast %c : index to i32
+                    %t0 = arith.muli %hi, %k1 : i32
+                    %t1 = arith.muli %wi, %k2 : i32
+                    %t2 = arith.addi %t0, %t1 : i32
+                    %t3 = arith.addi %t2, %ci : i32
+                    %v = arith.addi %t3, %seed : i32
+                    tensor.yield %v : i32
+                  } : tensor<4x6x2xi32>
+                  %Ker1 = tensor.generate {
+                  ^bb0(%kh: index, %kw: index, %ic: index, %oc: index):
+                    %khi = arith.index_cast %kh : index to i32
+                    %kwi = arith.index_cast %kw : index to i32
+                    %ici = arith.index_cast %ic : index to i32
+                    %oci = arith.index_cast %oc : index to i32
+                    %t0 = arith.muli %khi, %k3 : i32
+                    %t1 = arith.subi %kwi, %ici : i32
+                    %t2 = arith.addi %t0, %t1 : i32
+                    %t3 = arith.muli %oci, %k4 : i32
+                    %v = arith.xori %t2, %t3 : i32
+                    tensor.yield %v : i32
+                  } : tensor<2x3x2x5xi32>
+                  %Init1 = tensor.generate {
+                  ^bb0(%oh: index, %ow: index, %oc: index):
+                    %ohi = arith.index_cast %oh : index to i32
+                    %owi = arith.index_cast %ow : index to i32
+                    %oci = arith.index_cast %oc : index to i32
+                    %t0 = arith.addi %ohi, %owi : i32
+                    %t1 = arith.muli %t0, %oci : i32
+                    %v = arith.addi %t1, %seed : i32
+                    tensor.yield %v : i32
+                  } : tensor<3x4x5xi32>
+                  %Y1a = func.call @conv2d_s1_mnk_direct(%Img1, %Ker1, %Init1) : (tensor<4x6x2xi32>, tensor<2x3x2x5xi32>, tensor<3x4x5xi32>) -> tensor<3x4x5xi32>
+                  %Y1b = func.call @conv2d_s1_mnk(%Img1, %Ker1, %Init1) : (tensor<4x6x2xi32>, tensor<2x3x2x5xi32>, tensor<3x4x5xi32>) -> tensor<3x4x5xi32>
+                  %d1 = scf.for %h = %c0 to %c3 step %c1 iter_args(%ah = %z) -> (i32) {
+                    %dw = scf.for %w = %c0 to %c4 step %c1 iter_args(%aw = %ah) -> (i32) {
+                      %dc = scf.for %c = %c0 to %c5 step %c1 iter_args(%ac = %aw) -> (i32) {
+                        %va = tensor.extract %Y1a[%h, %w, %c] : tensor<3x4x5xi32>
+                        %vb = tensor.extract %Y1b[%h, %w, %c] : tensor<3x4x5xi32>
+                        %x = arith.xori %va, %vb : i32
+                        %o = arith.ori %ac, %x : i32
+                        scf.yield %o : i32
+                      }
+                      scf.yield %dc : i32
+                    }
+                    scf.yield %dw : i32
+                  }
+
+                  %Img2 = tensor.generate {
+                  ^bb0(%h: index, %w: index, %c: index):
+                    %hi = arith.index_cast %h : index to i32
+                    %wi = arith.index_cast %w : index to i32
+                    %ci = arith.index_cast %c : index to i32
+                    %t0 = arith.muli %hi, %k2 : i32
+                    %t1 = arith.subi %t0, %wi : i32
+                    %t2 = arith.addi %t1, %ci : i32
+                    %v = arith.xori %t2, %seed : i32
+                    tensor.yield %v : i32
+                  } : tensor<6x7x2xi32>
+                  %Ker2 = tensor.generate {
+                  ^bb0(%kh: index, %kw: index, %ic: index, %oc: index):
+                    %khi = arith.index_cast %kh : index to i32
+                    %kwi = arith.index_cast %kw : index to i32
+                    %ici = arith.index_cast %ic : index to i32
+                    %oci = arith.index_cast %oc : index to i32
+                    %t0 = arith.muli %khi, %k1 : i32
+                    %t1 = arith.addi %t0, %kwi : i32
+                    %t2 = arith.subi %t1, %ici : i32
+                    %t3 = arith.addi %t2, %oci : i32
+                    %v = arith.addi %t3, %seed : i32
+                    tensor.yield %v : i32
+                  } : tensor<2x3x2x4xi32>
+                  %Init2 = tensor.generate {
+                  ^bb0(%oh: index, %ow: index, %oc: index):
+                    %ohi = arith.index_cast %oh : index to i32
+                    %owi = arith.index_cast %ow : index to i32
+                    %oci = arith.index_cast %oc : index to i32
+                    %t0 = arith.subi %ohi, %owi : i32
+                    %t1 = arith.addi %t0, %oci : i32
+                    tensor.yield %t1 : i32
+                  } : tensor<3x3x4xi32>
+                  %Y2a = func.call @conv2d_s2_nmk_direct(%Img2, %Ker2, %Init2) : (tensor<6x7x2xi32>, tensor<2x3x2x4xi32>, tensor<3x3x4xi32>) -> tensor<3x3x4xi32>
+                  %Y2b = func.call @conv2d_s2_nmk(%Img2, %Ker2, %Init2) : (tensor<6x7x2xi32>, tensor<2x3x2x4xi32>, tensor<3x3x4xi32>) -> tensor<3x3x4xi32>
+                  %d2 = scf.for %h = %c0 to %c3 step %c1 iter_args(%ah = %d1) -> (i32) {
+                    %dw = scf.for %w = %c0 to %c3 step %c1 iter_args(%aw = %ah) -> (i32) {
+                      %dc = scf.for %c = %c0 to %c4 step %c1 iter_args(%ac = %aw) -> (i32) {
+                        %va = tensor.extract %Y2a[%h, %w, %c] : tensor<3x3x4xi32>
+                        %vb = tensor.extract %Y2b[%h, %w, %c] : tensor<3x3x4xi32>
+                        %x = arith.xori %va, %vb : i32
+                        %o = arith.ori %ac, %x : i32
+                        scf.yield %o : i32
+                      }
+                      scf.yield %dc : i32
+                    }
+                    scf.yield %dw : i32
+                  }
+                  return %d2 : i32
+                }
+                """
+            )
+            for seed in (-23, 5, 0x7FFFFFFF):
+                self.assertEqual(
+                    jit_run_i32(conv_diff_mod, "diff_conv2d_s1_s2", (seed,)),
+                    0,
+                    f"Conv2d -> im2col + 3D tiled matmul JIT mismatch for seed={seed}",
+                )
+
         print(f"\nODS Differential checked: {checked} arith + {cast_checked} cast + {rep1.checked} ir-slice = {checked + cast_checked + rep1.checked} cases (0 false accept, 0 false reject)")
         print("ODS Import Ledgers:")
         for dia, info in ledgers.items():

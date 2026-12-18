@@ -1106,3 +1106,118 @@ theorem pipeline_equiv_certified (w : Nat) {dims_sig} {params_sig} :
 
 end {ns}_PipelineCert
 """
+
+
+# ---------------------------------------------------------------------------
+# Strided Multi-Channel 2D Convolution (`conv2d = im2col + [3D Tiled] matmul`)
+# ---------------------------------------------------------------------------
+
+def _conv_sem_prelude() -> str:
+    """Load `formal/ConvSem.lean` so generated convolution certificates are standalone."""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    path = os.path.join(root, "formal", "ConvSem.lean")
+    with open(path, "r", encoding="utf-8") as f:
+        return f.read()
+
+
+def export_conv2d_im2col_proof(
+    name: str,
+    ih: int,
+    iw: int,
+    oh: int,
+    ow: int,
+    kh: int,
+    kw: int,
+    ic: int,
+    oc: int,
+    sh: int = 1,
+    sw: int = 1,
+    tile_sizes: Optional[Tuple[int, int, int]] = None,
+    order: str = "MNK",
+) -> str:
+    """Emit a standalone Lean 4 certificate proving strided multi-channel 2D convolution
+    equals `im2col + matmul` (or atomically `im2col + 3D tiled matmul` when `tile_sizes`
+    is provided) for ALL bitwidths `w : Nat` (0 `sorryAx`).
+
+    Out-of-bounds spatial dimensions (`(OH-1)*sh + KH > IH`) or non-positive tile
+    sizes (`<= 0`) fail Lean 4 kernel type-checking.
+    """
+    if order not in ("MNK", "NMK"):
+        raise ValueError(f"Unsupported tiling loop order: {order!r}")
+    if any(x < 0 for x in (ih, iw, oh, ow, kh, kw, ic, oc, sh, sw)):
+        raise ValueError("Convolution dimensions and strides must be non-negative")
+    ns = _ident(name)
+
+    if tile_sizes is None:
+        return f"""{_conv_sem_prelude()}
+
+namespace {ns}_ConvCert
+open ConvSem
+
+private theorem bounds_h (oh_i : Fin {oh}) (kh_i : Fin {kh}) : oh_i.val * {sh} + kh_i.val < {ih} := by
+  omega
+
+private theorem bounds_w (ow_i : Fin {ow}) (kw_i : Fin {kw}) : ow_i.val * {sw} + kw_i.val < {iw} := by
+  omega
+
+theorem conv2d_im2col_certified (w : Nat)
+    (Img : Ten3 {ih} {iw} {ic} (BitVec w))
+    (Ker : Ten4 {kh} {kw} {ic} {oc} (BitVec w))
+    (Init : Ten3 {oh} {ow} {oc} (BitVec w)) :
+    expandOut (matAdd (collapseInit Init) (matMul (im2colHWC {sh} {sw} bounds_h bounds_w Img) (collapseKer Ker))) =
+    conv2dHWC {sh} {sw} bounds_h bounds_w Img Ker Init :=
+  conv2dHWC_eq_im2col_matmul {sh} {sw} bounds_h bounds_w Img Ker Init
+
+#print axioms conv2d_im2col_certified
+
+end {ns}_ConvCert
+"""
+
+    tm, tn, tk = tile_sizes
+    if tm < 0 or tn < 0 or tk < 0:
+        raise ValueError(f"Tile sizes must be non-negative Nat literals, got {tile_sizes}")
+    fn_name = "TilingSem.tiledMatMulMNK" if order == "MNK" else "TilingSem.tiledMatMulNMK"
+    eq_thm = "TilingSem.tiledMatMulMNK_eq" if order == "MNK" else "TilingSem.tiledMatMulNMK_eq"
+
+    return f"""{_conv_sem_prelude()}
+
+{_tiling_sem_prelude()}
+
+namespace {ns}_ConvTiledCert
+open ConvSem
+
+private theorem bounds_h (oh_i : Fin {oh}) (kh_i : Fin {kh}) : oh_i.val * {sh} + kh_i.val < {ih} := by
+  omega
+
+private theorem bounds_w (ow_i : Fin {ow}) (kw_i : Fin {kw}) : ow_i.val * {sw} + kw_i.val < {iw} := by
+  omega
+
+private theorem tiling_conv_sumFin_eq {{w k : Nat}} (f : Fin k → BitVec w) :
+    TilingSem.sumFin f = ConvSem.sumFin f := by
+  induction k with
+  | zero => rfl
+  | succ k ih =>
+    simp only [TilingSem.sumFin, ConvSem.sumFin, ih]
+
+private theorem tiling_conv_matAdd_mul_eq {{w m k n : Nat}}
+    (A : Mat m k (BitVec w)) (B : Mat k n (BitVec w)) (C : Mat m n (BitVec w)) :
+    TilingSem.matAdd C (TilingSem.matMul A B) = ConvSem.matAdd C (ConvSem.matMul A B) := by
+  funext i j
+  simp only [TilingSem.matAdd, ConvSem.matAdd, TilingSem.matMul, ConvSem.matMul, tiling_conv_sumFin_eq]
+
+/-- Atomic End-to-End Certificate:
+    Strided Multi-Channel 2D Convolution = `im2col + 3D Non-Dividing Tiled Matmul` (all bitwidths `w`). -/
+theorem conv2d_tiled_im2col_certified (w : Nat)
+    (Img : Ten3 {ih} {iw} {ic} (BitVec w))
+    (Ker : Ten4 {kh} {kw} {ic} {oc} (BitVec w))
+    (Init : Ten3 {oh} {ow} {oc} (BitVec w)) :
+    expandOut ({fn_name} {tm} {tn} {tk} (by decide) (by decide) (by decide)
+      (im2colHWC {sh} {sw} bounds_h bounds_w Img) (collapseKer Ker) (collapseInit Init)) =
+    conv2dHWC {sh} {sw} bounds_h bounds_w Img Ker Init := by
+  rw [{eq_thm}, tiling_conv_matAdd_mul_eq]
+  exact conv2dHWC_eq_im2col_matmul {sh} {sw} bounds_h bounds_w Img Ker Init
+
+#print axioms conv2d_tiled_im2col_certified
+
+end {ns}_ConvTiledCert
+"""
