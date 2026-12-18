@@ -9,12 +9,20 @@ both the real MLIR Verifier and the 6-dim `model/meta` Schema derivation.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional, Tuple
+from typing import List, Mapping, Optional, Tuple
 
 from .derive import derive_composite
-from .ir_bridge import _parse_tensor2d_shape, parse_mlir_func_to_graph, verify_mlir_src
+from .ir_bridge import (
+    _emit_generic_body_lines,
+    _fmt_affine_map,
+    _fmt_nd_tensor,
+    _infer_concrete_linalg_shapes,
+    _parse_tensor2d_shape,
+    parse_mlir_func_to_graph,
+    verify_mlir_src,
+)
 from .lean_export import export_matmul_tiling_proof, find_lean_bin, verify_lean_code
-from .schema import Registry, Schema
+from .schema import GraphImpl, Registry, Schema
 
 
 @dataclass(frozen=True)
@@ -27,6 +35,176 @@ class TiledMatmulResult:
     mlir_src: str = ""
     lean_code: str = ""
     schema: Optional[Schema] = None
+
+
+def _emit_tiled_matmul_body_lines(
+    a_var: str,
+    b_var: str,
+    c_var: str,
+    out_var: str,
+    m: int,
+    k: int,
+    n: int,
+    elem: str,
+    tm: int,
+    tn: int,
+    tk: int,
+    order: str,
+    tag: str,
+) -> List[str]:
+    """Emit inline 3-level `scf.for` + `tensor.extract_slice`/`insert_slice` lines for one `linalg.matmul`."""
+    tA = f"tensor<{m}x{k}x{elem}>"
+    tB = f"tensor<{k}x{n}x{elem}>"
+    tC = f"tensor<{m}x{n}x{elem}>"
+    tDyn = f"tensor<?x?x{elem}>"
+    p = f"t{tag}_"
+    if order == "MNK":
+        return [
+            f"  %{p}c0 = arith.constant 0 : index",
+            f"  %{p}cM = arith.constant {m} : index",
+            f"  %{p}cK = arith.constant {k} : index",
+            f"  %{p}cN = arith.constant {n} : index",
+            f"  %{p}tm = arith.constant {tm} : index",
+            f"  %{p}tn = arith.constant {tn} : index",
+            f"  %{p}tk = arith.constant {tk} : index",
+            f"  %{out_var} = scf.for %{p}i = %{p}c0 to %{p}cM step %{p}tm iter_args(%{p}acc_m = %{c_var}) -> ({tC}) {{",
+            f"    %{p}rem_m = arith.subi %{p}cM, %{p}i : index",
+            f"    %{p}sm = arith.minsi %{p}tm, %{p}rem_m : index",
+            f"    %{p}r_n = scf.for %{p}j = %{p}c0 to %{p}cN step %{p}tn iter_args(%{p}acc_n = %{p}acc_m) -> ({tC}) {{",
+            f"      %{p}rem_n = arith.subi %{p}cN, %{p}j : index",
+            f"      %{p}sn = arith.minsi %{p}tn, %{p}rem_n : index",
+            f"      %{p}c_tile0 = tensor.extract_slice %{p}acc_n[%{p}i, %{p}j] [%{p}sm, %{p}sn] [1, 1] : {tC} to {tDyn}",
+            f"      %{p}c_tile = scf.for %{p}p = %{p}c0 to %{p}cK step %{p}tk iter_args(%{p}acc_k = %{p}c_tile0) -> ({tDyn}) {{",
+            f"        %{p}rem_k = arith.subi %{p}cK, %{p}p : index",
+            f"        %{p}sk = arith.minsi %{p}tk, %{p}rem_k : index",
+            f"        %{p}a_tile = tensor.extract_slice %{a_var}[%{p}i, %{p}p] [%{p}sm, %{p}sk] [1, 1] : {tA} to {tDyn}",
+            f"        %{p}b_tile = tensor.extract_slice %{b_var}[%{p}p, %{p}j] [%{p}sk, %{p}sn] [1, 1] : {tB} to {tDyn}",
+            f"        %{p}upd = linalg.matmul ins(%{p}a_tile, %{p}b_tile : {tDyn}, {tDyn}) outs(%{p}acc_k : {tDyn}) -> {tDyn}",
+            f"        scf.yield %{p}upd : {tDyn}",
+            f"      }}",
+            f"      %{p}ins = tensor.insert_slice %{p}c_tile into %{p}acc_n[%{p}i, %{p}j] [%{p}sm, %{p}sn] [1, 1] : {tDyn} into {tC}",
+            f"      scf.yield %{p}ins : {tC}",
+            f"    }}",
+            f"    scf.yield %{p}r_n : {tC}",
+            f"  }}",
+        ]
+    return [
+        f"  %{p}c0 = arith.constant 0 : index",
+        f"  %{p}cM = arith.constant {m} : index",
+        f"  %{p}cK = arith.constant {k} : index",
+        f"  %{p}cN = arith.constant {n} : index",
+        f"  %{p}tm = arith.constant {tm} : index",
+        f"  %{p}tn = arith.constant {tn} : index",
+        f"  %{p}tk = arith.constant {tk} : index",
+        f"  %{out_var} = scf.for %{p}j = %{p}c0 to %{p}cN step %{p}tn iter_args(%{p}acc_n = %{c_var}) -> ({tC}) {{",
+        f"    %{p}rem_n = arith.subi %{p}cN, %{p}j : index",
+        f"    %{p}sn = arith.minsi %{p}tn, %{p}rem_n : index",
+        f"    %{p}r_m = scf.for %{p}i = %{p}c0 to %{p}cM step %{p}tm iter_args(%{p}acc_m = %{p}acc_n) -> ({tC}) {{",
+        f"      %{p}rem_m = arith.subi %{p}cM, %{p}i : index",
+        f"      %{p}sm = arith.minsi %{p}tm, %{p}rem_m : index",
+        f"      %{p}c_tile0 = tensor.extract_slice %{p}acc_m[%{p}i, %{p}j] [%{p}sm, %{p}sn] [1, 1] : {tC} to {tDyn}",
+        f"      %{p}c_tile = scf.for %{p}p = %{p}c0 to %{p}cK step %{p}tk iter_args(%{p}acc_k = %{p}c_tile0) -> ({tDyn}) {{",
+        f"        %{p}rem_k = arith.subi %{p}cK, %{p}p : index",
+        f"        %{p}sk = arith.minsi %{p}tk, %{p}rem_k : index",
+        f"        %{p}a_tile = tensor.extract_slice %{a_var}[%{p}i, %{p}p] [%{p}sm, %{p}sk] [1, 1] : {tA} to {tDyn}",
+        f"        %{p}b_tile = tensor.extract_slice %{b_var}[%{p}p, %{p}j] [%{p}sk, %{p}sn] [1, 1] : {tB} to {tDyn}",
+        f"        %{p}upd = linalg.matmul ins(%{p}a_tile, %{p}b_tile : {tDyn}, {tDyn}) outs(%{p}acc_k : {tDyn}) -> {tDyn}",
+        f"        scf.yield %{p}upd : {tDyn}",
+        f"      }}",
+        f"      %{p}ins = tensor.insert_slice %{p}c_tile into %{p}acc_m[%{p}i, %{p}j] [%{p}sm, %{p}sn] [1, 1] : {tDyn} into {tC}",
+        f"      scf.yield %{p}ins : {tC}",
+        f"    }}",
+        f"    scf.yield %{p}r_m : {tC}",
+        f"  }}",
+    ]
+
+
+def emit_mlir_linalg_func_tiled(
+    graph: GraphImpl,
+    func_name: str,
+    in_types: Mapping[str, str],
+    tile_sizes: Tuple[int, int, int],
+    *,
+    order: str = "MNK",
+    c_interface: bool = False,
+) -> str:
+    """Emit a multi-op `linalg` `GraphImpl` with every `linalg.matmul` tiled in-place (3D `scf.for`)."""
+    tm, tn, tk = tile_sizes
+    shapes, elem_ty = _infer_concrete_linalg_shapes(graph, in_types)
+    nodes = graph.body.blocks[0].nodes
+
+    def tty(v: str) -> str:
+        return _fmt_nd_tensor(shapes[v], elem_ty)
+
+    in_sig = ", ".join(f"%{v}: {tty(v)}" for v in graph.inputs)
+    out_sig = ", ".join(tty(v) for v in graph.outputs)
+    attr_str = " attributes { llvm.emit_c_interface }" if c_interface else ""
+    lines = [f"func.func @{func_name}({in_sig}) -> ({out_sig}){attr_str} {{"]
+    mm_idx = 0
+    for n in nodes:
+        if n.op == "arith.constant":
+            val = n.prop_dict().get("value", 0)
+            lines.append(f"  %{n.outputs[0]} = arith.constant {val} : {elem_ty}")
+        elif n.op == "tensor.empty":
+            o = n.outputs[0]
+            lines.append(f"  %{o} = tensor.empty() : {tty(o)}")
+        elif n.op == "linalg.fill":
+            val_v, dst_v = n.inputs
+            o = n.outputs[0]
+            lines.append(
+                f"  %{o} = linalg.fill ins(%{val_v} : {elem_ty}) outs(%{dst_v} : {tty(dst_v)}) -> {tty(o)}"
+            )
+        elif n.op == "linalg.add":
+            x, y, dst = n.inputs
+            o = n.outputs[0]
+            lines.append(
+                f"  %{o} = linalg.add ins(%{x}, %{y} : {tty(x)}, {tty(y)}) outs(%{dst} : {tty(dst)}) -> {tty(o)}"
+            )
+        elif n.op == "linalg.transpose":
+            src, dst = n.inputs
+            o = n.outputs[0]
+            perm = n.prop_dict().get("permutation", (1, 0))
+            perm_s = ", ".join(str(p) for p in perm)
+            lines.append(
+                f"  %{o} = linalg.transpose ins(%{src} : {tty(src)}) outs(%{dst} : {tty(dst)}) permutation = [{perm_s}]"
+            )
+        elif n.op == "linalg.generic":
+            props = n.prop_dict()
+            imaps = props["indexing_maps"]
+            itypes = props["iterator_types"]
+            n_loops = len(itypes)
+            maps_str = ", ".join(_fmt_affine_map(n_loops, m) for m in imaps)
+            iters_str = ", ".join(f'"{it}"' for it in itypes)
+            ins_vals = n.inputs[:-1]
+            out_init = n.inputs[-1]
+            o = n.outputs[0]
+            ins_part = (
+                "ins(" + ", ".join(f"%{v}" for v in ins_vals) + " : " + ", ".join(tty(v) for v in ins_vals) + ") "
+                if ins_vals
+                else ""
+            )
+            lines.append(
+                f"  %{o} = linalg.generic {{indexing_maps = [{maps_str}], iterator_types = [{iters_str}]}} "
+                f"{ins_part}outs(%{out_init} : {tty(out_init)}) {{"
+            )
+            lines.extend(_emit_generic_body_lines(n.regions[0].blocks[0], elem_ty))
+            lines.append(f"  }} -> {tty(o)}")
+        elif n.op == "linalg.matmul":
+            a, b, c = n.inputs
+            o = n.outputs[0]
+            m_d, k_d = shapes[a]
+            _, n_d = shapes[b]
+            lines.extend(
+                _emit_tiled_matmul_body_lines(a, b, c, o, m_d, k_d, n_d, elem_ty, tm, tn, tk, order, str(mm_idx))
+            )
+            mm_idx += 1
+        else:
+            raise ValueError(f"Unsupported op in emit_mlir_linalg_func_tiled: {n.op!r}")
+
+    ret_vals = ", ".join(f"%{v}" for v in graph.outputs)
+    lines.append(f"  return {ret_vals} : {out_sig}")
+    lines.append("}")
+    return "\n".join(lines)
 
 
 def _emit_tiled_matmul_mlir(
@@ -43,70 +221,13 @@ def _emit_tiled_matmul_mlir(
     tA = f"tensor<{m}x{k}x{elem}>"
     tB = f"tensor<{k}x{n}x{elem}>"
     tC = f"tensor<{m}x{n}x{elem}>"
-    tDyn = f"tensor<?x?x{elem}>"
-
-    if order == "MNK":
-        return f"""func.func @{func_name}(%A: {tA}, %B: {tB}, %C: {tC}) -> {tC} {{
-  %c0 = arith.constant 0 : index
-  %cM = arith.constant {m} : index
-  %cK = arith.constant {k} : index
-  %cN = arith.constant {n} : index
-  %tm = arith.constant {tm} : index
-  %tn = arith.constant {tn} : index
-  %tk = arith.constant {tk} : index
-  %r_m = scf.for %i = %c0 to %cM step %tm iter_args(%acc_m = %C) -> ({tC}) {{
-    %rem_m = arith.subi %cM, %i : index
-    %sm = arith.minsi %tm, %rem_m : index
-    %r_n = scf.for %j = %c0 to %cN step %tn iter_args(%acc_n = %acc_m) -> ({tC}) {{
-      %rem_n = arith.subi %cN, %j : index
-      %sn = arith.minsi %tn, %rem_n : index
-      %c_tile0 = tensor.extract_slice %acc_n[%i, %j] [%sm, %sn] [1, 1] : {tC} to {tDyn}
-      %c_tile = scf.for %p = %c0 to %cK step %tk iter_args(%acc_k = %c_tile0) -> ({tDyn}) {{
-        %rem_k = arith.subi %cK, %p : index
-        %sk = arith.minsi %tk, %rem_k : index
-        %a_tile = tensor.extract_slice %A[%i, %p] [%sm, %sk] [1, 1] : {tA} to {tDyn}
-        %b_tile = tensor.extract_slice %B[%p, %j] [%sk, %sn] [1, 1] : {tB} to {tDyn}
-        %upd = linalg.matmul ins(%a_tile, %b_tile : {tDyn}, {tDyn}) outs(%acc_k : {tDyn}) -> {tDyn}
-        scf.yield %upd : {tDyn}
-      }}
-      %ins = tensor.insert_slice %c_tile into %acc_n[%i, %j] [%sm, %sn] [1, 1] : {tDyn} into {tC}
-      scf.yield %ins : {tC}
-    }}
-    scf.yield %r_n : {tC}
-  }}
-  return %r_m : {tC}
-}}"""
-    # NMK (interchanged outer loops)
-    return f"""func.func @{func_name}(%A: {tA}, %B: {tB}, %C: {tC}) -> {tC} {{
-  %c0 = arith.constant 0 : index
-  %cM = arith.constant {m} : index
-  %cK = arith.constant {k} : index
-  %cN = arith.constant {n} : index
-  %tm = arith.constant {tm} : index
-  %tn = arith.constant {tn} : index
-  %tk = arith.constant {tk} : index
-  %r_n = scf.for %j = %c0 to %cN step %tn iter_args(%acc_n = %C) -> ({tC}) {{
-    %rem_n = arith.subi %cN, %j : index
-    %sn = arith.minsi %tn, %rem_n : index
-    %r_m = scf.for %i = %c0 to %cM step %tm iter_args(%acc_m = %acc_n) -> ({tC}) {{
-      %rem_m = arith.subi %cM, %i : index
-      %sm = arith.minsi %tm, %rem_m : index
-      %c_tile0 = tensor.extract_slice %acc_m[%i, %j] [%sm, %sn] [1, 1] : {tC} to {tDyn}
-      %c_tile = scf.for %p = %c0 to %cK step %tk iter_args(%acc_k = %c_tile0) -> ({tDyn}) {{
-        %rem_k = arith.subi %cK, %p : index
-        %sk = arith.minsi %tk, %rem_k : index
-        %a_tile = tensor.extract_slice %A[%i, %p] [%sm, %sk] [1, 1] : {tA} to {tDyn}
-        %b_tile = tensor.extract_slice %B[%p, %j] [%sk, %sn] [1, 1] : {tB} to {tDyn}
-        %upd = linalg.matmul ins(%a_tile, %b_tile : {tDyn}, {tDyn}) outs(%acc_k : {tDyn}) -> {tDyn}
-        scf.yield %upd : {tDyn}
-      }}
-      %ins = tensor.insert_slice %c_tile into %acc_m[%i, %j] [%sm, %sn] [1, 1] : {tDyn} into {tC}
-      scf.yield %ins : {tC}
-    }}
-    scf.yield %r_m : {tC}
-  }}
-  return %r_n : {tC}
-}}"""
+    body = _emit_tiled_matmul_body_lines("A", "B", "C", "r_out", m, k, n, elem, tm, tn, tk, order, "0")
+    return "\n".join([
+        f"func.func @{func_name}(%A: {tA}, %B: {tB}, %C: {tC}) -> {tC} {{",
+        *body,
+        f"  return %r_out : {tC}",
+        "}",
+    ])
 
 
 def tile_matmul_func(

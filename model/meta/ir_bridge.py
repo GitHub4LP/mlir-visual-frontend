@@ -260,20 +260,13 @@ def _emit_generic_body_lines(blk: Block, elem_ty: str, indent: str = "    ") -> 
     return out_lines
 
 
-def emit_mlir_linalg_func(
+def _infer_concrete_linalg_shapes(
     graph: GraphImpl,
-    func_name: str,
     in_types: Mapping[str, str],
-    *,
-    c_interface: bool = False,
-) -> str:
-    """Emit a single-block pure tensor `linalg` / `linalg.generic` `GraphImpl` as valid MLIR text.
-
-    Automatically infers concrete N-D `tensor<...xT>` types for every intermediate
-    SSA value (including `tensor.empty()`) from `in_types`.
-    """
+) -> Tuple[Dict[str, Tuple[int, ...]], str]:
+    """Forward + backward fixpoint concrete N-D shape inference for a single-block `linalg` graph."""
     if len(graph.body.blocks) != 1:
-        raise ValueError("emit_mlir_linalg_func requires a single-block GraphImpl")
+        raise ValueError("_infer_concrete_linalg_shapes requires a single-block GraphImpl")
     nodes = graph.body.blocks[0].nodes
 
     shapes: Dict[str, Tuple[int, ...]] = {}
@@ -286,7 +279,6 @@ def emit_mlir_linalg_func(
     if elem_ty is None:
         elem_ty = "i32"
 
-    # Forward + backward fixpoint N-D shape inference (resolves tensor.empty & linalg.fill)
     for _ in range(len(nodes) + 4):
         changed = False
 
@@ -345,7 +337,6 @@ def emit_mlir_linalg_func(
                 n_loops = len(itypes)
                 loop_sz: List[Optional[int]] = [None] * n_loops
                 out_v = n.outputs[0]
-                # Gather known loop sizes from any known operand or result
                 pairs = list(zip(n.inputs, imaps)) + [(out_v, imaps[-1])]
                 for v, m in pairs:
                     if v in shapes:
@@ -353,13 +344,32 @@ def emit_mlir_linalg_func(
                             if loop_sz[p] is None:
                                 loop_sz[p] = shapes[v][q]
                             elif loop_sz[p] != shapes[v][q]:
-                                raise ValueError(f"linalg.generic dim conflict on axis {p}: {loop_sz[p]} vs {shapes[v][q]}")
-                # Propagate known loop sizes back to operands/result whose map dims are all known
+                                raise ValueError(
+                                    f"linalg.generic dim conflict on axis {p}: {loop_sz[p]} vs {shapes[v][q]}"
+                                )
                 for v, m in pairs:
                     if v not in shapes and all(loop_sz[p] is not None for p in m):
                         set_sh(v, tuple(int(loop_sz[p]) for p in m))  # type: ignore[arg-type]
         if not changed:
             break
+
+    return shapes, elem_ty
+
+
+def emit_mlir_linalg_func(
+    graph: GraphImpl,
+    func_name: str,
+    in_types: Mapping[str, str],
+    *,
+    c_interface: bool = False,
+) -> str:
+    """Emit a single-block pure tensor `linalg` / `linalg.generic` `GraphImpl` as valid MLIR text.
+
+    Automatically infers concrete N-D `tensor<...xT>` types for every intermediate
+    SSA value (including `tensor.empty()`) from `in_types`.
+    """
+    shapes, elem_ty = _infer_concrete_linalg_shapes(graph, in_types)
+    nodes = graph.body.blocks[0].nodes
 
     def tty(v: str) -> str:
         return _fmt_nd_tensor(shapes[v], elem_ty)

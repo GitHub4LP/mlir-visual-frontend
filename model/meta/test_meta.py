@@ -1865,6 +1865,127 @@ class TestODSAdapter(unittest.TestCase):
                     f"linalg.generic fusion JIT mismatch for seed={seed}",
                 )
 
+            # 12. Multi-Stage Certified Compilation Pipeline (`Rewrite -> 3D Tile -> Atomic Lean 4 Cert -> LLVM JIT`):
+            #     Non-square (7x5, 7x6, 7x6) -> (6x5): ((A^T * B) + (A^T * C))^T
+            #     Stage 1: algebraic fusion + transpose simplification -> (B + C)^T * A
+            #     Stage 2: in-context 3D non-dividing tiling MNK(4,3,2) & NMK(2,3,4)
+            #     Stage 3: ONE atomic Lean 4 transitivity certificate (evalStage0 = evalStage1 = evalStage2)
+            #     Stage 4: one-shot-bufferize -> convert-linalg-to-loops -> LLVM JIT bit-exact across 30 entries!
+            from meta.pipeline import compile_verified_linalg_pipeline
+
+            pipe_orig_src = """
+            func.func @pipe_orig_7x5x6(%A: tensor<7x5xi32>, %B: tensor<7x6xi32>, %C: tensor<7x6xi32>) -> tensor<6x5xi32> {
+              %z = arith.constant 0 : i32
+              %et = tensor.empty() : tensor<5x7xi32>
+              %At = linalg.transpose ins(%A : tensor<7x5xi32>) outs(%et : tensor<5x7xi32>) permutation = [1, 0]
+              %e1 = tensor.empty() : tensor<5x6xi32>
+              %i1 = linalg.fill ins(%z : i32) outs(%e1 : tensor<5x6xi32>) -> tensor<5x6xi32>
+              %p1 = linalg.matmul ins(%At, %B : tensor<5x7xi32>, tensor<7x6xi32>) outs(%i1 : tensor<5x6xi32>) -> tensor<5x6xi32>
+              %e2 = tensor.empty() : tensor<5x6xi32>
+              %i2 = linalg.fill ins(%z : i32) outs(%e2 : tensor<5x6xi32>) -> tensor<5x6xi32>
+              %p2 = linalg.matmul ins(%At, %C : tensor<5x7xi32>, tensor<7x6xi32>) outs(%i2 : tensor<5x6xi32>) -> tensor<5x6xi32>
+              %e3 = tensor.empty() : tensor<5x6xi32>
+              %sum = linalg.add ins(%p1, %p2 : tensor<5x6xi32>, tensor<5x6xi32>) outs(%e3 : tensor<5x6xi32>) -> tensor<5x6xi32>
+              %e4 = tensor.empty() : tensor<6x5xi32>
+              %out = linalg.transpose ins(%sum : tensor<5x6xi32>) outs(%e4 : tensor<6x5xi32>) permutation = [1, 0]
+              return %out : tensor<6x5xi32>
+            }
+            """
+            pipe_mnk = compile_verified_linalg_pipeline(
+                pipe_orig_src, "pipe_opt_mnk",
+                rewrite_rules=[rule_lfuse, rule_ltrans],
+                tile_sizes=(4, 3, 2), tile_order="MNK", registry=reg,
+            )
+            pipe_nmk = compile_verified_linalg_pipeline(
+                pipe_orig_src, "pipe_opt_nmk",
+                rewrite_rules=[rule_lfuse, rule_ltrans],
+                tile_sizes=(2, 3, 4), tile_order="NMK", registry=reg,
+            )
+            pipe_bad_rule = compile_verified_linalg_pipeline(
+                pipe_orig_src, "pipe_bad_rule",
+                rewrite_rules=[rule_lbad_acc],
+                tile_sizes=(4, 3, 2), tile_order="MNK", registry=reg,
+            )
+            pipe_bad_tile = compile_verified_linalg_pipeline(
+                pipe_orig_src, "pipe_bad_tile",
+                rewrite_rules=[rule_lfuse, rule_ltrans],
+                tile_sizes=(4, 0, 2), tile_order="MNK", registry=reg,
+            )
+
+            self.assertTrue(pipe_mnk.certified, pipe_mnk.reason)
+            self.assertTrue(pipe_nmk.certified, pipe_nmk.reason)
+            self.assertEqual(pipe_mnk.applied_rules, ("linalg_matmul_add_fusion", "linalg_trans_matmul"))
+            self.assertEqual(pipe_nmk.applied_rules, ("linalg_matmul_add_fusion", "linalg_trans_matmul"))
+            self.assertFalse(pipe_bad_rule.certified, "Pipeline must refuse uncertified rewrite rule")
+            self.assertFalse(pipe_bad_tile.certified, "Pipeline must reject zero tile size in atomic Lean 4 cert")
+            self.assertIsNotNone(pipe_mnk.stage2_schema)
+            self.assertIn("Pure", pipe_mnk.stage2_schema.traits.derived)
+
+            pipe_diff_mod = (
+                pipe_orig_src + "\n" + pipe_mnk.stage2_mlir + "\n" + pipe_nmk.stage2_mlir + """
+                func.func @diff_verified_pipeline(%seed: i32) -> i32 attributes { llvm.emit_c_interface } {
+                  %c0 = arith.constant 0 : index
+                  %c1 = arith.constant 1 : index
+                  %c5 = arith.constant 5 : index
+                  %c6 = arith.constant 6 : index
+                  %z = arith.constant 0 : i32
+                  %k1 = arith.constant 17 : i32
+                  %k2 = arith.constant 29 : i32
+                  %k3 = arith.constant -11 : i32
+                  %A0 = tensor.generate {
+                  ^bb0(%i: index, %j: index):
+                    %ii = arith.index_cast %i : index to i32
+                    %jj = arith.index_cast %j : index to i32
+                    %t0 = arith.muli %ii, %k1 : i32
+                    %t1 = arith.addi %t0, %jj : i32
+                    %v = arith.addi %t1, %seed : i32
+                    tensor.yield %v : i32
+                  } : tensor<7x5xi32>
+                  %B0 = tensor.generate {
+                  ^bb0(%i: index, %j: index):
+                    %ii = arith.index_cast %i : index to i32
+                    %jj = arith.index_cast %j : index to i32
+                    %t0 = arith.muli %ii, %k2 : i32
+                    %t1 = arith.subi %t0, %jj : i32
+                    %v = arith.muli %t1, %seed : i32
+                    tensor.yield %v : i32
+                  } : tensor<7x6xi32>
+                  %C0 = tensor.generate {
+                  ^bb0(%i: index, %j: index):
+                    %ii = arith.index_cast %i : index to i32
+                    %jj = arith.index_cast %j : index to i32
+                    %t0 = arith.muli %ii, %k3 : i32
+                    %t1 = arith.addi %t0, %jj : i32
+                    %v = arith.xori %t1, %seed : i32
+                    tensor.yield %v : i32
+                  } : tensor<7x6xi32>
+                  %Y0 = func.call @pipe_orig_7x5x6(%A0, %B0, %C0) : (tensor<7x5xi32>, tensor<7x6xi32>, tensor<7x6xi32>) -> tensor<6x5xi32>
+                  %Y1 = func.call @pipe_opt_mnk(%A0, %B0, %C0) : (tensor<7x5xi32>, tensor<7x6xi32>, tensor<7x6xi32>) -> tensor<6x5xi32>
+                  %Y2 = func.call @pipe_opt_nmk(%A0, %B0, %C0) : (tensor<7x5xi32>, tensor<7x6xi32>, tensor<7x6xi32>) -> tensor<6x5xi32>
+                  %diff = scf.for %i = %c0 to %c6 step %c1 iter_args(%ai = %z) -> (i32) {
+                    %dj = scf.for %j = %c0 to %c5 step %c1 iter_args(%aj = %ai) -> (i32) {
+                      %v0 = tensor.extract %Y0[%i, %j] : tensor<6x5xi32>
+                      %v1 = tensor.extract %Y1[%i, %j] : tensor<6x5xi32>
+                      %v2 = tensor.extract %Y2[%i, %j] : tensor<6x5xi32>
+                      %x1 = arith.xori %v0, %v1 : i32
+                      %x2 = arith.xori %v0, %v2 : i32
+                      %x12 = arith.ori %x1, %x2 : i32
+                      %o = arith.ori %aj, %x12 : i32
+                      scf.yield %o : i32
+                    }
+                    scf.yield %dj : i32
+                  }
+                  return %diff : i32
+                }
+                """
+            )
+            for seed in (-19, 7, 0x7FFFFFFF):
+                self.assertEqual(
+                    jit_run_i32(pipe_diff_mod, "diff_verified_pipeline", (seed,)),
+                    0,
+                    f"Multi-stage verified pipeline JIT mismatch for seed={seed}",
+                )
+
         print(f"\nODS Differential checked: {checked} arith + {cast_checked} cast + {rep1.checked} ir-slice = {checked + cast_checked + rep1.checked} cases (0 false accept, 0 false reject)")
         print("ODS Import Ledgers:")
         for dia, info in ledgers.items():

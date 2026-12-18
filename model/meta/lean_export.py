@@ -411,8 +411,10 @@ def _lower_linalg_graph(
     uf: _DimUF,
     in_shapes: Sequence[Tuple[str, str]],
     params: Sequence[str],
+    *,
+    tiled_matmul: Optional[Tuple[int, int, int, str]] = None,
 ) -> Tuple[str, Tuple[str, str]]:
-    """Translate a single-block pure tensor `linalg` GraphImpl into a `LinalgSem` expression."""
+    """Translate a single-block pure tensor `linalg` GraphImpl into a `LinalgSem` (or tiled `TilingSem`) expr."""
     if len(graph.body.blocks) != 1:
         raise ValueError("LinalgSem export requires a single-block GraphImpl")
     if len(graph.outputs) != 1:
@@ -494,7 +496,12 @@ def _lower_linalg_graph(
             uf.union(rc, ra)
             uf.union(cc, cb)
             shapes[n.outputs[0]] = (ra, cb)
-            exprs[n.outputs[0]] = f"(matAdd {ce} (matMul {ae} {be}))"
+            if tiled_matmul is None:
+                exprs[n.outputs[0]] = f"(matAdd {ce} (matMul {ae} {be}))"
+            else:
+                tm, tn, tk, order = tiled_matmul
+                fn = "TilingSem.tiledMatMulMNK" if order == "MNK" else "TilingSem.tiledMatMulNMK"
+                exprs[n.outputs[0]] = f"({fn} {tm} {tn} {tk} (by decide) (by decide) (by decide) {ae} {be} {ce})"
         else:
             raise ValueError(f"Unsupported op for LinalgSem export: {n.op!r}")
 
@@ -989,4 +996,113 @@ theorem matmul_tiling_certified (w m k n : Nat)
 #print axioms matmul_tiling_certified
 
 end {ns}_TilingCert
+"""
+
+
+def export_linalg_pipeline_proof(
+    name: str,
+    stage0_graph: GraphImpl,
+    stage1_graph: GraphImpl,
+    tile_sizes: Tuple[int, int, int],
+    order: str = "MNK",
+) -> str:
+    """Emit ONE standalone composed Lean 4 transitivity certificate proving:
+        `evalStage0 (original) = evalStage1 (algebraically rewritten) = evalStage2 (3D loop-tiled)`
+    for ALL bitwidths `w : Nat` and ALL matrix dimensions (zero `sorryAx`).
+    """
+    tm, tn, tk = tile_sizes
+    if order not in ("MNK", "NMK"):
+        raise ValueError(f"Unsupported tiling loop order: {order!r}")
+    if tm < 0 or tn < 0 or tk < 0:
+        raise ValueError(f"Tile sizes must be non-negative Nat literals, got {tile_sizes}")
+    if len(stage0_graph.inputs) != len(stage1_graph.inputs) or len(stage0_graph.outputs) != len(stage1_graph.outputs):
+        raise ValueError("Stage 0 and Stage 1 graphs must have matching input/output arities")
+
+    uf = _DimUF()
+    params = [f"x{i}" for i in range(len(stage0_graph.inputs))]
+    in_shapes = [(uf.fresh(), uf.fresh()) for _ in params]
+
+    s0_expr, (r0, c0) = _lower_linalg_graph(stage0_graph, uf, in_shapes, params)
+    s1_expr, (r1, c1) = _lower_linalg_graph(stage1_graph, uf, in_shapes, params)
+    s2_expr, (r2, c2) = _lower_linalg_graph(
+        stage1_graph, uf, in_shapes, params, tiled_matmul=(tm, tn, tk, order)
+    )
+    uf.union(r0, r1)
+    uf.union(c0, c1)
+    uf.union(r1, r2)
+    uf.union(c1, c2)
+
+    out_r, out_c = uf.find(r0), uf.find(c0)
+    used_dims: List[str] = []
+    param_decls: List[Tuple[str, str, str]] = []
+    for p, (r, c) in zip(params, in_shapes):
+        rc, cc = uf.find(r), uf.find(c)
+        param_decls.append((p, rc, cc))
+        for d in (rc, cc):
+            if d not in used_dims:
+                used_dims.append(d)
+    for d in (out_r, out_c):
+        if d not in used_dims:
+            used_dims.append(d)
+
+    ns = _ident(name)
+    dims_sig = " ".join(f"({d} : Nat)" for d in used_dims)
+    dims_call = " ".join(used_dims)
+    params_sig = " ".join(f"({p} : Mat {r} {c} (BitVec w))" for p, r, c in param_decls)
+    param_call = " ".join(params)
+    tiling_eq_thm = "TilingSem.tiledMatMulMNK_eq" if order == "MNK" else "TilingSem.tiledMatMulNMK_eq"
+
+    return f"""{_linalg_sem_prelude()}
+
+{_tiling_sem_prelude()}
+
+namespace {ns}_PipelineCert
+open LinalgSem
+
+private theorem tiling_sumFin_eq {{w k : Nat}} (f : Fin k → BitVec w) :
+    TilingSem.sumFin f = LinalgSem.sumFin f := by
+  induction k with
+  | zero => rfl
+  | succ k ih =>
+    simp only [TilingSem.sumFin, LinalgSem.sumFin, ih]
+
+private theorem tiling_matAdd_mul_eq {{w m k n : Nat}}
+    (A : Mat m k (BitVec w)) (B : Mat k n (BitVec w)) (C : Mat m n (BitVec w)) :
+    TilingSem.matAdd C (TilingSem.matMul A B) = LinalgSem.matAdd C (LinalgSem.matMul A B) := by
+  funext i j
+  simp only [TilingSem.matAdd, LinalgSem.matAdd, TilingSem.matMul, LinalgSem.matMul, tiling_sumFin_eq]
+
+def evalStage0 (w : Nat) {dims_sig} {params_sig} : Mat {out_r} {out_c} (BitVec w) :=
+  {s0_expr}
+
+def evalStage1 (w : Nat) {dims_sig} {params_sig} : Mat {out_r} {out_c} (BitVec w) :=
+  {s1_expr}
+
+def evalStage2 (w : Nat) {dims_sig} {params_sig} : Mat {out_r} {out_c} (BitVec w) :=
+  {s2_expr}
+
+theorem stage0_eq_stage1 (w : Nat) {dims_sig} {params_sig} :
+    evalStage0 w {dims_call} {param_call} = evalStage1 w {dims_call} {param_call} := by
+  unfold evalStage0 evalStage1
+  try simp only [
+    matAdd_zero_left, matAdd_zero_right, matMul_zero_left, matMul_zero_right,
+    matTrans_zero, matMul_assoc, matMul_add_left, matMul_add_right,
+    matTrans_matMul, matTrans_matAdd, matTrans_involutive
+  ]
+  try (funext i j; simp only [matAdd, matZero]; grind)
+
+theorem stage1_eq_stage2 (w : Nat) {dims_sig} {params_sig} :
+    evalStage1 w {dims_call} {param_call} = evalStage2 w {dims_call} {param_call} := by
+  unfold evalStage1 evalStage2
+  simp only [{tiling_eq_thm}, tiling_matAdd_mul_eq]
+
+/-- Atomic End-to-End Multi-Stage Compilation Certificate:
+    Original MLIR = Algebraically Rewritten MLIR = 3D Loop-Tiled MLIR (all dims & bitwidths). -/
+theorem pipeline_equiv_certified (w : Nat) {dims_sig} {params_sig} :
+    evalStage0 w {dims_call} {param_call} = evalStage2 w {dims_call} {param_call} := by
+  rw [stage0_eq_stage1, stage1_eq_stage2]
+
+#print axioms pipeline_equiv_certified
+
+end {ns}_PipelineCert
 """
