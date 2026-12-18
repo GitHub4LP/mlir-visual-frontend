@@ -5,20 +5,23 @@
    `allow_unregistered_dialects = False` (strict verification mode!):
    - `proof.assert_eq(lhs: T, rhs: T)` — native MLIR Verifier enforces `type(lhs) == type(rhs)`.
    - `proof.equiv {lhs = @f, rhs = @g}` — module-level equivalence obligation.
-   - `proof.budget {eps_num = ..., eps_den = ...}` — quantitative FP error-budget obligation.
+   - `proof.budget {eps_num, eps_den, u_den, steps, factor}` — quantitative IEEE-754 Higham
+     error-budget ghost op, discharged in O(1) via Bernoulli-Nat theorem `budget_cert_of_nat`.
    Also registers `@proof` ops into the 6-dim unified metamodel `Registry` as `Pure` + `Speculatable`.
 
 2. **Single-Source-of-Truth Nested-Region `mlir.ir <-> Lean 4 MlirCore` Generic Bridge**:
    - Precompiles `formal/MlirCore.lean` once to a content-hashed `.olean` cache so
      bridge invocations import `MlirCore` in milliseconds (`LEAN_PATH=<cache>`).
-   - Parses real `mlir.ir.Module`s — including arbitrarily nested `scf.if` regions,
-     `arith.cmpi`/`arith.select`, intra-function `@proof.assert_eq` inside branches,
-     and module-level `@proof.equiv` — directly into Lean 4 `MlirCore` ASTs.
-   - Gate A: Discharges ALL path-sensitive `@proof.assert_eq` (or module-level
-     `@proof.equiv`) obligations universally over ALL bitwidths `w : Nat` (0 `sorryAx`).
-   - Gate B: Runs Lean 4's universally-proved `MlirCore.compileVerifiedDCE` pass
-     (recursive canonicalization + ghost `@proof.*` erasure + recursive region-aware
-     DCE eliminating dead proof witnesses across nested regions).
+   - Parses real `mlir.ir.Module`s — including arbitrarily nested `scf.if` and iterative
+     `scf.for` (`iter_args`) regions, `arith.cmpi`/`arith.select`, intra-function
+     `@proof.assert_eq` & `@proof.budget` inside branches/loops, and module-level `@proof.equiv`
+     — directly into Lean 4 `MlirCore` ASTs.
+   - Gate A: Discharges ALL path- & iteration-sensitive `@proof.assert_eq` and quantitative
+     `@proof.budget` (or module-level `@proof.equiv`) obligations universally over ALL bitwidths
+     `w : Nat` (0 `sorryAx`).
+   - Gate B: Runs Lean 4's universally-proved compiler pass (`compileVerifiedDCE` or
+     `compileVerifiedPipeline` with certified cross-dialect lowering `scf.if → arith.select`,
+     canonicalization, ghost `@proof.*` erasure, and recursive region-aware DCE).
    - Re-emits the Lean-produced AST back to real MLIR, verifies it with the native
      MLIR Verifier (`allow_unregistered_dialects = False`), ready for LLVM JIT.
 """
@@ -63,9 +66,15 @@ irdl.dialect @proof {
   irdl.operation @budget {
     %0 = irdl.any
     %1 = irdl.any
+    %2 = irdl.any
+    %3 = irdl.any
+    %4 = irdl.any
     irdl.attributes {
       "eps_num" = %0,
-      "eps_den" = %1
+      "eps_den" = %1,
+      "u_den" = %2,
+      "steps" = %3,
+      "factor" = %4
     }
   }
 }
@@ -132,6 +141,26 @@ def register_proof_dialect_in_metamodel(reg: Registry) -> None:
             impl=PrimitiveImpl("proof", "equiv"),
         )
     )
+    reg.register(
+        Op(
+            schema=Schema(
+                name="proof.budget",
+                inputs=(),
+                outputs=(),
+                attrs=(
+                    AttrSpec("eps_num"),
+                    AttrSpec("eps_den"),
+                    AttrSpec("u_den"),
+                    AttrSpec("steps"),
+                    AttrSpec("factor"),
+                ),
+                constraints=(),
+                effects=EffectsSpec(),
+                traits=TraitsSpec(derived=frozenset({"Pure", "Speculatable"})),
+            ),
+            impl=PrimitiveImpl("proof", "budget"),
+        )
+    )
 
 
 def verify_mlir_with_proof_dialect(mlir_src: str) -> bool:
@@ -180,6 +209,7 @@ def _ensure_mlir_core_olean(exe: str) -> str:
 class GenericRegionIR:
     ops: Tuple["GenericOpIR", ...]
     yields: Tuple[str, ...]
+    args: Tuple[Tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -240,19 +270,36 @@ def _parse_block_ops(
         if op_name == "arith.constant" and "value" in op.attributes:
             raw_attr = str(op.attributes["value"])
             val_str = raw_attr.split(":")[0].strip()
-            int_attrs.append(("value", int(val_str)))
+            if val_str == "true":
+                int_attrs.append(("value", 1))
+            elif val_str == "false":
+                int_attrs.append(("value", 0))
+            else:
+                int_attrs.append(("value", int(val_str)))
         elif op_name == "arith.cmpi" and "predicate" in op.attributes:
             raw_pred = str(op.attributes["predicate"]).split(":")[0].strip()
             pred_str = _CMPI_ENUM_TO_STR[int(raw_pred)]
             str_attrs.append(("predicate", pred_str))
+        elif op_name == "proof.budget":
+            for k in ("eps_num", "eps_den", "u_den", "steps", "factor"):
+                if k in op.attributes:
+                    val_str = str(op.attributes[k]).split(":")[0].strip()
+                    int_attrs.append((k, int(val_str)))
         regions: List[GenericRegionIR] = []
         for reg in op.regions:
             if len(reg.blocks) == 0:
                 continue
             rblk = reg.blocks[0]
-            # Regions inherit enclosing SSA scope (MLIR IsolatedFromAbove is false for scf.if).
-            rops, ryields, _ = _parse_block_ops(rblk, dict(val_names), counter, "scf.yield")
-            regions.append(GenericRegionIR(ops=rops, yields=ryields))
+            # Regions inherit enclosing SSA scope and bind block arguments (e.g. scf.for iv, iter_args).
+            reg_val_names = dict(val_names)
+            rargs: List[Tuple[str, str]] = []
+            for barg in rblk.arguments:
+                bname = f"b{counter[0]}"
+                counter[0] += 1
+                reg_val_names[barg] = bname
+                rargs.append((bname, str(barg.type)))
+            rops, ryields, _ = _parse_block_ops(rblk, reg_val_names, counter, "scf.yield")
+            regions.append(GenericRegionIR(ops=rops, yields=ryields, args=tuple(rargs)))
         ops.append(
             GenericOpIR(
                 name=op_name,
@@ -330,9 +377,10 @@ def _lean_type_expr(ty_str: str) -> str:
 
 
 def _generic_region_to_lean_expr(reg: GenericRegionIR) -> str:
+    args_s = ", ".join(f'("{v}", {_lean_type_expr(t)})' for v, t in reg.args)
     ops_s = ", ".join(_generic_op_to_lean_expr(o) for o in reg.ops)
     yields_s = ", ".join(f'"{y}"' for y in reg.yields)
-    return f"MlirRegion.mk [{ops_s}] [{yields_s}]"
+    return f"MlirRegion.mk [{args_s}] [{ops_s}] [{yields_s}]"
 
 
 def _generic_op_to_lean_expr(op: GenericOpIR) -> str:
@@ -366,7 +414,11 @@ def _emit_generic_ops_mlir(
             r, ty = op.results[0]
             val = dict(op.int_attrs)["value"]
             val_types[r] = ty
-            lines.append(f"{indent}%{r} = arith.constant {val} : {ty}")
+            if ty == "i1":
+                lit = "true" if val != 0 else "false"
+                lines.append(f"{indent}%{r} = arith.constant {lit}")
+            else:
+                lines.append(f"{indent}%{r} = arith.constant {val} : {ty}")
         elif op.name == "arith.cmpi":
             r, ty = op.results[0]
             pred = dict(op.str_attrs)["predicate"]
@@ -391,6 +443,12 @@ def _emit_generic_ops_mlir(
                 r, rty = op.results[0]
                 val_types[r] = rty
                 lines.append(f"{indent}%{r} = scf.if %{cond} -> ({rty}) {{")
+            elif len(op.results) > 1:
+                rs = ", ".join(f"%{r}" for r, _ in op.results)
+                rtys = ", ".join(rty for _, rty in op.results)
+                for r, rty in op.results:
+                    val_types[r] = rty
+                lines.append(f"{indent}{rs} = scf.if %{cond} -> ({rtys}) {{")
             else:
                 lines.append(f"{indent}scf.if %{cond} {{")
             then_reg = op.regions[0]
@@ -410,10 +468,47 @@ def _emit_generic_ops_mlir(
                     yts = ", ".join(else_types[y] for y in else_reg.yields)
                     lines.append(f"{indent}  scf.yield {ys} : {yts}")
             lines.append(f"{indent}}}")
+        elif op.name == "scf.for":
+            lb, ub, step = op.operands[0], op.operands[1], op.operands[2]
+            inits = op.operands[3:]
+            body_reg = op.regions[0]
+            iv_name, iv_ty = body_reg.args[0]
+            iter_bargs = body_reg.args[1:]
+            body_types = dict(val_types)
+            body_types[iv_name] = iv_ty
+            for bname, bty in iter_bargs:
+                body_types[bname] = bty
+            res_prefix = ""
+            res_suffix = ""
+            if op.results:
+                for r, rty in op.results:
+                    val_types[r] = rty
+                res_prefix = ", ".join(f"%{r}" for r, _ in op.results) + " = "
+                res_suffix = " -> (" + ", ".join(rty for _, rty in op.results) + ")"
+            iter_clause = ""
+            if iter_bargs:
+                pairs = ", ".join(
+                    f"%{bname} = %{init_v}"
+                    for (bname, _), init_v in zip(iter_bargs, inits)
+                )
+                iter_clause = f" iter_args({pairs})"
+            lines.append(
+                f"{indent}{res_prefix}scf.for %{iv_name} = %{lb} to %{ub} step %{step}{iter_clause}{res_suffix} {{"
+            )
+            lines.extend(_emit_generic_ops_mlir(body_reg.ops, body_types, indent + "  "))
+            if body_reg.yields:
+                ys = ", ".join(f"%{y}" for y in body_reg.yields)
+                yts = ", ".join(body_types[y] for y in body_reg.yields)
+                lines.append(f"{indent}  scf.yield {ys} : {yts}")
+            lines.append(f"{indent}}}")
         elif op.name.startswith("proof."):
             ops_s = ", ".join(f"%{x}" for x in op.operands)
             tys_s = ", ".join(val_types[x] for x in op.operands)
-            lines.append(f'{indent}"{op.name}"({ops_s}) : ({tys_s}) -> ()')
+            attr_parts = [f"{k} = {v}" for k, v in op.int_attrs] + [
+                f'{k} = "{v}"' for k, v in op.str_attrs
+            ]
+            attr_s = f" {{{', '.join(attr_parts)}}}" if attr_parts else ""
+            lines.append(f'{indent}"{op.name}"({ops_s}){attr_s} : ({tys_s}) -> ()')
         else:
             raise ValueError(f"Unsupported op in GenericFuncIR MLIR emission: {op.name!r}")
     return lines
@@ -441,6 +536,7 @@ def _json_to_generic_op(o: dict) -> GenericOpIR:
             GenericRegionIR(
                 ops=tuple(_json_to_generic_op(ro) for ro in reg["ops"]),
                 yields=tuple(reg["yields"]),
+                args=tuple((a[0], a[1]) for a in reg.get("args", [])),
             )
             for reg in o.get("regions", [])
         ),
@@ -458,13 +554,15 @@ def _build_args_rcases(n_args: int, fn_ident: str, indent: str = "  ") -> str:
     pat = "_ | _"
     for i in range(n_args - 1, -1, -1):
         pat = f"_ | ⟨x{i}, {pat}⟩"
-    cases_chain = " <;> ".join(f"cases x{i}" for i in range(n_args))
-    return (
-        f"rcases args with {pat}\n"
-        f"{indent}all_goals try (simp [{fn_ident}, argsMatchTypes] at hty; done)\n"
-        f"{indent}{cases_chain}\n"
-        f"{indent}all_goals try (simp [{fn_ident}, argsMatchTypes, arithScfDialect] at hty; done)"
-    )
+    lines = [
+        f"rcases args with {pat}",
+        f"{indent}all_goals try (simp [{fn_ident}, argsMatchTypes] at hty; done)",
+    ]
+    for i in range(n_args):
+        lines.append(
+            f"{indent}cases x{i} <;> try (simp [{fn_ident}, argsMatchTypes, arithScfDialect] at hty; done)"
+        )
+    return "\n".join(lines)
 
 
 _LEAN_JSON_SERIALIZER = """
@@ -507,10 +605,11 @@ mutual
     | o :: os => opToJson o :: opsToJson os
 
   def regionToJson : MlirRegion → String
-    | .mk ops yields =>
+    | .mk args ops yields =>
+        let as_ := String.intercalate ", " (args.map (fun a => "[" ++ qstr a.1 ++ ", " ++ qstr (typeToJson a.2) ++ "]"))
         let os := String.intercalate ", " (opsToJson ops)
         let ys := String.intercalate ", " (yields.map qstr)
-        "{" ++ qstr "ops" ++ ": [" ++ os ++ "], " ++ qstr "yields" ++ ": [" ++ ys ++ "]}"
+        "{" ++ qstr "args" ++ ": [" ++ as_ ++ "], " ++ qstr "ops" ++ ": [" ++ os ++ "], " ++ qstr "yields" ++ ": [" ++ ys ++ "]}"
 
   def regionsToJson : List MlirRegion → List String
     | [] => []
@@ -542,16 +641,20 @@ def compile_mlir_via_lean_core(
     func_name: Optional[str] = None,
     out_func_name: Optional[str] = None,
     fuel: int = 8,
+    enable_lowering: bool = False,
     emit_c_interface: bool = False,
     lean_bin: Optional[str] = None,
 ) -> LeanCompileBridgeResult:
     """End-to-end Zero-Semantic-Gap Nested-Region Bridge:
-    1. Parse real MLIR (including native IRDL `@proof.*` ghost ops & nested `scf.if` regions)
-       into `GenericFuncIR`.
-    2. Import precompiled `MlirCore.olean` and discharge ALL path-sensitive `@proof.assert_eq`
-       obligations (including inside nested `scf.if` branches) for ALL bitwidths `w : Nat`.
-    3. Execute Lean 4's universally-proved `MlirCore.compileVerifiedDCE` pass (recursive
-       canonicalization + `@proof.*` ghost erasure + recursive region-aware DCE).
+    1. Parse real MLIR (including native IRDL `@proof.*` ghost ops, nested `scf.if`, and
+       iterative `scf.for` regions) into `GenericFuncIR`.
+    2. Import precompiled `MlirCore.olean` and discharge ALL path- & iteration-sensitive
+       `@proof.assert_eq` and quantitative Higham `@proof.budget` obligations universally
+       for ALL bitwidths `w : Nat` (0 `sorryAx`).
+    3. Execute Lean 4's universally-proved compiler pass:
+       - `enable_lowering=False`: `compileVerifiedDCE` (canonicalization + `@proof.*` erasure + DCE).
+       - `enable_lowering=True`: `compileVerifiedPipeline` (+ SSA-scoped cross-dialect
+         `scf.if → arith.select` lowering).
     4. Re-emit the Lean-produced nested-region AST back to real MLIR and verify with the
        native MLIR Verifier (`allow_unregistered_dialects = False`).
     """
@@ -564,6 +667,15 @@ def compile_mlir_via_lean_core(
     fn_lean = _generic_func_to_lean_expr(fn)
     args_destruct = _build_args_rcases(len(fn.args), "inputFn")
 
+    if enable_lowering:
+        compile_expr = (
+            f"compileVerifiedPipeline arithScfIsPure arithScfCanonRules ruleScfIfToSelect {fuel} inputFn"
+        )
+        sound_proof = f"arithScfLoweringCompiler_sound w {fuel} inputFn args v"
+    else:
+        compile_expr = f"compileVerifiedDCE arithScfIsPure arithScfCanonRules {fuel} inputFn"
+        sound_proof = f"arithScfCompiler_sound w {fuel} inputFn args v"
+
     driver = f"""import MlirCore
 set_option linter.unusedSimpArgs false
 
@@ -571,9 +683,11 @@ namespace BridgeDriver
 open MlirCore
 
 def inputFn : MlirFunc := {fn_lean}
-def outputFn : MlirFunc := compileVerifiedDCE arithScfIsPure arithScfCanonRules {fuel} inputFn
+def outputFn : MlirFunc := {compile_expr}
 
--- Gate A: Discharge every path-sensitive `@proof.assert_eq` across all nested regions, ∀ w : Nat!
+-- Gate A: Discharge every `@proof.assert_eq` & `@proof.budget` across nested `scf.if` / `scf.for`, ∀ w : Nat!
+-- Note: `scf.for` loop obligations are discharged symbolically via `runLoopObligs_of_invariant`
+-- (works even for runtime-symbolic bounds `%lb .. %ub` without unrolling!).
 theorem proof_obligations_verified (w : Nat) :
     funcObligationsHold (arithScfDialect w) inputFn := by
   intro args env0 hty hbind
@@ -583,25 +697,39 @@ theorem proof_obligations_verified (w : Nat) :
   simp (config := {{ decide := true }}) [
     inputFn, evalObligations_nil_eq, evalObligations_cons_eq,
     evalOps_nil_eq, evalOps_cons_eq_bind,
-    evalSingleOblig_arithFlat, evalSingleOblig_scfIf,
-    evalSingleOp_arithFlat, evalSingleOp_scfIf,
-    option_bind_ite, optHold, optHold_ite, Option.bind_some, Option.bind_none,
-    evalArithOp, evalCmpi, MlirRegion.ops, MlirRegion.yields,
+    evalSingleOblig_arithFlat, evalSingleOblig_scfIf, evalSingleOblig_scfFor,
+    evalSingleOp_arithFlat, evalSingleOp_scfIf, evalSingleOp_scfFor,
+    budgetOblig, option_bind_ite, optHold, optHold_ite, Option.bind_some, Option.bind_none,
+    evalArithOp, evalCmpi, MlirRegion.args, MlirRegion.ops, MlirRegion.yields,
     MlirOp.isProofOp, MlirOp.name, MlirOp.getIntAttr, MlirOp.getStrAttr,
     MlirOp.attrs, List.find?, lookupAll, bindResults, Env.set, Env.empty,
     Option.map]
   repeat (
-    split <;>
-    simp (config := {{ decide := true }}) [
-      evalObligations_nil_eq, evalObligations_cons_eq,
-      evalOps_nil_eq, evalOps_cons_eq_bind,
-      evalSingleOblig_arithFlat, evalSingleOblig_scfIf,
-      evalSingleOp_arithFlat, evalSingleOp_scfIf,
-      option_bind_ite, optHold, optHold_ite, Option.bind_some, Option.bind_none,
-      evalArithOp, evalCmpi, MlirRegion.ops, MlirRegion.yields,
-      MlirOp.isProofOp, MlirOp.name, MlirOp.getIntAttr, MlirOp.getStrAttr,
-      MlirOp.attrs, List.find?, lookupAll, bindResults, Env.set, Env.empty,
-      Option.map])
+    any_goals (
+      first
+      | trivial
+      | apply And.intro
+      | (refine runLoopObligs_of_invariant _ _ _ _ _ (fun _ => True) ?_ _ _ trivial
+         intro iv acc envB _ hbd_lp
+         refine ⟨?_, fun _ _ _ _ => trivial⟩
+         rcases acc with _ | ⟨a0, _ | ⟨a1, _ | _⟩⟩
+         all_goals try (simp [bindResults] at hbd_lp; done)
+         all_goals try cases iv
+         all_goals try cases a0
+         all_goals try cases a1
+         all_goals (simp only [bindResults, Option.some.injEq] at hbd_lp; subst hbd_lp))
+      | simp (config := {{ decide := true }}) [
+          evalObligations_nil_eq, evalObligations_cons_eq,
+          evalOps_nil_eq, evalOps_cons_eq_bind,
+          evalSingleOblig_arithFlat, evalSingleOblig_scfIf, evalSingleOblig_scfFor,
+          evalSingleOp_arithFlat, evalSingleOp_scfIf, evalSingleOp_scfFor,
+          budgetOblig, option_bind_ite, optHold, optHold_ite, Option.bind_some, Option.bind_none,
+          evalArithOp, evalCmpi, MlirRegion.args, MlirRegion.ops, MlirRegion.yields,
+          MlirOp.isProofOp, MlirOp.name, MlirOp.getIntAttr, MlirOp.getStrAttr,
+          MlirOp.attrs, List.find?, lookupAll, bindResults, Env.set, Env.empty,
+          Option.map]
+      | split))
+  all_goals try (apply budget_cert_of_nat <;> decide)
   all_goals try (simp only [
     BitVec.add_comm, BitVec.add_assoc, BitVec.mul_comm, BitVec.mul_assoc,
     BitVec.add_mul, BitVec.mul_add, BitVec.xor_comm, BitVec.xor_assoc,
@@ -614,7 +742,7 @@ theorem proof_obligations_verified (w : Nat) :
 theorem bridge_instance_sound (w : Nat) (args : List (ArithVal w)) (v : ArithVal w) :
     evalFunc (arithScfDialect w) inputFn args = some v →
     evalFunc (arithScfDialect w) outputFn args = some v :=
-  arithScfCompiler_sound w {fuel} inputFn args v
+  {sound_proof}
 {_LEAN_JSON_SERIALIZER}
 #eval IO.println (funcToJson outputFn)
 #print axioms proof_obligations_verified
@@ -731,9 +859,10 @@ def verify_module_equiv_via_lean_core(
     {args_destruct}
     simp (config := {{ decide := true }}) [
       {lhs_id}, {rhs_id}, evalFunc_eq_bind, evalOps_nil_eq, evalOps_cons_eq_bind,
-      evalSingleOp_arithFlat, evalSingleOp_scfIf,
+      evalSingleOp_arithFlat, evalSingleOp_scfIf, evalSingleOp_scfFor,
+      indexRange, indexRangeGo, runLoop,
       option_bind_ite, Option.bind_some, Option.bind_none,
-      evalArithOp, evalCmpi, MlirRegion.ops, MlirRegion.yields,
+      evalArithOp, evalCmpi, MlirRegion.args, MlirRegion.ops, MlirRegion.yields,
       MlirOp.isProofOp, MlirOp.name, MlirOp.getIntAttr, MlirOp.getStrAttr,
       MlirOp.attrs, List.find?, lookupAll, bindResults, Env.set, Env.empty,
       Option.map]
@@ -741,9 +870,10 @@ def verify_module_equiv_via_lean_core(
       split <;>
       simp (config := {{ decide := true }}) [
         evalOps_nil_eq, evalOps_cons_eq_bind,
-        evalSingleOp_arithFlat, evalSingleOp_scfIf,
+        evalSingleOp_arithFlat, evalSingleOp_scfIf, evalSingleOp_scfFor,
+        indexRange, indexRangeGo, runLoop,
         option_bind_ite, Option.bind_some, Option.bind_none,
-        evalArithOp, evalCmpi, MlirRegion.ops, MlirRegion.yields,
+        evalArithOp, evalCmpi, MlirRegion.args, MlirRegion.ops, MlirRegion.yields,
         MlirOp.isProofOp, MlirOp.name, MlirOp.getIntAttr, MlirOp.getStrAttr,
         MlirOp.attrs, List.find?, lookupAll, bindResults, Env.set, Env.empty,
         Option.map])

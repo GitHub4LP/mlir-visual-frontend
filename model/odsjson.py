@@ -8,11 +8,31 @@ wheel 自带它编译时用的 .td（mlir/_mlir_libs/include），tblgen 取自�
   pred(record) / Unknown   → 把 Pred 树（CPred / And / Or / Neg / Concat / SubstLeaves）解释为 Python 谓词；
                              遇到原子表 ATOM / 变换表 XFORM 里没有的 C++ 片段 ⇒ 抛 Unknown(片段)，由调用者计入“须人工登记”。
 """
-import json, os, re, subprocess, functools, glob
+import json, os, re, shutil, subprocess, functools, glob
 
-SITE = os.path.expanduser('~/.local/lib/python3.12/site-packages/mlir/_mlir_libs/include')
+def _find_mlir_include():
+    try:
+        import mlir
+        cand = os.path.join(os.path.dirname(mlir.__file__), '_mlir_libs', 'include')
+        if os.path.isdir(cand):
+            return cand
+    except Exception:
+        pass
+    return os.path.expanduser('~/.local/lib/python3.12/site-packages/mlir/_mlir_libs/include')
+
+def _find_tblgen_dirs(root):
+    dirs = glob.glob(f'{root}/tools/mlir_native_tools-*.data/data/bin') + glob.glob('/tmp/nt/mlir_native_tools-*.data/data/bin')
+    venv_bin = os.path.join(root, '.venv', 'bin')
+    if os.path.isfile(os.path.join(venv_bin, 'llvm-tblgen')):
+        dirs.append(venv_bin)
+    found = shutil.which('llvm-tblgen')
+    if found:
+        dirs.append(os.path.dirname(found))
+    return dirs
+
+SITE = _find_mlir_include()
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TOOLS = glob.glob(f'{_ROOT}/tools/mlir_native_tools-*.data/data/bin') + glob.glob('/tmp/nt/mlir_native_tools-*.data/data/bin')   # scripts/fetch_tools.sh
+TOOLS = _find_tblgen_dirs(_ROOT)   # scripts/fetch_tools.sh or .venv/bin or PATH
 CACHE = '/tmp/odsjson'
 GEN = f'{_ROOT}/tools/gen'      # 构建期生成的 .td（scripts/fetch_tools.sh：linalg 命名 op 的 yamlgen.td）
 DIALECTS = {'arith': 'Arith/IR/ArithOps', 'math': 'Math/IR/MathOps', 'index': 'Index/IR/IndexOps', 'complex': 'Complex/IR/ComplexOps',

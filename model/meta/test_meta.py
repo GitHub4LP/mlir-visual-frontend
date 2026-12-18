@@ -2542,6 +2542,206 @@ class TestODSAdapter(unittest.TestCase):
                 "Non-equivalent @proof.equiv (bug in scf.if else branch) must be rejected by Lean 4",
             )
 
+            # 15d. Iterative Loop Region (`scf.for` with `iter_args`) + Embedded `@proof.assert_eq`
+            #      + Loop-Body Canonicalization + Recursive Loop-Body DCE + LLVM JIT!
+            proof_mlir_for = """
+            module {
+              func.func @loop_with_proof(%init: i32, %step_val: i32) -> i32 {
+                %c0 = arith.constant 0 : index
+                %c4 = arith.constant 4 : index
+                %c1 = arith.constant 1 : index
+                %res = scf.for %iv = %c0 to %c4 step %c1 iter_args(%acc = %init) -> (i32) {
+                  %next = arith.addi %step_val, %acc : i32
+                  %witness = arith.addi %acc, %step_val : i32
+                  "proof.assert_eq"(%next, %witness) : (i32, i32) -> ()
+                  scf.yield %next : i32
+                }
+                return %res : i32
+              }
+            }
+            """
+            self.assertTrue(verify_mlir_with_proof_dialect(proof_mlir_for))
+            br_for = compile_mlir_via_lean_core(
+                proof_mlir_for,
+                func_name="loop_with_proof",
+                out_func_name="loop_compiled_by_lean",
+                emit_c_interface=True,
+            )
+            self.assertTrue(br_for.certified, br_for.reason)
+            self.assertNotIn("proof.assert_eq", br_for.compiled_mlir)
+            self.assertIn("scf.for", br_for.compiled_mlir)
+            # Dead `%witness = arith.addi` inside `scf.for` must be eliminated by recursive loop-body DCE!
+            loop_addi_ops = [ln for ln in br_for.compiled_mlir.splitlines() if "arith.addi" in ln]
+            self.assertEqual(
+                len(loop_addi_ops),
+                1,
+                f"Expected loop-body DCE to leave 1 arith.addi, got:\n{br_for.compiled_mlir}",
+            )
+            for init_v, step_v in ((10, 3), (-7, 5), (0x1234567, 19)):
+                expected = (init_v + 4 * step_v) & 0xFFFFFFFF
+                if expected >= 0x80000000:
+                    expected -= 0x100000000
+                self.assertEqual(
+                    jit_run_i32(br_for.compiled_mlir, "loop_compiled_by_lean", (init_v, step_v)),
+                    expected,
+                    f"Lean MlirCore scf.for JIT mismatch for ({init_v}, {step_v})",
+                )
+
+            # Symbolic-bounds `scf.for` (`%lb`, `%ub`, `%st` unknown at compile time):
+            # Lean 4 discharges loop obligations via `runLoopObligs_of_invariant` WITHOUT unrolling!
+            proof_mlir_for_sym = """
+            module {
+              func.func @loop_sym_bounds(%lb: index, %ub: index, %st: index, %init: i32, %d: i32) -> i32 {
+                %res = scf.for %iv = %lb to %ub step %st iter_args(%acc = %init) -> (i32) {
+                  %next = arith.addi %d, %acc : i32
+                  %witness = arith.addi %acc, %d : i32
+                  "proof.assert_eq"(%next, %witness) : (i32, i32) -> ()
+                  scf.yield %next : i32
+                }
+                return %res : i32
+              }
+            }
+            """
+            self.assertTrue(verify_mlir_with_proof_dialect(proof_mlir_for_sym))
+            br_for_sym = compile_mlir_via_lean_core(
+                proof_mlir_for_sym,
+                func_name="loop_sym_bounds",
+                out_func_name="loop_sym_compiled",
+            )
+            self.assertTrue(br_for_sym.certified, br_for_sym.reason)
+            self.assertNotIn("proof.assert_eq", br_for_sym.compiled_mlir)
+            self.assertEqual(
+                len([ln for ln in br_for_sym.compiled_mlir.splitlines() if "arith.addi" in ln]),
+                1,
+                f"Expected symbolic-bound loop DCE to leave 1 arith.addi:\n{br_for_sym.compiled_mlir}",
+            )
+            sym_harness = br_for_sym.compiled_mlir + """
+            func.func @run_sym_loop(%init: i32, %d: i32) -> i32 attributes { llvm.emit_c_interface } {
+              %c2 = arith.constant 2 : index
+              %c9 = arith.constant 9 : index
+              %c2s = arith.constant 2 : index
+              %r = func.call @loop_sym_compiled(%c2, %c9, %c2s, %init, %d) : (index, index, index, i32, i32) -> i32
+              return %r : i32
+            }
+            """
+            # Iterations: iv ∈ {2, 4, 6, 8} -> 4 additions of %d
+            self.assertEqual(jit_run_i32(sym_harness, "run_sym_loop", (100, -7)), 72)
+
+            # Negative loop test: false `@proof.assert_eq` inside `scf.for` body MUST be rejected by Lean 4!
+            proof_mlir_for_bad = """
+            module {
+              func.func @loop_bad_proof(%init: i32, %step_val: i32) -> i32 {
+                %c0 = arith.constant 0 : index
+                %c4 = arith.constant 4 : index
+                %c1 = arith.constant 1 : index
+                %res = scf.for %iv = %c0 to %c4 step %c1 iter_args(%acc = %init) -> (i32) {
+                  %d1 = arith.subi %acc, %step_val : i32
+                  %d2 = arith.subi %step_val, %acc : i32
+                  "proof.assert_eq"(%d1, %d2) : (i32, i32) -> ()
+                  scf.yield %d1 : i32
+                }
+                return %res : i32
+              }
+            }
+            """
+            self.assertTrue(verify_mlir_with_proof_dialect(proof_mlir_for_bad))
+            br_for_bad = compile_mlir_via_lean_core(
+                proof_mlir_for_bad,
+                func_name="loop_bad_proof",
+            )
+            self.assertFalse(
+                br_for_bad.certified,
+                "False @proof.assert_eq inside scf.for body must be rejected by Lean 4",
+            )
+
+            # 15e. Certified Cross-Dialect Lowering (`scf.if → arith.select` via `compileVerifiedPipeline`):
+            #      After `@proof.assert_eq` erasure + DCE empties both branches to yield outer SSA values
+            #      `%t` and `%f`, `ruleScfIfToSelect` lowers the entire `scf.if` to branchless `arith.select`!
+            proof_mlir_lower_if = """
+            module {
+              func.func @if_to_select(%x: i32, %y: i32) -> i32 {
+                %cond = arith.cmpi slt, %x, %y : i32
+                %t = arith.addi %y, %x : i32
+                %f = arith.xori %y, %x : i32
+                %res = scf.if %cond -> (i32) {
+                  %wt = arith.addi %x, %y : i32
+                  "proof.assert_eq"(%t, %wt) : (i32, i32) -> ()
+                  scf.yield %t : i32
+                } else {
+                  %wf = arith.xori %x, %y : i32
+                  "proof.assert_eq"(%f, %wf) : (i32, i32) -> ()
+                  scf.yield %f : i32
+                }
+                return %res : i32
+              }
+            }
+            """
+            self.assertTrue(verify_mlir_with_proof_dialect(proof_mlir_lower_if))
+            br_low = compile_mlir_via_lean_core(
+                proof_mlir_lower_if,
+                func_name="if_to_select",
+                out_func_name="select_lowered_by_lean",
+                enable_lowering=True,
+                emit_c_interface=True,
+            )
+            self.assertTrue(br_low.certified, br_low.reason)
+            self.assertNotIn("proof.assert_eq", br_low.compiled_mlir)
+            self.assertNotIn("scf.if", br_low.compiled_mlir)
+            self.assertIn("arith.select", br_low.compiled_mlir)
+            self.assertIn("arith.addi %arg0, %arg1", br_low.compiled_mlir)
+            self.assertIn("arith.xori %arg0, %arg1", br_low.compiled_mlir)
+            for xv, yv in ((3, 11), (-10, 4), (15, 3), (7, 7)):
+                expected = ((xv + yv) if xv < yv else (xv ^ yv)) & 0xFFFFFFFF
+                if expected >= 0x80000000:
+                    expected -= 0x100000000
+                self.assertEqual(
+                    jit_run_i32(br_low.compiled_mlir, "select_lowered_by_lean", (xv, yv)),
+                    expected,
+                    f"Lean MlirCore lowered arith.select JIT mismatch for ({xv}, {yv})",
+                )
+
+            # 15f. Quantitative IEEE-754 Higham Error-Budget Ghost Op (`@proof.budget`):
+            #      Large `steps = 1024`, `u_den = 2^24 = 16777216` (f32), `factor = 4`,
+            #      `eps = 1/1000` proved in O(1) via Bernoulli-Nat `budget_cert_of_nat` + erased!
+            self.assertIn("proof.budget", reg)
+            proof_mlir_budget_ok = """
+            module {
+              func.func @with_budget(%x: i32, %y: i32) -> i32 {
+                "proof.budget"() {eps_num = 1, eps_den = 1000, u_den = 16777216, steps = 1024, factor = 4} : () -> ()
+                %s = arith.addi %y, %x : i32
+                return %s : i32
+              }
+            }
+            """
+            proof_mlir_budget_fail = """
+            module {
+              func.func @with_bad_budget(%x: i32, %y: i32) -> i32 {
+                "proof.budget"() {eps_num = 1, eps_den = 100000000, u_den = 16777216, steps = 1024, factor = 4} : () -> ()
+                %s = arith.addi %y, %x : i32
+                return %s : i32
+              }
+            }
+            """
+            self.assertTrue(verify_mlir_with_proof_dialect(proof_mlir_budget_ok))
+            self.assertTrue(verify_mlir_with_proof_dialect(proof_mlir_budget_fail))
+
+            br_b_ok = compile_mlir_via_lean_core(
+                proof_mlir_budget_ok,
+                func_name="with_budget",
+                out_func_name="budget_compiled",
+            )
+            self.assertTrue(br_b_ok.certified, br_b_ok.reason)
+            self.assertNotIn("proof.budget", br_b_ok.compiled_mlir)
+
+            br_b_fail = compile_mlir_via_lean_core(
+                proof_mlir_budget_fail,
+                func_name="with_bad_budget",
+            )
+            self.assertFalse(
+                br_b_fail.certified,
+                "Impossible tight @proof.budget must be rejected by Lean 4",
+            )
+
         print(f"\nODS Differential checked: {checked} arith + {cast_checked} cast + {rep1.checked} ir-slice = {checked + cast_checked + rep1.checked} cases (0 false accept, 0 false reject)")
         print("ODS Import Ledgers:")
         for dia, info in ledgers.items():
