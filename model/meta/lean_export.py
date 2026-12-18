@@ -1221,3 +1221,168 @@ theorem conv2d_tiled_im2col_certified (w : Nat)
 
 end {ns}_ConvTiledCert
 """
+
+
+def _float_sem_prelude() -> str:
+    here = os.path.dirname(os.path.abspath(__file__))
+    lean_path = os.path.normpath(os.path.join(here, "..", "..", "formal", "FloatSem.lean"))
+    with open(lean_path, "r", encoding="utf-8") as f:
+        return f.read()
+
+
+_FLOAT_PREC_DEN = {
+    "bf16": 256,
+    "f16": 2048,
+    "f32": 16777216,
+    "f64": 9007199254740992,
+}
+
+
+def export_float_fusion_budget_proof(
+    name: str,
+    m: int,
+    k: int,
+    n: int,
+    *,
+    elem: str = "f32",
+    eps_num: int = 1,
+    eps_den: int = 100000,
+    tile_sizes: Optional[Tuple[int, int, int]] = None,
+    order: str = "MNK",
+) -> str:
+    """Emit a standalone Lean 4 IEEE-754 certificate proving:
+
+    1. Quantitative Higham forward error budget for floating-point distributivity fusion:
+       `|fl(A * fl(B + C))[i,j] - fl(fl(A * B) + fl(A * C))[i,j]|
+          ≤ (eps_num / eps_den) * ((|A|*|B|)[i,j] + (|A|*|C|)[i,j])`
+       for ALL IEEE-754 rounding models `FloatModel (1 / D)` (`bf16`/`f16`/`f32`/`f64`),
+       checked in O(1) time via `mul_gamma_le_of_nat` + `omega`.
+       If the user's budget `eps_num / eps_den` is tighter than `2 * (k+2)*u / (1 - (k+2)*u)`,
+       Lean 4's kernel (`omega`) **machine-rejects** the fusion!
+    2. When `tile_sizes` is provided, atomically composes with strict bit-exact 3D
+       non-dividing in-place tiling (`genTiledMatMulMNK_exact` / `genTiledMatMulNMK_exact`)
+       valid for ANY non-associative, non-commutative `(fadd, fmul)` — proving the tiled
+       fused kernel preserves the EXACT same IEEE-754 error budget with **zero additional
+       rounding error from tiling** (0 `sorryAx`).
+    """
+    if elem not in _FLOAT_PREC_DEN:
+        raise ValueError(f"Unsupported IEEE-754 float element type: {elem!r}")
+    if order not in ("MNK", "NMK"):
+        raise ValueError(f"Unsupported tiling loop order: {order!r}")
+    if m < 0 or k < 0 or n < 0 or eps_num < 0 or eps_den <= 0:
+        raise ValueError("Invalid dimensions or error budget parameters")
+    D = _FLOAT_PREC_DEN[elem]
+    ns = _ident(name)
+
+    if tile_sizes is None:
+        return f"""{_float_sem_prelude()}
+
+namespace {ns}_FloatFusionCert
+open FloatSem
+
+/-- Machine-checked IEEE-754 (`{elem}`, `u = 1/{D}`) Higham error-budget certificate:
+    `fl(A * fl(B + C))` differs from `fl(fl(A * B) + fl(A * C))` by at most
+    `({eps_num}/{eps_den}) * (|A|*|B| + |A|*|C|)` entrywise. -/
+theorem float_fusion_within_budget
+    (M : FloatModel ((1 : Rat) / ({D} : Rat)))
+    (A : RMat {m} {k}) (B C : RMat {k} {n})
+    (i : Fin {m}) (j : Fin {n}) :
+    (flMatMul M A (flMatAdd M B C) (rMatZero {m} {n}) i j
+      - flMatAdd M (flMatMul M A B (rMatZero {m} {n})) (flMatMul M A C (rMatZero {m} {n})) i j).abs
+      ≤ (({eps_num} : Rat) / ({eps_den} : Rat)) * (rMatAbsMul A B i j + rMatAbsMul A C i j) := by
+  have hbud : (2 : Rat) * gamma ((1 : Rat) / ({D} : Rat)) ({k} + 2) ≤ ({eps_num} : Rat) / ({eps_den} : Rat) :=
+    mul_gamma_le_of_nat 2 {D} ({k} + 2) {eps_num} {eps_den} (by omega) (by omega) (by omega) (by omega)
+  exact flMatMul_distrib_fusion_within_budget M hbud A B C i j
+
+#print axioms float_fusion_within_budget
+
+end {ns}_FloatFusionCert
+"""
+
+    tm, tn, tk = tile_sizes
+    if tm < 0 or tn < 0 or tk < 0:
+        raise ValueError(f"Tile sizes must be non-negative Nat literals, got {tile_sizes}")
+    tiled_fn = "genTiledMatMulMNK" if order == "MNK" else "genTiledMatMulNMK"
+    tiled_thm = "genTiledMatMulMNK_exact" if order == "MNK" else "genTiledMatMulNMK_exact"
+
+    return f"""{_float_sem_prelude()}
+
+namespace {ns}_FloatFusionTiledCert
+open FloatSem
+
+/-- Strict bit-exactness of 3D non-dividing `{order}({tm},{tn},{tk})` in-place tiling
+    for ANY non-associative, non-commutative `(fadd, fmul)` (zero extra FP error). -/
+theorem float_tiling_bit_exact {{α : Type}} (fadd fmul : α → α → α)
+    (A : GMat α {m} {k}) (B : GMat α {k} {n}) (C : GMat α {m} {n}) :
+    {tiled_fn} fadd fmul A B C {tm} {tn} {tk} (by decide) (by decide) (by decide)
+      = genMatMul fadd fmul A B C :=
+  {tiled_thm} fadd fmul A B C {tm} {tn} {tk} (by decide) (by decide) (by decide)
+
+/-- Atomic End-to-End IEEE-754 (`{elem}`, `u = 1/{D}`) Certificate:
+    3D `{order}({tm},{tn},{tk})`-tiled fused `fl(A * fl(B + C))` differs from unfused
+    `fl(fl(A * B) + fl(A * C))` by at most `({eps_num}/{eps_den}) * (|A|*|B| + |A|*|C|)`
+    (with ZERO additional rounding error introduced by 3D tiling). -/
+theorem float_fusion_tiled_within_budget
+    (M : FloatModel ((1 : Rat) / ({D} : Rat)))
+    (A : RMat {m} {k}) (B C : RMat {k} {n})
+    (i : Fin {m}) (j : Fin {n}) :
+    ({tiled_fn} M.fadd M.fmul A (flMatAdd M B C) (rMatZero {m} {n}) {tm} {tn} {tk} (by decide) (by decide) (by decide) i j
+      - flMatAdd M (flMatMul M A B (rMatZero {m} {n})) (flMatMul M A C (rMatZero {m} {n})) i j).abs
+      ≤ (({eps_num} : Rat) / ({eps_den} : Rat)) * (rMatAbsMul A B i j + rMatAbsMul A C i j) := by
+  have ht := float_tiling_bit_exact M.fadd M.fmul A (flMatAdd M B C) (rMatZero {m} {n})
+  have hpt :
+      {tiled_fn} M.fadd M.fmul A (flMatAdd M B C) (rMatZero {m} {n}) {tm} {tn} {tk} (by decide) (by decide) (by decide) i j
+      = flMatMul M A (flMatAdd M B C) (rMatZero {m} {n}) i j := by
+    rw [ht]; rfl
+  rw [hpt]
+  have hbud : (2 : Rat) * gamma ((1 : Rat) / ({D} : Rat)) ({k} + 2) ≤ ({eps_num} : Rat) / ({eps_den} : Rat) :=
+    mul_gamma_le_of_nat 2 {D} ({k} + 2) {eps_num} {eps_den} (by omega) (by omega) (by omega) (by omega)
+  exact flMatMul_distrib_fusion_within_budget M hbud A B C i j
+
+#print axioms float_fusion_tiled_within_budget
+
+end {ns}_FloatFusionTiledCert
+"""
+
+
+def export_float_splitk_budget_proof(
+    name: str,
+    k1: int,
+    k2: int,
+    *,
+    elem: str = "f32",
+    eps_num: int = 1,
+    eps_den: int = 100000,
+) -> str:
+    """Emit a Lean 4 certificate proving two-way Split-K (`k1 + k2`) floating-point
+    reduction stays within `eps_num / eps_den * (|a|·|b|)` of sequential `flDotAcc`."""
+    if elem not in _FLOAT_PREC_DEN:
+        raise ValueError(f"Unsupported IEEE-754 float element type: {elem!r}")
+    if k1 < 0 or k2 < 0 or eps_num < 0 or eps_den <= 0:
+        raise ValueError("Invalid Split-K dimensions or budget parameters")
+    D = _FLOAT_PREC_DEN[elem]
+    ns = _ident(name)
+    steps = k1 + k2 + 2
+
+    return f"""{_float_sem_prelude()}
+
+namespace {ns}_FloatSplitKCert
+open FloatSem
+
+theorem float_splitk_within_budget
+    (M : FloatModel ((1 : Rat) / ({D} : Rat)))
+    (a b : Fin ({k1} + {k2}) → Rat) :
+    (M.fadd
+        (flDotAcc M 0 (fun i : Fin {k1} => a ⟨i.val, by omega⟩) (fun i : Fin {k1} => b ⟨i.val, by omega⟩))
+        (flDotAcc M 0 (fun j : Fin {k2} => a ⟨{k1} + j.val, by omega⟩) (fun j : Fin {k2} => b ⟨{k1} + j.val, by omega⟩))
+      - flDotAcc M 0 a b).abs
+      ≤ (({eps_num} : Rat) / ({eps_den} : Rat)) * rAbsDot a b := by
+  have hbud : (2 : Rat) * gamma ((1 : Rat) / ({D} : Rat)) ({k1} + {k2} + 2) ≤ ({eps_num} : Rat) / ({eps_den} : Rat) :=
+    mul_gamma_le_of_nat 2 {D} ({k1} + {k2} + 2) {eps_num} {eps_den} (by omega) (by omega) (by omega) (by omega)
+  exact flSplitK_within_budget M hbud a b
+
+#print axioms float_splitk_within_budget
+
+end {ns}_FloatSplitKCert
+"""
+

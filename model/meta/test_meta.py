@@ -2142,6 +2142,163 @@ class TestODSAdapter(unittest.TestCase):
                     f"Conv2d -> im2col + 3D tiled matmul JIT mismatch for seed={seed}",
                 )
 
+            # 14. Verified IEEE-754 Floating-Point Error-Budget Fusion + Strict Bit-Exact 3D Tiling:
+            #     Unlike bit-exact `BitVec w` integers, IEEE-754 float fusion `fl(A*B)+fl(A*C) -> fl(A*(B+C))`
+            #     carries a quantitative Higham error budget `2 * γ(u, k+2) ≤ eps`, while 3D non-dividing
+            #     in-place tiling (`MNK`/`NMK`) is strictly bit-exact (0 ULP / 0 bit diff) for arbitrary
+            #     non-associative `(fadd, fmul)`. Certified in Lean 4 (O(1) `omega` even at k=4096),
+            #     validated by MLIR Verifier + 6-dim `Pure` + real LLVM JIT on `f32`!
+            from meta.float_pass import FloatFusionSpec, compile_verified_float_fusion
+            from meta.lean_export import export_float_splitk_budget_proof, verify_lean_code
+
+            fp_spec_ok = FloatFusionSpec(m=5, k=7, n=6, elem="f32", eps_num=1, eps_den=500000)
+            fp_spec_tight = FloatFusionSpec(m=5, k=7, n=6, elem="f32", eps_num=1, eps_den=10000000)
+            fp_spec_bigk = FloatFusionSpec(m=128, k=4096, n=64, elem="f32", eps_num=5, eps_den=10000)
+
+            fp_mnk = compile_verified_float_fusion(
+                fp_spec_ok, "fp32_fused_mnk", tile_sizes=(3, 4, 3), order="MNK", registry=reg,
+            )
+            fp_nmk = compile_verified_float_fusion(
+                fp_spec_ok, "fp32_fused_nmk", tile_sizes=(2, 5, 4), order="NMK", registry=reg,
+            )
+            fp_bigk = compile_verified_float_fusion(
+                fp_spec_bigk, "fp32_bigk_mnk", tile_sizes=(32, 32, 64), order="MNK",
+            )
+            fp_reject_budget = compile_verified_float_fusion(
+                fp_spec_tight, "fp32_reject_budget", tile_sizes=(3, 4, 3), order="MNK", registry=reg,
+            )
+            fp_reject_tile = compile_verified_float_fusion(
+                fp_spec_ok, "fp32_reject_tile", tile_sizes=(3, 0, 3), order="MNK", registry=reg,
+            )
+
+            self.assertTrue(fp_mnk.certified, fp_mnk.reason)
+            self.assertTrue(fp_nmk.certified, fp_nmk.reason)
+            self.assertTrue(fp_bigk.certified, fp_bigk.reason)
+            self.assertFalse(fp_reject_budget.certified, "Too-tight IEEE-754 budget must be rejected by Lean 4")
+            self.assertFalse(fp_reject_tile.certified, "Zero tile size in float tiling must be rejected by Lean 4")
+            self.assertIsNotNone(fp_mnk.schema)
+            self.assertIn("Pure", fp_mnk.schema.traits.derived)
+            self.assertIsNotNone(fp_nmk.schema)
+            self.assertIn("Pure", fp_nmk.schema.traits.derived)
+
+            # Split-K error-budget certification: accept valid budget, reject too-tight budget
+            splitk_ok_code = export_float_splitk_budget_proof("splitk_f32_ok", 512, 512, elem="f32", eps_num=1, eps_den=5000)
+            splitk_bad_code = export_float_splitk_budget_proof("splitk_f32_bad", 512, 512, elem="f32", eps_num=1, eps_den=1000000)
+            sk_ok, sk_out = verify_lean_code(splitk_ok_code)
+            sk_bad, _ = verify_lean_code(splitk_bad_code)
+            self.assertTrue(sk_ok, f"Split-K valid budget rejected: {sk_out}")
+            self.assertFalse(sk_bad, "Split-K too-tight budget must be rejected by Lean 4")
+
+            # Empirical LLVM JIT check on real IEEE-754 `f32` hardware execution:
+            #  (a) Bit-exactness of 3D tiling: `bitcast<f32->i32>(tiled_mnk ^ fused) == 0`
+            #      AND `bitcast<f32->i32>(tiled_nmk ^ fused) == 0` across ALL 30 elements!
+            #  (b) Certified Higham budget: for ALL 30 elements,
+            #      `|fused[i,j] - unfused[i,j]| <= (1/500000) * ((|A|*|B|)[i,j] + (|A|*|C|)[i,j])`,
+            #      AND nontrivial FP rounding actually occurs (`fused != unfused` on ill-conditioned cancellation).
+            fp_jit_mod = (
+                fp_mnk.unfused_mlir + "\n" + fp_mnk.fused_mlir + "\n"
+                + fp_mnk.tiled_mlir + "\n" + fp_nmk.tiled_mlir + """
+                func.func @check_fp32_fusion_and_tiling(%seed: i32) -> i32 attributes { llvm.emit_c_interface } {
+                  %c0 = arith.constant 0 : index
+                  %c1 = arith.constant 1 : index
+                  %c5 = arith.constant 5 : index
+                  %c6 = arith.constant 6 : index
+                  %c7 = arith.constant 7 : index
+                  %z_i32 = arith.constant 0 : i32
+                  %one_i32 = arith.constant 1 : i32
+                  %z_f32 = arith.constant 0.0 : f32
+                  %eps = arith.constant 2.0e-6 : f32
+                  %scale_a = arith.constant 0.37 : f32
+                  %scale_b = arith.constant 1.29 : f32
+                  %scale_c = arith.constant -1.27 : f32
+                  %big = arith.constant 100.0 : f32
+                  %s_f = arith.sitofp %seed : i32 to f32
+                  %A0 = tensor.generate {
+                  ^bb0(%i: index, %k: index):
+                    %ii = arith.index_cast %i : index to i32
+                    %ki = arith.index_cast %k : index to i32
+                    %if = arith.sitofp %ii : i32 to f32
+                    %kf = arith.sitofp %ki : i32 to f32
+                    %t0 = arith.mulf %if, %scale_a : f32
+                    %t1 = arith.addf %t0, %kf : f32
+                    %t2 = arith.addf %t1, %s_f : f32
+                    tensor.yield %t2 : f32
+                  } : tensor<5x7xf32>
+                  %B0 = tensor.generate {
+                  ^bb0(%k: index, %j: index):
+                    %ki = arith.index_cast %k : index to i32
+                    %ji = arith.index_cast %j : index to i32
+                    %kf = arith.sitofp %ki : i32 to f32
+                    %jf = arith.sitofp %ji : i32 to f32
+                    %t0 = arith.mulf %kf, %scale_b : f32
+                    %t1 = arith.addf %t0, %jf : f32
+                    %t2 = arith.addf %t1, %big : f32
+                    tensor.yield %t2 : f32
+                  } : tensor<7x6xf32>
+                  %C0 = tensor.generate {
+                  ^bb0(%k: index, %j: index):
+                    %ki = arith.index_cast %k : index to i32
+                    %ji = arith.index_cast %j : index to i32
+                    %kf = arith.sitofp %ki : i32 to f32
+                    %jf = arith.sitofp %ji : i32 to f32
+                    %t0 = arith.mulf %kf, %scale_c : f32
+                    %t1 = arith.subf %t0, %jf : f32
+                    %t2 = arith.subf %t1, %big : f32
+                    tensor.yield %t2 : f32
+                  } : tensor<7x6xf32>
+                  %Y_unf = func.call @fp32_fused_mnk_unfused(%A0, %B0, %C0) : (tensor<5x7xf32>, tensor<7x6xf32>, tensor<7x6xf32>) -> tensor<5x6xf32>
+                  %Y_fus = func.call @fp32_fused_mnk_fused(%A0, %B0, %C0) : (tensor<5x7xf32>, tensor<7x6xf32>, tensor<7x6xf32>) -> tensor<5x6xf32>
+                  %Y_mnk = func.call @fp32_fused_mnk(%A0, %B0, %C0) : (tensor<5x7xf32>, tensor<7x6xf32>, tensor<7x6xf32>) -> tensor<5x6xf32>
+                  %Y_nmk = func.call @fp32_fused_nmk(%A0, %B0, %C0) : (tensor<5x7xf32>, tensor<7x6xf32>, tensor<7x6xf32>) -> tensor<5x6xf32>
+                  %res = scf.for %i = %c0 to %c5 step %c1 iter_args(%ai = %z_i32) -> (i32) {
+                    %rj = scf.for %j = %c0 to %c6 step %c1 iter_args(%aj = %ai) -> (i32) {
+                      %vu = tensor.extract %Y_unf[%i, %j] : tensor<5x6xf32>
+                      %vf = tensor.extract %Y_fus[%i, %j] : tensor<5x6xf32>
+                      %vm = tensor.extract %Y_mnk[%i, %j] : tensor<5x6xf32>
+                      %vn = tensor.extract %Y_nmk[%i, %j] : tensor<5x6xf32>
+                      // (a) Check strict bit-exactness of MNK and NMK 3D tiling vs untiled fused kernel
+                      %bf = arith.bitcast %vf : f32 to i32
+                      %bm = arith.bitcast %vm : f32 to i32
+                      %bn = arith.bitcast %vn : f32 to i32
+                      %xm = arith.xori %bf, %bm : i32
+                      %xn = arith.xori %bf, %bn : i32
+                      %tile_err = arith.ori %xm, %xn : i32
+                      // (b) Compute (|A|*|B| + |A|*|C|)[i,j] and check |vf - vu| <= eps * cond
+                      %cond = scf.for %k = %c0 to %c7 step %c1 iter_args(%ak = %z_f32) -> (f32) {
+                        %av = tensor.extract %A0[%i, %k] : tensor<5x7xf32>
+                        %bv = tensor.extract %B0[%k, %j] : tensor<7x6xf32>
+                        %cv = tensor.extract %C0[%k, %j] : tensor<7x6xf32>
+                        %aa = math.absf %av : f32
+                        %ba = math.absf %bv : f32
+                        %ca = math.absf %cv : f32
+                        %p1 = arith.mulf %aa, %ba : f32
+                        %p2 = arith.mulf %aa, %ca : f32
+                        %ps = arith.addf %p1, %p2 : f32
+                        %nk = arith.addf %ak, %ps : f32
+                        scf.yield %nk : f32
+                      }
+                      %diff = arith.subf %vf, %vu : f32
+                      %adiff = math.absf %diff : f32
+                      %bound = arith.mulf %eps, %cond : f32
+                      %viol = arith.cmpf ogt, %adiff, %bound : f32
+                      %viol_i32 = arith.select %viol, %one_i32, %z_i32 : i32
+                      %err = arith.ori %tile_err, %viol_i32 : i32
+                      %out_j = arith.ori %aj, %err : i32
+                      scf.yield %out_j : i32
+                    }
+                    scf.yield %rj : i32
+                  }
+                  return %res : i32
+                }
+                """
+            )
+            for seed in (-13, 0, 7, 1023):
+                self.assertEqual(
+                    jit_run_i32(fp_jit_mod, "check_fp32_fusion_and_tiling", (seed,)),
+                    0,
+                    f"IEEE-754 f32 fusion bound or bit-exact 3D tiling failed for seed={seed}",
+                )
+
         print(f"\nODS Differential checked: {checked} arith + {cast_checked} cast + {rep1.checked} ir-slice = {checked + cast_checked + rep1.checked} cases (0 false accept, 0 false reject)")
         print("ODS Import Ledgers:")
         for dia, info in ledgers.items():

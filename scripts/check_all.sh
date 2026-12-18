@@ -13,10 +13,11 @@ PYTHONPATH=model "$PY" -W ignore::ResourceWarning -m unittest discover -s model/
 
 LEAN_BIN="${LEAN:-$(command -v lean || echo "$HOME/.elan/bin/lean")}"
 if [ -x "$LEAN_BIN" ]; then
-  echo "==> Machine-checking Lean 4 formal proofs (MetaModel, LinalgSem, TilingSem, ConvSem)..."
+  echo "==> Machine-checking Lean 4 formal proofs (MetaModel, LinalgSem, TilingSem, ConvSem, FloatSem)..."
   "$LEAN_BIN" formal/MetaModel.lean
   "$LEAN_BIN" formal/LinalgSem.lean
   "$LEAN_BIN" formal/TilingSem.lean
   "$LEAN_BIN" formal/ConvSem.lean
+  "$LEAN_BIN" formal/FloatSem.lean
   echo "Lean 4 formal verification: OK"
 fi

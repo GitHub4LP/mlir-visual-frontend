@@ -471,6 +471,7 @@ def jit_run_i32(mlir_src: str, func_name: str, args: Sequence[int]) -> int:
             "lower-affine,"
             "convert-scf-to-cf,"
             "convert-cf-to-llvm,"
+            "convert-math-to-llvm,"
             "convert-arith-to-llvm,"
             "finalize-memref-to-llvm,"
             "convert-func-to-llvm,"
