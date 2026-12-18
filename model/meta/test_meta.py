@@ -2299,6 +2299,91 @@ class TestODSAdapter(unittest.TestCase):
                     f"IEEE-754 f32 fusion bound or bit-exact 3D tiling failed for seed={seed}",
                 )
 
+            # 15. Native MLIR IRDL `@proof` Dialect + Zero-Semantic-Gap `MLIR <-> Lean 4 MlirCore` Bridge:
+            #     (a) Register `@proof` dialect natively in MLIR via IRDL (`allow_unregistered_dialects = False`),
+            #         confirm native MLIR Verifier accepts valid `@proof.assert_eq` & rejects mismatched types.
+            #     (b) Pass real MLIR carrying `proof.assert_eq` ghost ops into Lean 4's universally-proved
+            #         `MlirCore.compileVerified` pass, which canonicalizes commutative ops AND erases all
+            #         `proof.*` ghost ops (via `eraseProofs_sound`), then re-emit to MLIR + LLVM JIT!
+            from meta.proof_dialect import (
+                compile_mlir_via_lean_core,
+                register_proof_dialect_in_metamodel,
+                verify_mlir_with_proof_dialect,
+            )
+
+            register_proof_dialect_in_metamodel(reg)
+            self.assertIn("proof.assert_eq", reg)
+            self.assertIn("Pure", reg.get("proof.assert_eq").schema.traits.derived)
+
+            proof_mlir_good = """
+            module {
+              func.func @poly_with_proof(%x: i32, %y: i32, %z: i32) -> i32 {
+                %s = arith.addi %y, %x : i32
+                %lhs = arith.muli %s, %z : i32
+                %p1 = arith.muli %z, %y : i32
+                %p2 = arith.muli %z, %x : i32
+                %rhs = arith.addi %p1, %p2 : i32
+                "proof.assert_eq"(%lhs, %rhs) : (i32, i32) -> ()
+                return %lhs : i32
+              }
+            }
+            """
+            proof_mlir_false_oblig = """
+            module {
+              func.func @false_proof(%x: i32, %y: i32) -> i32 {
+                %d1 = arith.subi %x, %y : i32
+                %d2 = arith.subi %y, %x : i32
+                "proof.assert_eq"(%d1, %d2) : (i32, i32) -> ()
+                return %d1 : i32
+              }
+            }
+            """
+            proof_mlir_bad_ty = """
+            module {
+              func.func @bad_proof(%x: i32, %y: i64) {
+                "proof.assert_eq"(%x, %y) : (i32, i64) -> ()
+                return
+              }
+            }
+            """
+            self.assertTrue(verify_mlir_with_proof_dialect(proof_mlir_good))
+            self.assertTrue(verify_mlir_with_proof_dialect(proof_mlir_false_oblig))
+            self.assertFalse(verify_mlir_with_proof_dialect(proof_mlir_bad_ty))
+
+            br = compile_mlir_via_lean_core(
+                proof_mlir_good,
+                func_name="poly_with_proof",
+                out_func_name="poly_compiled_by_lean",
+                emit_c_interface=True,
+            )
+            self.assertTrue(br.certified, br.reason)
+            # Confirm Lean 4 discharged `(y+x)*z = z*y + z*x`, erased `proof.assert_eq`,
+            # eliminated ALL 3 dead proof-witness ops (`%p1`, `%p2`, `%rhs`) via universally proved DCE,
+            # and canonicalized operand order!
+            self.assertNotIn("proof.assert_eq", br.compiled_mlir)
+            self.assertIn("arith.addi %arg0, %arg1", br.compiled_mlir)
+            compiled_arith_ops = [ln for ln in br.compiled_mlir.splitlines() if " = arith." in ln]
+            self.assertEqual(len(compiled_arith_ops), 2, f"Expected dead proof-witness ops erased, got:\n{br.compiled_mlir}")
+
+            # Negative semantic test: well-typed MLIR with FALSE `@proof.assert_eq(x-y, y-x)` MUST be rejected by Lean 4!
+            br_false = compile_mlir_via_lean_core(
+                proof_mlir_false_oblig,
+                func_name="false_proof",
+                out_func_name="false_compiled",
+            )
+            self.assertFalse(br_false.certified, "False @proof.assert_eq obligation must be rejected by Lean 4")
+
+            # Execute Lean-compiled MLIR directly on LLVM ExecutionEngine JIT
+            for xv, yv, zv in ((7, 11, 3), (-5, 19, -4), (0x1234567, -99, 17)):
+                expected = ((xv + yv) * zv) & 0xFFFFFFFF
+                if expected >= 0x80000000:
+                    expected -= 0x100000000
+                self.assertEqual(
+                    jit_run_i32(br.compiled_mlir, "poly_compiled_by_lean", (xv, yv, zv)),
+                    expected,
+                    f"Lean MlirCore compiled MLIR JIT mismatch for ({xv}, {yv}, {zv})",
+                )
+
         print(f"\nODS Differential checked: {checked} arith + {cast_checked} cast + {rep1.checked} ir-slice = {checked + cast_checked + rep1.checked} cases (0 false accept, 0 false reject)")
         print("ODS Import Ledgers:")
         for dia, info in ledgers.items():
