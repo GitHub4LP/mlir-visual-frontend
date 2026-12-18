@@ -2309,6 +2309,7 @@ class TestODSAdapter(unittest.TestCase):
                 compile_mlir_via_lean_core,
                 register_proof_dialect_in_metamodel,
                 verify_mlir_with_proof_dialect,
+                verify_module_equiv_via_lean_core,
             )
 
             register_proof_dialect_in_metamodel(reg)
@@ -2383,6 +2384,163 @@ class TestODSAdapter(unittest.TestCase):
                     expected,
                     f"Lean MlirCore compiled MLIR JIT mismatch for ({xv}, {yv}, {zv})",
                 )
+
+            # 15b. Nested-Region `scf.if` + Path-Sensitive `@proof.assert_eq` in BOTH branches + Recursive Region-Aware DCE:
+            #      Lean 4 discharges `@proof.assert_eq` inside both `then` and `else` regions for ALL bitwidths `w`,
+            #      canonicalizes commutative ops inside nested regions, erases `@proof.assert_eq` AND eliminates ALL dead
+            #      proof-witness ops inside BOTH regions while preserving captured outer SSA values!
+            proof_mlir_nested_if = """
+            module {
+              func.func @branch_with_proof(%x: i32, %y: i32, %z: i32) -> i32 {
+                %cond = arith.cmpi slt, %x, %y : i32
+                %res = scf.if %cond -> (i32) {
+                  %s = arith.addi %y, %x : i32
+                  %lhs = arith.muli %s, %z : i32
+                  %w0 = arith.muli %z, %y : i32
+                  %w1 = arith.muli %z, %x : i32
+                  %w2 = arith.addi %w0, %w1 : i32
+                  "proof.assert_eq"(%lhs, %w2) : (i32, i32) -> ()
+                  scf.yield %lhs : i32
+                } else {
+                  %a = arith.xori %x, %y : i32
+                  %b = arith.xori %y, %x : i32
+                  "proof.assert_eq"(%a, %b) : (i32, i32) -> ()
+                  scf.yield %a : i32
+                }
+                return %res : i32
+              }
+            }
+            """
+            self.assertTrue(verify_mlir_with_proof_dialect(proof_mlir_nested_if))
+            br_if = compile_mlir_via_lean_core(
+                proof_mlir_nested_if,
+                func_name="branch_with_proof",
+                out_func_name="branch_compiled_by_lean",
+                emit_c_interface=True,
+            )
+            self.assertTrue(br_if.certified, br_if.reason)
+            self.assertNotIn("proof.assert_eq", br_if.compiled_mlir)
+            self.assertIn("scf.if", br_if.compiled_mlir)
+            # Inside the `then` branch, `arith.addi %arg1, %arg0` was canonicalized to `arith.addi %arg0, %arg1`
+            self.assertIn("arith.addi %arg0, %arg1", br_if.compiled_mlir)
+            # Original had 8 arith ops (1 cmpi + 5 in then + 2 in else); recursive region-aware DCE must
+            # eliminate ALL 4 dead proof-witness ops (3 in then + 1 in else), leaving exactly 4 arith ops!
+            nested_arith_ops = [ln for ln in br_if.compiled_mlir.splitlines() if " = arith." in ln]
+            self.assertEqual(
+                len(nested_arith_ops),
+                4,
+                f"Expected recursive region-aware DCE to leave 4 arith ops, got:\n{br_if.compiled_mlir}",
+            )
+            # JIT-execute Lean-compiled nested `scf.if` MLIR across inputs hitting BOTH `then` (x < y) and `else` (x >= y)
+            for xv, yv, zv in ((3, 11, 5), (-10, 4, -7), (15, 3, 9), (7, 7, 13)):
+                expected = (((xv + yv) * zv) if xv < yv else (xv ^ yv)) & 0xFFFFFFFF
+                if expected >= 0x80000000:
+                    expected -= 0x100000000
+                self.assertEqual(
+                    jit_run_i32(br_if.compiled_mlir, "branch_compiled_by_lean", (xv, yv, zv)),
+                    expected,
+                    f"Lean MlirCore nested scf.if JIT mismatch for ({xv}, {yv}, {zv})",
+                )
+
+            # Negative nested-region test: false `@proof.assert_eq` hidden inside the `else` branch MUST be rejected!
+            proof_mlir_nested_bad_else = """
+            module {
+              func.func @branch_bad_else(%x: i32, %y: i32) -> i32 {
+                %cond = arith.cmpi slt, %x, %y : i32
+                %res = scf.if %cond -> (i32) {
+                  %s1 = arith.addi %x, %y : i32
+                  %s2 = arith.addi %y, %x : i32
+                  "proof.assert_eq"(%s1, %s2) : (i32, i32) -> ()
+                  scf.yield %s1 : i32
+                } else {
+                  %d1 = arith.subi %x, %y : i32
+                  %d2 = arith.subi %y, %x : i32
+                  "proof.assert_eq"(%d1, %d2) : (i32, i32) -> ()
+                  scf.yield %d1 : i32
+                }
+                return %res : i32
+              }
+            }
+            """
+            self.assertTrue(verify_mlir_with_proof_dialect(proof_mlir_nested_bad_else))
+            br_if_bad = compile_mlir_via_lean_core(
+                proof_mlir_nested_bad_else,
+                func_name="branch_bad_else",
+            )
+            self.assertFalse(
+                br_if_bad.certified,
+                "False @proof.assert_eq hidden inside scf.if else-branch must be rejected by Lean 4",
+            )
+
+            # 15c. Module-Level `@proof.equiv` Verification across `scf.if` Functions (∀ w : Nat):
+            mod_equiv_good = """
+            module {
+              func.func @spec_if(%x: i32, %y: i32, %z: i32) -> i32 {
+                %c = arith.cmpi slt, %x, %y : i32
+                %r = scf.if %c -> (i32) {
+                  %s = arith.addi %y, %x : i32
+                  %p = arith.muli %s, %z : i32
+                  scf.yield %p : i32
+                } else {
+                  %d = arith.xori %x, %y : i32
+                  scf.yield %d : i32
+                }
+                return %r : i32
+              }
+              func.func @opt_if(%x: i32, %y: i32, %z: i32) -> i32 {
+                %c = arith.cmpi slt, %x, %y : i32
+                %r = scf.if %c -> (i32) {
+                  %p1 = arith.muli %z, %x : i32
+                  %p2 = arith.muli %z, %y : i32
+                  %s = arith.addi %p2, %p1 : i32
+                  scf.yield %s : i32
+                } else {
+                  %d = arith.xori %y, %x : i32
+                  scf.yield %d : i32
+                }
+                return %r : i32
+              }
+              "proof.equiv"() {lhs = @spec_if, rhs = @opt_if} : () -> ()
+            }
+            """
+            self.assertTrue(verify_mlir_with_proof_dialect(mod_equiv_good))
+            eq_ok = verify_module_equiv_via_lean_core(mod_equiv_good)
+            self.assertTrue(eq_ok.certified, eq_ok.reason)
+            self.assertEqual(eq_ok.equiv_pairs, (("spec_if", "opt_if"),))
+
+            mod_equiv_bad = """
+            module {
+              func.func @spec_if(%x: i32, %y: i32) -> i32 {
+                %c = arith.cmpi slt, %x, %y : i32
+                %r = scf.if %c -> (i32) {
+                  %s = arith.addi %x, %y : i32
+                  scf.yield %s : i32
+                } else {
+                  %d = arith.subi %x, %y : i32
+                  scf.yield %d : i32
+                }
+                return %r : i32
+              }
+              func.func @buggy_if(%x: i32, %y: i32) -> i32 {
+                %c = arith.cmpi slt, %x, %y : i32
+                %r = scf.if %c -> (i32) {
+                  %s = arith.addi %y, %x : i32
+                  scf.yield %s : i32
+                } else {
+                  %d = arith.subi %y, %x : i32
+                  scf.yield %d : i32
+                }
+                return %r : i32
+              }
+              "proof.equiv"() {lhs = @spec_if, rhs = @buggy_if} : () -> ()
+            }
+            """
+            self.assertTrue(verify_mlir_with_proof_dialect(mod_equiv_bad))
+            eq_bad = verify_module_equiv_via_lean_core(mod_equiv_bad)
+            self.assertFalse(
+                eq_bad.certified,
+                "Non-equivalent @proof.equiv (bug in scf.if else branch) must be rejected by Lean 4",
+            )
 
         print(f"\nODS Differential checked: {checked} arith + {cast_checked} cast + {rep1.checked} ir-slice = {checked + cast_checked + rep1.checked} cases (0 false accept, 0 false reject)")
         print("ODS Import Ledgers:")

@@ -8,18 +8,23 @@
    - `proof.budget {eps_num = ..., eps_den = ...}` — quantitative FP error-budget obligation.
    Also registers `@proof` ops into the 6-dim unified metamodel `Registry` as `Pure` + `Speculatable`.
 
-2. **Single-Source-of-Truth `mlir.ir <-> Lean 4 MlirCore` Generic Bridge**:
-   - Serializes a real parsed `mlir.ir.Operation` (`func.func`) directly into a
-     Lean 4 `MlirCore.MlirFunc` term (preserving all compute ops AND `proof.*` ghost ops).
-   - Executes Lean 4's universally-proved `MlirCore.compileVerified` pass directly
-     on that `MlirFunc` (which applies sound rewrite rules to fixpoint AND erases
-     all `proof.*` ghost ops via `eraseProofs_sound`).
-   - Emits the transformed `MlirFunc` back to real MLIR assembly, verifies it with
-     the native MLIR Verifier (with `allow_unregistered_dialects = False`), and
-     runs it through LLVM ExecutionEngine JIT.
+2. **Single-Source-of-Truth Nested-Region `mlir.ir <-> Lean 4 MlirCore` Generic Bridge**:
+   - Precompiles `formal/MlirCore.lean` once to a content-hashed `.olean` cache so
+     bridge invocations import `MlirCore` in milliseconds (`LEAN_PATH=<cache>`).
+   - Parses real `mlir.ir.Module`s — including arbitrarily nested `scf.if` regions,
+     `arith.cmpi`/`arith.select`, intra-function `@proof.assert_eq` inside branches,
+     and module-level `@proof.equiv` — directly into Lean 4 `MlirCore` ASTs.
+   - Gate A: Discharges ALL path-sensitive `@proof.assert_eq` (or module-level
+     `@proof.equiv`) obligations universally over ALL bitwidths `w : Nat` (0 `sorryAx`).
+   - Gate B: Runs Lean 4's universally-proved `MlirCore.compileVerifiedDCE` pass
+     (recursive canonicalization + ghost `@proof.*` erasure + recursive region-aware
+     DCE eliminating dead proof witnesses across nested regions).
+   - Re-emits the Lean-produced AST back to real MLIR, verifies it with the native
+     MLIR Verifier (`allow_unregistered_dialects = False`), ready for LLVM JIT.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -49,20 +54,35 @@ irdl.dialect @proof {
   }
   irdl.operation @equiv {
     %0 = irdl.any
+    %1 = irdl.any
     irdl.attributes {
       "lhs" = %0,
-      "rhs" = %0
+      "rhs" = %1
     }
   }
   irdl.operation @budget {
     %0 = irdl.any
+    %1 = irdl.any
     irdl.attributes {
       "eps_num" = %0,
-      "eps_den" = %0
+      "eps_den" = %1
     }
   }
 }
 """
+
+_CMPI_ENUM_TO_STR: Dict[int, str] = {
+    0: "eq",
+    1: "ne",
+    2: "slt",
+    3: "sle",
+    4: "sgt",
+    5: "sge",
+    6: "ult",
+    7: "ule",
+    8: "ugt",
+    9: "uge",
+}
 
 
 def load_proof_dialect(ctx) -> None:
@@ -128,12 +148,48 @@ def verify_mlir_with_proof_dialect(mlir_src: str) -> bool:
         return False
 
 
+def _ensure_mlir_core_olean(exe: str) -> str:
+    """Precompile `formal/MlirCore.lean` once into a content-hashed `.olean` cache directory."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    core_path = os.path.normpath(os.path.join(here, "..", "..", "formal", "MlirCore.lean"))
+    with open(core_path, "rb") as f:
+        digest = hashlib.sha256(f.read()).hexdigest()[:16]
+    cache_dir = os.path.join(tempfile.gettempdir(), f"mlir_vf_olean_{digest}")
+    olean_path = os.path.join(cache_dir, "MlirCore.olean")
+    if os.path.exists(olean_path):
+        return cache_dir
+    os.makedirs(cache_dir, exist_ok=True)
+    tmp_olean = os.path.join(cache_dir, f"MlirCore.olean.tmp.{os.getpid()}")
+    proc = subprocess.run(
+        [exe, "-o", tmp_olean, core_path],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if proc.returncode != 0:
+        if os.path.exists(tmp_olean):
+            os.unlink(tmp_olean)
+        raise RuntimeError(
+            f"Failed to compile MlirCore.olean:\n{proc.stdout}\n{proc.stderr}"
+        )
+    os.replace(tmp_olean, olean_path)
+    return cache_dir
+
+
+@dataclass(frozen=True)
+class GenericRegionIR:
+    ops: Tuple["GenericOpIR", ...]
+    yields: Tuple[str, ...]
+
+
 @dataclass(frozen=True)
 class GenericOpIR:
     name: str
     operands: Tuple[str, ...]
     results: Tuple[Tuple[str, str], ...]
     int_attrs: Tuple[Tuple[str, int], ...] = ()
+    str_attrs: Tuple[Tuple[str, str], ...] = ()
+    regions: Tuple[GenericRegionIR, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -145,8 +201,73 @@ class GenericFuncIR:
     ret_val: str
 
 
-def parse_mlir_to_generic_func(mlir_src: str, func_name: Optional[str] = None) -> GenericFuncIR:
-    """Parse a real MLIR module (with native IRDL `@proof` dialect) into `GenericFuncIR`."""
+@dataclass(frozen=True)
+class EquivObligIR:
+    lhs_sym: str
+    rhs_sym: str
+
+
+@dataclass(frozen=True)
+class GenericModuleIR:
+    funcs: Tuple[GenericFuncIR, ...]
+    equivs: Tuple[EquivObligIR, ...] = ()
+
+
+def _parse_block_ops(
+    blk,
+    val_names: Dict,
+    counter: List[int],
+    terminator_name: str,
+) -> Tuple[Tuple[GenericOpIR, ...], Tuple[str, ...], Tuple[str, ...]]:
+    ops: List[GenericOpIR] = []
+    term_vals: Tuple[str, ...] = ()
+    term_types: Tuple[str, ...] = ()
+    for op in blk.operations:
+        op_name = op.operation.name
+        if op_name == terminator_name:
+            term_vals = tuple(val_names[o] for o in op.operands)
+            term_types = tuple(str(o.type) for o in op.operands)
+            continue
+        operands = tuple(val_names[o] for o in op.operands)
+        results: List[Tuple[str, str]] = []
+        for r in op.results:
+            rname = f"v{counter[0]}"
+            counter[0] += 1
+            val_names[r] = rname
+            results.append((rname, str(r.type)))
+        int_attrs: List[Tuple[str, int]] = []
+        str_attrs: List[Tuple[str, str]] = []
+        if op_name == "arith.constant" and "value" in op.attributes:
+            raw_attr = str(op.attributes["value"])
+            val_str = raw_attr.split(":")[0].strip()
+            int_attrs.append(("value", int(val_str)))
+        elif op_name == "arith.cmpi" and "predicate" in op.attributes:
+            raw_pred = str(op.attributes["predicate"]).split(":")[0].strip()
+            pred_str = _CMPI_ENUM_TO_STR[int(raw_pred)]
+            str_attrs.append(("predicate", pred_str))
+        regions: List[GenericRegionIR] = []
+        for reg in op.regions:
+            if len(reg.blocks) == 0:
+                continue
+            rblk = reg.blocks[0]
+            # Regions inherit enclosing SSA scope (MLIR IsolatedFromAbove is false for scf.if).
+            rops, ryields, _ = _parse_block_ops(rblk, dict(val_names), counter, "scf.yield")
+            regions.append(GenericRegionIR(ops=rops, yields=ryields))
+        ops.append(
+            GenericOpIR(
+                name=op_name,
+                operands=operands,
+                results=tuple(results),
+                int_attrs=tuple(int_attrs),
+                str_attrs=tuple(str_attrs),
+                regions=tuple(regions),
+            )
+        )
+    return tuple(ops), term_vals, term_types
+
+
+def parse_mlir_to_generic_module(mlir_src: str) -> GenericModuleIR:
+    """Parse a real MLIR module (with native IRDL `@proof` dialect & nested `scf.if` regions)."""
     from mlir import ir
 
     with ir.Context() as ctx:
@@ -154,53 +275,48 @@ def parse_mlir_to_generic_func(mlir_src: str, func_name: Optional[str] = None) -
         mod = ir.Module.parse(mlir_src, ctx)
         mod.operation.verify()
 
-        target_fn = None
+        funcs: List[GenericFuncIR] = []
+        equivs: List[EquivObligIR] = []
+
         for op in mod.body.operations:
-            if op.operation.name == "func.func":
+            oname = op.operation.name
+            if oname == "func.func":
                 sname = str(op.attributes["sym_name"]).strip('"')
-                if func_name is None or sname == func_name:
-                    target_fn = op
-                    break
-        if target_fn is None:
-            raise ValueError(f"func.func {func_name!r} not found in MLIR module")
+                blk = op.regions[0].blocks[0]
+                val_names: Dict = {}
+                args: List[Tuple[str, str]] = []
+                for idx, arg in enumerate(blk.arguments):
+                    vname = f"arg{idx}"
+                    val_names[arg] = vname
+                    args.append((vname, str(arg.type)))
+                counter = [0]
+                ops, ret_vals, ret_types = _parse_block_ops(blk, val_names, counter, "func.return")
+                if len(ret_vals) != 1:
+                    raise ValueError(f"GenericFuncIR expects single-return func.return in @{sname}")
+                funcs.append(
+                    GenericFuncIR(
+                        sym_name=sname,
+                        args=tuple(args),
+                        ret_type=ret_types[0],
+                        ops=ops,
+                        ret_val=ret_vals[0],
+                    )
+                )
+            elif oname == "proof.equiv":
+                lhs = str(op.attributes["lhs"]).strip().lstrip("@").strip('"')
+                rhs = str(op.attributes["rhs"]).strip().lstrip("@").strip('"')
+                equivs.append(EquivObligIR(lhs_sym=lhs, rhs_sym=rhs))
 
-        sname = str(target_fn.attributes["sym_name"]).strip('"')
-        blk = target_fn.regions[0].blocks[0]
-        val_names: Dict[ir.Value, str] = {}
-        args: List[Tuple[str, str]] = []
-        for idx, arg in enumerate(blk.arguments):
-            vname = f"arg{idx}"
-            val_names[arg] = vname
-            args.append((vname, str(arg.type)))
+        return GenericModuleIR(funcs=tuple(funcs), equivs=tuple(equivs))
 
-        ops: List[GenericOpIR] = []
-        ret_val = ""
-        ret_type = "i32"
-        res_counter = 0
-        for op in blk.operations:
-            op_name = op.operation.name
-            if op_name == "func.return":
-                if len(op.operands) != 1:
-                    raise ValueError("GenericFuncIR expects single-return func.return")
-                ret_val = val_names[op.operands[0]]
-                ret_type = str(op.operands[0].type)
-                continue
-            operands = tuple(val_names[o] for o in op.operands)
-            results: List[Tuple[str, str]] = []
-            for r in op.results:
-                rname = f"v{res_counter}"
-                res_counter += 1
-                val_names[r] = rname
-                results.append((rname, str(r.type)))
-            int_attrs: List[Tuple[str, int]] = []
-            if op_name == "arith.constant" and "value" in op.attributes:
-                raw_attr = str(op.attributes["value"])
-                # e.g. "42 : i32"
-                val_str = raw_attr.split(":")[0].strip()
-                int_attrs.append(("value", int(val_str)))
-            ops.append(GenericOpIR(op_name, operands, tuple(results), tuple(int_attrs)))
 
-        return GenericFuncIR(sname, tuple(args), ret_type, tuple(ops), ret_val)
+def parse_mlir_to_generic_func(mlir_src: str, func_name: Optional[str] = None) -> GenericFuncIR:
+    """Parse a real MLIR module (with native IRDL `@proof` dialect) into `GenericFuncIR`."""
+    gmod = parse_mlir_to_generic_module(mlir_src)
+    for fn in gmod.funcs:
+        if func_name is None or fn.sym_name == func_name:
+            return fn
+    raise ValueError(f"func.func {func_name!r} not found in MLIR module")
 
 
 def _lean_type_expr(ty_str: str) -> str:
@@ -213,17 +329,25 @@ def _lean_type_expr(ty_str: str) -> str:
     return f'MlirType.opaque "{ty_str}"'
 
 
+def _generic_region_to_lean_expr(reg: GenericRegionIR) -> str:
+    ops_s = ", ".join(_generic_op_to_lean_expr(o) for o in reg.ops)
+    yields_s = ", ".join(f'"{y}"' for y in reg.yields)
+    return f"MlirRegion.mk [{ops_s}] [{yields_s}]"
+
+
+def _generic_op_to_lean_expr(op: GenericOpIR) -> str:
+    ops_in = ", ".join(f'"{x}"' for x in op.operands)
+    ops_out = ", ".join(f'("{r}", {_lean_type_expr(t)})' for r, t in op.results)
+    attr_parts: List[str] = [f'("{k}", MlirAttr.int ({v}))' for k, v in op.int_attrs]
+    attr_parts.extend(f'("{k}", MlirAttr.str "{v}")' for k, v in op.str_attrs)
+    attrs_s = ", ".join(attr_parts)
+    regs_s = ", ".join(_generic_region_to_lean_expr(r) for r in op.regions)
+    return f'MlirOp.mk "{op.name}" [{ops_in}] [{ops_out}] [{attrs_s}] [{regs_s}]'
+
+
 def _generic_func_to_lean_expr(fn: GenericFuncIR) -> str:
     args_s = ", ".join(f'("{v}", {_lean_type_expr(t)})' for v, t in fn.args)
-    ops_parts: List[str] = []
-    for op in fn.ops:
-        ops_in = ", ".join(f'"{x}"' for x in op.operands)
-        ops_out = ", ".join(f'("{r}", {_lean_type_expr(t)})' for r, t in op.results)
-        attrs_s = ", ".join(f'("{k}", MlirAttr.int ({v}))' for k, v in op.int_attrs)
-        ops_parts.append(
-            f'{{ name := "{op.name}", operands := [{ops_in}], results := [{ops_out}], attrs := [{attrs_s}] }}'
-        )
-    ops_s = ", ".join(ops_parts)
+    ops_s = ", ".join(_generic_op_to_lean_expr(op) for op in fn.ops)
     return (
         f'{{ symName := "{fn.sym_name}", args := [{args_s}], '
         f'retType := {_lean_type_expr(fn.ret_type)}, '
@@ -231,26 +355,177 @@ def _generic_func_to_lean_expr(fn: GenericFuncIR) -> str:
     )
 
 
-def _emit_generic_func_mlir(fn: GenericFuncIR, emit_c_interface: bool = False) -> str:
-    args_sig = ", ".join(f"%{v}: {t}" for v, t in fn.args)
-    attr_s = " attributes { llvm.emit_c_interface }" if emit_c_interface else ""
-    lines = [f"func.func @{fn.sym_name}({args_sig}) -> {fn.ret_type}{attr_s} {{"]
-    for op in fn.ops:
+def _emit_generic_ops_mlir(
+    ops: Tuple[GenericOpIR, ...],
+    val_types: Dict[str, str],
+    indent: str,
+) -> List[str]:
+    lines: List[str] = []
+    for op in ops:
         if op.name == "arith.constant":
             r, ty = op.results[0]
             val = dict(op.int_attrs)["value"]
-            lines.append(f"  %{r} = arith.constant {val} : {ty}")
+            val_types[r] = ty
+            lines.append(f"{indent}%{r} = arith.constant {val} : {ty}")
+        elif op.name == "arith.cmpi":
+            r, ty = op.results[0]
+            pred = dict(op.str_attrs)["predicate"]
+            op_ty = val_types[op.operands[0]]
+            val_types[r] = ty
+            lines.append(
+                f"{indent}%{r} = arith.cmpi {pred}, %{op.operands[0]}, %{op.operands[1]} : {op_ty}"
+            )
+        elif op.name == "arith.select":
+            r, ty = op.results[0]
+            val_types[r] = ty
+            lines.append(
+                f"{indent}%{r} = arith.select %{op.operands[0]}, %{op.operands[1]}, %{op.operands[2]} : {ty}"
+            )
         elif op.name.startswith("arith.") and len(op.operands) == 2 and len(op.results) == 1:
             r, ty = op.results[0]
-            lines.append(f"  %{r} = {op.name} %{op.operands[0]}, %{op.operands[1]} : {ty}")
+            val_types[r] = ty
+            lines.append(f"{indent}%{r} = {op.name} %{op.operands[0]}, %{op.operands[1]} : {ty}")
+        elif op.name == "scf.if":
+            cond = op.operands[0]
+            if len(op.results) == 1:
+                r, rty = op.results[0]
+                val_types[r] = rty
+                lines.append(f"{indent}%{r} = scf.if %{cond} -> ({rty}) {{")
+            else:
+                lines.append(f"{indent}scf.if %{cond} {{")
+            then_reg = op.regions[0]
+            then_types = dict(val_types)
+            lines.extend(_emit_generic_ops_mlir(then_reg.ops, then_types, indent + "  "))
+            if then_reg.yields:
+                ys = ", ".join(f"%{y}" for y in then_reg.yields)
+                yts = ", ".join(then_types[y] for y in then_reg.yields)
+                lines.append(f"{indent}  scf.yield {ys} : {yts}")
+            if len(op.regions) >= 2:
+                lines.append(f"{indent}}} else {{")
+                else_reg = op.regions[1]
+                else_types = dict(val_types)
+                lines.extend(_emit_generic_ops_mlir(else_reg.ops, else_types, indent + "  "))
+                if else_reg.yields:
+                    ys = ", ".join(f"%{y}" for y in else_reg.yields)
+                    yts = ", ".join(else_types[y] for y in else_reg.yields)
+                    lines.append(f"{indent}  scf.yield {ys} : {yts}")
+            lines.append(f"{indent}}}")
         elif op.name.startswith("proof."):
             ops_s = ", ".join(f"%{x}" for x in op.operands)
-            lines.append(f'  "{op.name}"({ops_s}) : () -> ()')
+            tys_s = ", ".join(val_types[x] for x in op.operands)
+            lines.append(f'{indent}"{op.name}"({ops_s}) : ({tys_s}) -> ()')
         else:
             raise ValueError(f"Unsupported op in GenericFuncIR MLIR emission: {op.name!r}")
+    return lines
+
+
+def _emit_generic_func_mlir(fn: GenericFuncIR, emit_c_interface: bool = False) -> str:
+    args_sig = ", ".join(f"%{v}: {t}" for v, t in fn.args)
+    attr_s = " attributes { llvm.emit_c_interface }" if emit_c_interface else ""
+    val_types: Dict[str, str] = {v: t for v, t in fn.args}
+    lines = [f"func.func @{fn.sym_name}({args_sig}) -> {fn.ret_type}{attr_s} {{"]
+    lines.extend(_emit_generic_ops_mlir(fn.ops, val_types, "  "))
     lines.append(f"  return %{fn.ret_val} : {fn.ret_type}")
     lines.append("}")
     return "\n".join(lines)
+
+
+def _json_to_generic_op(o: dict) -> GenericOpIR:
+    return GenericOpIR(
+        name=o["name"],
+        operands=tuple(o["operands"]),
+        results=tuple((r[0], r[1]) for r in o["results"]),
+        int_attrs=tuple((a[0], int(a[1])) for a in o.get("int_attrs", [])),
+        str_attrs=tuple((a[0], str(a[1])) for a in o.get("str_attrs", [])),
+        regions=tuple(
+            GenericRegionIR(
+                ops=tuple(_json_to_generic_op(ro) for ro in reg["ops"]),
+                yields=tuple(reg["yields"]),
+            )
+            for reg in o.get("regions", [])
+        ),
+    )
+
+
+def _build_args_rcases(n_args: int, fn_ident: str, indent: str = "  ") -> str:
+    """Build Lean 4 tactic prefix destructuring `args : List (ArithVal w)` and ruling out
+    ill-typed `ArithVal` variants via `hty : argsMatchTypes (arithScfDialect w) fn.args args`."""
+    if n_args == 0:
+        return (
+            "rcases args with _ | _\n"
+            f"{indent}all_goals try (simp [{fn_ident}, argsMatchTypes] at hty; done)"
+        )
+    pat = "_ | _"
+    for i in range(n_args - 1, -1, -1):
+        pat = f"_ | ⟨x{i}, {pat}⟩"
+    cases_chain = " <;> ".join(f"cases x{i}" for i in range(n_args))
+    return (
+        f"rcases args with {pat}\n"
+        f"{indent}all_goals try (simp [{fn_ident}, argsMatchTypes] at hty; done)\n"
+        f"{indent}{cases_chain}\n"
+        f"{indent}all_goals try (simp [{fn_ident}, argsMatchTypes, arithScfDialect] at hty; done)"
+    )
+
+
+_LEAN_JSON_SERIALIZER = """
+def qstr (s : String) : String := "\\"" ++ s ++ "\\""
+
+def typeToJson : MlirType → String
+  | MlirType.int w => "i" ++ toString w
+  | MlirType.index => "index"
+  | MlirType.float b => "f" ++ toString b
+  | MlirType.opaque s => s
+  | MlirType.tensor _ _ => "tensor"
+
+def intAttrsToJson : List (String × MlirAttr) → List String
+  | [] => []
+  | (k, MlirAttr.int v) :: rest => ("[" ++ qstr k ++ ", " ++ toString v ++ "]") :: intAttrsToJson rest
+  | _ :: rest => intAttrsToJson rest
+
+def strAttrsToJson : List (String × MlirAttr) → List String
+  | [] => []
+  | (k, MlirAttr.str s) :: rest => ("[" ++ qstr k ++ ", " ++ qstr s ++ "]") :: strAttrsToJson rest
+  | _ :: rest => strAttrsToJson rest
+
+mutual
+  def opToJson : MlirOp → String
+    | .mk name operands results attrs regions =>
+        let ops := String.intercalate ", " (operands.map qstr)
+        let res := String.intercalate ", " (results.map (fun r => "[" ++ qstr r.1 ++ ", " ++ qstr (typeToJson r.2) ++ "]"))
+        let ias := String.intercalate ", " (intAttrsToJson attrs)
+        let sas := String.intercalate ", " (strAttrsToJson attrs)
+        let regs := String.intercalate ", " (regionsToJson regions)
+        "{" ++ qstr "name" ++ ": " ++ qstr name
+            ++ ", " ++ qstr "operands" ++ ": [" ++ ops ++ "]"
+            ++ ", " ++ qstr "results" ++ ": [" ++ res ++ "]"
+            ++ ", " ++ qstr "int_attrs" ++ ": [" ++ ias ++ "]"
+            ++ ", " ++ qstr "str_attrs" ++ ": [" ++ sas ++ "]"
+            ++ ", " ++ qstr "regions" ++ ": [" ++ regs ++ "]}"
+
+  def opsToJson : List MlirOp → List String
+    | [] => []
+    | o :: os => opToJson o :: opsToJson os
+
+  def regionToJson : MlirRegion → String
+    | .mk ops yields =>
+        let os := String.intercalate ", " (opsToJson ops)
+        let ys := String.intercalate ", " (yields.map qstr)
+        "{" ++ qstr "ops" ++ ": [" ++ os ++ "], " ++ qstr "yields" ++ ": [" ++ ys ++ "]}"
+
+  def regionsToJson : List MlirRegion → List String
+    | [] => []
+    | r :: rs => regionToJson r :: regionsToJson rs
+end
+
+def funcToJson (f : MlirFunc) : String :=
+  let args := String.intercalate ", " (f.args.map (fun a => "[" ++ qstr a.1 ++ ", " ++ qstr (typeToJson a.2) ++ "]"))
+  let ops := String.intercalate ", " (opsToJson f.ops)
+  "{" ++ qstr "sym_name" ++ ": " ++ qstr f.symName
+       ++ ", " ++ qstr "args" ++ ": [" ++ args ++ "]"
+       ++ ", " ++ qstr "ret_type" ++ ": " ++ qstr (typeToJson f.retType)
+       ++ ", " ++ qstr "ops" ++ ": [" ++ ops ++ "]"
+       ++ ", " ++ qstr "ret_val" ++ ": " ++ qstr f.retVal ++ "}"
+"""
 
 
 @dataclass(frozen=True)
@@ -270,116 +545,97 @@ def compile_mlir_via_lean_core(
     emit_c_interface: bool = False,
     lean_bin: Optional[str] = None,
 ) -> LeanCompileBridgeResult:
-    """End-to-end Zero-Semantic-Gap Bridge:
-    1. Parse real MLIR (including native IRDL `@proof.*` ghost ops) into `GenericFuncIR`.
-    2. Invoke Lean 4's universally-proved `MlirCore.compileVerified arithCanonRules fuel`
-       directly on the parsed `MlirFunc` (which also erases all `@proof.*` ghost ops via
-       `eraseProofs_sound`).
-    3. Re-emit the Lean-produced `MlirFunc` back to real MLIR and verify with native MLIR Verifier.
+    """End-to-end Zero-Semantic-Gap Nested-Region Bridge:
+    1. Parse real MLIR (including native IRDL `@proof.*` ghost ops & nested `scf.if` regions)
+       into `GenericFuncIR`.
+    2. Import precompiled `MlirCore.olean` and discharge ALL path-sensitive `@proof.assert_eq`
+       obligations (including inside nested `scf.if` branches) for ALL bitwidths `w : Nat`.
+    3. Execute Lean 4's universally-proved `MlirCore.compileVerifiedDCE` pass (recursive
+       canonicalization + `@proof.*` ghost erasure + recursive region-aware DCE).
+    4. Re-emit the Lean-produced nested-region AST back to real MLIR and verify with the
+       native MLIR Verifier (`allow_unregistered_dialects = False`).
     """
     fn = parse_mlir_to_generic_func(mlir_src, func_name=func_name)
     exe = lean_bin or find_lean_bin()
     if exe is None:
         return LeanCompileBridgeResult(False, "Lean 4 binary not found")
 
-    here = os.path.dirname(os.path.abspath(__file__))
-    core_path = os.path.normpath(os.path.join(here, "..", "..", "formal", "MlirCore.lean"))
-    with open(core_path, "r", encoding="utf-8") as f:
-        core_src = f.read()
-
+    olean_dir = _ensure_mlir_core_olean(exe)
     fn_lean = _generic_func_to_lean_expr(fn)
+    args_destruct = _build_args_rcases(len(fn.args), "inputFn")
 
-    # Build arity-exact list destructuring tactic for `args : List (BitVec w)` so Lean
-    # symbolically evaluates every `@proof.assert_eq` obligation for ALL bitwidths `w : Nat`.
-    def _build_args_destruct(n_args: int, idx: int = 0) -> str:
-        if idx == n_args:
-            return (
-                "cases args with\n"
-                "  | cons _ _ => simp [inputFn, bindResults] at hbind\n"
-                "  | nil =>\n"
-                "    simp only [inputFn, bindResults, Option.some.injEq] at hbind\n"
-                "    subst hbind\n"
-                "    simp (decide := true) only [inputFn, evalObligations, MlirOp.isProofOp,\n"
-                "      lookupAll, arithDialect, MlirOp.getIntAttr, List.find?, bindResults,\n"
-                "      Env.set, Env.empty, Option.some.injEq, and_true, true_and, ↓reduceIte]\n"
-                "    try grind"
-            )
-        inner = _build_args_destruct(n_args, idx + 1)
-        indented = "\n".join("    " + ln for ln in inner.splitlines())
-        return (
-            "cases args with\n"
-            "  | nil => simp [inputFn, bindResults] at hbind\n"
-            f"  | cons a{idx} args =>\n"
-            f"{indented}"
-        )
-
-    oblig_proof = _build_args_destruct(len(fn.args))
-
-    driver = f"""{core_src}
+    driver = f"""import MlirCore
+set_option linter.unusedSimpArgs false
 
 namespace BridgeDriver
 open MlirCore
 
 def inputFn : MlirFunc := {fn_lean}
-def outputFn : MlirFunc := compileVerifiedDCE arithIsPure arithCanonRules {fuel} inputFn
+def outputFn : MlirFunc := compileVerifiedDCE arithScfIsPure arithScfCanonRules {fuel} inputFn
 
--- Gate A: Discharge every `@proof.assert_eq` obligation in `inputFn` for ALL bitwidths `w : Nat`!
+-- Gate A: Discharge every path-sensitive `@proof.assert_eq` across all nested regions, ∀ w : Nat!
 theorem proof_obligations_verified (w : Nat) :
-    funcObligationsHold (arithDialect w) inputFn := by
-  intro args env0 hbind
-  {oblig_proof}
+    funcObligationsHold (arithScfDialect w) inputFn := by
+  intro args env0 hty hbind
+  {args_destruct}
+  simp only [inputFn, bindResults, Option.some.injEq] at hbind
+  subst hbind
+  simp (config := {{ decide := true }}) [
+    inputFn, evalObligations_nil_eq, evalObligations_cons_eq,
+    evalOps_nil_eq, evalOps_cons_eq_bind,
+    evalSingleOblig_arithFlat, evalSingleOblig_scfIf,
+    evalSingleOp_arithFlat, evalSingleOp_scfIf,
+    option_bind_ite, optHold, optHold_ite, Option.bind_some, Option.bind_none,
+    evalArithOp, evalCmpi, MlirRegion.ops, MlirRegion.yields,
+    MlirOp.isProofOp, MlirOp.name, MlirOp.getIntAttr, MlirOp.getStrAttr,
+    MlirOp.attrs, List.find?, lookupAll, bindResults, Env.set, Env.empty,
+    Option.map]
+  repeat (
+    split <;>
+    simp (config := {{ decide := true }}) [
+      evalObligations_nil_eq, evalObligations_cons_eq,
+      evalOps_nil_eq, evalOps_cons_eq_bind,
+      evalSingleOblig_arithFlat, evalSingleOblig_scfIf,
+      evalSingleOp_arithFlat, evalSingleOp_scfIf,
+      option_bind_ite, optHold, optHold_ite, Option.bind_some, Option.bind_none,
+      evalArithOp, evalCmpi, MlirRegion.ops, MlirRegion.yields,
+      MlirOp.isProofOp, MlirOp.name, MlirOp.getIntAttr, MlirOp.getStrAttr,
+      MlirOp.attrs, List.find?, lookupAll, bindResults, Env.set, Env.empty,
+      Option.map])
+  all_goals try (simp only [
+    BitVec.add_comm, BitVec.add_assoc, BitVec.mul_comm, BitVec.mul_assoc,
+    BitVec.add_mul, BitVec.mul_add, BitVec.xor_comm, BitVec.xor_assoc,
+    BitVec.and_comm, BitVec.and_assoc, BitVec.or_comm, BitVec.or_assoc,
+    BitVec.add_zero, BitVec.zero_add, BitVec.mul_one, BitVec.one_mul,
+    BitVec.mul_zero, BitVec.zero_mul])
+  all_goals try grind
 
--- Gate B: Universal compiler refinement (0 sorryAx): `outputFn` preserves `inputFn` for ALL `w`!
-theorem bridge_instance_sound (w : Nat) (args : List (BitVec w)) (v : BitVec w) :
-    evalFunc (arithDialect w) inputFn args = some v →
-    evalFunc (arithDialect w) outputFn args = some v :=
-  arithCanonDCECompiler_sound w {fuel} inputFn args v
-
-def qstr (s : String) : String := "\\"" ++ s ++ "\\""
-
-def typeToJson : MlirType → String
-  | MlirType.int w => "i" ++ toString w
-  | MlirType.index => "index"
-  | MlirType.float b => "f" ++ toString b
-  | MlirType.opaque s => s
-  | MlirType.tensor _ _ => "tensor"
-
-def attrToJson : (String × MlirAttr) → String
-  | (k, MlirAttr.int v) => "[" ++ qstr k ++ ", " ++ toString v ++ "]"
-  | (k, _) => "[" ++ qstr k ++ ", 0]"
-
-def opToJson (op : MlirOp) : String :=
-  let ops := String.intercalate ", " (op.operands.map qstr)
-  let res := String.intercalate ", " (op.results.map (fun r => "[" ++ qstr r.1 ++ ", " ++ qstr (typeToJson r.2) ++ "]"))
-  let attrs := String.intercalate ", " (op.attrs.map attrToJson)
-  "{{" ++ qstr "name" ++ ": " ++ qstr op.name
-       ++ ", " ++ qstr "operands" ++ ": [" ++ ops ++ "]"
-       ++ ", " ++ qstr "results" ++ ": [" ++ res ++ "]"
-       ++ ", " ++ qstr "int_attrs" ++ ": [" ++ attrs ++ "]}}"
-
-def funcToJson (f : MlirFunc) : String :=
-  let args := String.intercalate ", " (f.args.map (fun a => "[" ++ qstr a.1 ++ ", " ++ qstr (typeToJson a.2) ++ "]"))
-  let ops := String.intercalate ", " (f.ops.map opToJson)
-  "{{" ++ qstr "sym_name" ++ ": " ++ qstr f.symName
-       ++ ", " ++ qstr "args" ++ ": [" ++ args ++ "]"
-       ++ ", " ++ qstr "ret_type" ++ ": " ++ qstr (typeToJson f.retType)
-       ++ ", " ++ qstr "ops" ++ ": [" ++ ops ++ "]"
-       ++ ", " ++ qstr "ret_val" ++ ": " ++ qstr f.retVal ++ "}}"
-
+-- Gate B: Universal nested-region compiler refinement (0 sorryAx), ∀ w : Nat!
+theorem bridge_instance_sound (w : Nat) (args : List (ArithVal w)) (v : ArithVal w) :
+    evalFunc (arithScfDialect w) inputFn args = some v →
+    evalFunc (arithScfDialect w) outputFn args = some v :=
+  arithScfCompiler_sound w {fuel} inputFn args v
+{_LEAN_JSON_SERIALIZER}
 #eval IO.println (funcToJson outputFn)
 #print axioms proof_obligations_verified
 #print axioms bridge_instance_sound
 
 end BridgeDriver
 """
+    env = dict(os.environ)
+    prev_lp = env.get("LEAN_PATH", "")
+    env["LEAN_PATH"] = f"{olean_dir}:{prev_lp}" if prev_lp else olean_dir
+
     with tempfile.NamedTemporaryFile("w", suffix=".lean", delete=False, encoding="utf-8") as tf:
         tf.write(driver)
         tmp_path = tf.name
     try:
-        proc = subprocess.run([exe, tmp_path], capture_output=True, text=True, timeout=60)
+        proc = subprocess.run([exe, tmp_path], capture_output=True, text=True, timeout=60, env=env)
         combined = (proc.stdout or "") + (proc.stderr or "")
         if proc.returncode != 0 or "sorryAx" in combined:
-            return LeanCompileBridgeResult(False, f"Lean 4 MlirCore bridge failed: {combined}", lean_output=combined)
+            return LeanCompileBridgeResult(
+                False, f"Lean 4 MlirCore bridge failed: {combined}", lean_output=combined
+            )
         json_line = ""
         for line in proc.stdout.splitlines():
             line_s = line.strip()
@@ -387,33 +643,168 @@ end BridgeDriver
                 json_line = line_s
                 break
         if not json_line:
-            return LeanCompileBridgeResult(False, f"Missing JSON output from Lean 4: {combined}", lean_output=combined)
+            return LeanCompileBridgeResult(
+                False, f"Missing JSON output from Lean 4: {combined}", lean_output=combined
+            )
         data = json.loads(json_line)
         out_fn = GenericFuncIR(
             sym_name=out_func_name or data["sym_name"],
             args=tuple((a[0], a[1]) for a in data["args"]),
             ret_type=data["ret_type"],
-            ops=tuple(
-                GenericOpIR(
-                    name=o["name"],
-                    operands=tuple(o["operands"]),
-                    results=tuple((r[0], r[1]) for r in o["results"]),
-                    int_attrs=tuple((a[0], int(a[1])) for a in o["int_attrs"]),
-                )
-                for o in data["ops"]
-            ),
+            ops=tuple(_json_to_generic_op(o) for o in data["ops"]),
             ret_val=data["ret_val"],
         )
         compiled_mlir = _emit_generic_func_mlir(out_fn, emit_c_interface=emit_c_interface)
         if not verify_mlir_with_proof_dialect(compiled_mlir):
             return LeanCompileBridgeResult(
-                False, "Re-emitted MLIR failed native MLIR Verifier",
-                compiled_mlir=compiled_mlir, lean_output=combined,
+                False,
+                "Re-emitted MLIR failed native MLIR Verifier",
+                compiled_mlir=compiled_mlir,
+                lean_output=combined,
             )
         return LeanCompileBridgeResult(
             certified=True,
-            reason="Compiled by Lean 4 MlirCore (universally proved, 0 sorryAx) + MLIR verified",
+            reason="Compiled by Lean 4 MlirCore (nested-region, universally proved, 0 sorryAx) + MLIR verified",
             compiled_mlir=compiled_mlir,
+            lean_output=combined,
+        )
+    finally:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+
+
+@dataclass(frozen=True)
+class LeanEquivBridgeResult:
+    certified: bool
+    reason: str
+    equiv_pairs: Tuple[Tuple[str, str], ...] = ()
+    lean_output: str = ""
+
+
+def verify_module_equiv_via_lean_core(
+    mlir_src: str,
+    *,
+    lean_bin: Optional[str] = None,
+) -> LeanEquivBridgeResult:
+    """Parse a real MLIR module containing multiple `func.func`s and module-level
+    `"proof.equiv"() {lhs = @f, rhs = @g}` ops, and discharge `MlirCore.moduleEquivsHold`
+    in Lean 4 universally over ALL bitwidths `w : Nat` and ALL well-typed inputs!"""
+    gmod = parse_mlir_to_generic_module(mlir_src)
+    if not gmod.equivs:
+        return LeanEquivBridgeResult(False, "No proof.equiv ops found in MLIR module")
+
+    exe = lean_bin or find_lean_bin()
+    if exe is None:
+        return LeanEquivBridgeResult(False, "Lean 4 binary not found")
+
+    olean_dir = _ensure_mlir_core_olean(exe)
+    func_map: Dict[str, Tuple[str, GenericFuncIR]] = {}
+    func_defs: List[str] = []
+    func_idents: List[str] = []
+    for idx, fn in enumerate(gmod.funcs):
+        ident = f"fn_{idx}"
+        func_map[fn.sym_name] = (ident, fn)
+        func_idents.append(ident)
+        func_defs.append(f"def {ident} : MlirFunc := {_generic_func_to_lean_expr(fn)}")
+
+    for ob in gmod.equivs:
+        if ob.lhs_sym not in func_map or ob.rhs_sym not in func_map:
+            return LeanEquivBridgeResult(
+                False,
+                f"proof.equiv references missing function: @{ob.lhs_sym} / @{ob.rhs_sym}",
+            )
+
+    equiv_exprs = ", ".join(
+        f'{{ lhsSym := "{ob.lhs_sym}", rhsSym := "{ob.rhs_sym}" }}' for ob in gmod.equivs
+    )
+    funcs_list_expr = ", ".join(func_idents)
+
+    rcases_pat = " | ".join(["rfl"] * len(gmod.equivs))
+    branch_proofs: List[str] = []
+    for ob in gmod.equivs:
+        lhs_id, lhs_fn = func_map[ob.lhs_sym]
+        rhs_id, _ = func_map[ob.rhs_sym]
+        args_destruct = _build_args_rcases(len(lhs_fn.args), lhs_id, indent="    ")
+        branch_proofs.append(
+            f"""  · refine ⟨{lhs_id}, {rhs_id}, rfl, rfl, rfl, ?_⟩
+    intro args hty
+    {args_destruct}
+    simp (config := {{ decide := true }}) [
+      {lhs_id}, {rhs_id}, evalFunc_eq_bind, evalOps_nil_eq, evalOps_cons_eq_bind,
+      evalSingleOp_arithFlat, evalSingleOp_scfIf,
+      option_bind_ite, Option.bind_some, Option.bind_none,
+      evalArithOp, evalCmpi, MlirRegion.ops, MlirRegion.yields,
+      MlirOp.isProofOp, MlirOp.name, MlirOp.getIntAttr, MlirOp.getStrAttr,
+      MlirOp.attrs, List.find?, lookupAll, bindResults, Env.set, Env.empty,
+      Option.map]
+    repeat (
+      split <;>
+      simp (config := {{ decide := true }}) [
+        evalOps_nil_eq, evalOps_cons_eq_bind,
+        evalSingleOp_arithFlat, evalSingleOp_scfIf,
+        option_bind_ite, Option.bind_some, Option.bind_none,
+        evalArithOp, evalCmpi, MlirRegion.ops, MlirRegion.yields,
+        MlirOp.isProofOp, MlirOp.name, MlirOp.getIntAttr, MlirOp.getStrAttr,
+        MlirOp.attrs, List.find?, lookupAll, bindResults, Env.set, Env.empty,
+        Option.map])
+    all_goals try (simp only [
+      BitVec.add_comm, BitVec.add_assoc, BitVec.mul_comm, BitVec.mul_assoc,
+      BitVec.add_mul, BitVec.mul_add, BitVec.xor_comm, BitVec.xor_assoc,
+      BitVec.and_comm, BitVec.and_assoc, BitVec.or_comm, BitVec.or_assoc,
+      BitVec.add_zero, BitVec.zero_add, BitVec.mul_one, BitVec.one_mul,
+      BitVec.mul_zero, BitVec.zero_mul])
+    all_goals try grind"""
+        )
+
+    branches_code = "\n".join(branch_proofs)
+    func_defs_code = "\n".join(func_defs)
+
+    driver = f"""import MlirCore
+set_option linter.unusedSimpArgs false
+
+namespace EquivDriver
+open MlirCore
+
+{func_defs_code}
+
+def inputMod : MlirModule := {{
+  funcs := [{funcs_list_expr}]
+  equivs := [{equiv_exprs}]
+}}
+
+theorem module_equivs_verified (w : Nat) :
+    moduleEquivsHold (arithScfDialect w) inputMod := by
+  intro ob hob
+  simp only [inputMod, List.mem_cons, List.not_mem_nil, or_false] at hob
+  rcases hob with {rcases_pat}
+{branches_code}
+
+#print axioms module_equivs_verified
+
+end EquivDriver
+"""
+    env = dict(os.environ)
+    prev_lp = env.get("LEAN_PATH", "")
+    env["LEAN_PATH"] = f"{olean_dir}:{prev_lp}" if prev_lp else olean_dir
+
+    with tempfile.NamedTemporaryFile("w", suffix=".lean", delete=False, encoding="utf-8") as tf:
+        tf.write(driver)
+        tmp_path = tf.name
+    try:
+        proc = subprocess.run([exe, tmp_path], capture_output=True, text=True, timeout=60, env=env)
+        combined = (proc.stdout or "") + (proc.stderr or "")
+        pairs = tuple((ob.lhs_sym, ob.rhs_sym) for ob in gmod.equivs)
+        if proc.returncode != 0 or "sorryAx" in combined:
+            return LeanEquivBridgeResult(
+                False,
+                f"Lean 4 module @proof.equiv verification failed: {combined}",
+                equiv_pairs=pairs,
+                lean_output=combined,
+            )
+        return LeanEquivBridgeResult(
+            certified=True,
+            reason=f"Verified {len(pairs)} module-level @proof.equiv obligation(s) ∀ w : Nat (0 sorryAx)",
+            equiv_pairs=pairs,
             lean_output=combined,
         )
     finally:

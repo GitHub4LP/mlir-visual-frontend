@@ -1,35 +1,40 @@
 /-!
-# Unified Generic MLIR IR & Verified Pass Kernel (`formal/MlirCore.lean`)
+# Unified Dialect-Generic MLIR IR & Verified Pass Kernel (`formal/MlirCore.lean`)
 
 Pure Lean 4 core (zero external dependencies, 0 `sorry`, 0 warnings).
 
-Implements a dialect-generic, MLIR-isomorphic IR representation and proves
-universal meta-theorems ONCE for ALL valid programs:
+Implements an MLIR-isomorphic, region-bearing Generic IR and proves universal
+meta-theorems ONCE for ALL valid programs across arbitrarily nested regions:
 
-1. **Generic MLIR AST** (`MlirType`, `MlirAttr`, `MlirOp`, `MlirBlock`, `MlirFunc`):
+1. **Generic Nested-Region MLIR AST** (`MlirType`, `MlirAttr`, `MlirOp`, `MlirRegion`, `MlirFunc`, `MlirModule`):
    Every dialect (`arith`, `scf`, `linalg`, `proof`, ...) shares the exact same
    `MlirOp` node `{ name, operands, results, attrs, regions }` — isomorphic to
    MLIR's Generic Assembly Form.
-2. **Pluggable Dialect Semantics (`DialectSem`)**:
-   Semantics is parameterized by a `DialectSem` interface; `proof.*` ghost ops
-   have zero computational effect (analogous to Lean 4's `Prop` erasure).
-3. **Universal Meta-Theorems (proved once for ALL programs)**:
-   - `eraseProofOps_sound`: Erasing `proof.*` ghost operations preserves exact
-     computational semantics for ANY function and ANY dialect semantics.
-   - `dceBlock_sound`: Dead-code elimination of pure unused ops preserves exact
-     semantics for ANY function.
+2. **Pluggable Dialect Semantics (`DialectSem V`)**:
+   Semantics is parameterized by a `DialectSem` interface with both flat op
+   evaluation (`evalOp`) and control-flow region selection (`selectRegion`, e.g. `scf.if`).
+   `proof.*` ghost ops have zero computational effect (Lean 4 `Prop`-like erasure).
+3. **First-Class Proof Obligations**:
+   - Intra-function path-sensitive `@proof.assert_eq(%a, %b)` (`evalObligations` / `funcObligationsHold`)
+     including inside nested `scf.if` branches.
+   - Module-level inter-function `@proof.equiv {lhs = @f, rhs = @g}` (`moduleEquivsHold`).
+4. **Universal Meta-Theorems (proved ONCE for ALL programs & ALL nesting depths)**:
+   - `eraseProofs_sound`: Recursively erasing `@proof.*` ghost ops across all
+     nested regions preserves exact semantics for ANY dialect.
+   - `dceFunc_sound`: Recursive region-aware DCE eliminates all `@proof.*` ops
+     AND all dead proof-witness computations (respecting captured outer SSA values)
+     with exact semantic refinement.
    - `applyRule_sound` & `rewriteFixpoint_sound`: Any locally sound rewrite rule
-     (or set of rules) applied anywhere in ANY SSA block for ANY number of
-     fixpoint iterations preserves whole-function semantics.
-4. **Executable Verified `arith` Dialect Plugin + Generic JSON Bridge**:
-   Instantiates `DialectSem` for width-polymorphic `arith` (`BitVec w`) with
-   certified algebraic rewrite rules, ready to run directly on real MLIR IR
-   via the Generic IR bridge.
+     (or rule set) applied recursively across all nested regions for any fixpoint
+     fuel preserves exact whole-function semantics.
+5. **Executable Multi-Dialect Plugin (`arithScfDialect w`)**:
+   Width-polymorphic `BitVec w` + `Bool` semantics for `arith.{constant, addi, subi,
+   muli, andi, ori, xori, cmpi, select}` + `scf.if` + certified canonicalization rules.
 -/
 
 namespace MlirCore
 
-/-! ## 1. Generic MLIR IR Data Structures (Isomorphic to MLIR Generic Form) -/
+/-! ## 1. Generic Nested-Region MLIR IR Data Structures -/
 
 abbrev ValId := String
 
@@ -48,12 +53,63 @@ inductive MlirAttr where
   | bool (b : Bool)
   deriving Repr, BEq, DecidableEq
 
-structure MlirOp where
-  name     : String
-  operands : List ValId
-  results  : List (ValId × MlirType)
-  attrs    : List (String × MlirAttr) := []
-  deriving Repr, BEq, DecidableEq
+mutual
+  inductive MlirOp where
+    | mk
+        (name     : String)
+        (operands : List ValId)
+        (results  : List (ValId × MlirType))
+        (attrs    : List (String × MlirAttr))
+        (regions  : List MlirRegion)
+
+  inductive MlirRegion where
+    | mk
+        (ops    : List MlirOp)
+        (yields : List ValId)
+end
+
+def MlirOp.name : MlirOp → String
+  | .mk n _ _ _ _ => n
+
+def MlirOp.operands : MlirOp → List ValId
+  | .mk _ os _ _ _ => os
+
+def MlirOp.results : MlirOp → List (ValId × MlirType)
+  | .mk _ _ rs _ _ => rs
+
+def MlirOp.attrs : MlirOp → List (String × MlirAttr)
+  | .mk _ _ _ ats _ => ats
+
+def MlirOp.regions : MlirOp → List MlirRegion
+  | .mk _ _ _ _ regs => regs
+
+def MlirRegion.ops : MlirRegion → List MlirOp
+  | .mk ops _ => ops
+
+def MlirRegion.yields : MlirRegion → List ValId
+  | .mk _ ys => ys
+
+mutual
+  def beqOp : MlirOp → MlirOp → Bool
+    | .mk n1 o1 r1 a1 g1, .mk n2 o2 r2 a2 g2 =>
+        n1 == n2 && o1 == o2 && r1 == r2 && a1 == a2 && beqRegionList g1 g2
+
+  def beqOpList : List MlirOp → List MlirOp → Bool
+    | [], [] => true
+    | x :: xs, y :: ys => beqOp x y && beqOpList xs ys
+    | _, _ => false
+
+  def beqRegion : MlirRegion → MlirRegion → Bool
+    | .mk ops1 y1, .mk ops2 y2 => beqOpList ops1 ops2 && y1 == y2
+
+  def beqRegionList : List MlirRegion → List MlirRegion → Bool
+    | [], [] => true
+    | x :: xs, y :: ys => beqRegion x y && beqRegionList xs ys
+    | _, _ => false
+end
+
+instance : BEq MlirOp := ⟨beqOp⟩
+instance : BEq MlirRegion := ⟨beqRegion⟩
 
 structure MlirFunc where
   symName : String
@@ -61,7 +117,15 @@ structure MlirFunc where
   retType : MlirType
   ops     : List MlirOp
   retVal  : ValId
+
+structure EquivOblig where
+  lhsSym : String
+  rhsSym : String
   deriving Repr, BEq, DecidableEq
+
+structure MlirModule where
+  funcs  : List MlirFunc
+  equivs : List EquivOblig := []
 
 def MlirOp.isProofOp (op : MlirOp) : Bool :=
   op.name == "proof.assert_eq" || op.name == "proof.equiv" || op.name == "proof.budget"
@@ -71,7 +135,12 @@ def MlirOp.getIntAttr (op : MlirOp) (key : String) : Option Int :=
   | some (_, MlirAttr.int v) => some v
   | _ => none
 
-/-! ## 2. SSA Environment & Pluggable Dialect Semantics -/
+def MlirOp.getStrAttr (op : MlirOp) (key : String) : Option String :=
+  match op.attrs.find? (fun kv => kv.1 == key) with
+  | some (_, MlirAttr.str s) => some s
+  | _ => none
+
+/-! ## 2. SSA Environment & Pluggable Region-Aware Dialect Semantics -/
 
 abbrev Env (V : Type) := ValId → Option V
 
@@ -80,16 +149,17 @@ def Env.empty {V : Type} : Env V := fun _ => none
 def Env.set {V : Type} (env : Env V) (k : ValId) (v : V) : Env V :=
   fun x => if x == k then some v else env x
 
-def Env.setMany {V : Type} (env : Env V) : List (ValId × V) → Env V
-  | [] => env
-  | (k, v) :: rest => (env.set k v).setMany rest
-
-/-- Pluggable dialect semantics for generic `MlirOp`s over a value domain `V`.
-    `proof.*` ghost ops are always ignored by `evalOps` (analogous to Lean 4's
-    `Prop` erasure), so their `evalOp` entry is never invoked at runtime. -/
+/-- Pluggable dialect semantics for generic nested-region `MlirOp`s over value domain `V`. -/
 structure DialectSem (V : Type) where
-  isPure : MlirOp → Bool
-  evalOp : MlirOp → List V → Option (List V)
+  isPure       : MlirOp → Bool
+  evalOp       : MlirOp → List V → Option (List V)
+  selectRegion : MlirOp → List V → Option Nat := fun _ _ => none
+  valHasType   : V → MlirType → Prop := fun _ _ => True
+
+def argsMatchTypes {V : Type} (D : DialectSem V) : List (ValId × MlirType) → List V → Prop
+  | [], [] => True
+  | (_, ty) :: ps, v :: vs => D.valHasType v ty ∧ argsMatchTypes D ps vs
+  | _, _ => False
 
 def lookupAll {V : Type} (env : Env V) : List ValId → Option (List V)
   | [] => some []
@@ -103,21 +173,68 @@ def bindResults {V : Type} (env : Env V) : List (ValId × MlirType) → List V �
   | (k, _) :: ks, v :: vs => bindResults (env.set k v) ks vs
   | _, _ => none
 
-def evalOps {V : Type} (D : DialectSem V) : List MlirOp → Env V → Option (Env V)
-  | [], env => some env
-  | op :: rest, env =>
-      if op.isProofOp then
-        evalOps D rest env
-      else
-        match lookupAll env op.operands with
+def getRegion? : List MlirRegion → Nat → Option MlirRegion
+  | [], _ => none
+  | r :: _, 0 => some r
+  | _ :: rs, n + 1 => getRegion? rs n
+
+theorem getRegion?_mem : ∀ {rs : List MlirRegion} {n : Nat} {r : MlirRegion},
+    getRegion? rs n = some r → sizeOf r < sizeOf rs
+  | [], _, _, h => by simp [getRegion?] at h
+  | r0 :: rs, 0, r, h => by
+      simp only [getRegion?, Option.some.injEq] at h
+      subst h
+      simp only [List.cons.sizeOf_spec]; omega
+  | r0 :: rs, n + 1, r, h => by
+      simp only [getRegion?] at h
+      have ih := getRegion?_mem h
+      simp only [List.cons.sizeOf_spec]; omega
+
+-- Evaluate a single `MlirOp` (flat or region-bearing) or a list of `MlirOp`s.
+mutual
+  def evalSingleOp {V : Type} (D : DialectSem V) (op : MlirOp) (env : Env V) : Option (Env V) :=
+    match op with
+    | .mk name operands results attrs regions =>
+        let op0 := MlirOp.mk name operands results attrs regions
+        if op0.isProofOp then
+          some env
+        else
+          match lookupAll env operands with
+          | none => none
+          | some args =>
+              match regions with
+              | [] =>
+                  match D.evalOp op0 args with
+                  | none => none
+                  | some outs => bindResults env results outs
+              | r0 :: rs =>
+                  match D.selectRegion op0 args with
+                  | none => none
+                  | some ridx =>
+                      match hreg : getRegion? (r0 :: rs) ridx with
+                      | none => none
+                      | some (MlirRegion.mk rops ryields) =>
+                          have _hsz : sizeOf rops < 1 + sizeOf name + sizeOf operands + sizeOf results + sizeOf attrs + (1 + sizeOf r0 + sizeOf rs) := by
+                            have h1 := getRegion?_mem hreg
+                            simp only [List.cons.sizeOf_spec, MlirRegion.mk.sizeOf_spec] at h1
+                            omega
+                          match evalOps D rops env with
+                          | none => none
+                          | some envR =>
+                              match lookupAll envR ryields with
+                              | none => none
+                              | some outs => bindResults env results outs
+  termination_by sizeOf op
+
+  def evalOps {V : Type} (D : DialectSem V) (ops : List MlirOp) (env : Env V) : Option (Env V) :=
+    match ops with
+    | [] => some env
+    | op :: rest =>
+        match evalSingleOp D op env with
         | none => none
-        | some args =>
-            match D.evalOp op args with
-            | none => none
-            | some outs =>
-                match bindResults env op.results outs with
-                | none => none
-                | some env' => evalOps D rest env'
+        | some env' => evalOps D rest env'
+  termination_by sizeOf ops
+end
 
 def evalFunc {V : Type} (D : DialectSem V) (fn : MlirFunc) (argVals : List V) : Option V :=
   match bindResults Env.empty fn.args argVals with
@@ -127,105 +244,245 @@ def evalFunc {V : Type} (D : DialectSem V) (fn : MlirFunc) (argVals : List V) : 
       | none => none
       | some envF => envF fn.retVal
 
-/-! ## 3. Universal Meta-Theorem 1: Ghost `@proof.*` Op Erasure (`Prop` Erasure) -/
+theorem evalOps_append {V : Type} (D : DialectSem V) :
+    ∀ (xs ys : List MlirOp) (env : Env V),
+      evalOps D (xs ++ ys) env =
+        match evalOps D xs env with
+        | none => none
+        | some env' => evalOps D ys env'
+  | [], ys, env => by simp [evalOps]
+  | x :: xs, ys, env => by
+      simp only [List.cons_append]
+      rw [evalOps.eq_def, evalOps.eq_def]
+      dsimp only
+      cases evalSingleOp D x env with
+      | none => rfl
+      | some env' => exact evalOps_append D xs ys env'
 
-def eraseProofOps (ops : List MlirOp) : List MlirOp :=
-  ops.filter (fun op => !op.isProofOp)
+/-! ## 3. First-Class `@proof.assert_eq` & Module-Level `@proof.equiv` Obligations -/
+
+-- Path-sensitive proof obligations across arbitrarily nested regions:
+-- every `@proof.assert_eq(%a, %b)` encountered on a reachable path requires `env a = env b`.
+mutual
+  def evalSingleOblig {V : Type} (D : DialectSem V) (op : MlirOp) (env : Env V) : Prop :=
+    match op with
+    | .mk name operands results attrs regions =>
+        let op0 := MlirOp.mk name operands results attrs regions
+        if op0.isProofOp then
+          match name, operands with
+          | "proof.assert_eq", [a, b] => env a = env b
+          | _, _ => True
+        else
+          match lookupAll env operands with
+          | none => True
+          | some args =>
+              match regions with
+              | [] => True
+              | r0 :: rs =>
+                  match D.selectRegion op0 args with
+                  | none => True
+                  | some ridx =>
+                      match hreg : getRegion? (r0 :: rs) ridx with
+                      | none => True
+                      | some (MlirRegion.mk rops _) =>
+                          have _hsz : sizeOf rops < 1 + sizeOf name + sizeOf operands + sizeOf results + sizeOf attrs + (1 + sizeOf r0 + sizeOf rs) := by
+                            have h1 := getRegion?_mem hreg
+                            simp only [List.cons.sizeOf_spec, MlirRegion.mk.sizeOf_spec] at h1
+                            omega
+                          evalObligations D rops env
+  termination_by sizeOf op
+
+  def evalObligations {V : Type} (D : DialectSem V) (ops : List MlirOp) (env : Env V) : Prop :=
+    match ops with
+    | [] => True
+    | op :: rest =>
+        evalSingleOblig D op env ∧
+        match evalSingleOp D op env with
+        | none => True
+        | some env' => evalObligations D rest env'
+  termination_by sizeOf ops
+end
+
+def funcObligationsHold {V : Type} (D : DialectSem V) (fn : MlirFunc) : Prop :=
+  ∀ (args : List V) (env0 : Env V),
+    argsMatchTypes D fn.args args →
+    bindResults Env.empty fn.args args = some env0 →
+    evalObligations D fn.ops env0
+
+def findFunc (mod : MlirModule) (sym : String) : Option MlirFunc :=
+  mod.funcs.find? (fun f => f.symName == sym)
+
+/-- Module-level `@proof.equiv` obligation: every declared equivalence `(lhsSym, rhsSym)`
+    resolves to two functions in `mod` with identical input-output semantics for ALL
+    well-typed inputs. -/
+def moduleEquivsHold {V : Type} (D : DialectSem V) (mod : MlirModule) : Prop :=
+  ∀ ob ∈ mod.equivs,
+    ∃ fl fr,
+      findFunc mod ob.lhsSym = some fl ∧
+      findFunc mod ob.rhsSym = some fr ∧
+      fl.args.map Prod.snd = fr.args.map Prod.snd ∧
+      ∀ args : List V,
+        argsMatchTypes D fl.args args →
+        evalFunc D fl args = evalFunc D fr args
+
+/-! ## 4. Universal Meta-Theorem 1: Recursive `@proof.*` Ghost Op Erasure (`Prop` Erasure) -/
+
+mutual
+  def eraseProofOp : MlirOp → MlirOp
+    | .mk name operands results attrs regions =>
+        .mk name operands results attrs (eraseProofRegions regions)
+
+  def eraseProofOps : List MlirOp → List MlirOp
+    | [] => []
+    | op :: rest =>
+        if op.isProofOp then
+          eraseProofOps rest
+        else
+          eraseProofOp op :: eraseProofOps rest
+
+  def eraseProofRegion : MlirRegion → MlirRegion
+    | .mk ops yields => .mk (eraseProofOps ops) yields
+
+  def eraseProofRegions : List MlirRegion → List MlirRegion
+    | [] => []
+    | r :: rs => eraseProofRegion r :: eraseProofRegions rs
+end
 
 def MlirFunc.eraseProofs (fn : MlirFunc) : MlirFunc :=
   { fn with ops := eraseProofOps fn.ops }
 
-theorem evalOps_eraseProofOps {V : Type} (D : DialectSem V) :
-    ∀ (ops : List MlirOp) (env : Env V),
-      evalOps D (eraseProofOps ops) env = evalOps D ops env
+theorem getRegion?_eraseProofRegions :
+    ∀ (rs : List MlirRegion) (idx : Nat),
+      getRegion? (eraseProofRegions rs) idx = (getRegion? rs idx).map eraseProofRegion
   | [], _ => rfl
-  | op :: rest, env => by
-      simp only [eraseProofOps, List.filter_cons]
-      by_cases hp : op.isProofOp = true
-      · simp only [hp, Bool.not_true, evalOps, ↓reduceIte]
-        exact evalOps_eraseProofOps D rest env
-      · have hpf : op.isProofOp = false := by cases h : op.isProofOp <;> simp_all
-        simp only [hpf, Bool.not_false, evalOps, Bool.false_eq_true, ↓reduceIte]
-        cases lookupAll env op.operands with
-        | none => rfl
-        | some args =>
-            dsimp only
-            cases D.evalOp op args with
-            | none => rfl
-            | some outs =>
-                dsimp only
-                cases bindResults env op.results outs with
-                | none => rfl
-                | some env' => exact evalOps_eraseProofOps D rest env'
+  | _ :: _, 0 => rfl
+  | _ :: rs, n + 1 => getRegion?_eraseProofRegions rs n
 
-/-- Universal `Prop`-like erasure theorem: stripping all `proof.*` ops from ANY
-    MLIR function preserves its exact runtime semantics for ANY dialect. -/
-theorem eraseProofs_sound {V : Type} (D : DialectSem V) (fn : MlirFunc) (args : List V) :
+/-- Structural property: dialect evaluation depends only on op name/attrs/operands, not regions
+    (for flat ops `regions = []` unchanged; for region ops `selectRegion` checks name/attrs/args). -/
+def DialectSem.RegionInvariant {V : Type} (D : DialectSem V) : Prop :=
+  ∀ n o r a g1 g2 args,
+    D.selectRegion (.mk n o r a g1) args = D.selectRegion (.mk n o r a g2) args
+
+mutual
+  theorem evalSingleOp_eraseProofOp {V : Type} (D : DialectSem V)
+      (hinv : D.RegionInvariant) (op : MlirOp) (env : Env V) :
+      evalSingleOp D (eraseProofOp op) env = evalSingleOp D op env := by
+    cases op with
+    | mk name operands results attrs regions =>
+        simp only [eraseProofOp]
+        rw [evalSingleOp.eq_def, evalSingleOp.eq_def]
+        dsimp only
+        have hisp : (MlirOp.mk name operands results attrs (eraseProofRegions regions)).isProofOp =
+                    (MlirOp.mk name operands results attrs regions).isProofOp := rfl
+        rw [hisp]
+        split
+        · rfl
+        · cases lookupAll env operands with
+          | none => rfl
+          | some args =>
+              dsimp only
+              cases regions with
+              | nil => rfl
+              | cons r0 rs =>
+                  simp only [eraseProofRegions]
+                  rw [hinv name operands results attrs (eraseProofRegion r0 :: eraseProofRegions rs) (r0 :: rs) args]
+                  cases D.selectRegion (.mk name operands results attrs (r0 :: rs)) args with
+                  | none => rfl
+                  | some ridx =>
+                      dsimp only
+                      have hgr := getRegion?_eraseProofRegions (r0 :: rs) ridx
+                      simp only [eraseProofRegions] at hgr
+                      rw [hgr]
+                      cases hget : getRegion? (r0 :: rs) ridx with
+                      | none => rfl
+                      | some reg =>
+                          cases reg with
+                          | mk rops ryields =>
+                              have _hsz : sizeOf rops < 1 + sizeOf name + sizeOf operands + sizeOf results + sizeOf attrs + (1 + sizeOf r0 + sizeOf rs) := by
+                                have h1 := getRegion?_mem hget
+                                simp only [List.cons.sizeOf_spec, MlirRegion.mk.sizeOf_spec] at h1
+                                omega
+                              simp only [Option.map_some, eraseProofRegion]
+                              rw [evalOps_eraseProofOps D hinv rops env]
+  termination_by sizeOf op
+
+  theorem evalOps_eraseProofOps {V : Type} (D : DialectSem V)
+      (hinv : D.RegionInvariant) (ops : List MlirOp) (env : Env V) :
+      evalOps D (eraseProofOps ops) env = evalOps D ops env := by
+    cases ops with
+    | nil => rfl
+    | cons op rest =>
+        simp only [eraseProofOps]
+        cases hp : op.isProofOp
+        · simp only [Bool.false_eq_true, ↓reduceIte]
+          rw [evalOps.eq_def, evalOps.eq_def]
+          dsimp only
+          rw [evalSingleOp_eraseProofOp D hinv op env]
+          cases evalSingleOp D op env with
+          | none => rfl
+          | some env' => exact evalOps_eraseProofOps D hinv rest env'
+        · simp only [↓reduceIte]
+          have hnoop : evalSingleOp D op env = some env := by
+            cases op with
+            | mk n o r a g =>
+                rw [evalSingleOp.eq_def]
+                dsimp only
+                simp only [hp, ↓reduceIte]
+          have hrhs : evalOps D (op :: rest) env = evalOps D rest env := by
+            rw [evalOps.eq_def]
+            dsimp only
+            rw [hnoop]
+          rw [hrhs]
+          exact evalOps_eraseProofOps D hinv rest env
+  termination_by sizeOf ops
+end
+
+/-- Universal Nested-Region `Prop`-like Erasure Theorem: stripping all `@proof.*` ops
+    at ALL nesting depths preserves exact runtime semantics for ANY region-invariant dialect. -/
+theorem eraseProofs_sound {V : Type} (D : DialectSem V) (hinv : D.RegionInvariant)
+    (fn : MlirFunc) (args : List V) :
     evalFunc D fn.eraseProofs args = evalFunc D fn args := by
   simp only [evalFunc, MlirFunc.eraseProofs]
   cases bindResults Env.empty fn.args args with
   | none => rfl
-  | some env0 => dsimp only; rw [evalOps_eraseProofOps]
+  | some env0 => dsimp only; rw [evalOps_eraseProofOps D hinv]
 
-/-! ## 3b. First-Class `@proof.assert_eq` Proof Obligations (Verified Before Erasure) -/
+/-! ## 5. Universal Meta-Theorem 2: Recursive Region-Aware DCE (Eliminating Dead Proof Witnesses) -/
 
-/-- Semantic proof obligation carried by `@proof.*` ops along an execution trace:
-    every `proof.assert_eq(%a, %b)` encountered at environment `env` requires
-    `env a = env b` (exact semantic equality at that program point). -/
-def evalObligations {V : Type} (D : DialectSem V) : List MlirOp → Env V → Prop
-  | [], _ => True
-  | op :: rest, env =>
-      if op.isProofOp then
-        (match op.name, op.operands with
-         | "proof.assert_eq", [a, b] => env a = env b
-         | _, _ => True) ∧
-        evalObligations D rest env
-      else
-        match lookupAll env op.operands with
-        | none => True
-        | some args =>
-            match D.evalOp op args with
-            | none => True
-            | some outs =>
-                match bindResults env op.results outs with
-                | none => True
-                | some env' => evalObligations D rest env'
+mutual
+  def dceRegion (isPure : MlirOp → Bool) (r : MlirRegion) : MlirRegion × List ValId :=
+    match r with
+    | .mk ops yields =>
+        let (ops', liveIn) := dceGo isPure ops yields
+        (.mk ops' yields, liveIn)
+  termination_by sizeOf r
 
-/-- Function-level proof obligation: for ALL input argument tuples `args` matching
-    `fn.args`, every `@proof.assert_eq` inside `fn` holds unconditionally. -/
-def funcObligationsHold {V : Type} (D : DialectSem V) (fn : MlirFunc) : Prop :=
-  ∀ (args : List V) (env0 : Env V),
-    bindResults Env.empty fn.args args = some env0 →
-    evalObligations D fn.ops env0
+  def dceRegions (isPure : MlirOp → Bool) (rs : List MlirRegion) : List MlirRegion × List ValId :=
+    match rs with
+    | [] => ([], [])
+    | r :: rs' =>
+        let (r', l1) := dceRegion isPure r
+        let (rs'', l2) := dceRegions isPure rs'
+        (r' :: rs'', l1 ++ l2)
+  termination_by sizeOf rs
 
-/-! ## 4. Universal Meta-Theorem 2: Dead-Code Elimination (DCE) -/
-
-def opResultIds (op : MlirOp) : List ValId :=
-  op.results.map Prod.fst
-
-def liveInOps : List MlirOp → List ValId → List ValId
-  | [], live => live
-  | op :: rest, live =>
-      let liveAfter := liveInOps rest live
-      if op.isProofOp then
-        liveAfter
-      else if op.results.any (fun r => liveAfter.contains r.1) then
-        op.operands ++ liveAfter
-      else
-        liveAfter
-
-/-- Single-pass backward DCE of unused pure/ghost ops (parameterized only by `isPure`,
-    so the compiled IR is bitwidth-polymorphic across all `w : Nat`). -/
-def dceGo (isPure : MlirOp → Bool) : List MlirOp → List ValId → List MlirOp × List ValId
-  | [], live => ([], live)
-  | op :: rest, live =>
-      let (rest', liveAfter) := dceGo isPure rest live
-      if op.isProofOp then
-        (rest', liveAfter)
-      else if !isPure op || op.results.any (fun r => liveAfter.contains r.1) then
-        (op :: rest', op.operands ++ liveAfter)
-      else
-        (rest', liveAfter)
+  def dceGo (isPure : MlirOp → Bool) (ops : List MlirOp) (live : List ValId) : List MlirOp × List ValId :=
+    match ops with
+    | [] => ([], live)
+    | op :: rest =>
+        let (rest', liveAfter) := dceGo isPure rest live
+        if op.isProofOp then
+          (rest', liveAfter)
+        else if !isPure op || op.results.any (fun r => liveAfter.contains r.1) then
+          match op with
+          | .mk name operands results attrs regions =>
+              let (regs', regLive) := dceRegions isPure regions
+              (.mk name operands results attrs regs' :: rest', operands ++ regLive ++ liveAfter)
+        else
+          (rest', liveAfter)
+  termination_by sizeOf ops
+end
 
 def dceOps (isPure : MlirOp → Bool) (ops : List MlirOp) (retVal : ValId) : List MlirOp :=
   (dceGo isPure ops [retVal]).1
@@ -253,7 +510,7 @@ theorem bindResults_agree {V : Type} :
       EnvAgreeOn live e1 e2 →
       bindResults e1 res outs = some e1' →
       ∃ e2', bindResults e2 res outs = some e2' ∧ EnvAgreeOn live e1' e2'
-  | [], [], live, e1, e2, e1', hag, h => by
+  | [], [], _, e1, e2, e1', hag, h => by
       simp only [bindResults, Option.some.injEq] at h
       subst h
       exact ⟨e2, rfl, hag⟩
@@ -269,351 +526,12 @@ theorem bindResults_agree {V : Type} :
   | [], _ :: _, _, _, _, _, _, h => by simp [bindResults] at h
   | _ :: _, [], _, _, _, _, _, h => by simp [bindResults] at h
 
-theorem bindResults_preserves_other_aux {V : Type} :
-    ∀ (res : List (ValId × MlirType)) (outs : List V) (env env' : Env V) (v : ValId),
-      bindResults env res outs = some env' →
-      res.any (fun r => r.1 == v) = false →
-      env' v = env v
-  | [], [], env, env', v, h, _ => by
-      simp only [bindResults, Option.some.injEq] at h
-      subst h; rfl
-  | (k, _) :: ks, o :: os, env, env', v, h, hnot => by
-      simp only [List.any_cons, Bool.or_eq_false_iff] at hnot
-      have ih := bindResults_preserves_other_aux ks os (env.set k o) env' v h hnot.2
-      rw [ih]
-      simp only [Env.set]
-      have hvk : (v == k) = false := by
-        cases h1 : (v == k)
-        · rfl
-        · have : v = k := eq_of_beq h1
-          subst this
-          simp at hnot
-      simp [hvk]
-  | [], _ :: _, _, _, _, h, _ => by simp [bindResults] at h
-  | _ :: _, [], _, _, _, h, _ => by simp [bindResults] at h
-
-theorem dceGo_sound {V : Type} (D : DialectSem V) (isPure : MlirOp → Bool) :
-    ∀ (ops : List MlirOp) (live : List ValId) (e1 e2 e1' : Env V),
-      EnvAgreeOn (dceGo isPure ops live).2 e1 e2 →
-      evalOps D ops e1 = some e1' →
-      ∃ e2', evalOps D (dceGo isPure ops live).1 e2 = some e2' ∧ EnvAgreeOn live e1' e2'
-  | [], live, e1, e2, e1', hag, h => by
-      simp only [dceGo, evalOps, Option.some.injEq] at h hag ⊢
-      subst h
-      exact ⟨e2, rfl, hag⟩
-  | op :: rest, live, e1, e2, e1', hag, h => by
-      simp only [dceGo] at hag ⊢
-      have hrec := dceGo_sound D isPure rest live
-      cases hp : op.isProofOp
-      · simp only [hp, Bool.false_eq_true, ↓reduceIte] at hag ⊢
-        simp only [evalOps, hp, Bool.false_eq_true, ↓reduceIte] at h
-        cases hlu : lookupAll e1 op.operands with
-        | none => rw [hlu] at h; simp at h
-        | some args =>
-            rw [hlu] at h; dsimp only at h
-            cases hev : D.evalOp op args with
-            | none => rw [hev] at h; simp at h
-            | some outs =>
-                rw [hev] at h; dsimp only at h
-                cases hbd : bindResults e1 op.results outs with
-                | none => rw [hbd] at h; simp at h
-                | some e1_1 =>
-                    rw [hbd] at h; dsimp only at h
-                    cases hkeep : (!isPure op || op.results.any (fun r => (dceGo isPure rest live).2.contains r.1))
-                    · simp only [hkeep, Bool.false_eq_true, ↓reduceIte] at hag ⊢
-                      simp only [Bool.or_eq_false_iff] at hkeep
-                      have hag1 : EnvAgreeOn (dceGo isPure rest live).2 e1_1 e2 := by
-                        intro v hv
-                        have hnot_def : op.results.any (fun r => r.1 == v) = false := by
-                          cases hdef : op.results.any (fun r => r.1 == v)
-                          · rfl
-                          · rw [List.any_eq_true] at hdef
-                            rcases hdef with ⟨r, hr, hrv⟩
-                            have hreq : r.1 = v := eq_of_beq hrv
-                            have hmem : (dceGo isPure rest live).2.contains r.1 = true := by rw [hreq]; exact hv
-                            have htrue : op.results.any (fun r => (dceGo isPure rest live).2.contains r.1) = true :=
-                              List.any_eq_true.mpr ⟨r, hr, hmem⟩
-                            rw [htrue] at hkeep
-                            simp at hkeep
-                        rw [bindResults_preserves_other_aux op.results outs e1 e1_1 v hbd hnot_def]
-                        exact hag v hv
-                      exact hrec e1_1 e2 e1' hag1 h
-                    · simp only [hkeep, ↓reduceIte] at hag ⊢
-                      have hag_ops : ∀ v, op.operands.contains v = true → e1 v = e2 v := by
-                        intro v hv
-                        apply hag v
-                        simp only [List.contains_append, hv, Bool.true_or]
-                      have hag_after : EnvAgreeOn (dceGo isPure rest live).2 e1 e2 := by
-                        intro v hv
-                        apply hag v
-                        simp only [List.contains_append, hv, Bool.or_true]
-                      have hlu2 : lookupAll e2 op.operands = some args := by
-                        rw [← lookupAll_agree op.operands e1 e2 hag_ops, hlu]
-                      rcases bindResults_agree op.results outs (dceGo isPure rest live).2 e1 e2 e1_1 hag_after hbd with
-                        ⟨e2_1, hbd2, hag1⟩
-                      simp only [evalOps, hp, Bool.false_eq_true, ↓reduceIte, hlu2, hev, hbd2]
-                      exact hrec e1_1 e2_1 e1' hag1 h
-      · simp only [hp, ↓reduceIte] at hag ⊢
-        simp only [evalOps, hp, ↓reduceIte] at h
-        exact hrec e1 e2 e1' hag h
-
-/-- Universal DCE + Proof-Erasure Refinement Theorem:
-    For ANY dialect `D`, ANY `isPure` predicate, ANY function `fn`, and ANY inputs where
-    `fn` evaluates to `some v`, `dceOps` (which simultaneously erases all `proof.*` ghost ops
-    AND all dead proof-witness computations!) produces the EXACT same result `some v`. -/
-theorem dceOps_sound {V : Type} (D : DialectSem V) (isPure : MlirOp → Bool)
-    (fn : MlirFunc) (args : List V) (v : V) :
-    evalFunc D fn args = some v →
-    evalFunc D { fn with ops := dceOps isPure fn.ops fn.retVal } args = some v := by
-  intro h
-  simp only [evalFunc, dceOps] at h ⊢
-  cases hbind : bindResults Env.empty fn.args args with
-  | none => rw [hbind] at h; simp at h
-  | some env0 =>
-      rw [hbind] at h; dsimp only at h ⊢
-      cases hev : evalOps D fn.ops env0 with
-      | none => rw [hev] at h; simp at h
-      | some envF =>
-          rw [hev] at h; dsimp only at h
-          have hag0 : EnvAgreeOn (dceGo isPure fn.ops [fn.retVal]).2 env0 env0 := fun _ _ => rfl
-          rcases dceGo_sound D isPure fn.ops [fn.retVal] env0 env0 envF hag0 hev with ⟨envF', hev', hagF⟩
-          rw [hev']; dsimp only
-          have hret : envF fn.retVal = envF' fn.retVal := hagF fn.retVal (by simp)
-          rw [← hret, h]
-
-/-! ## 5. Universal Meta-Theorem 3: Sound Local-to-Global Rewrite Engine -/
-
-/-- A local single-op rewrite rule: given an `MlirOp` and the preceding ops (for
-    looking up defining constants/expressions), optionally produces a replacement
-    `MlirOp` with the same result binders. -/
-structure LocalRule where
-  name    : String
-  rewrite : List MlirOp → MlirOp → Option MlirOp
-
-/-- Local soundness predicate: whenever `rule.rewrite ctx op = some op'`,
-    executing `op'` in any environment `env` reachable after `ctx` produces the
-    exact same result environment as executing `op`. -/
-def LocalRule.Sound {V : Type} (D : DialectSem V) (rule : LocalRule) : Prop :=
-  ∀ (ctx : List MlirOp) (op op' : MlirOp) (env0 env : Env V),
-    evalOps D ctx env0 = some env →
-    rule.rewrite ctx op = some op' →
-    evalOps D [op'] env = evalOps D [op] env
-
-theorem evalOps_append {V : Type} (D : DialectSem V) :
-    ∀ (xs ys : List MlirOp) (env : Env V),
-      evalOps D (xs ++ ys) env =
-        match evalOps D xs env with
-        | none => none
-        | some env' => evalOps D ys env'
-  | [], ys, env => rfl
-  | x :: xs, ys, env => by
-      simp only [List.cons_append, evalOps]
-      by_cases hp : x.isProofOp = true
-      · simp only [hp, ↓reduceIte]
-        exact evalOps_append D xs ys env
-      · have hpf : x.isProofOp = false := by cases h : x.isProofOp <;> simp_all
-        simp only [hpf, Bool.false_eq_true, ↓reduceIte]
-        cases lookupAll env x.operands with
-        | none => rfl
-        | some args =>
-            dsimp only
-            cases D.evalOp x args with
-            | none => rfl
-            | some outs =>
-                dsimp only
-                cases bindResults env x.results outs with
-                | none => rfl
-                | some env' => exact evalOps_append D xs ys env'
-
-/-- Apply a `LocalRule` once across a list of ops (left-to-right, tracking prefix context). -/
-def applyRuleAux (rule : LocalRule) : List MlirOp → List MlirOp → List MlirOp
-  | _, [] => []
-  | ctx, op :: rest =>
-      let op' := (rule.rewrite ctx op).getD op
-      op' :: applyRuleAux rule (ctx ++ [op']) rest
-
-def applyRule (rule : LocalRule) (ops : List MlirOp) : List MlirOp :=
-  applyRuleAux rule [] ops
-
-theorem applyRuleAux_sound {V : Type} (D : DialectSem V) (rule : LocalRule)
-    (hsound : rule.Sound D) :
-    ∀ (rest ctx : List MlirOp) (env0 env : Env V),
-      evalOps D ctx env0 = some env →
-      evalOps D (applyRuleAux rule ctx rest) env = evalOps D rest env
-  | [], _, _, _, _ => rfl
-  | op :: rest, ctx, env0, env, hctx => by
-      simp only [applyRuleAux]
-      cases hrew : rule.rewrite ctx op with
-      | none =>
-          simp only [Option.getD_none]
-          have hstep : evalOps D (op :: rest) env =
-              match evalOps D [op] env with
-              | none => none
-              | some env1 => evalOps D rest env1 := by
-            simpa using evalOps_append D [op] rest env
-          have hstep' : evalOps D (op :: applyRuleAux rule (ctx ++ [op]) rest) env =
-              match evalOps D [op] env with
-              | none => none
-              | some env1 => evalOps D (applyRuleAux rule (ctx ++ [op]) rest) env1 := by
-            simpa using evalOps_append D [op] (applyRuleAux rule (ctx ++ [op]) rest) env
-          rw [hstep, hstep']
-          cases hop : evalOps D [op] env with
-          | none => rfl
-          | some env1 =>
-              dsimp only
-              have hctx1 : evalOps D (ctx ++ [op]) env0 = some env1 := by
-                rw [evalOps_append, hctx]; dsimp only; exact hop
-              exact applyRuleAux_sound D rule hsound rest (ctx ++ [op]) env0 env1 hctx1
-      | some op' =>
-          simp only [Option.getD_some]
-          have heq_op : evalOps D [op'] env = evalOps D [op] env :=
-            hsound ctx op op' env0 env hctx hrew
-          have hstep : evalOps D (op :: rest) env =
-              match evalOps D [op] env with
-              | none => none
-              | some env1 => evalOps D rest env1 := by
-            simpa using evalOps_append D [op] rest env
-          have hstep' : evalOps D (op' :: applyRuleAux rule (ctx ++ [op']) rest) env =
-              match evalOps D [op'] env with
-              | none => none
-              | some env1 => evalOps D (applyRuleAux rule (ctx ++ [op']) rest) env1 := by
-            simpa using evalOps_append D [op'] (applyRuleAux rule (ctx ++ [op']) rest) env
-          rw [hstep, hstep', heq_op]
-          cases hop : evalOps D [op] env with
-          | none => rfl
-          | some env1 =>
-              dsimp only
-              have hctx1 : evalOps D (ctx ++ [op']) env0 = some env1 := by
-                rw [evalOps_append, hctx]; dsimp only; rw [heq_op, hop]
-              exact applyRuleAux_sound D rule hsound rest (ctx ++ [op']) env0 env1 hctx1
-
-/-- Universal Single-Rule Soundness: any locally sound rule applied to ANY
-    MLIR function preserves exact whole-function semantics. -/
-theorem applyRule_sound {V : Type} (D : DialectSem V) (rule : LocalRule)
-    (hsound : rule.Sound D) (fn : MlirFunc) (args : List V) :
-    evalFunc D { fn with ops := applyRule rule fn.ops } args = evalFunc D fn args := by
-  simp only [evalFunc, applyRule]
-  cases hbind : bindResults Env.empty fn.args args with
-  | none => rfl
-  | some env0 =>
-      dsimp only
-      rw [applyRuleAux_sound D rule hsound fn.ops [] env0 env0 rfl]
-
-/-- Apply a list of rules sequentially, repeated up to `fuel` fixpoint iterations. -/
-def applyRulesOnce (rules : List LocalRule) (ops : List MlirOp) : List MlirOp :=
-  rules.foldl (fun acc r => applyRule r acc) ops
-
-def rewriteFixpoint (rules : List LocalRule) : Nat → List MlirOp → List MlirOp
-  | 0, ops => ops
-  | fuel + 1, ops =>
-      let ops' := applyRulesOnce rules ops
-      if ops' == ops then ops else rewriteFixpoint rules fuel ops'
-
-theorem applyRulesOnce_sound {V : Type} (D : DialectSem V) :
-    ∀ (rules : List LocalRule),
-      (∀ r ∈ rules, r.Sound D) →
-      ∀ (ops : List MlirOp) (env0 : Env V),
-        evalOps D (applyRulesOnce rules ops) env0 = evalOps D ops env0
-  | [], _, _, _ => rfl
-  | r :: rs, hsound, ops, env0 => by
-      simp only [applyRulesOnce, List.foldl_cons]
-      have hr : r.Sound D := hsound r (by simp)
-      have hrs : ∀ r' ∈ rs, r'.Sound D := fun r' hr' => hsound r' (by simp [hr'])
-      have ih := applyRulesOnce_sound D rs hrs (applyRule r ops) env0
-      simp only [applyRulesOnce] at ih
-      rw [ih]
-      exact applyRuleAux_sound D r hr ops [] env0 env0 rfl
-
-/-- Universal Fixpoint Rewrite Engine Soundness:
-    For ANY list of locally sound rules, ANY fuel, and ANY MLIR function,
-    running the fixpoint rewriter + erasing `proof.*` ghost ops preserves
-    exact whole-function semantics. -/
-theorem rewriteFixpoint_sound {V : Type} (D : DialectSem V) (rules : List LocalRule)
-    (hsound : ∀ r ∈ rules, r.Sound D) :
-    ∀ (fuel : Nat) (ops : List MlirOp) (env0 : Env V),
-      evalOps D (rewriteFixpoint rules fuel ops) env0 = evalOps D ops env0
-  | 0, _, _ => rfl
-  | fuel + 1, ops, env0 => by
-      simp only [rewriteFixpoint]
-      split
-      · rfl
-      · rw [rewriteFixpoint_sound D rules hsound fuel (applyRulesOnce rules ops) env0]
-        exact applyRulesOnce_sound D rules hsound ops env0
-
-def compileVerified (rules : List LocalRule) (fuel : Nat) (fn : MlirFunc) : MlirFunc :=
-  { fn with ops := eraseProofOps (rewriteFixpoint rules fuel fn.ops) }
-
-/-- Master End-to-End Compiler Theorem (Universal over ALL functions & ALL sound rule sets). -/
-theorem compileVerified_sound {V : Type} (D : DialectSem V) (rules : List LocalRule)
-    (hsound : ∀ r ∈ rules, r.Sound D) (fuel : Nat) (fn : MlirFunc) (args : List V) :
-    evalFunc D (compileVerified rules fuel fn) args = evalFunc D fn args := by
-  simp only [evalFunc, compileVerified]
-  cases bindResults Env.empty fn.args args with
-  | none => rfl
-  | some env0 =>
-      dsimp only
-      rw [evalOps_eraseProofOps, rewriteFixpoint_sound D rules hsound fuel fn.ops env0]
-
-/-- Full Verified Compiler Pipeline: fixpoint rewriting + `@proof.*` erasure + dead proof-witness DCE. -/
-def compileVerifiedDCE (isPure : MlirOp → Bool) (rules : List LocalRule) (fuel : Nat)
-    (fn : MlirFunc) : MlirFunc :=
-  let fn1 := compileVerified rules fuel fn
-  { fn1 with ops := dceOps isPure fn1.ops fn1.retVal }
-
-/-- Master Refinement Theorem for Full Pipeline (Rewriting + Ghost Proof Erasure + Proof-Witness DCE):
-    For ALL functions `fn` and ALL inputs evaluating to `some v`, the fully optimized & witness-erased
-    compiled function evaluates to the exact same `some v`. -/
-theorem compileVerifiedDCE_sound {V : Type} (D : DialectSem V) (isPure : MlirOp → Bool)
-    (rules : List LocalRule) (hsound : ∀ r ∈ rules, r.Sound D)
-    (fuel : Nat) (fn : MlirFunc) (args : List V) (v : V) :
-    evalFunc D fn args = some v →
-    evalFunc D (compileVerifiedDCE isPure rules fuel fn) args = some v := by
-  intro h
-  have h1 : evalFunc D (compileVerified rules fuel fn) args = some v := by
-    rw [compileVerified_sound D rules hsound fuel fn args]; exact h
-  exact dceOps_sound D isPure (compileVerified rules fuel fn) args v h1
-
-/-! ## 6. Width-Polymorphic `arith` Dialect Plugin & Certified Universal Rules -/
-
-def arithIsPure (op : MlirOp) : Bool :=
-  op.isProofOp ||
-  op.name == "arith.constant" || op.name == "arith.addi" ||
-  op.name == "arith.subi" || op.name == "arith.muli" ||
-  op.name == "arith.andi" || op.name == "arith.ori" || op.name == "arith.xori"
-
-/-- Width-polymorphic `arith` dialect semantics over `BitVec w` (plus `proof.*` no-ops). -/
-def arithDialect (w : Nat) : DialectSem (BitVec w) where
-  isPure := arithIsPure
-  evalOp := fun op args =>
-    if op.isProofOp then
-      some []
-    else
-      match op.name, args with
-      | "arith.constant", [] =>
-          match op.getIntAttr "value" with
-          | some v => some [BitVec.ofInt w v]
-          | none => none
-      | "arith.addi", [a, b] => some [a + b]
-      | "arith.subi", [a, b] => some [a - b]
-      | "arith.muli", [a, b] => some [a * b]
-      | "arith.andi", [a, b] => some [a &&& b]
-      | "arith.ori",  [a, b] => some [a ||| b]
-      | "arith.xori", [a, b] => some [a ^^^ b]
-      | _, _ => none
-
-/-! ## 7. Certified Universal `arith` Rewrite Rules (Width-Polymorphic `∀ w`) -/
-
-/-- Helper: look up the last defining op of `v` in `ctx` (if no later op redefines `v`). -/
-def findDef (ctx : List MlirOp) (v : ValId) : Option MlirOp :=
-  ctx.reverse.find? (fun op => !op.isProofOp && op.results.any (fun r => r.1 == v))
-
-/-- Helper: if `op` defines `v` and no later op in `rest` defines `v`, then `env v` is preserved. -/
 theorem bindResults_preserves_other {V : Type} :
     ∀ (res : List (ValId × MlirType)) (outs : List V) (env env' : Env V) (v : ValId),
       bindResults env res outs = some env' →
       res.any (fun r => r.1 == v) = false →
       env' v = env v
-  | [], [], env, env', v, h, _ => by
+  | [], [], env, env', _, h, _ => by
       simp only [bindResults, Option.some.injEq] at h
       subst h; rfl
   | (k, _) :: ks, o :: os, env, env', v, h, hnot => by
@@ -631,243 +549,708 @@ theorem bindResults_preserves_other {V : Type} :
   | [], _ :: _, _, _, _, h, _ => by simp [bindResults] at h
   | _ :: _, [], _, _, _, h, _ => by simp [bindResults] at h
 
-theorem evalOps_preserves_undef {V : Type} (D : DialectSem V) :
-    ∀ (ops : List MlirOp) (env env' : Env V) (v : ValId),
-      evalOps D ops env = some env' →
-      (∀ op ∈ ops, op.isProofOp = true ∨ op.results.any (fun r => r.1 == v) = false) →
-      env' v = env v
-  | [], env, env', _, h, _ => by
-      simp only [evalOps, Option.some.injEq] at h
-      subst h; rfl
-  | op :: rest, env, env', v, h, hno => by
-      simp only [evalOps] at h
-      have hcur := hno op (by simp)
-      have hrest : ∀ o ∈ rest, o.isProofOp = true ∨ o.results.any (fun r => r.1 == v) = false :=
-        fun o ho => hno o (by simp [ho])
-      by_cases hp : op.isProofOp = true
-      · simp only [hp, ↓reduceIte] at h
-        exact evalOps_preserves_undef D rest env env' v h hrest
-      · have hpf : op.isProofOp = false := by cases hx : op.isProofOp <;> simp_all
-        simp only [hpf, Bool.false_eq_true, ↓reduceIte] at h
-        have hnot_def : op.results.any (fun r => r.1 == v) = false := by
-          rcases hcur with hp' | hf
-          · rw [hp'] at hpf; contradiction
-          · exact hf
-        cases hlu : lookupAll env op.operands with
+theorem evalSingleOp_preserves_other {V : Type} (D : DialectSem V)
+    (op : MlirOp) (env env' : Env V) (v : ValId) :
+    evalSingleOp D op env = some env' →
+    op.results.any (fun r => r.1 == v) = false →
+    env' v = env v := by
+  cases op with
+  | mk name operands results attrs regions =>
+      intro h hnot
+      rw [evalSingleOp.eq_def] at h
+      dsimp only at h
+      split at h
+      · simp only [Option.some.injEq] at h; subst h; rfl
+      · cases hlu : lookupAll env operands with
         | none => rw [hlu] at h; simp at h
         | some args =>
             rw [hlu] at h; dsimp only at h
-            cases hev : D.evalOp op args with
-            | none => rw [hev] at h; simp at h
-            | some outs =>
-                rw [hev] at h; dsimp only at h
-                cases hbd : bindResults env op.results outs with
-                | none => rw [hbd] at h; simp at h
-                | some env1 =>
-                    rw [hbd] at h; dsimp only at h
-                    have ih := evalOps_preserves_undef D rest env1 env' v h hrest
-                    rw [ih]
-                    exact bindResults_preserves_other op.results outs env env1 v hbd hnot_def
-
-/-- Rule 1: `arith.subi %x, %x -> arith.constant 0` (width-polymorphic `∀ w`). -/
-def ruleSubSelf : LocalRule where
-  name := "arith_sub_self"
-  rewrite := fun _ op =>
-    if op.name == "arith.subi" then
-      match op.operands, op.results with
-      | [a, b], [(r, ty)] =>
-          if a == b then
-            some { name := "arith.constant", operands := [], results := [(r, ty)], attrs := [("value", MlirAttr.int 0)] }
-          else none
-      | _, _ => none
-    else none
-
-/-- Rule 2: `arith.xori %x, %x -> arith.constant 0` (width-polymorphic `∀ w`). -/
-def ruleXorSelf : LocalRule where
-  name := "arith_xor_self"
-  rewrite := fun _ op =>
-    if op.name == "arith.xori" then
-      match op.operands, op.results with
-      | [a, b], [(r, ty)] =>
-          if a == b then
-            some { name := "arith.constant", operands := [], results := [(r, ty)], attrs := [("value", MlirAttr.int 0)] }
-          else none
-      | _, _ => none
-    else none
-
-/-- Rule 3: `arith.addi %x, %x -> arith.muli %x, %c2`? Even cleaner:
-    Constant folding for `arith.addi` / `arith.subi` / `arith.muli` when both operands
-    are defined by `arith.constant` in `ctx`! -/
-def isConstVal (ctx : List MlirOp) (v : ValId) : Option Int :=
-  match findDef ctx v with
-  | some op =>
-      if op.name == "arith.constant" && op.operands.isEmpty && op.results.length == 1 then
-        op.getIntAttr "value"
-      else none
-  | none => none
-
-/-- Soundness of `ruleSubSelf` for ALL bitwidths `w : Nat`. -/
-theorem ruleSubSelf_sound (w : Nat) :
-    ∀ (ctx : List MlirOp) (op op' : MlirOp) (env0 env : Env (BitVec w)),
-      evalOps (arithDialect w) ctx env0 = some env →
-      ruleSubSelf.rewrite ctx op = some op' →
-      -- When `op` evaluates (i.e. operand is defined in `env`), `op'` produces the exact same env!
-      (∀ v, op.operands = [v, v] → env v ≠ none) →
-      evalOps (arithDialect w) [op'] env = evalOps (arithDialect w) [op] env := by
-  intro ctx op op' env0 env _ hrew hdef
-  simp only [ruleSubSelf] at hrew
-  split at hrew
-  · rename_i hname
-    cases hops : op.operands with
-    | nil => simp [hops] at hrew
-    | cons a rest1 =>
-        cases rest1 with
-        | nil => simp [hops] at hrew
-        | cons b rest2 =>
-            cases rest2 with
-            | cons _ _ => simp [hops] at hrew
+            cases regions with
             | nil =>
-                cases hres : op.results with
-                | nil => simp [hops, hres] at hrew
-                | cons r0 rest3 =>
-                    cases rest3 with
-                    | cons _ _ => simp [hops, hres] at hrew
-                    | nil =>
-                        simp only [hops, hres] at hrew
-                        split at hrew
-                        · rename_i hab
-                          simp only [Option.some.injEq] at hrew
-                          subst hrew
-                          have hbeq : a = b := eq_of_beq hab
-                          subst hbeq
-                          have hne : env a ≠ none := hdef a hops
-                          cases hva : env a with
-                          | none => exact absurd hva hne
-                          | some va =>
-                              have hnm : op.name = "arith.subi" := eq_of_beq hname
-                              simp only [evalOps, MlirOp.isProofOp,
-                                lookupAll, arithDialect, MlirOp.getIntAttr, List.find?,
-                                hnm, hops, hres, hva]
-                              have hsub : va - va = BitVec.ofInt w 0 := by
-                                simp [BitVec.sub_self]
-                              simp [hsub]
-                        · simp at hrew
-  · simp at hrew
+                cases hev : D.evalOp (.mk name operands results attrs []) args with
+                | none => rw [hev] at h; simp at h
+                | some outs =>
+                    rw [hev] at h; dsimp only at h
+                    exact bindResults_preserves_other results outs env env' v h hnot
+            | cons r0 rs =>
+                cases hsel : D.selectRegion (.mk name operands results attrs (r0 :: rs)) args with
+                | none => rw [hsel] at h; simp at h
+                | some ridx =>
+                    rw [hsel] at h; dsimp only at h
+                    split at h
+                    · simp at h
+                    · rename_i rops ryields hgr
+                      cases hevr : evalOps D rops env with
+                      | none => rw [hevr] at h; simp at h
+                      | some envR =>
+                          rw [hevr] at h; dsimp only at h
+                          cases hluy : lookupAll envR ryields with
+                          | none => rw [hluy] at h; simp at h
+                          | some outs =>
+                              rw [hluy] at h; dsimp only at h
+                              exact bindResults_preserves_other results outs env env' v h hnot
 
-/-- Rule 4: `arith.addi %x, %y` -> `arith.addi %y, %x` canonicalization (strictly total `LocalRule.Sound`,
-    works even when operands are undefined because both sides look up the same operands!). -/
+theorem getRegion?_dceRegions (isPure : MlirOp → Bool) :
+    ∀ (rs : List MlirRegion) (idx : Nat) (r : MlirRegion),
+      getRegion? rs idx = some r →
+      getRegion? (dceRegions isPure rs).1 idx = some (dceRegion isPure r).1 ∧
+      (∀ v, (dceRegion isPure r).2.contains v = true → (dceRegions isPure rs).2.contains v = true)
+  | [], _, _, h => by simp [getRegion?] at h
+  | r0 :: rs, 0, r, h => by
+      simp only [getRegion?, Option.some.injEq] at h
+      subst h
+      rw [dceRegions.eq_def]
+      dsimp only [getRegion?]
+      refine ⟨rfl, fun v hv => ?_⟩
+      simp only [List.contains_append, hv, Bool.true_or]
+  | r0 :: rs, n + 1, r, h => by
+      simp only [getRegion?] at h
+      rcases getRegion?_dceRegions isPure rs n r h with ⟨hget, hsub⟩
+      rw [dceRegions.eq_def]
+      dsimp only [getRegion?]
+      refine ⟨hget, fun v hv => ?_⟩
+      simp only [List.contains_append, hsub v hv, Bool.or_true]
+
+theorem dceRegions_nil (isPure : MlirOp → Bool) :
+    (dceRegions isPure []).1 = [] := by
+  rw [dceRegions.eq_def]
+
+theorem dceRegions_cons_nonempty (isPure : MlirOp → Bool) (r0 : MlirRegion) (rs : List MlirRegion) :
+    (dceRegions isPure (r0 :: rs)).1 = (dceRegion isPure r0).1 :: (dceRegions isPure rs).1 := by
+  rw [dceRegions.eq_def]
+
+/-- Universal Recursive Region-Aware DCE Soundness (handles captured outer SSA vars & nested regions!). -/
+theorem dceGo_sound {V : Type} (D : DialectSem V) (hinv : D.RegionInvariant)
+    (isPure : MlirOp → Bool) (ops : List MlirOp) (live : List ValId) (e1 e2 e1' : Env V) :
+    EnvAgreeOn (dceGo isPure ops live).2 e1 e2 →
+    evalOps D ops e1 = some e1' →
+    ∃ e2', evalOps D (dceGo isPure ops live).1 e2 = some e2' ∧ EnvAgreeOn live e1' e2' := by
+  cases ops with
+  | nil =>
+      intro hag h
+      simp only [dceGo] at hag ⊢
+      rw [evalOps.eq_def] at h ⊢
+      simp only [Option.some.injEq] at h
+      subst h
+      exact ⟨e2, rfl, hag⟩
+  | cons op rest =>
+      intro hag h
+      simp only [dceGo] at hag ⊢
+      rw [evalOps.eq_def] at h
+      dsimp only at h
+      cases hp : op.isProofOp
+      · simp only [hp, Bool.false_eq_true, ↓reduceIte] at hag ⊢
+        cases hso : evalSingleOp D op e1 with
+        | none => rw [hso] at h; simp at h
+        | some e1_1 =>
+            rw [hso] at h; dsimp only at h
+            cases hkeep : (!isPure op || op.results.any (fun r => (dceGo isPure rest live).2.contains r.1))
+            · simp only [hkeep, Bool.false_eq_true, ↓reduceIte] at hag ⊢
+              simp only [Bool.or_eq_false_iff] at hkeep
+              have hag1 : EnvAgreeOn (dceGo isPure rest live).2 e1_1 e2 := by
+                intro v hv
+                have hnot_def : op.results.any (fun r => r.1 == v) = false := by
+                  cases hdef : op.results.any (fun r => r.1 == v)
+                  · rfl
+                  · rw [List.any_eq_true] at hdef
+                    rcases hdef with ⟨r, hr, hrv⟩
+                    have hreq : r.1 = v := eq_of_beq hrv
+                    have hmem : (dceGo isPure rest live).2.contains r.1 = true := by rw [hreq]; exact hv
+                    have htrue : op.results.any (fun r => (dceGo isPure rest live).2.contains r.1) = true :=
+                      List.any_eq_true.mpr ⟨r, hr, hmem⟩
+                    rw [htrue] at hkeep
+                    simp at hkeep
+                rw [evalSingleOp_preserves_other D op e1 e1_1 v hso hnot_def]
+                exact hag v hv
+              exact dceGo_sound D hinv isPure rest live e1_1 e2 e1' hag1 h
+            · simp only [hkeep, ↓reduceIte] at hag ⊢
+              cases op with
+              | mk name operands results attrs regions =>
+                  dsimp only at hag ⊢
+                  have hag_ops : ∀ v, operands.contains v = true → e1 v = e2 v := by
+                    intro v hv
+                    apply hag v
+                    simp only [List.contains_append, hv, Bool.true_or]
+                  have hag_regs : EnvAgreeOn (dceRegions isPure regions).2 e1 e2 := by
+                    intro v hv
+                    apply hag v
+                    simp only [List.contains_append, hv, Bool.or_true, Bool.true_or]
+                  have hag_after : EnvAgreeOn (dceGo isPure rest live).2 e1 e2 := by
+                    intro v hv
+                    apply hag v
+                    simp only [List.contains_append, hv, Bool.or_true]
+                  have hlu_eq : lookupAll e2 operands = lookupAll e1 operands :=
+                    (lookupAll_agree operands e1 e2 hag_ops).symm
+                  rw [evalSingleOp.eq_def] at hso
+                  dsimp only at hso
+                  have hp' : (MlirOp.mk name operands results attrs regions).isProofOp = false := hp
+                  simp only [hp', Bool.false_eq_true, ↓reduceIte] at hso
+                  cases hlu : lookupAll e1 operands with
+                  | none => rw [hlu] at hso; simp at hso
+                  | some args =>
+                      rw [hlu] at hso; dsimp only at hso
+                      rw [evalOps.eq_def]; dsimp only
+                      rw [evalSingleOp.eq_def]; dsimp only
+                      have hp2 : (MlirOp.mk name operands results attrs (dceRegions isPure regions).1).isProofOp = false := hp'
+                      simp only [hp2, Bool.false_eq_true, ↓reduceIte, hlu_eq, hlu]
+                      cases regions with
+                      | nil =>
+                          simp only [dceRegions_nil]
+                          cases hev : D.evalOp (.mk name operands results attrs []) args with
+                          | none => rw [hev] at hso; simp at hso
+                          | some outs =>
+                              rw [hev] at hso; dsimp only at hso
+                              rcases bindResults_agree results outs (dceGo isPure rest live).2 e1 e2 e1_1 hag_after hso with
+                                ⟨e2_1, hbd2, hag1⟩
+                              simp only [hbd2]
+                              exact dceGo_sound D hinv isPure rest live e1_1 e2_1 e1' hag1 h
+                      | cons r0 rs =>
+                          simp only [dceRegions_cons_nonempty]
+                          rw [hinv name operands results attrs
+                                ((dceRegion isPure r0).1 :: (dceRegions isPure rs).1) (r0 :: rs) args]
+                          cases hsel : D.selectRegion (.mk name operands results attrs (r0 :: rs)) args with
+                          | none => rw [hsel] at hso; simp at hso
+                          | some ridx =>
+                              rw [hsel] at hso; dsimp only at hso
+                              split at hso
+                              · simp at hso
+                              · rename_i rops ryields hgr
+                                rcases getRegion?_dceRegions isPure (r0 :: rs) ridx (.mk rops ryields) hgr with ⟨hgr2, hsub⟩
+                                simp only [dceRegions_cons_nonempty, dceRegion] at hgr2 hsub
+                                have _hsz : sizeOf rops < 1 + (1 + sizeOf name + sizeOf operands + sizeOf results + sizeOf attrs + (1 + sizeOf r0 + sizeOf rs)) + sizeOf rest := by
+                                  have h1 := getRegion?_mem hgr
+                                  simp only [List.cons.sizeOf_spec, MlirRegion.mk.sizeOf_spec] at h1
+                                  omega
+                                dsimp only
+                                rw [hgr2]
+                                dsimp only
+                                cases hevr : evalOps D rops e1 with
+                                | none => rw [hevr] at hso; simp at hso
+                                | some envR1 =>
+                                    rw [hevr] at hso; dsimp only at hso
+                                    have hag_r : EnvAgreeOn (dceGo isPure rops ryields).2 e1 e2 := by
+                                      intro v hv
+                                      exact hag_regs v (hsub v hv)
+                                    rcases dceGo_sound D hinv isPure rops ryields e1 e2 envR1 hag_r hevr with
+                                      ⟨envR2, hevr2, hagR⟩
+                                    rw [hevr2]; dsimp only
+                                    have hluy_eq : lookupAll envR2 ryields = lookupAll envR1 ryields :=
+                                      (lookupAll_agree ryields envR1 envR2 hagR).symm
+                                    rw [hluy_eq]
+                                    cases hluy : lookupAll envR1 ryields with
+                                    | none => rw [hluy] at hso; simp at hso
+                                    | some outs =>
+                                        rw [hluy] at hso; dsimp only at hso
+                                        rcases bindResults_agree results outs (dceGo isPure rest live).2 e1 e2 e1_1 hag_after hso with
+                                          ⟨e2_1, hbd2, hag1⟩
+                                        dsimp only
+                                        rw [hbd2]; dsimp only
+                                        exact dceGo_sound D hinv isPure rest live e1_1 e2_1 e1' hag1 h
+      · simp only [hp, ↓reduceIte] at hag ⊢
+        have hnoop : evalSingleOp D op e1 = some e1 := by
+          cases op with
+          | mk n o r a g =>
+              rw [evalSingleOp.eq_def]; dsimp only; simp only [hp, ↓reduceIte]
+        rw [hnoop] at h; dsimp only at h
+        exact dceGo_sound D hinv isPure rest live e1 e2 e1' hag h
+termination_by sizeOf ops
+
+theorem dceOps_sound {V : Type} (D : DialectSem V) (hinv : D.RegionInvariant)
+    (isPure : MlirOp → Bool) (fn : MlirFunc) (args : List V) (v : V) :
+    evalFunc D fn args = some v →
+    evalFunc D { fn with ops := dceOps isPure fn.ops fn.retVal } args = some v := by
+  intro h
+  simp only [evalFunc, dceOps] at h ⊢
+  cases hbind : bindResults Env.empty fn.args args with
+  | none => rw [hbind] at h; simp at h
+  | some env0 =>
+      rw [hbind] at h; dsimp only at h ⊢
+      cases hev : evalOps D fn.ops env0 with
+      | none => rw [hev] at h; simp at h
+      | some envF =>
+          rw [hev] at h; dsimp only at h
+          have hag0 : EnvAgreeOn (dceGo isPure fn.ops [fn.retVal]).2 env0 env0 := fun _ _ => rfl
+          rcases dceGo_sound D hinv isPure fn.ops [fn.retVal] env0 env0 envF hag0 hev with ⟨envF', hev', hagF⟩
+          rw [hev']; dsimp only
+          have hret : envF fn.retVal = envF' fn.retVal := hagF fn.retVal (by simp)
+          rw [← hret, h]
+
+/-! ## 6. Universal Meta-Theorem 3: Recursive Region-Aware Local-to-Global Rewrite Engine -/
+
+structure LocalRule where
+  name    : String
+  rewrite : MlirOp → Option MlirOp
+
+/-- Context-independent local soundness: whenever `rule.rewrite op = some op'`,
+    `op'` has identical single-op semantics to `op` in ALL environments `env`. -/
+def LocalRule.Sound {V : Type} (D : DialectSem V) (rule : LocalRule) : Prop :=
+  ∀ (op op' : MlirOp) (env : Env V),
+    rule.rewrite op = some op' →
+    evalSingleOp D op' env = evalSingleOp D op env
+
+-- Recursively apply `rule` bottom-up across all nested regions and ops.
+mutual
+  def applyRuleOp (rule : LocalRule) : MlirOp → MlirOp
+    | .mk name operands results attrs regions =>
+        let op1 := MlirOp.mk name operands results attrs (applyRuleRegions rule regions)
+        (rule.rewrite op1).getD op1
+
+  def applyRuleOps (rule : LocalRule) : List MlirOp → List MlirOp
+    | [] => []
+    | op :: rest => applyRuleOp rule op :: applyRuleOps rule rest
+
+  def applyRuleRegion (rule : LocalRule) : MlirRegion → MlirRegion
+    | .mk ops yields => .mk (applyRuleOps rule ops) yields
+
+  def applyRuleRegions (rule : LocalRule) : List MlirRegion → List MlirRegion
+    | [] => []
+    | r :: rs => applyRuleRegion rule r :: applyRuleRegions rule rs
+end
+
+theorem getRegion?_applyRuleRegions (rule : LocalRule) :
+    ∀ (rs : List MlirRegion) (idx : Nat),
+      getRegion? (applyRuleRegions rule rs) idx = (getRegion? rs idx).map (applyRuleRegion rule)
+  | [], _ => rfl
+  | _ :: _, 0 => rfl
+  | _ :: rs, n + 1 => getRegion?_applyRuleRegions rule rs n
+
+mutual
+  theorem applyRuleOp_sound {V : Type} (D : DialectSem V) (hinv : D.RegionInvariant)
+      (rule : LocalRule) (hsound : rule.Sound D) (op : MlirOp) (env : Env V) :
+      evalSingleOp D (applyRuleOp rule op) env = evalSingleOp D op env := by
+    cases op with
+    | mk name operands results attrs regions =>
+        simp only [applyRuleOp]
+        let op1 := MlirOp.mk name operands results attrs (applyRuleRegions rule regions)
+        have h1 : evalSingleOp D op1 env = evalSingleOp D (.mk name operands results attrs regions) env := by
+          rw [evalSingleOp.eq_def, evalSingleOp.eq_def]
+          dsimp only [op1]
+          have hisp : (MlirOp.mk name operands results attrs (applyRuleRegions rule regions)).isProofOp =
+                      (MlirOp.mk name operands results attrs regions).isProofOp := rfl
+          rw [hisp]
+          split
+          · rfl
+          · cases lookupAll env operands with
+            | none => rfl
+            | some args =>
+                dsimp only
+                cases regions with
+                | nil => rfl
+                | cons r0 rs =>
+                    simp only [applyRuleRegions]
+                    rw [hinv name operands results attrs (applyRuleRegion rule r0 :: applyRuleRegions rule rs) (r0 :: rs) args]
+                    cases D.selectRegion (.mk name operands results attrs (r0 :: rs)) args with
+                    | none => rfl
+                    | some ridx =>
+                        dsimp only
+                        have hgr := getRegion?_applyRuleRegions rule (r0 :: rs) ridx
+                        simp only [applyRuleRegions] at hgr
+                        rw [hgr]
+                        cases hget : getRegion? (r0 :: rs) ridx with
+                        | none => rfl
+                        | some reg =>
+                            cases reg with
+                            | mk rops ryields =>
+                                have _hsz : sizeOf rops < 1 + sizeOf name + sizeOf operands + sizeOf results + sizeOf attrs + (1 + sizeOf r0 + sizeOf rs) := by
+                                  have hsz0 := getRegion?_mem hget
+                                  simp only [List.cons.sizeOf_spec, MlirRegion.mk.sizeOf_spec] at hsz0
+                                  omega
+                                simp only [Option.map_some, applyRuleRegion]
+                                rw [applyRuleOps_sound D hinv rule hsound rops env]
+        cases hrew : rule.rewrite op1 with
+        | none =>
+            simp only [Option.getD_none]
+            exact h1
+        | some op' =>
+            simp only [Option.getD_some]
+            rw [hsound op1 op' env hrew, h1]
+  termination_by sizeOf op
+
+  theorem applyRuleOps_sound {V : Type} (D : DialectSem V) (hinv : D.RegionInvariant)
+      (rule : LocalRule) (hsound : rule.Sound D) (ops : List MlirOp) (env : Env V) :
+      evalOps D (applyRuleOps rule ops) env = evalOps D ops env := by
+    cases ops with
+    | nil => rfl
+    | cons op rest =>
+        simp only [applyRuleOps]
+        rw [evalOps.eq_def, evalOps.eq_def]
+        dsimp only
+        rw [applyRuleOp_sound D hinv rule hsound op env]
+        cases evalSingleOp D op env with
+        | none => rfl
+        | some env' => exact applyRuleOps_sound D hinv rule hsound rest env'
+  termination_by sizeOf ops
+end
+
+def applyRulesOnce (rules : List LocalRule) (ops : List MlirOp) : List MlirOp :=
+  rules.foldl (fun acc r => applyRuleOps r acc) ops
+
+def rewriteFixpoint (rules : List LocalRule) : Nat → List MlirOp → List MlirOp
+  | 0, ops => ops
+  | fuel + 1, ops =>
+      let ops' := applyRulesOnce rules ops
+      if beqOpList ops' ops then ops else rewriteFixpoint rules fuel ops'
+
+theorem applyRulesOnce_sound {V : Type} (D : DialectSem V) (hinv : D.RegionInvariant) :
+    ∀ (rules : List LocalRule),
+      (∀ r ∈ rules, r.Sound D) →
+      ∀ (ops : List MlirOp) (env0 : Env V),
+        evalOps D (applyRulesOnce rules ops) env0 = evalOps D ops env0
+  | [], _, _, _ => rfl
+  | r :: rs, hsound, ops, env0 => by
+      simp only [applyRulesOnce, List.foldl_cons]
+      have hr : r.Sound D := hsound r (by simp)
+      have hrs : ∀ r' ∈ rs, r'.Sound D := fun r' hr' => hsound r' (by simp [hr'])
+      have ih := applyRulesOnce_sound D hinv rs hrs (applyRuleOps r ops) env0
+      simp only [applyRulesOnce] at ih
+      rw [ih]
+      exact applyRuleOps_sound D hinv r hr ops env0
+
+theorem rewriteFixpoint_sound {V : Type} (D : DialectSem V) (hinv : D.RegionInvariant)
+    (rules : List LocalRule) (hsound : ∀ r ∈ rules, r.Sound D) :
+    ∀ (fuel : Nat) (ops : List MlirOp) (env0 : Env V),
+      evalOps D (rewriteFixpoint rules fuel ops) env0 = evalOps D ops env0
+  | 0, _, _ => rfl
+  | fuel + 1, ops, env0 => by
+      simp only [rewriteFixpoint]
+      split
+      · rfl
+      · rw [rewriteFixpoint_sound D hinv rules hsound fuel (applyRulesOnce rules ops) env0]
+        exact applyRulesOnce_sound D hinv rules hsound ops env0
+
+/-- Full Verified Nested-Region Compiler:
+    recursive fixpoint rewriting + recursive `@proof.*` erasure + recursive proof-witness DCE. -/
+def compileVerifiedDCE (isPure : MlirOp → Bool) (rules : List LocalRule) (fuel : Nat)
+    (fn : MlirFunc) : MlirFunc :=
+  let ops1 := eraseProofOps (rewriteFixpoint rules fuel fn.ops)
+  let ops2 := dceOps isPure ops1 fn.retVal
+  { fn with ops := ops2 }
+
+/-- Master Universal Refinement Theorem (Arbitrary Nesting Depth, ALL Functions, ALL Sound Rule Sets). -/
+theorem compileVerifiedDCE_sound {V : Type} (D : DialectSem V) (hinv : D.RegionInvariant)
+    (isPure : MlirOp → Bool) (rules : List LocalRule) (hsound : ∀ r ∈ rules, r.Sound D)
+    (fuel : Nat) (fn : MlirFunc) (args : List V) (v : V) :
+    evalFunc D fn args = some v →
+    evalFunc D (compileVerifiedDCE isPure rules fuel fn) args = some v := by
+  intro h
+  have h1 : evalFunc D { fn with ops := eraseProofOps (rewriteFixpoint rules fuel fn.ops) } args = some v := by
+    simp only [evalFunc] at h ⊢
+    cases hbind : bindResults Env.empty fn.args args with
+    | none => rw [hbind] at h; simp at h
+    | some env0 =>
+        rw [hbind] at h; dsimp only at h ⊢
+        rw [evalOps_eraseProofOps D hinv, rewriteFixpoint_sound D hinv rules hsound fuel fn.ops env0]
+        exact h
+  exact dceOps_sound D hinv isPure { fn with ops := eraseProofOps (rewriteFixpoint rules fuel fn.ops) } args v h1
+
+/-! ## 7. Unified Multi-Dialect Plugin: `arith` + `scf.if` + `proof` (`∀ w : Nat`) -/
+
+inductive ArithVal (w : Nat) where
+  | bv (v : BitVec w)
+  | bool (b : Bool)
+  deriving Repr, BEq, DecidableEq
+
+def evalCmpi {w : Nat} (pred : String) (a b : BitVec w) : Option Bool :=
+  match pred with
+  | "eq"  => some (a == b)
+  | "ne"  => some (a != b)
+  | "slt" => some (BitVec.slt a b)
+  | "sle" => some (BitVec.sle a b)
+  | "sgt" => some (BitVec.slt b a)
+  | "sge" => some (BitVec.sle b a)
+  | "ult" => some (BitVec.ult a b)
+  | "ule" => some (BitVec.ule a b)
+  | "ugt" => some (BitVec.ult b a)
+  | "uge" => some (BitVec.ule b a)
+  | _     => none
+
+def arithScfIsPure (op : MlirOp) : Bool :=
+  op.isProofOp ||
+  op.name == "arith.constant" || op.name == "arith.addi" ||
+  op.name == "arith.subi" || op.name == "arith.muli" ||
+  op.name == "arith.andi" || op.name == "arith.ori" || op.name == "arith.xori" ||
+  op.name == "arith.cmpi" || op.name == "arith.select" || op.name == "scf.if"
+
+/-- Flat operation evaluator for `arith` + `proof` over `ArithVal w`. -/
+def evalArithOp (w : Nat) (op : MlirOp) (args : List (ArithVal w)) : Option (List (ArithVal w)) :=
+  if op.isProofOp then
+    some []
+  else
+    match op.name, args with
+    | "arith.constant", [] =>
+        match op.getIntAttr "value" with
+        | some v => some [ArithVal.bv (BitVec.ofInt w v)]
+        | none => none
+    | "arith.addi", [ArithVal.bv a, ArithVal.bv b] => some [ArithVal.bv (a + b)]
+    | "arith.subi", [ArithVal.bv a, ArithVal.bv b] => some [ArithVal.bv (a - b)]
+    | "arith.muli", [ArithVal.bv a, ArithVal.bv b] => some [ArithVal.bv (a * b)]
+    | "arith.andi", [ArithVal.bv a, ArithVal.bv b] => some [ArithVal.bv (a &&& b)]
+    | "arith.ori",  [ArithVal.bv a, ArithVal.bv b] => some [ArithVal.bv (a ||| b)]
+    | "arith.xori", [ArithVal.bv a, ArithVal.bv b] => some [ArithVal.bv (a ^^^ b)]
+    | "arith.cmpi", [ArithVal.bv a, ArithVal.bv b] =>
+        match op.getStrAttr "predicate" with
+        | some p => (evalCmpi p a b).map (fun c => [ArithVal.bool c])
+        | none => none
+    | "arith.select", [ArithVal.bool c, t, f] => some [if c then t else f]
+    | _, _ => none
+
+/-- Width-polymorphic `arith` + `scf.if` + `proof` dialect semantics over `ArithVal w`. -/
+def arithScfDialect (w : Nat) : DialectSem (ArithVal w) where
+  isPure := arithScfIsPure
+  evalOp := evalArithOp w
+  selectRegion := fun op args =>
+    if op.name == "scf.if" then
+      match args with
+      | [ArithVal.bool b] => some (if b then 0 else 1)
+      | _ => none
+    else none
+  valHasType := fun v ty =>
+    match v, ty with
+    | ArithVal.bool _, MlirType.int 1 => True
+    | ArithVal.bv _, MlirType.int k => k ≠ 1
+    | ArithVal.bv _, MlirType.index => True
+    | _, _ => False
+
+theorem arithScfDialect_regionInvariant (w : Nat) : (arithScfDialect w).RegionInvariant := by
+  intro n o r a g1 g2 args
+  rfl
+
+/-! ## 8. Certified Universal Rewrite Rules (Work Inside Arbitrarily Nested `scf.if` Regions!) -/
+
 def ruleAddCommCanon : LocalRule where
   name := "arith_add_comm_canon"
-  rewrite := fun _ op =>
-    if op.name == "arith.addi" then
-      match op.operands, op.results with
-      | [a, b], [(_, _)] =>
-          if b < a then
-            some { op with operands := [b, a] }
-          else none
-      | _, _ => none
-    else none
+  rewrite := fun op =>
+    match op with
+    | .mk "arith.addi" [a, b] [(r, ty)] attrs [] =>
+        if b < a then some (.mk "arith.addi" [b, a] [(r, ty)] attrs []) else none
+    | _ => none
 
-/-- Strict unconditional `LocalRule.Sound` for `ruleAddCommCanon` for ALL `w : Nat`! -/
-theorem ruleAddCommCanon_sound (w : Nat) : ruleAddCommCanon.Sound (arithDialect w) := by
-  intro ctx op op' env0 env _ hrew
+theorem ruleAddCommCanon_sound (w : Nat) : ruleAddCommCanon.Sound (arithScfDialect w) := by
+  intro op op' env hrew
   simp only [ruleAddCommCanon] at hrew
   split at hrew
-  · rename_i hname
-    cases hops : op.operands with
-    | nil => simp [hops] at hrew
-    | cons a rest1 =>
-        cases rest1 with
-        | nil => simp [hops] at hrew
-        | cons b rest2 =>
-            cases rest2 with
-            | cons _ _ => simp [hops] at hrew
-            | nil =>
-                cases hres : op.results with
-                | nil => simp [hops, hres] at hrew
-                | cons r0 rest3 =>
-                    cases rest3 with
-                    | cons _ _ => simp [hops, hres] at hrew
-                    | nil =>
-                        simp only [hops, hres] at hrew
-                        split at hrew
-                        · simp only [Option.some.injEq] at hrew
-                          subst hrew
-                          have hnm : op.name = "arith.addi" := eq_of_beq hname
-                          simp only [evalOps, MlirOp.isProofOp,
-                            lookupAll, arithDialect, hnm, hops, hres]
-                          cases hva : env a <;> cases hvb : env b <;> simp [BitVec.add_comm]
-                        · simp at hrew
+  · split at hrew
+    · simp only [Option.some.injEq] at hrew
+      subst hrew
+      rw [evalSingleOp.eq_def, evalSingleOp.eq_def]
+      dsimp only
+      simp only [MlirOp.isProofOp, MlirOp.name, lookupAll, arithScfDialect, evalArithOp]
+      rename_i a b r ty _ _
+      cases hva : env a <;> cases hvb : env b
+      · rfl
+      · rfl
+      · rfl
+      · rename_i va vb
+        cases va <;> cases vb
+        · simp [BitVec.add_comm]
+        · rfl
+        · rfl
+        · rfl
+    · simp at hrew
   · simp at hrew
 
-/-- Rule 5: `arith.muli %x, %y` -> `arith.muli %y, %x` canonicalization (strictly total `LocalRule.Sound`). -/
 def ruleMulCommCanon : LocalRule where
   name := "arith_mul_comm_canon"
-  rewrite := fun _ op =>
-    if op.name == "arith.muli" then
-      match op.operands, op.results with
-      | [a, b], [(_, _)] =>
-          if b < a then
-            some { op with operands := [b, a] }
-          else none
-      | _, _ => none
-    else none
+  rewrite := fun op =>
+    match op with
+    | .mk "arith.muli" [a, b] [(r, ty)] attrs [] =>
+        if b < a then some (.mk "arith.muli" [b, a] [(r, ty)] attrs []) else none
+    | _ => none
 
-theorem ruleMulCommCanon_sound (w : Nat) : ruleMulCommCanon.Sound (arithDialect w) := by
-  intro ctx op op' env0 env _ hrew
+theorem ruleMulCommCanon_sound (w : Nat) : ruleMulCommCanon.Sound (arithScfDialect w) := by
+  intro op op' env hrew
   simp only [ruleMulCommCanon] at hrew
   split at hrew
-  · rename_i hname
-    cases hops : op.operands with
-    | nil => simp [hops] at hrew
-    | cons a rest1 =>
-        cases rest1 with
-        | nil => simp [hops] at hrew
-        | cons b rest2 =>
-            cases rest2 with
-            | cons _ _ => simp [hops] at hrew
-            | nil =>
-                cases hres : op.results with
-                | nil => simp [hops, hres] at hrew
-                | cons r0 rest3 =>
-                    cases rest3 with
-                    | cons _ _ => simp [hops, hres] at hrew
-                    | nil =>
-                        simp only [hops, hres] at hrew
-                        split at hrew
-                        · simp only [Option.some.injEq] at hrew
-                          subst hrew
-                          have hnm : op.name = "arith.muli" := eq_of_beq hname
-                          simp only [evalOps, MlirOp.isProofOp,
-                            lookupAll, arithDialect, hnm, hops, hres]
-                          cases hva : env a <;> cases hvb : env b <;> simp [BitVec.mul_comm]
-                        · simp at hrew
+  · split at hrew
+    · simp only [Option.some.injEq] at hrew
+      subst hrew
+      rw [evalSingleOp.eq_def, evalSingleOp.eq_def]
+      dsimp only
+      simp only [MlirOp.isProofOp, MlirOp.name, lookupAll, arithScfDialect, evalArithOp]
+      rename_i a b r ty _ _
+      cases hva : env a <;> cases hvb : env b
+      · rfl
+      · rfl
+      · rfl
+      · rename_i va vb
+        cases va <;> cases vb
+        · simp [BitVec.mul_comm]
+        · rfl
+        · rfl
+        · rfl
+    · simp at hrew
   · simp at hrew
 
-def arithCanonRules : List LocalRule := [ruleAddCommCanon, ruleMulCommCanon]
+def arithScfCanonRules : List LocalRule := [ruleAddCommCanon, ruleMulCommCanon]
 
-/-- Universal Master Theorem for the `arith` Canonicalizing + Proof-Erasing Compiler:
-    For ALL bitwidths `w`, ALL fuel, ALL `MlirFunc`s (of any size/shape), and ALL inputs,
-    `compileVerified arithCanonRules fuel fn` preserves exact `BitVec w` semantics! -/
-theorem arithCanonCompiler_sound (w : Nat) (fuel : Nat) (fn : MlirFunc) (args : List (BitVec w)) :
-    evalFunc (arithDialect w) (compileVerified arithCanonRules fuel fn) args =
-    evalFunc (arithDialect w) fn args := by
-  apply compileVerified_sound
+/-- Universal Master Compiler Theorem for Nested-Region `arith + scf.if + proof`:
+    For ALL bitwidths `w`, ALL fuel, ALL nested-region `MlirFunc`s, and ALL inputs,
+    `compileVerifiedDCE arithScfIsPure arithScfCanonRules fuel fn` preserves exact semantics! -/
+theorem arithScfCompiler_sound (w : Nat) (fuel : Nat) (fn : MlirFunc)
+    (args : List (ArithVal w)) (v : ArithVal w) :
+    evalFunc (arithScfDialect w) fn args = some v →
+    evalFunc (arithScfDialect w) (compileVerifiedDCE arithScfIsPure arithScfCanonRules fuel fn) args = some v := by
+  apply compileVerifiedDCE_sound (arithScfDialect w) (arithScfDialect_regionInvariant w)
   intro r hr
-  simp only [arithCanonRules, List.mem_cons, List.not_mem_nil, or_false] at hr
+  simp only [arithScfCanonRules, List.mem_cons, List.not_mem_nil, or_false] at hr
   rcases hr with rfl | rfl
   · exact ruleAddCommCanon_sound w
   · exact ruleMulCommCanon_sound w
 
-theorem arithCanonDCECompiler_sound (w : Nat) (fuel : Nat) (fn : MlirFunc)
-    (args : List (BitVec w)) (v : BitVec w) :
-    evalFunc (arithDialect w) fn args = some v →
-    evalFunc (arithDialect w) (compileVerifiedDCE arithIsPure arithCanonRules fuel fn) args = some v := by
-  apply compileVerifiedDCE_sound
-  intro r hr
-  simp only [arithCanonRules, List.mem_cons, List.not_mem_nil, or_false] at hr
-  rcases hr with rfl | rfl
-  · exact ruleAddCommCanon_sound w
-  · exact ruleMulCommCanon_sound w
+/-! ## 9. Symbolic Execution Lemmas (Keep `arithScfDialect w` Folded Across `scf.if` Regions) -/
+
+theorem evalSingleOp_arithFlat {w : Nat} (name : String) (operands : List ValId)
+    (results : List (ValId × MlirType)) (attrs : List (String × MlirAttr))
+    (env : Env (ArithVal w)) :
+    evalSingleOp (arithScfDialect w) (.mk name operands results attrs []) env =
+    if (MlirOp.mk name operands results attrs []).isProofOp then
+      some env
+    else
+      match lookupAll env operands with
+      | none => none
+      | some args =>
+          match evalArithOp w (.mk name operands results attrs []) args with
+          | none => none
+          | some outs => bindResults env results outs := by
+  rw [evalSingleOp.eq_def]
+  dsimp only
+  split
+  · rfl
+  · cases lookupAll env operands with
+    | none => rfl
+    | some args =>
+        dsimp only [arithScfDialect]
+        cases evalArithOp w (.mk name operands results attrs []) args <;> rfl
+
+theorem evalSingleOblig_arithFlat {w : Nat} (name : String) (operands : List ValId)
+    (results : List (ValId × MlirType)) (attrs : List (String × MlirAttr))
+    (env : Env (ArithVal w)) :
+    evalSingleOblig (arithScfDialect w) (.mk name operands results attrs []) env =
+    if (MlirOp.mk name operands results attrs []).isProofOp then
+      match name, operands with
+      | "proof.assert_eq", [a, b] => env a = env b
+      | _, _ => True
+    else
+      True := by
+  rw [evalSingleOblig.eq_def]
+  dsimp only
+  split
+  · rfl
+  · cases lookupAll env operands <;> rfl
+
+theorem evalSingleOp_scfIf {w : Nat} (cond : ValId) (res : List (ValId × MlirType))
+    (attrs : List (String × MlirAttr)) (rThen rElse : MlirRegion) (env : Env (ArithVal w)) :
+    evalSingleOp (arithScfDialect w) (.mk "scf.if" [cond] res attrs [rThen, rElse]) env =
+    match env cond with
+    | some (ArithVal.bool b) =>
+        if b then
+          match evalOps (arithScfDialect w) rThen.ops env with
+          | none => none
+          | some envR =>
+              match lookupAll envR rThen.yields with
+              | none => none
+              | some outs => bindResults env res outs
+        else
+          match evalOps (arithScfDialect w) rElse.ops env with
+          | none => none
+          | some envR =>
+              match lookupAll envR rElse.yields with
+              | none => none
+              | some outs => bindResults env res outs
+    | _ => none := by
+  cases rThen with | mk o1 y1 =>
+  cases rElse with | mk o2 y2 =>
+  rw [evalSingleOp.eq_def]
+  simp only [MlirOp.isProofOp, MlirOp.name, lookupAll]
+  cases hc : env cond with
+  | none => rfl
+  | some v =>
+      cases v with
+      | bv _ => simp [arithScfDialect]
+      | bool b =>
+          have hnp : ("scf.if" == "proof.assert_eq" || "scf.if" == "proof.equiv" || "scf.if" == "proof.budget") = false := by decide
+          have hsel : (arithScfDialect w).selectRegion
+              (.mk "scf.if" [cond] res attrs [MlirRegion.mk o1 y1, MlirRegion.mk o2 y2])
+              [ArithVal.bool b] = some (if b then 0 else 1) := rfl
+          cases b with
+          | false =>
+              simp only [hnp, hsel, Bool.false_eq_true, ↓reduceIte, getRegion?, MlirRegion.ops, MlirRegion.yields]
+              cases evalOps (arithScfDialect w) o2 env with
+              | none => rfl
+              | some envR => dsimp only; cases lookupAll envR y2 <;> rfl
+          | true =>
+              simp only [hnp, hsel, Bool.false_eq_true, ↓reduceIte, getRegion?, MlirRegion.ops, MlirRegion.yields]
+              cases evalOps (arithScfDialect w) o1 env with
+              | none => rfl
+              | some envR => dsimp only; cases lookupAll envR y1 <;> rfl
+
+theorem evalSingleOblig_scfIf {w : Nat} (cond : ValId) (res : List (ValId × MlirType))
+    (attrs : List (String × MlirAttr)) (rThen rElse : MlirRegion) (env : Env (ArithVal w)) :
+    evalSingleOblig (arithScfDialect w) (.mk "scf.if" [cond] res attrs [rThen, rElse]) env =
+    match env cond with
+    | some (ArithVal.bool b) =>
+        if b then evalObligations (arithScfDialect w) rThen.ops env
+        else evalObligations (arithScfDialect w) rElse.ops env
+    | _ => True := by
+  cases rThen with | mk o1 y1 =>
+  cases rElse with | mk o2 y2 =>
+  rw [evalSingleOblig.eq_def]
+  simp only [MlirOp.isProofOp, MlirOp.name, lookupAll]
+  cases hc : env cond with
+  | none => rfl
+  | some v =>
+      cases v with
+      | bv _ => simp [arithScfDialect]
+      | bool b =>
+          have hnp : ("scf.if" == "proof.assert_eq" || "scf.if" == "proof.equiv" || "scf.if" == "proof.budget") = false := by decide
+          have hsel : (arithScfDialect w).selectRegion
+              (.mk "scf.if" [cond] res attrs [MlirRegion.mk o1 y1, MlirRegion.mk o2 y2])
+              [ArithVal.bool b] = some (if b then 0 else 1) := rfl
+          cases b <;> simp only [hnp, hsel, Bool.false_eq_true, ↓reduceIte, getRegion?, MlirRegion.ops]
+
+theorem evalOps_nil_eq {V : Type} (D : DialectSem V) (env : Env V) :
+    evalOps D [] env = some env := by
+  rw [evalOps.eq_def]
+
+theorem evalOps_cons_eq_bind {V : Type} (D : DialectSem V) (op : MlirOp)
+    (rest : List MlirOp) (env : Env V) :
+    evalOps D (op :: rest) env = (evalSingleOp D op env).bind (evalOps D rest) := by
+  rw [evalOps.eq_def]; dsimp only
+  cases evalSingleOp D op env <;> rfl
+
+theorem evalFunc_eq_bind {V : Type} (D : DialectSem V) (fn : MlirFunc) (args : List V) :
+    evalFunc D fn args =
+      (bindResults Env.empty fn.args args).bind fun env0 =>
+        (evalOps D fn.ops env0).bind fun envF => envF fn.retVal := by
+  simp only [evalFunc]
+  cases bindResults Env.empty fn.args args with
+  | none => rfl
+  | some env0 => simp only [Option.bind_some]; cases evalOps D fn.ops env0 <;> rfl
+
+theorem option_bind_ite {α β : Type} (c : Prop) [Decidable c]
+    (a b : Option α) (f : α → Option β) :
+    (if c then a else b).bind f = if c then a.bind f else b.bind f := by
+  by_cases hc : c <;> simp [hc]
+
+def optHold {α : Type} (o : Option α) (P : α → Prop) : Prop :=
+  match o with
+  | none => True
+  | some x => P x
+
+theorem evalObligations_nil_eq {V : Type} (D : DialectSem V) (env : Env V) :
+    evalObligations D [] env = True := by
+  rw [evalObligations.eq_def]
+
+theorem evalObligations_cons_eq {V : Type} (D : DialectSem V) (op : MlirOp)
+    (rest : List MlirOp) (env : Env V) :
+    evalObligations D (op :: rest) env =
+      (evalSingleOblig D op env ∧ optHold (evalSingleOp D op env) (evalObligations D rest)) := by
+  rw [evalObligations.eq_def]; dsimp only
+  cases evalSingleOp D op env <;> rfl
+
+theorem optHold_ite {α : Type} (c : Prop) [Decidable c]
+    (a b : Option α) (P : α → Prop) :
+    optHold (if c then a else b) P = if c then optHold a P else optHold b P := by
+  by_cases hc : c <;> simp [hc]
 
 end MlirCore
