@@ -12,6 +12,7 @@ import re
 from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
 
 from .constraints import (
+    And,
     AttrDomain,
     Bitwidth,
     Constraint,
@@ -162,27 +163,27 @@ def _parse_memory_effect(d: dict, ref: Any, target: Optional[str]) -> Optional[E
     return Effect(kind=kind, resource=res_raw, target=target)
 
 
-# Known simple ODS CPred leaf patterns -> declarative constraint factory(target_tvar, elem_mode)
+# Known simple ODS CPred leaf patterns -> declarative constraint list factory(target_tvar, elem_mode)
 _SIMPLE_CPRED = [
-    (re.compile(r"::llvm::isa<::mlir::IntegerType>\(\$_self\)"), lambda t, em: (ElemKindIn if em else KindIn)(t, frozenset({"int"}))),
-    (re.compile(r"::llvm::isa<::mlir::FloatType>\(\$_self\)"), lambda t, em: (ElemKindIn if em else KindIn)(t, frozenset({"float"}))),
-    (re.compile(r"::llvm::isa<::mlir::IndexType>\(\$_self\)"), lambda t, em: (ElemKindIn if em else KindIn)(t, frozenset({"index"}))),
-    (re.compile(r"::llvm::isa<::mlir::ComplexType>\(\$_self\)"), lambda t, em: (ElemKindIn if em else KindIn)(t, frozenset({"complex"}))),
-    (re.compile(r"::llvm::isa<::mlir::FunctionType>\(\$_self\)"), lambda t, em: KindIn(t, frozenset({"fn"}))),
-    (re.compile(r"::llvm::isa<::mlir::TensorType>\(\$_self\)"), lambda t, em: KindIn(t, frozenset({"tensor"}))),
-    (re.compile(r"::llvm::isa<::mlir::RankedTensorType>\(\$_self\)"), lambda t, em: KindIn(t, frozenset({"tensor"}))),
-    (re.compile(r"::llvm::isa<::mlir::MemRefType>\(\$_self\)"), lambda t, em: KindIn(t, frozenset({"memref"}))),
-    (re.compile(r"::llvm::isa<::mlir::BaseMemRefType>\(\$_self\)"), lambda t, em: KindIn(t, frozenset({"memref"}))),
-    (re.compile(r"::llvm::isa<::mlir::VectorType>\(\$_self\)"), lambda t, em: KindIn(t, frozenset({"vector"}))),
-    (re.compile(r"::llvm::isa<::mlir::ShapedType>\(\$_self\)"), lambda t, em: KindIn(t, frozenset({"tensor", "memref", "vector"}))),
-    (re.compile(r"\$_self\.isSignlessInteger\(\)"), lambda t, em: Signless(t)),
-    (re.compile(r"\$_self\.isSignlessInteger\((\d+)\)"), lambda t, em, w: Bitwidth(t, "==", int(w))),
-    (re.compile(r"\$_self\.isSignlessIntOrIndex\(\)"), lambda t, em: (ElemKindIn if em else KindIn)(t, frozenset({"int", "index"}))),
-    (re.compile(r"\$_self\.isSignlessIntOrIndexOrFloat\(\)"), lambda t, em: (ElemKindIn if em else KindIn)(t, frozenset({"int", "index", "float"}))),
-    (re.compile(r"\$_self\.isSignlessIntOrFloat\(\)"), lambda t, em: (ElemKindIn if em else KindIn)(t, frozenset({"int", "float"}))),
-    (re.compile(r"hasStaticShape\(\)"), lambda t, em: IsStatic(t)),
-    (re.compile(r"hasRank\(\)"), lambda t, em: RankCmp(t, ">=", 0)),
-    (re.compile(r"getRank\(\)(==|>=|>)(\d+)"), lambda t, em, op, n: RankCmp(t, op, int(n))),
+    (re.compile(r"::llvm::isa<::mlir::IntegerType>\(\$_self\)"), lambda t, em: [(ElemKindIn if em else KindIn)(t, frozenset({"int"}))]),
+    (re.compile(r"::llvm::isa<::mlir::FloatType>\(\$_self\)"), lambda t, em: [(ElemKindIn if em else KindIn)(t, frozenset({"float"}))]),
+    (re.compile(r"::llvm::isa<::mlir::IndexType>\(\$_self\)"), lambda t, em: [(ElemKindIn if em else KindIn)(t, frozenset({"index"}))]),
+    (re.compile(r"::llvm::isa<::mlir::ComplexType>\(\$_self\)"), lambda t, em: [(ElemKindIn if em else KindIn)(t, frozenset({"complex"}))]),
+    (re.compile(r"::llvm::isa<::mlir::FunctionType>\(\$_self\)"), lambda t, em: [KindIn(t, frozenset({"fn"}))]),
+    (re.compile(r"::llvm::isa<::mlir::TensorType>\(\$_self\)"), lambda t, em: [KindIn(t, frozenset({"tensor"}))]),
+    (re.compile(r"::llvm::isa<::mlir::RankedTensorType>\(\$_self\)"), lambda t, em: [KindIn(t, frozenset({"tensor"})), RankCmp(t, ">=", 0)]),
+    (re.compile(r"::llvm::isa<::mlir::MemRefType>\(\$_self\)"), lambda t, em: [KindIn(t, frozenset({"memref"})), RankCmp(t, ">=", 0)]),
+    (re.compile(r"::llvm::isa<::mlir::BaseMemRefType>\(\$_self\)"), lambda t, em: [KindIn(t, frozenset({"memref"}))]),
+    (re.compile(r"::llvm::isa<::mlir::VectorType>\(\$_self\)"), lambda t, em: [KindIn(t, frozenset({"vector"}))]),
+    (re.compile(r"::llvm::isa<::mlir::ShapedType>\(\$_self\)"), lambda t, em: [KindIn(t, frozenset({"tensor", "memref", "vector"}))]),
+    (re.compile(r"\$_self\.isSignlessInteger\(\)"), lambda t, em: [(ElemKindIn if em else KindIn)(t, frozenset({"int"})), Signless(t)]),
+    (re.compile(r"\$_self\.isSignlessInteger\((\d+)\)"), lambda t, em, w: [(ElemKindIn if em else KindIn)(t, frozenset({"int"})), Signless(t), Bitwidth(t, "==", int(w))]),
+    (re.compile(r"\$_self\.isSignlessIntOrIndex\(\)"), lambda t, em: [Or((And(((ElemKindIn if em else KindIn)(t, frozenset({"int"})), Signless(t))), (ElemKindIn if em else KindIn)(t, frozenset({"index"}))))]),
+    (re.compile(r"\$_self\.isSignlessIntOrIndexOrFloat\(\)"), lambda t, em: [Or((And(((ElemKindIn if em else KindIn)(t, frozenset({"int"})), Signless(t))), (ElemKindIn if em else KindIn)(t, frozenset({"index", "float"}))))]),
+    (re.compile(r"\$_self\.isSignlessIntOrFloat\(\)"), lambda t, em: [Or((And(((ElemKindIn if em else KindIn)(t, frozenset({"int"})), Signless(t))), (ElemKindIn if em else KindIn)(t, frozenset({"float"}))))]),
+    (re.compile(r"hasStaticShape\(\)"), lambda t, em: [IsStatic(t)]),
+    (re.compile(r"hasRank\(\)"), lambda t, em: [RankCmp(t, ">=", 0)]),
+    (re.compile(r"getRank\(\)(==|>=|>)(\d+)"), lambda t, em, op, n: [RankCmp(t, op, int(n))]),
 ]
 
 
@@ -212,9 +213,10 @@ def _translate_type_constraint(
     if "SignlessIntegerLike" in rec_name:
         return [KindIn(target, frozenset({"int", "tensor", "vector"})), ElemKindIn(target, frozenset({"int"})), Signless(target)], True
     if "SignlessIntegerOrIndex" in rec_name or "SignlessIntOrIndex" in rec_name:
+        elem_ok = Or((And((ElemKindIn(target, frozenset({"int"})), Signless(target))), ElemKindIn(target, frozenset({"index"}))))
         if "Like" in rec_name:
-            return [KindIn(target, frozenset({"int", "index", "tensor", "vector"})), ElemKindIn(target, frozenset({"int", "index"}))], True
-        return [KindIn(target, frozenset({"int", "index"})), ElemKindIn(target, frozenset({"int", "index"}))], True
+            return [KindIn(target, frozenset({"int", "index", "tensor", "vector"})), ElemKindIn(target, frozenset({"int", "index"})), elem_ok], True
+        return [KindIn(target, frozenset({"int", "index"})), ElemKindIn(target, frozenset({"int", "index"})), elem_ok], True
     if rec_name in ("FloatLike", "AnyFloatLike"):
         return [KindIn(target, frozenset({"float", "tensor", "vector"})), ElemKindIn(target, frozenset({"float"}))], True
     if rec_name == "AnyFloat":
@@ -237,7 +239,9 @@ def _translate_type_constraint(
         return [KindIn(target, frozenset({"tensor"})), RankCmp(target, ">=", 0)], True
     if rec_name == "AnyStaticShapeTensor":
         return [KindIn(target, frozenset({"tensor"})), IsStatic(target)], True
-    if rec_name in ("AnyMemRef", "AnyRankedOrUnrankedMemRef"):
+    if rec_name == "AnyMemRef":
+        return [KindIn(target, frozenset({"memref"})), RankCmp(target, ">=", 0)], True
+    if rec_name == "AnyRankedOrUnrankedMemRef":
         return [KindIn(target, frozenset({"memref"}))], True
     if rec_name == "AnyStaticShapeMemRef":
         return [KindIn(target, frozenset({"memref"})), IsStatic(target)], True
@@ -268,12 +272,14 @@ def _translate_pred(d: dict, pred_name: str, target: TVar, elem_mode: bool = Fal
         return [], True
     if "CPred" in sc:
         txt = _norm(r.get("predExpr") or "")
+        if txt in ("true", "(true)"):
+            return [], True
         for rx, fn in _SIMPLE_CPRED:
             m = rx.search(txt)
             if m:
                 if m.groups():
-                    return [fn(target, elem_mode, *m.groups())], True
-                return [fn(target, elem_mode)], True
+                    return fn(target, elem_mode, *m.groups()), True
+                return fn(target, elem_mode), True
         return [], False
     if "And" in sc:
         out: List[Constraint] = []
@@ -285,15 +291,44 @@ def _translate_pred(d: dict, pred_name: str, target: TVar, elem_mode: bool = Fal
                 ok = ok and ck
         return out, ok
     if "Or" in sc:
+        # Special sound pattern: Or(isSignlessInteger, isUnsignedInteger, isSignedInteger, ...) -> any int
+        child_defs = [
+            c["def"] for c in (r.get("children") or [])
+            if isinstance(c, dict) and c.get("kind") == "def"
+        ]
+        child_exprs = [
+            _norm((d.get(cd) or {}).get("predExpr") or "")
+            if "CPred" in ((d.get(cd) or {}).get("!superclasses") or [])
+            else ""
+            for cd in child_defs
+        ]
+        has_all_int_signs = (
+            any("$_self.isSignlessInteger()" in e for e in child_exprs)
+            and any("$_self.isUnsignedInteger()" in e for e in child_exprs)
+            and any("$_self.isSignedInteger()" in e for e in child_exprs)
+        )
         branches: List[Constraint] = []
         ok = True
-        for c in r.get("children") or []:
-            if isinstance(c, dict) and c.get("kind") == "def":
-                cs, ck = _translate_pred(d, c["def"], target, elem_mode)
-                if len(cs) == 1 and ck:
-                    branches.append(cs[0])
-                else:
-                    ok = False
+        added_any_int = False
+        for cd, expr in zip(child_defs, child_exprs):
+            if has_all_int_signs and (
+                "$_self.isSignlessInteger()" in expr
+                or "$_self.isUnsignedInteger()" in expr
+                or "$_self.isSignedInteger()" in expr
+            ):
+                if not added_any_int:
+                    branches.append((ElemKindIn if elem_mode else KindIn)(target, frozenset({"int"})))
+                    added_any_int = True
+                continue
+            cs, ck = _translate_pred(d, cd, target, elem_mode)
+            if ck and not cs:
+                return [], True
+            if ck and len(cs) == 1:
+                branches.append(cs[0])
+            elif ck and len(cs) > 1:
+                branches.append(And(tuple(cs)))
+            else:
+                ok = False
         if ok and branches:
             # Merge KindIn/ElemKindIn unions cleanly
             if all(isinstance(b, KindIn) and b.t == target for b in branches):
@@ -313,6 +348,16 @@ def _translate_pred(d: dict, pred_name: str, target: TVar, elem_mode: bool = Fal
         kids = r.get("children") or ([r["child"]] if r.get("child") else [])
         if len(kids) == 1 and isinstance(kids[0], dict) and kids[0].get("kind") == "def":
             if "getElementType" in rep:
+                return _translate_pred(d, kids[0]["def"], target, elem_mode=True)
+            return _translate_pred(d, kids[0]["def"], target, elem_mode)
+    if "Concat" in sc:
+        # ShapedContainerType wraps element predicates in:
+        #   Concat("[](::mlir::Type elementType) { return ", child, "; }(::llvm::cast<::mlir::ShapedType>($_self).getElementType())")
+        prefix = _norm(r.get("prefix") or "")
+        suffix = _norm(r.get("suffix") or "")
+        kids = r.get("children") or ([r["child"]] if r.get("child") else [])
+        if len(kids) == 1 and isinstance(kids[0], dict) and kids[0].get("kind") == "def":
+            if "getElementType" in suffix or "elementType" in prefix:
                 return _translate_pred(d, kids[0]["def"], target, elem_mode=True)
             return _translate_pred(d, kids[0]["def"], target, elem_mode)
     return [], False

@@ -40,8 +40,16 @@ from .constraints import (
     WidthOrder,
 )
 from .derive import derive_composite
+from .lean_model import (
+    ObligationReport,
+    RefinementFailure,
+    RefinementReport,
+    TraitCertReport,
+    certify_composite_traits,
+    check_schema_refinement,
+    verify_modeling_obligation,
+)
 from .query import PortSummary, ai_spec, connectable, port_summary, suggest_ops, type_connectable
-from .rewrite import RewriteRule, apply_rule, apply_rules, certify_rule
 from .schema import (
     AttrSpec,
     Block,
@@ -97,11 +105,11 @@ __all__ = [
     "FloatT", "FnT", "GraphImpl",
     "Implements", "IndexT", "IndexingMap", "IntT", "IsStatic", "KindIn",
     "LayoutIdentity", "MemspaceEq", "Node", "NoneT", "NumelEq",
-    "Op", "Opaque", "Or", "Permute", "PortGroup", "PortSummary", "Pred", "PrimitiveImpl",
-    "RankCmp", "RankEq", "RankReduce", "Ranked", "Region", "RegionFlow", "RegionSpec", "Registry", "ReshapeGroup", "RewriteRule",
+    "Op", "Opaque", "Or", "ObligationReport", "Permute", "PortGroup", "PortSummary", "Pred", "PrimitiveImpl",
+    "RankCmp", "RankEq", "RankReduce", "Ranked", "RefinementFailure", "RefinementReport", "Region", "RegionFlow", "RegionSpec", "Registry", "ReshapeGroup",
     "ScalableEq", "Schema", "SegSize", "Shape", "ShapeCompat", "ShapeEq", "ShapeVar", "ShapedT",
     "Signless", "SimplifyResult", "SliceShape", "StaticDim", "StructureSpec", "SymSig", "SymbolEntry", "SymbolRole", "SymbolTable",
-    "TVar", "TraitsSpec", "TypeTerm", "Unranked", "UnsatError", "Verdict", "WidthOrder",
-    "ai_spec", "apply_rule", "apply_rules", "certify_rule", "check_instance", "connectable", "derive_composite", "inline_graph", "parse_type",
-    "port_summary", "resolve_symbol", "simplify", "suggest_ops", "type_connectable", "verify_module_symbols",
+    "TVar", "TraitCertReport", "TraitsSpec", "TypeTerm", "Unranked", "UnsatError", "Verdict", "WidthOrder",
+    "ai_spec", "certify_composite_traits", "check_instance", "check_schema_refinement", "connectable", "derive_composite", "inline_graph", "parse_type",
+    "port_summary", "resolve_symbol", "simplify", "suggest_ops", "type_connectable", "verify_modeling_obligation", "verify_module_symbols",
 ]
