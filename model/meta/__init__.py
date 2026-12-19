@@ -1,5 +1,35 @@
 """Unified 6-dimensional metamodel package (spec/unified-metamodel.md)."""
+from .affine_model import (
+    AddExpr,
+    AffineExpr,
+    AffineMap,
+    CeilDivExpr,
+    ConstExpr,
+    DimExpr,
+    FloorDivExpr,
+    IntegerSet,
+    ModExpr,
+    MulExpr,
+    SymExpr,
+    parse_affine_map,
+)
 from .check import Verdict, check_instance, inline_graph
+from .dominance import (
+    DominanceError,
+    DominanceReport,
+    compute_dominators,
+    dominates,
+    verify_graph_dominance,
+    verify_region_dominance,
+)
+from .dialect_registry import (
+    BUILTIN_OP_INTERFACES,
+    BUILTIN_TYPE_INTERFACES,
+    DialectRegistry,
+    DialectSpec,
+    OpInterfaceSpec,
+    TypeInterfaceSpec,
+)
 from .constraints import (
     And,
     AttrCmp,

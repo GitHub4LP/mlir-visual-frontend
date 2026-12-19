@@ -1485,6 +1485,137 @@ class TestLeanModelingMechanisms(unittest.TestCase):
             f"trait_witnesses={len(cert_fma.certified_traits)}+{len(cert_scratch.certified_traits)}+1neg (0 sorryAx)"
         )
 
+    def test_16_ssa_dominance_and_multiblock_cfg(self) -> None:
+        from meta.dominance import (
+            compute_dominators,
+            dominates,
+            verify_region_dominance,
+        )
+
+        # 1. Valid diamond CFG: entry -> (left, right) -> merge
+        diamond = Region(
+            blocks=(
+                Block("entry", ("x",), (
+                    Node("n0", "arith.addi", ("x", "x"), ("a",)),
+                    Node("br0", "cf.cond_br", ("a",), (), successors=("left", "right")),
+                )),
+                Block("left", (), (
+                    Node("n1", "arith.addi", ("a", "x"), ("b",)),
+                    Node("br1", "cf.br", (), (), successors=("merge",)),
+                )),
+                Block("right", (), (
+                    Node("n2", "arith.addi", ("a", "x"), ("c",)),
+                    Node("br2", "cf.br", (), (), successors=("merge",)),
+                )),
+                Block("merge", (), (
+                    Node("n3", "arith.addi", ("a", "x"), ("res",)),
+                )),
+            ),
+            kind="SSACFG",
+        )
+        idom, reachable = compute_dominators(diamond)
+        self.assertEqual(reachable, {"entry", "left", "right", "merge"})
+        self.assertTrue(dominates(idom, "entry", "merge"))
+        self.assertFalse(dominates(idom, "left", "merge"))
+        rep = verify_region_dominance(diamond)
+        self.assertTrue(rep.ok, f"Valid diamond CFG should pass: {rep.errors}")
+
+        # 2. Invalid diamond: merge uses %b defined only in ^left (does not dominate ^merge)
+        bad_diamond = Region(
+            blocks=(
+                diamond.blocks[0],
+                diamond.blocks[1],
+                diamond.blocks[2],
+                Block("merge", (), (
+                    Node("n3", "arith.addi", ("b", "x"), ("res",)),
+                )),
+            ),
+            kind="SSACFG",
+        )
+        rep_bad = verify_region_dominance(bad_diamond)
+        self.assertFalse(rep_bad.ok)
+        self.assertTrue(any(e.kind == "not_dominated" and e.value == "b" for e in rep_bad.errors))
+
+        # 3. Graph region allows cyclic / out-of-order def-use
+        graph_reg = Region(
+            blocks=(
+                Block("g0", (), (
+                    Node("u", "arith.addi", ("later", "later"), ("first",)),
+                    Node("d", "arith.addi", ("first", "first"), ("later",)),
+                )),
+            ),
+            kind="Graph",
+        )
+        self.assertTrue(verify_region_dominance(graph_reg).ok)
+
+        # 4. IsolatedFromAbove blocks outer value capture
+        iso_reg = Region(
+            blocks=(Block("bb0", (), (Node("n", "arith.addi", ("outer_v", "outer_v"), ("y",)),)),),
+            kind="SSACFG",
+        )
+        rep_iso = verify_region_dominance(iso_reg, outer_in_scope=("outer_v",), isolated=True)
+        self.assertFalse(rep_iso.ok)
+        self.assertTrue(any(e.kind == "isolated_capture" for e in rep_iso.errors))
+
+    def test_17_affine_map_and_integer_set(self) -> None:
+        from meta.affine_model import DimExpr, IntegerSet, SymExpr, parse_affine_map
+
+        m1 = parse_affine_map("(d0, d1)[s0] -> (d1 + s0, d0 floordiv 2, d0 ceildiv 2, d0 mod 2)")
+        self.assertEqual(m1.eval((5, 3), (10,)), (13, 2, 3, 1))
+
+        # Composition: f(g(d0, d1)) where g swaps dims and f adds 1 to first dim
+        g = parse_affine_map("(d0, d1) -> (d1, d0)")
+        f = parse_affine_map("(d0, d1) -> (d0 + 1, d1)")
+        self.assertTrue(g.is_permutation())
+        self.assertTrue(g.is_projected_permutation())
+        fg = f.compose(g)
+        self.assertEqual(fg.eval((4, 9)), (10, 4))
+
+        # IntegerSet: d0 >= 0 and s0 - d0 - 1 >= 0 and (d0 mod 2) == 0
+        iset = IntegerSet(
+            num_dims=1,
+            num_symbols=1,
+            constraints=(
+                (DimExpr(0), False),
+                (SymExpr(0) - DimExpr(0) - 1, False),
+            ),
+        )
+        self.assertTrue(iset.is_satisfied((3,), (5,)))
+        self.assertFalse(iset.is_satisfied((5,), (5,)))
+        self.assertFalse(iset.is_satisfied((-1,), (5,)))
+
+    def test_18_dialect_and_interface_registry_and_zero_ods_type_opaques(self) -> None:
+        from meta.dialect_registry import DialectRegistry
+        from meta.ods_adapter import import_dialect
+
+        reg = Registry()
+        for d in ("arith", "tensor", "memref", "scf", "func", "vector", "linalg", "affine"):
+            import_dialect(d, reg)
+
+        # All 8 builtin dialects must now have 0 `ods.type:` opaques!
+        ods_type_opaques = [
+            (name, o.id)
+            for name in reg.names()
+            for o in reg.get(name).schema.traits.opaque
+            if o.id.startswith("ods.type:")
+        ]
+        self.assertEqual(ods_type_opaques, [], f"Expected 0 ods.type opaques, got: {ods_type_opaques}")
+
+        dr = DialectRegistry.from_op_registry(reg)
+        self.assertEqual(
+            dr.dialect_names(),
+            ("affine", "arith", "func", "linalg", "memref", "scf", "tensor", "vector"),
+        )
+        self.assertTrue(dr.type_implements(parse_type("tensor<4xf32>"), "ShapedTypeInterface"))
+        self.assertFalse(dr.type_implements(parse_type("f32"), "ShapedTypeInterface"))
+        self.assertTrue(dr.type_implements(parse_type("vector<4xf32>"), "MemRefElementTypeInterface"))
+        self.assertFalse(dr.type_implements(parse_type("tensor<4xf32>"), "MemRefElementTypeInterface"))
+        self.assertTrue(dr.type_implements(parse_type("i32"), "VectorElementTypeInterface"))
+        self.assertFalse(dr.type_implements(parse_type("complex<f32>"), "VectorElementTypeInterface"))
+
+        ok_if, errs_if = dr.verify_op_interfaces(reg.get("tensor.cast"))
+        self.assertTrue(ok_if, f"tensor.cast interface check failed: {errs_if}")
+
 
 if __name__ == "__main__":
     unittest.main()

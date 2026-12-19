@@ -175,6 +175,9 @@ _SIMPLE_CPRED = [
     (re.compile(r"::llvm::isa<::mlir::MemRefType>\(\$_self\)"), lambda t, em: [KindIn(t, frozenset({"memref"})), RankCmp(t, ">=", 0)]),
     (re.compile(r"::llvm::isa<::mlir::BaseMemRefType>\(\$_self\)"), lambda t, em: [KindIn(t, frozenset({"memref"}))]),
     (re.compile(r"::llvm::isa<::mlir::VectorType>\(\$_self\)"), lambda t, em: [KindIn(t, frozenset({"vector"}))]),
+    (re.compile(r"::llvm::isa<::mlir::FixedVectorType>\(\$_self\)"), lambda t, em: [KindIn(t, frozenset({"vector"})), RankCmp(t, ">=", 0)]),
+    (re.compile(r"::llvm::isa<::mlir::ScalableVectorType>\(\$_self\)"), lambda t, em: [KindIn(t, frozenset({"vector"})), RankCmp(t, ">=", 0)]),
+    (re.compile(r"isStrided\(\)"), lambda t, em: [KindIn(t, frozenset({"memref"})), RankCmp(t, ">=", 0)]),
     (re.compile(r"::llvm::isa<::mlir::ShapedType>\(\$_self\)"), lambda t, em: [KindIn(t, frozenset({"tensor", "memref", "vector"}))]),
     (re.compile(r"\$_self\.isSignlessInteger\(\)"), lambda t, em: [(ElemKindIn if em else KindIn)(t, frozenset({"int"})), Signless(t)]),
     (re.compile(r"\$_self\.isSignlessInteger\((\d+)\)"), lambda t, em, w: [(ElemKindIn if em else KindIn)(t, frozenset({"int"})), Signless(t), Bitwidth(t, "==", int(w))]),
@@ -243,9 +246,15 @@ def _translate_type_constraint(
         return [KindIn(target, frozenset({"memref"})), RankCmp(target, ">=", 0)], True
     if rec_name == "AnyRankedOrUnrankedMemRef":
         return [KindIn(target, frozenset({"memref"}))], True
+    if rec_name == "AnyStridedMemRef":
+        return [KindIn(target, frozenset({"memref"})), RankCmp(target, ">=", 0)], True
+    if rec_name == "AnyNon0RankedOrUnrankedMemRef":
+        return [KindIn(target, frozenset({"memref"})), RankCmp(target, "!=", 0)], True
+    if rec_name == "AnyNon0RankedOrUnrankedTensor":
+        return [KindIn(target, frozenset({"tensor"})), RankCmp(target, "!=", 0)], True
     if rec_name == "AnyStaticShapeMemRef":
         return [KindIn(target, frozenset({"memref"})), IsStatic(target)], True
-    if rec_name == "AnyVectorOfAnyRank":
+    if rec_name in ("AnyVectorOfAnyRank", "AnyFixedVectorOfAnyRank"):
         return [KindIn(target, frozenset({"vector"}))], True
     if rec_name == "AnyVectorOfNonZeroRank":
         return [KindIn(target, frozenset({"vector"})), RankCmp(target, ">=", 1)], True
