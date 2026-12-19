@@ -1092,9 +1092,89 @@ class TestODSAdapter(unittest.TestCase):
             else:
                 self.assertEqual(v.status, "reject", f"False accept on {op_nm} {ins_m}: {v}")
 
+        # 7. Fully declarative tensor.cast / tensor.bitcast, tensor.dim / memref.dim,
+        #    func.call_indirect, and named linalg contractions differential checks!
+        self.assertEqual(reg.get("tensor.cast").schema.traits.opaque, ())
+        self.assertEqual(reg.get("tensor.bitcast").schema.traits.opaque, ())
+        self.assertNotIn("iface.verify:ShapedDimOpInterface", [o.id for o in reg.get("tensor.dim").schema.traits.opaque])
+        self.assertNotIn("iface.verify:ShapedDimOpInterface", [o.id for o in reg.get("memref.dim").schema.traits.opaque])
+        self.assertNotIn("ods.TypesMatchWith:func.call_indirect", [o.id for o in reg.get("func.call_indirect").schema.traits.opaque])
+
+        tensor_cast_cases = (
+            ("tensor.cast", "tensor<4xi32>", "tensor<?xi32>", True),
+            ("tensor.cast", "tensor<*xi32>", "tensor<4xi32>", True),
+            ("tensor.cast", "tensor<4xi32>", "tensor<8xi32>", False),
+            ("tensor.cast", "tensor<4xi32>", "tensor<4xf32>", False),
+            ("tensor.cast", "tensor<4xi32>", "tensor<4xui32>", False),
+            ("tensor.bitcast", "tensor<4xi32>", "tensor<4xf32>", True),
+            ("tensor.bitcast", "tensor<4xi32>", "tensor<?xf32>", True),
+            ("tensor.bitcast", "tensor<*xi32>", "tensor<4xf32>", True),
+            ("tensor.bitcast", "tensor<4xui32>", "tensor<4xf32>", True),
+            ("tensor.bitcast", "tensor<4xi32>", "tensor<4xi64>", False),
+            ("tensor.bitcast", "tensor<4xi32>", "tensor<4xindex>", False),
+            ("tensor.bitcast", "tensor<4xi32>", "tensor<8xf32>", False),
+        )
+        for op_nm, ti, to, expected_ok in tensor_cast_cases:
+            s = reg.get(op_nm).schema
+            v = check_instance(s, {"source": ti}, {"dest": to})
+            src = f'func.func @f(%a: {ti}) -> {to} {{\n  %r = "{op_nm}"(%a) : ({ti}) -> ({to})\n  return %r : {to}\n}}'
+            mlir_ok = True
+            with ir.Context() as ctx:
+                try:
+                    mod = ir.Module.parse(src, ctx)
+                    mod.operation.verify()
+                except Exception:
+                    mlir_ok = False
+            self.assertEqual(mlir_ok, expected_ok, f"MLIR expectation mismatch on {op_nm}({ti} -> {to})")
+            if expected_ok:
+                self.assertEqual(v.status, "accept", f"Expected accept on {op_nm}({ti} -> {to}): {v}")
+            else:
+                self.assertEqual(v.status, "reject", f"False accept on {op_nm}({ti} -> {to}): {v}")
+
+        # func.call_indirect FnT <-> operand/result unification
+        g_ci = GraphImpl(
+            inputs=("fn", "a", "b"),
+            outputs=("y",),
+            body=_single_block([
+                Node("ci", "func.call_indirect", ("fn", "a", "b"), ("y",)),
+            ]),
+        )
+        s_ci = derive_composite("ods.call_ind", g_ci, reg).schema
+        self.assertEqual(
+            check_instance(s_ci, {"fn": "(i32, f32) -> (f64)", "a": "i32", "b": "f32"}, {"y": "f64"}).status,
+            "accept",
+        )
+        self.assertEqual(
+            check_instance(s_ci, {"fn": "(i32, f32) -> (f64)", "a": "i64", "b": "f32"}, {"y": "f64"}).status,
+            "reject",
+        )
+        self.assertEqual(
+            check_instance(s_ci, {"fn": "(i32, f32) -> (f64)", "a": "i32", "b": "f32"}, {"y": "i32"}).status,
+            "reject",
+        )
+
+        # Named linalg contractions (`batch_matvec`, `mmt4d`) IndexingMap alignment
+        g_bmv = GraphImpl(
+            inputs=("A", "B", "C"),
+            outputs=("Y",),
+            body=_single_block([
+                Node("bmv", "linalg.batch_matvec", ("A", "B", "C"), ("Y",), props={"operandSegmentSizes": (2, 1)}),
+            ]),
+        )
+        s_bmv = derive_composite("ods.bmv", g_bmv, reg).schema
+        self.assertEqual(
+            check_instance(s_bmv, {"A": "tensor<2x4x8xf32>", "B": "tensor<2x8xf32>", "C": "tensor<2x4xf32>"}, {"Y": "tensor<2x4xf32>"}).status,
+            "unknown",
+        )
+        self.assertEqual(
+            check_instance(s_bmv, {"A": "tensor<2x4x8xf32>", "B": "tensor<3x8xf32>", "C": "tensor<2x4xf32>"}, {"Y": "tensor<2x4xf32>"}).status,
+            "reject",
+        )
+
         print(
-            f"\nODS Differential checked: {checked} arith + {cast_checked} cast + {rep1.checked} ir-slice + {len(ranked_checks)} ranked/sign = "
-            f"{checked + cast_checked + rep1.checked + len(ranked_checks)} cases (0 false accept, 0 false reject); "
+            f"\nODS Differential checked: {checked} arith + {cast_checked} cast + {rep1.checked} ir-slice + "
+            f"{len(ranked_checks)} ranked/sign + {len(tensor_cast_cases)} tensor-cast = "
+            f"{checked + cast_checked + rep1.checked + len(ranked_checks) + len(tensor_cast_cases)} cases (0 false accept, 0 false reject); "
             f"ods.type opaques = {len(ods_type_opaques)}"
         )
         print("ODS Import Ledgers:")
@@ -1111,7 +1191,7 @@ class TestLeanModelingMechanisms(unittest.TestCase):
     """
 
     def test_lean_modeling_mechanisms(self):
-        from meta.constraints import And, Or, Permute, RankCmp, RankEq, RankReduce, ShapeEq, Signless, WidthOrder
+        from meta.constraints import And, BroadcastTail, Or, Permute, RankCmp, RankEq, RankReduce, ShapeEq, Signless, WidthOrder
         from meta.schema import EffectsSpec, PortGroup, Schema, StructureSpec, TraitsSpec
         from meta.lean_model import (
             certify_composite_traits,
@@ -1158,7 +1238,14 @@ class TestLeanModelingMechanisms(unittest.TestCase):
         )
         self.assertTrue(ob_rr.proved, f"RankReduce rank bound failed: {ob_rr.lean_output}")
 
-        # 1e. Negative: ShapeCompat(a, b) ⊭ ShapeEq(a, b) (must NOT be proved!)
+        # 1e. BroadcastTail commutativity & ShapeCompat symmetry
+        ob_bc = verify_modeling_obligation([BroadcastTail(ta, tb, tc)], BroadcastTail(tb, ta, tc))
+        self.assertTrue(ob_bc.proved, f"BroadcastTail commutativity failed: {ob_bc.lean_output}")
+
+        ob_sym = verify_modeling_obligation([ShapeCompat(ta, tb)], ShapeCompat(tb, ta))
+        self.assertTrue(ob_sym.proved, f"ShapeCompat symmetry failed: {ob_sym.lean_output}")
+
+        # 1f. Negative: ShapeCompat(a, b) ⊭ ShapeEq(a, b) (must NOT be proved!)
         ob_bad = verify_modeling_obligation([ShapeCompat(ta, tb)], ShapeEq(ta, tb))
         self.assertFalse(ob_bad.proved, "False entailment ShapeCompat |- ShapeEq must be rejected")
 

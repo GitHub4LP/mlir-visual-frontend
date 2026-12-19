@@ -22,6 +22,7 @@ from .constraints import (
     Opaque,
     Or,
     ScalableEq,
+    ShapeCompat,
     ShapeEq,
     Signless,
     SliceShape,
@@ -102,6 +103,24 @@ def apply_cast_interface(
                 And((ElemKindIn(a, frozenset({"index"})), ElemKindIn(b, frozenset({"int"})), Signless(b))),
                 And((ElemKindIn(a, frozenset({"int"})), Signless(a), ElemKindIn(b, frozenset({"index"})))),
             )),
+        ])
+        return True
+
+    if opname == "tensor.cast":
+        constraints.extend([
+            ElemEq(a, b),
+            ShapeCompat(a, b),
+            EncodingEq(a, b),
+        ])
+        return True
+
+    if opname == "tensor.bitcast":
+        constraints.extend([
+            ShapeCompat(a, b),
+            EncodingEq(a, b),
+            ElemKindIn(a, frozenset({"int", "float"})),
+            ElemKindIn(b, frozenset({"int", "float"})),
+            WidthOrder(a, "==", b),
         ])
         return True
 
@@ -308,9 +327,14 @@ def apply_offset_size_stride_interface(
 _NAMED_INDEXING_MAPS: dict[str, Tuple[Tuple[int, ...], ...]] = {
     "linalg.matmul": ((0, 2), (2, 1), (0, 1)),
     "linalg.batch_matmul": ((0, 1, 3), (0, 3, 2), (0, 1, 2)),
+    "linalg.batch_matvec": ((0, 1, 2), (0, 2), (0, 1)),
+    "linalg.batch_vecmat": ((0, 2), (0, 2, 1), (0, 1)),
+    "linalg.batch_reduce_matmul": ((0, 1, 3), (0, 3, 2), (1, 2)),
     "linalg.matvec": ((0, 1), (1,), (0,)),
     "linalg.vecmat": ((1,), (1, 0), (0,)),
     "linalg.dot": ((0,), (0,), ()),
+    "linalg.mmt4d": ((0, 2, 3, 5), (1, 2, 4, 5), (0, 1, 3, 4)),
+    "linalg.batch_mmt4d": ((0, 1, 3, 4, 6), (0, 2, 3, 5, 6), (0, 1, 2, 4, 5)),
 }
 
 

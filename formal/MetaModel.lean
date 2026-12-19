@@ -610,6 +610,75 @@ theorem rankReduce_rankCmp_le (env : TyEnv) (a b : TypeTerm) (n : Nat)
   simp [evalCmp] at hle ⊢
   omega
 
+theorem broadcastDim_comm (a b : Dim) : broadcastDim a b = broadcastDim b a := by
+  cases a with
+  | dyn => cases b <;> rfl
+  | static m =>
+    cases b with
+    | dyn => rfl
+    | static n =>
+      unfold broadcastDim
+      by_cases h1 : m = 1
+      · by_cases h2 : n = 1 <;> simp [h1, h2]
+      · by_cases h2 : n = 1
+        · simp [h1, h2]
+        · by_cases heq : m = n
+          · subst heq; simp
+          · have hne : n ≠ m := fun h => heq h.symm
+            simp [heq, hne]
+
+theorem broadcastRev_comm :
+    ∀ (xs ys : List Dim), broadcastRev xs ys = broadcastRev ys xs
+  | [], [] => rfl
+  | [], _ :: _ => rfl
+  | _ :: _, [] => rfl
+  | x :: xs, y :: ys => by
+      simp only [broadcastRev, broadcastDim_comm x y, broadcastRev_comm xs ys]
+
+/-- Theorem 8b (NumPy/MLIR Tail Broadcasting is Commutative): -/
+theorem broadcastDims_comm (a b : List Dim) :
+    broadcastDims a b = broadcastDims b a := by
+  simp only [broadcastDims, broadcastRev_comm]
+
+theorem broadcastTail_comm (env : TyEnv) (a b out : TypeTerm)
+    (h : satConstraint env (.broadcastTail a b out)) :
+    satConstraint env (.broadcastTail b a out) := by
+  rcases h with ⟨sa, sb, so, hsa, hsb, hso, hbc⟩
+  exact ⟨sb, sa, so, hsb, hsa, hso, by rw [broadcastDims_comm]; exact hbc⟩
+
+theorem shapeCompat_symm_dims :
+    ∀ (xs ys : List Dim), dimsCompat xs ys = dimsCompat ys xs
+  | [], [] => rfl
+  | [], _ :: _ => rfl
+  | _ :: _, [] => rfl
+  | x :: xs, y :: ys => by
+      have hxy : dimCompat x y = dimCompat y x := by
+        cases x with
+        | dyn => cases y <;> rfl
+        | static m =>
+          cases y with
+          | dyn => rfl
+          | static n =>
+            simp only [dimCompat]
+            by_cases h : m = n
+            · subst h; rfl
+            · have h1 : (m == n) = false := beq_false_of_ne h
+              have h2 : (n == m) = false := beq_false_of_ne (fun h' => h h'.symm)
+              rw [h1, h2]
+      simp only [dimsCompat, hxy, shapeCompat_symm_dims xs ys]
+
+/-- Theorem 8c (`ShapeCompat` is Symmetric — used by `tensor.cast` / `tensor.bitcast` bidirectional checks): -/
+theorem shapeCompat_symm (s1 s2 : Shape) :
+    shapeCompat s1 s2 = shapeCompat s2 s1 := by
+  cases s1 <;> cases s2 <;> simp [shapeCompat, shapeCompat_symm_dims]
+
+theorem shapeCompat_constraint_symm (env : TyEnv) (a b : TypeTerm)
+    (h : satConstraint env (.shapeCompat a b)) :
+    satConstraint env (.shapeCompat b a) := by
+  simp only [satConstraint] at h ⊢
+  cases h1 : tyShape (evalTerm env a) <;> cases h2 : tyShape (evalTerm env b) <;>
+    simp_all [shapeCompat_symm]
+
 -- ============================================================================
 -- 4. Isomorphic Composite Op Nesting = Inlining & Attrs (Dim 2 & 3)
 -- ============================================================================

@@ -404,7 +404,7 @@ def derive_composite(
         for c in callee.constraints:
             constraints.append(c.subst(tmap, amap))
 
-        # 3b. Expand parametric DestinationStyleOpInterface & IndexingMapOpInterface
+        # 3b. Expand parametric DestinationStyleOpInterface, IndexingMapOpInterface, and func.call_indirect
         if "DestinationStyleOpInterface" in callee.traits.parametric:
             try:
                 dps_cs, dps_opqs = expand_dps_constraints(
@@ -415,6 +415,15 @@ def derive_composite(
             constraints.extend(dps_cs)
             opaques.extend(dps_opqs)
         constraints.extend(expand_indexing_map_constraints(callee.name, in_g, props))
+        if callee.name == "func.call_indirect":
+            callee_v = in_g.get("callee", ())
+            call_args = in_g.get("callee_operands", ())
+            call_res = out_g.get("results", ())
+            if len(callee_v) == 1:
+                constraints.append(Eq(
+                    TVar(callee_v[0]),
+                    FnT(tuple(TVar(v) for v in call_args), tuple(TVar(v) for v in call_res)),
+                ))
 
         # 4. Instantiate RegionFlow constraints (unified region type flow)
         for rf in callee.structure.flows:

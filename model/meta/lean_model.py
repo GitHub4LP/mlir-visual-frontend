@@ -519,6 +519,8 @@ theorem obligation_proved (env : TyEnv)
 {raw_block}
   first
   | (apply shapeEq_implies_shapeCompat; assumption)
+  | (apply shapeCompat_constraint_symm; assumption)
+  | (apply broadcastTail_comm; assumption)
   | (apply permute_implies_rankEq; assumption)
   | (apply rankReduce_rankCmp_le <;> assumption)
   | (

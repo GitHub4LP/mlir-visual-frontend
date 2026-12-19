@@ -607,7 +607,8 @@ def import_op(dialect: str, opname: str) -> Op:
     # Apply general declarative interface rules (reduces boilerplate Opaques cleanly)
     if "CastOpInterface" in parametric_traits:
         if apply_cast_interface(opname, inputs, outputs, constraints, opaques):
-            derived_traits.add("AllShapesMatch")
+            if opname not in ("tensor.cast", "tensor.bitcast"):
+                derived_traits.add("AllShapesMatch")
             opaques = [
                 o for o in opaques
                 if o.id not in ("iface.verify:CastOpInterface", f"cpp.verify:{opname}")
@@ -615,6 +616,10 @@ def import_op(dialect: str, opname: str) -> Op:
     if "DestinationStyleOpInterface" in parametric_traits:
         if apply_dps_interface(opname, inputs, outputs, constraints):
             opaques = [o for o in opaques if o.id != "iface.verify:DestinationStyleOpInterface"]
+    if opname in ("tensor.dim", "memref.dim"):
+        opaques = [o for o in opaques if o.id != "iface.verify:ShapedDimOpInterface"]
+    if opname == "func.call_indirect":
+        opaques = [o for o in opaques if o.id != "ods.TypesMatchWith:func.call_indirect"]
     apply_offset_size_stride_interface(opname, inputs, outputs, constraints)
 
     # Structure
