@@ -534,6 +534,93 @@ end ModelingOblig
 """
 
 
+def _parse_lean_axioms(lean_output: str) -> Tuple[str, ...]:
+    """Extract all axioms reported by Lean 4 `#print axioms` lines (Rattle `.verdict.axioms` style)."""
+    axioms: List[str] = []
+    for line in lean_output.splitlines():
+        m = re.search(r"depends on axioms:\s*\[([^\]]*)\]", line)
+        if m:
+            for item in m.group(1).split(","):
+                ax = item.strip()
+                if ax and ax not in axioms:
+                    axioms.append(ax)
+    return tuple(axioms)
+
+
+@dataclass(frozen=True)
+class VerdictLedger:
+    """Explicit trust-boundary audit ledger (inspired by Rattle `.verdict.axioms`).
+
+    Makes the exact boundary between machine-checked Lean 4 proofs and unmodeled
+    external/native MLIR assumptions transparent and machine-readable.
+    """
+    lean_axioms: Tuple[str, ...] = ()
+    opaque_assumptions: Tuple[str, ...] = ()
+    certified_dimensions: Tuple[str, ...] = ()
+    open_obligations: Tuple[str, ...] = ()
+
+    @property
+    def is_clean(self) -> bool:
+        """True iff 0 `sorryAx`, 0 open obligations, and 0 unmodeled `Opaque` assumptions."""
+        return (
+            "sorryAx" not in self.lean_axioms
+            and not self.open_obligations
+            and not self.opaque_assumptions
+        )
+
+
+@dataclass(frozen=True)
+class ObligationField:
+    """Single named sub-obligation inside an `ObligationRecord` (Rattle `needs` field)."""
+    name: str
+    goal: str
+    discharged: bool
+    lean_goal: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class ObligationRecord:
+    """Structured Lean 4 `needs` record for a Schema refinement check.
+
+    Lists all `known` premises and every named sub-obligation (`fields`), plus a
+    ready-to-check Lean 4 `structure` skeleton for any open goals.
+    """
+    name: str
+    known_premises: Tuple[str, ...]
+    fields: Tuple[ObligationField, ...]
+    lean_skeleton: str = ""
+
+    @property
+    def open_fields(self) -> Tuple[ObligationField, ...]:
+        return tuple(f for f in self.fields if not f.discharged)
+
+
+def _emit_obligation_record_skeleton(
+    rec_name: str,
+    lean_u_cs: Sequence[str],
+    fields: Sequence[ObligationField],
+) -> str:
+    """Generate a Lean 4 `structure` (`needs` record) with `known` premises and one field per open goal."""
+    open_fs = [f for f in fields if not f.discharged and f.lean_goal is not None]
+    if not open_fs:
+        return ""
+    ns = _ident(rec_name)
+    prem_list = ", ".join(lean_u_cs)
+    field_lines = "\n".join(
+        f"  {f.name} : ∀ env : TyEnv, satAll env known → satConstraint env ({f.lean_goal})"
+        for f in open_fs
+    )
+    return (
+        f"import MetaModel\n"
+        f"namespace {ns}_Needs\n"
+        f"open MetaModel\n\n"
+        f"def known : List Constraint := [{prem_list}]\n\n"
+        f"structure Needs where\n"
+        f"{field_lines}\n"
+        f"end {ns}_Needs\n"
+    )
+
+
 # ---------------------------------------------------------------------------
 # 2. 6-Dim Schema Refinement Checker (`Φ_user ⊨ Φ_comp`) with Counterexamples
 # ---------------------------------------------------------------------------
@@ -552,6 +639,8 @@ class RefinementReport:
     lean_certified: bool = False
     summary: str = ""
     lean_output: str = ""
+    ledger: VerdictLedger = VerdictLedger()
+    obligations: Optional[ObligationRecord] = None
 
 
 _CANDIDATE_TYPES = (
@@ -856,7 +945,19 @@ theorem schema_refines_certified : SchemaRefines userSpec compSpec where
 end SchemaRefinementCheck
 """
     ok, out = verify_lean_code(driver, lean_bin=exe, import_metamodel=True)
+    known_pretty = tuple(c.pretty() for c in u_type_cs)
+    opaque_ids = tuple(dict.fromkeys(o.id for o in comp.traits.opaque))
     if ok:
+        fields = tuple(
+            ObligationField(name=f"c{i}", goal=orig_c.pretty(), discharged=True, lean_goal=lc)
+            for i, (orig_c, lc) in enumerate(lean_c_cs)
+        )
+        ledger = VerdictLedger(
+            lean_axioms=_parse_lean_axioms(out),
+            opaque_assumptions=opaque_ids,
+            certified_dimensions=("ports", "types", "attrs", "structure", "symbols", "effects", "traits"),
+            open_obligations=(),
+        )
         return RefinementReport(
             status="certified",
             failures=(),
@@ -864,18 +965,39 @@ end SchemaRefinementCheck
             lean_certified=True,
             summary=f"Refinement CERTIFIED by Lean 4 MetaModel (`SchemaRefines`, 0 sorryAx): {user.name} ⊨ {comp.name}",
             lean_output=out,
+            ledger=ledger,
+            obligations=ObligationRecord(
+                name=f"{user.name}_refines_{comp.name}",
+                known_premises=known_pretty,
+                fields=fields,
+            ),
         )
 
-    # Pinpoint which exact composite constraint(s) failed Lean discharge!
+    # Pinpoint which exact composite constraint(s) failed Lean discharge and build `Needs` record!
     failed_cs: List[RefinementFailure] = []
-    for orig_c, lc in lean_c_cs:
+    fields_list: List[ObligationField] = []
+    for i, (orig_c, lc) in enumerate(lean_c_cs):
         sub_ok, _ = verify_lean_code(
             _emit_single_entail_file(lean_u_cs, lc),
             lean_bin=exe,
             import_metamodel=True,
         )
+        fields_list.append(ObligationField(name=f"c{i}", goal=orig_c.pretty(), discharged=sub_ok, lean_goal=lc))
         if not sub_ok:
             failed_cs.append(RefinementFailure("types", f"Could not prove entailment of: {orig_c.pretty()}"))
+    rec_name = f"{user.name}_refines_{comp.name}"
+    obl_rec = ObligationRecord(
+        name=rec_name,
+        known_premises=known_pretty,
+        fields=tuple(fields_list),
+        lean_skeleton=_emit_obligation_record_skeleton(rec_name, lean_u_cs, fields_list),
+    )
+    ledger = VerdictLedger(
+        lean_axioms=_parse_lean_axioms(out),
+        opaque_assumptions=opaque_ids,
+        certified_dimensions=("ports", "attrs", "structure", "symbols", "effects", "traits"),
+        open_obligations=tuple(f.goal for f in obl_rec.open_fields),
+    )
     return RefinementReport(
         status="unknown",
         failures=tuple(failed_cs),
@@ -886,6 +1008,8 @@ end SchemaRefinementCheck
             + "; ".join(f.detail for f in failed_cs)
         ),
         lean_output=out,
+        ledger=ledger,
+        obligations=obl_rec,
     )
 
 
@@ -955,6 +1079,7 @@ class TraitCertReport:
     certified_traits: Tuple[str, ...]
     uncertified_traits: Tuple[Tuple[str, str], ...]
     lean_output: str = ""
+    ledger: VerdictLedger = VerdictLedger()
 
     @property
     def ok(self) -> bool:
@@ -1126,9 +1251,16 @@ end {ns}_W_Infer
         else:
             uncertified.append((tr, f"Lean 4 could not certify witness for {tr}"))
 
+    full_out = "\n".join(outputs)
     return TraitCertReport(
         op_name=schema.name,
         certified_traits=tuple(certified),
         uncertified_traits=tuple(uncertified),
-        lean_output="\n".join(outputs),
+        lean_output=full_out,
+        ledger=VerdictLedger(
+            lean_axioms=_parse_lean_axioms(full_out),
+            opaque_assumptions=tuple(dict.fromkeys(o.id for o in schema.traits.opaque)),
+            certified_dimensions=tuple(certified),
+            open_obligations=tuple(t for t, _ in uncertified),
+        ),
     )

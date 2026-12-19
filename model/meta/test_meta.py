@@ -1280,6 +1280,10 @@ class TestLeanModelingMechanisms(unittest.TestCase):
         rep_ok = check_schema_refinement(user_fma_i32, comp_fma)
         self.assertEqual(rep_ok.status, "certified", f"Expected certified refinement: {rep_ok}")
         self.assertTrue(rep_ok.lean_certified)
+        self.assertTrue(rep_ok.ledger.is_clean, f"Expected clean VerdictLedger: {rep_ok.ledger}")
+        self.assertNotIn("sorryAx", rep_ok.ledger.lean_axioms)
+        self.assertIsNotNone(rep_ok.obligations)
+        self.assertEqual(rep_ok.obligations.open_fields, ())
 
         # 2b. Valid polymorphic refinement: any signless integer scalar FMA
         user_fma_int = Schema(
@@ -1412,10 +1416,37 @@ class TestLeanModelingMechanisms(unittest.TestCase):
             traits_to_check=("Pure", "Speculatable", "IsolatedFromAbove", "SameOperandsAndResultType", "InferType"),
         )
         self.assertTrue(cert_fma.ok, f"Failed to certify ods.fma traits: {cert_fma}")
+        self.assertTrue(cert_fma.ledger.is_clean, f"Expected clean trait ledger: {cert_fma.ledger}")
         self.assertEqual(
             set(cert_fma.certified_traits),
             {"Pure", "Speculatable", "IsolatedFromAbove", "SameOperandsAndResultType", "InferType"},
         )
+
+        # 4. Structured ObligationRecord (`Needs` structure) & VerdictLedger for open obligations
+        from meta.constraints import IsStatic
+        from meta.lean_model import verify_lean_code
+        user_ext = Schema(
+            name="user.ext_a",
+            inputs=(PortGroup("a"),),
+            outputs=(),
+            constraints=(KindIn(TVar("a"), frozenset({"ext"})),),
+            effects=EffectsSpec(),
+        )
+        comp_ext = Schema(
+            name="comp.ext_static",
+            inputs=(PortGroup("a"),),
+            outputs=(),
+            constraints=(IsStatic(TVar("a")),),
+            effects=EffectsSpec(),
+        )
+        rep_open = check_schema_refinement(user_ext, comp_ext)
+        self.assertEqual(rep_open.status, "unknown")
+        self.assertIsNotNone(rep_open.obligations)
+        self.assertEqual(len(rep_open.obligations.open_fields), 1)
+        self.assertIn("structure Needs where", rep_open.obligations.lean_skeleton)
+        self.assertFalse(rep_open.ledger.is_clean)
+        ok_skel, out_skel = verify_lean_code(rep_open.obligations.lean_skeleton, import_metamodel=True)
+        self.assertTrue(ok_skel, f"Generated Needs skeleton failed Lean 4 check: {out_skel}")
 
         # Local-effect-eliminated composite (`memref.alloca` + `store` + `load`) certifies `Pure` + `IsolatedFromAbove`
         g_scratch = GraphImpl(

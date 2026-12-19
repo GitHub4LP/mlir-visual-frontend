@@ -41,10 +41,13 @@ from .constraints import (
 )
 from .derive import derive_composite
 from .lean_model import (
+    ObligationField,
+    ObligationRecord,
     ObligationReport,
     RefinementFailure,
     RefinementReport,
     TraitCertReport,
+    VerdictLedger,
     certify_composite_traits,
     check_schema_refinement,
     verify_modeling_obligation,
@@ -105,11 +108,11 @@ __all__ = [
     "FloatT", "FnT", "GraphImpl",
     "Implements", "IndexT", "IndexingMap", "IntT", "IsStatic", "KindIn",
     "LayoutIdentity", "MemspaceEq", "Node", "NoneT", "NumelEq",
-    "Op", "Opaque", "Or", "ObligationReport", "Permute", "PortGroup", "PortSummary", "Pred", "PrimitiveImpl",
+    "Op", "Opaque", "Or", "ObligationField", "ObligationRecord", "ObligationReport", "Permute", "PortGroup", "PortSummary", "Pred", "PrimitiveImpl",
     "RankCmp", "RankEq", "RankReduce", "Ranked", "RefinementFailure", "RefinementReport", "Region", "RegionFlow", "RegionSpec", "Registry", "ReshapeGroup",
     "ScalableEq", "Schema", "SegSize", "Shape", "ShapeCompat", "ShapeEq", "ShapeVar", "ShapedT",
     "Signless", "SimplifyResult", "SliceShape", "StaticDim", "StructureSpec", "SymSig", "SymbolEntry", "SymbolRole", "SymbolTable",
-    "TVar", "TraitCertReport", "TraitsSpec", "TypeTerm", "Unranked", "UnsatError", "Verdict", "WidthOrder",
+    "TVar", "TraitCertReport", "TraitsSpec", "TypeTerm", "Unranked", "UnsatError", "Verdict", "VerdictLedger", "WidthOrder",
     "ai_spec", "certify_composite_traits", "check_instance", "check_schema_refinement", "connectable", "derive_composite", "inline_graph", "parse_type",
     "port_summary", "resolve_symbol", "simplify", "suggest_ops", "type_connectable", "verify_modeling_obligation", "verify_module_symbols",
 ]
