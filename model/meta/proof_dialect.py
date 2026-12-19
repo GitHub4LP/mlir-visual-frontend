@@ -9,19 +9,20 @@
      error-budget ghost op, discharged in O(1) via Bernoulli-Nat theorem `budget_cert_of_nat`.
    Also registers `@proof` ops into the 6-dim unified metamodel `Registry` as `Pure` + `Speculatable`.
 
-2. **Single-Source-of-Truth Nested-Region `mlir.ir <-> Lean 4 MlirCore` Generic Bridge**:
-   - Precompiles `formal/MlirCore.lean` once to a content-hashed `.olean` cache so
-     bridge invocations import `MlirCore` in milliseconds (`LEAN_PATH=<cache>`).
+2. **Single-Source-of-Truth Nested-Region `mlir.ir <-> Lean 4 MlirCore / MlirMemCore` Bridge**:
+   - Precompiles `formal/MlirCore.lean` and `formal/MlirMemCore.lean` once to content-hashed
+     `.olean` caches so bridge invocations import them in milliseconds (`LEAN_PATH=<cache>`).
    - Parses real `mlir.ir.Module`s — including arbitrarily nested `scf.if` and iterative
-     `scf.for` (`iter_args`) regions, `arith.cmpi`/`arith.select`, intra-function
-     `@proof.assert_eq` & `@proof.budget` inside branches/loops, and module-level `@proof.equiv`
-     — directly into Lean 4 `MlirCore` ASTs.
+     `scf.for` (`iter_args`) regions, `arith.cmpi`/`arith.select`, stateful `memref.alloc` /
+     `memref.load` / `memref.store`, intra-function `@proof.assert_eq` & `@proof.budget`
+     inside branches/loops, and module-level `@proof.equiv` — directly into Lean 4 ASTs.
    - Gate A: Discharges ALL path- & iteration-sensitive `@proof.assert_eq` and quantitative
      `@proof.budget` (or module-level `@proof.equiv`) obligations universally over ALL bitwidths
      `w : Nat` (0 `sorryAx`).
-   - Gate B: Runs Lean 4's universally-proved compiler pass (`compileVerifiedDCE` or
-     `compileVerifiedPipeline` with certified cross-dialect lowering `scf.if → arith.select`,
-     canonicalization, ghost `@proof.*` erasure, and recursive region-aware DCE).
+   - Gate B: Runs Lean 4's universally-proved compiler pass (`compileVerifiedDCE`,
+     `compileVerifiedPipeline` with certified `scf.if → arith.select` lowering, or
+     `compileVerifiedState` with `@proof.*` erasure + effect-aware recursive DCE +
+     certified loop-invariant code motion (LICM) across stateful `memref` loops).
    - Re-emits the Lean-produced AST back to real MLIR, verifies it with the native
      MLIR Verifier (`allow_unregistered_dialects = False`), ready for LLVM JIT.
 """
@@ -30,6 +31,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -205,6 +207,45 @@ def _ensure_mlir_core_olean(exe: str) -> str:
     return cache_dir
 
 
+def _ensure_mlir_mem_core_olean(exe: str) -> Tuple[str, str]:
+    """Precompile `formal/MlirCore.lean` and `formal/MlirMemCore.lean` into content-hashed
+    `.olean` cache directories. Returns `(mem_cache_dir, core_cache_dir)`."""
+    core_dir = _ensure_mlir_core_olean(exe)
+    here = os.path.dirname(os.path.abspath(__file__))
+    core_path = os.path.normpath(os.path.join(here, "..", "..", "formal", "MlirCore.lean"))
+    mem_path = os.path.normpath(os.path.join(here, "..", "..", "formal", "MlirMemCore.lean"))
+    h = hashlib.sha256()
+    with open(core_path, "rb") as f:
+        h.update(f.read())
+    with open(mem_path, "rb") as f:
+        h.update(f.read())
+    digest = h.hexdigest()[:16]
+    mem_dir = os.path.join(tempfile.gettempdir(), f"mlir_vf_mem_olean_{digest}")
+    olean_path = os.path.join(mem_dir, "MlirMemCore.olean")
+    if os.path.exists(olean_path):
+        return mem_dir, core_dir
+    os.makedirs(mem_dir, exist_ok=True)
+    tmp_olean = os.path.join(mem_dir, f"MlirMemCore.olean.tmp.{os.getpid()}")
+    env = dict(os.environ)
+    prev_lp = env.get("LEAN_PATH", "")
+    env["LEAN_PATH"] = f"{core_dir}:{prev_lp}" if prev_lp else core_dir
+    proc = subprocess.run(
+        [exe, "-o", tmp_olean, mem_path],
+        capture_output=True,
+        text=True,
+        timeout=180,
+        env=env,
+    )
+    if proc.returncode != 0:
+        if os.path.exists(tmp_olean):
+            os.unlink(tmp_olean)
+        raise RuntimeError(
+            f"Failed to compile MlirMemCore.olean:\n{proc.stdout}\n{proc.stderr}"
+        )
+    os.replace(tmp_olean, olean_path)
+    return mem_dir, core_dir
+
+
 @dataclass(frozen=True)
 class GenericRegionIR:
     ops: Tuple["GenericOpIR", ...]
@@ -285,6 +326,10 @@ def _parse_block_ops(
                 if k in op.attributes:
                     val_str = str(op.attributes[k]).split(":")[0].strip()
                     int_attrs.append((k, int(val_str)))
+        elif op_name == "memref.alloc" and results:
+            m_sz = re.fullmatch(r"memref<(\d+)x.+>", results[0][1])
+            if m_sz:
+                int_attrs.append(("size", int(m_sz.group(1))))
         regions: List[GenericRegionIR] = []
         for reg in op.regions:
             if len(reg.blocks) == 0:
@@ -437,6 +482,18 @@ def _emit_generic_ops_mlir(
             r, ty = op.results[0]
             val_types[r] = ty
             lines.append(f"{indent}%{r} = {op.name} %{op.operands[0]}, %{op.operands[1]} : {ty}")
+        elif op.name == "memref.alloc":
+            r, ty = op.results[0]
+            val_types[r] = ty
+            lines.append(f"{indent}%{r} = memref.alloc() : {ty}")
+        elif op.name == "memref.load":
+            r, ty = op.results[0]
+            val_types[r] = ty
+            buf, idx = op.operands[0], op.operands[1]
+            lines.append(f"{indent}%{r} = memref.load %{buf}[%{idx}] : {val_types[buf]}")
+        elif op.name == "memref.store":
+            val, buf, idx = op.operands[0], op.operands[1], op.operands[2]
+            lines.append(f"{indent}memref.store %{val}, %{buf}[%{idx}] : {val_types[buf]}")
         elif op.name == "scf.if":
             cond = op.operands[0]
             if len(op.results) == 1:
@@ -543,24 +600,31 @@ def _json_to_generic_op(o: dict) -> GenericOpIR:
     )
 
 
-def _build_args_rcases(n_args: int, fn_ident: str, indent: str = "  ") -> str:
-    """Build Lean 4 tactic prefix destructuring `args : List (ArithVal w)` and ruling out
-    ill-typed `ArithVal` variants via `hty : argsMatchTypes (arithScfDialect w) fn.args args`."""
+def _build_args_rcases(
+    n_args: int,
+    fn_ident: str,
+    indent: str = "  ",
+    *,
+    match_fn: str = "argsMatchTypes",
+    dialect_fn: str = "arithScfDialect",
+    extra_simps: str = "",
+) -> str:
+    """Build Lean 4 tactic prefix destructuring `args` and ruling out ill-typed value variants."""
     if n_args == 0:
         return (
             "rcases args with _ | _\n"
-            f"{indent}all_goals try (simp [{fn_ident}, argsMatchTypes] at hty; done)"
+            f"{indent}all_goals try (simp [{fn_ident}, {match_fn}] at hty; done)"
         )
     pat = "_ | _"
     for i in range(n_args - 1, -1, -1):
         pat = f"_ | ⟨x{i}, {pat}⟩"
     lines = [
         f"rcases args with {pat}",
-        f"{indent}all_goals try (simp [{fn_ident}, argsMatchTypes] at hty; done)",
+        f"{indent}all_goals try (simp [{fn_ident}, {match_fn}] at hty; done)",
     ]
     for i in range(n_args):
         lines.append(
-            f"{indent}cases x{i} <;> try (simp [{fn_ident}, argsMatchTypes, arithScfDialect] at hty; done)"
+            f"{indent}cases x{i} <;> try (simp [{fn_ident}, {match_fn}, {dialect_fn}{extra_simps}] at hty; done)"
         )
     return "\n".join(lines)
 
@@ -793,6 +857,172 @@ end BridgeDriver
         return LeanCompileBridgeResult(
             certified=True,
             reason="Compiled by Lean 4 MlirCore (nested-region, universally proved, 0 sorryAx) + MLIR verified",
+            compiled_mlir=compiled_mlir,
+            lean_output=combined,
+        )
+    finally:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+
+
+def compile_stateful_mlir_via_lean_core(
+    mlir_src: str,
+    *,
+    func_name: Optional[str] = None,
+    out_func_name: Optional[str] = None,
+    emit_c_interface: bool = False,
+    lean_bin: Optional[str] = None,
+) -> LeanCompileBridgeResult:
+    """End-to-end Stateful Memory (`memref` + `scf.for` + `arith` + `@proof`) Bridge:
+    1. Parse real MLIR (including `memref.alloc`, `memref.load`, `memref.store`, `scf.for`,
+       `scf.if`, and native IRDL `@proof.*` ghost ops) into `GenericFuncIR`.
+    2. Import precompiled `MlirCore.olean` + `MlirMemCore.olean` and discharge ALL stateful
+       path- & iteration-sensitive `@proof.*` obligations universally over ALL bitwidths
+       `w : Nat` (0 `sorryAx`).
+    3. Execute Lean 4's universally-proved stateful compiler pipeline (`compileVerifiedState`:
+       `@proof.*` erasure → effect-aware recursive DCE → certified loop-invariant code motion
+       (LICM) hoisting pure loop-invariant `arith.*` ops out of `scf.for` even on 0-trip loops!).
+    4. Re-emit the Lean-produced AST back to real MLIR and verify with the native MLIR Verifier.
+    """
+    fn = parse_mlir_to_generic_func(mlir_src, func_name=func_name)
+    exe = lean_bin or find_lean_bin()
+    if exe is None:
+        return LeanCompileBridgeResult(False, "Lean 4 binary not found")
+
+    mem_dir, core_dir = _ensure_mlir_mem_core_olean(exe)
+    fn_lean = _generic_func_to_lean_expr(fn)
+    args_destruct = _build_args_rcases(
+        len(fn.args),
+        "inputFn",
+        match_fn="argsMatchTypesS",
+        dialect_fn="memArithDialect",
+        extra_simps=", memArithValHasType",
+    )
+
+    driver = f"""import MlirCore
+import MlirMemCore
+set_option linter.unusedSimpArgs false
+
+namespace StatefulBridgeDriver
+open MlirCore MlirMemCore
+
+def inputFn : MlirFunc := {fn_lean}
+def outputFn : MlirFunc := compileVerifiedState memArithIsPure memArithIsHoistableTyped inputFn
+
+-- Gate A: Discharge every stateful `@proof.assert_eq` & `@proof.budget` across `memref` + `scf.for`/`scf.if`, ∀ w : Nat!
+theorem proof_obligations_verified (w : Nat) :
+    funcObligationsHoldS (memArithDialect w) inputFn := by
+  intro args env0 hty hbind
+  {args_destruct}
+  simp only [inputFn, bindResults, Option.some.injEq] at hbind
+  subst hbind
+  simp (config := {{ decide := true }}) [
+    inputFn, evalObligationsS_nil_eq, evalObligationsS_cons_eq,
+    evalOpsS_nil_eq, evalOpsS_cons_eq_bind,
+    evalSingleObligS_memFlat, evalSingleObligS_scfIf, evalSingleObligS_scfFor,
+    evalSingleOpS_memFlat, evalSingleOpS_scfIf, evalSingleOpS_scfFor,
+    budgetOblig, option_bind_ite, optHold, optHold_ite, optHold_true, optHold_bind, optHold_map,
+    Option.bind_some, Option.bind_none,
+    evalMemArithOp, isMemrefType, evalCmpi,
+    MlirRegion.args, MlirRegion.ops, MlirRegion.yields,
+    MlirOp.isProofOp, MlirOp.name, MlirOp.getIntAttr, MlirOp.getStrAttr,
+    MlirOp.attrs, MlirOp.results, List.find?, lookupAll, bindResults, Env.set, Env.empty,
+    Option.map]
+  repeat (
+    any_goals (
+      first
+      | trivial
+      | apply And.intro
+      | (refine runLoopObligsS_of_invariant _ _ _ _ _ (fun _ _ => True) ?_ _ _ _ trivial
+         intro iv acc m_lp envB _ hbd_lp
+         refine ⟨?_, fun _ _ _ _ _ => trivial⟩
+         rcases acc with _ | ⟨a0, _ | ⟨a1, _ | _⟩⟩
+         all_goals try (simp [bindResults] at hbd_lp; done)
+         all_goals try cases iv
+         all_goals try cases a0
+         all_goals try cases a1
+         all_goals (simp only [bindResults, Option.some.injEq] at hbd_lp; subst hbd_lp))
+      | simp (config := {{ decide := true }}) [
+          evalObligationsS_nil_eq, evalObligationsS_cons_eq,
+          evalOpsS_nil_eq, evalOpsS_cons_eq_bind,
+          evalSingleObligS_memFlat, evalSingleObligS_scfIf, evalSingleObligS_scfFor,
+          evalSingleOpS_memFlat, evalSingleOpS_scfIf, evalSingleOpS_scfFor,
+          budgetOblig, option_bind_ite, optHold, optHold_ite, optHold_true, optHold_bind, optHold_map,
+          Option.bind_some, Option.bind_none,
+          evalMemArithOp, isMemrefType, evalCmpi,
+          MlirRegion.args, MlirRegion.ops, MlirRegion.yields,
+          MlirOp.isProofOp, MlirOp.name, MlirOp.getIntAttr, MlirOp.getStrAttr,
+          MlirOp.attrs, MlirOp.results, List.find?, lookupAll, bindResults, Env.set, Env.empty,
+          Option.map]
+      | split))
+  all_goals try (apply budget_cert_of_nat <;> decide)
+  all_goals try (simp only [
+    BitVec.add_comm, BitVec.add_assoc, BitVec.mul_comm, BitVec.mul_assoc,
+    BitVec.add_mul, BitVec.mul_add, BitVec.xor_comm, BitVec.xor_assoc,
+    BitVec.and_comm, BitVec.and_assoc, BitVec.or_comm, BitVec.or_assoc,
+    BitVec.add_zero, BitVec.zero_add, BitVec.mul_one, BitVec.one_mul,
+    BitVec.mul_zero, BitVec.zero_mul])
+  all_goals try grind
+
+-- Gate B: Universal stateful compiler refinement (Proof Erasure + Effect-Aware DCE + Certified LICM), ∀ w : Nat!
+theorem bridge_instance_sound (w : Nat) (args : List (MemVal w)) (v : MemVal w)
+    (hty : argsMatchTypesS (memArithDialect w) inputFn.args args) :
+    evalFuncS (memArithDialect w) inputFn args = some v →
+    evalFuncS (memArithDialect w) outputFn args = some v :=
+  memArithCompiler_sound w inputFn args v hty
+{_LEAN_JSON_SERIALIZER}
+#eval IO.println (funcToJson outputFn)
+#print axioms proof_obligations_verified
+#print axioms bridge_instance_sound
+
+end StatefulBridgeDriver
+"""
+    env = dict(os.environ)
+    prev_lp = env.get("LEAN_PATH", "")
+    env["LEAN_PATH"] = f"{mem_dir}:{core_dir}:{prev_lp}" if prev_lp else f"{mem_dir}:{core_dir}"
+
+    with tempfile.NamedTemporaryFile("w", suffix=".lean", delete=False, encoding="utf-8") as tf:
+        tf.write(driver)
+        tmp_path = tf.name
+    try:
+        proc = subprocess.run([exe, tmp_path], capture_output=True, text=True, timeout=90, env=env)
+        combined = (proc.stdout or "") + (proc.stderr or "")
+        if proc.returncode != 0 or "sorryAx" in combined:
+            return LeanCompileBridgeResult(
+                False, f"Lean 4 MlirMemCore bridge failed: {combined}", lean_output=combined
+            )
+        json_line = ""
+        for line in proc.stdout.splitlines():
+            line_s = line.strip()
+            if line_s.startswith("{") and line_s.endswith("}"):
+                json_line = line_s
+                break
+        if not json_line:
+            return LeanCompileBridgeResult(
+                False, f"Missing JSON output from Lean 4: {combined}", lean_output=combined
+            )
+        data = json.loads(json_line)
+        out_fn = GenericFuncIR(
+            sym_name=out_func_name or data["sym_name"],
+            args=tuple((a[0], a[1]) for a in data["args"]),
+            ret_type=data["ret_type"],
+            ops=tuple(_json_to_generic_op(o) for o in data["ops"]),
+            ret_val=data["ret_val"],
+        )
+        compiled_mlir = _emit_generic_func_mlir(out_fn, emit_c_interface=emit_c_interface)
+        if not verify_mlir_with_proof_dialect(compiled_mlir):
+            return LeanCompileBridgeResult(
+                False,
+                "Re-emitted stateful MLIR failed native MLIR Verifier",
+                compiled_mlir=compiled_mlir,
+                lean_output=combined,
+            )
+        return LeanCompileBridgeResult(
+            certified=True,
+            reason=(
+                "Compiled by Lean 4 MlirMemCore (stateful memref + effect-aware DCE + "
+                "certified LICM, universally proved, 0 sorryAx) + MLIR verified"
+            ),
             compiled_mlir=compiled_mlir,
             lean_output=combined,
         )

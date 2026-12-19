@@ -2307,6 +2307,7 @@ class TestODSAdapter(unittest.TestCase):
             #         `proof.*` ghost ops (via `eraseProofs_sound`), then re-emit to MLIR + LLVM JIT!
             from meta.proof_dialect import (
                 compile_mlir_via_lean_core,
+                compile_stateful_mlir_via_lean_core,
                 register_proof_dialect_in_metamodel,
                 verify_mlir_with_proof_dialect,
                 verify_module_equiv_via_lean_core,
@@ -2740,6 +2741,145 @@ class TestODSAdapter(unittest.TestCase):
             self.assertFalse(
                 br_b_fail.certified,
                 "Impossible tight @proof.budget must be rejected by Lean 4",
+            )
+
+            # 15g. Stateful Memory (`memref.alloc` / `memref.load` / `memref.store`) + `scf.for`
+            #      + `@proof.assert_eq` + Effect-Aware Recursive DCE + Certified LICM + LLVM JIT!
+            proof_mlir_mem_licm = """
+            module {
+              func.func @mem_loop_licm(%a: i32, %b: i32) -> i32 {
+                %buf = memref.alloc() : memref<4xi32>
+                %c0 = arith.constant 0 : index
+                %c4 = arith.constant 4 : index
+                %c1 = arith.constant 1 : index
+                scf.for %iv = %c0 to %c4 step %c1 {
+                  %inv1 = arith.addi %a, %b : i32
+                  %inv2 = arith.muli %inv1, %a : i32
+                  %w = arith.addi %b, %a : i32
+                  "proof.assert_eq"(%inv1, %w) : (i32, i32) -> ()
+                  memref.store %inv2, %buf[%iv] : memref<4xi32>
+                }
+                %c3 = arith.constant 3 : index
+                %r0 = memref.load %buf[%c0] : memref<4xi32>
+                %r3 = memref.load %buf[%c3] : memref<4xi32>
+                %sum = arith.addi %r0, %r3 : i32
+                return %sum : i32
+              }
+            }
+            """
+            self.assertTrue(verify_mlir_with_proof_dialect(proof_mlir_mem_licm))
+            br_mem = compile_stateful_mlir_via_lean_core(
+                proof_mlir_mem_licm,
+                func_name="mem_loop_licm",
+                out_func_name="mem_licm_compiled",
+                emit_c_interface=True,
+            )
+            self.assertTrue(br_mem.certified, br_mem.reason)
+            self.assertNotIn("proof.assert_eq", br_mem.compiled_mlir)
+            self.assertIn("memref.alloc", br_mem.compiled_mlir)
+            self.assertIn("memref.store", br_mem.compiled_mlir)
+            self.assertIn("memref.load", br_mem.compiled_mlir)
+            self.assertIn("scf.for", br_mem.compiled_mlir)
+
+            # Verify effect-aware DCE erased dead `%w` (only 2 `arith.addi`: hoisted `%inv1` + final `%sum`)
+            # AND certified LICM hoisted BOTH `%inv1 = arith.addi` and `%inv2 = arith.muli` BEFORE `scf.for`,
+            # leaving ONLY `memref.store` inside the `scf.for` body!
+            mem_lines = [ln.strip() for ln in br_mem.compiled_mlir.splitlines()]
+            for_idx = next(i for i, ln in enumerate(mem_lines) if ln.startswith("scf.for "))
+            end_for_idx = next(i for i in range(for_idx + 1, len(mem_lines)) if mem_lines[i] == "}")
+            pre_loop = mem_lines[:for_idx]
+            in_loop = mem_lines[for_idx + 1 : end_for_idx]
+            self.assertTrue(
+                any("arith.addi" in ln for ln in pre_loop) and any("arith.muli" in ln for ln in pre_loop),
+                f"Expected LICM to hoist arith.addi & arith.muli before scf.for:\n{br_mem.compiled_mlir}",
+            )
+            self.assertEqual(
+                len([ln for ln in mem_lines if "arith.addi" in ln]),
+                2,
+                f"Expected effect-aware DCE to eliminate dead %w:\n{br_mem.compiled_mlir}",
+            )
+            self.assertEqual(
+                len(in_loop),
+                1,
+                f"Expected only memref.store remaining inside scf.for after LICM + DCE:\n{br_mem.compiled_mlir}",
+            )
+            self.assertTrue(in_loop[0].startswith("memref.store "))
+
+            # Bit-exact LLVM ExecutionEngine JIT verification across edge cases
+            for av, bv in ((7, 5), (-11, 23), (0x12345, -77), (0x7FFFFFFF, 2)):
+                expected = (2 * ((av + bv) * av)) & 0xFFFFFFFF
+                if expected >= 0x80000000:
+                    expected -= 0x100000000
+                self.assertEqual(
+                    jit_run_i32(br_mem.compiled_mlir, "mem_licm_compiled", (av, bv)),
+                    expected,
+                    f"Lean MlirMemCore stateful LICM JIT mismatch for ({av}, {bv})",
+                )
+
+            # Zero-trip loop soundness test: LICM hoists pure total arith ops before a 0-trip loop safely!
+            proof_mlir_mem_0trip = """
+            module {
+              func.func @mem_loop_0trip(%a: i32, %b: i32) -> i32 {
+                %buf = memref.alloc() : memref<4xi32>
+                %c0 = arith.constant 0 : index
+                %c4 = arith.constant 4 : index
+                %c1 = arith.constant 1 : index
+                memref.store %a, %buf[%c0] : memref<4xi32>
+                scf.for %iv = %c4 to %c4 step %c1 {
+                  %inv1 = arith.addi %a, %b : i32
+                  %inv2 = arith.muli %inv1, %a : i32
+                  memref.store %inv2, %buf[%iv] : memref<4xi32>
+                }
+                %r0 = memref.load %buf[%c0] : memref<4xi32>
+                return %r0 : i32
+              }
+            }
+            """
+            self.assertTrue(verify_mlir_with_proof_dialect(proof_mlir_mem_0trip))
+            br_0trip = compile_stateful_mlir_via_lean_core(
+                proof_mlir_mem_0trip,
+                func_name="mem_loop_0trip",
+                out_func_name="mem_0trip_compiled",
+                emit_c_interface=True,
+            )
+            self.assertTrue(br_0trip.certified, br_0trip.reason)
+            z_lines = [ln.strip() for ln in br_0trip.compiled_mlir.splitlines()]
+            z_for = next(i for i, ln in enumerate(z_lines) if ln.startswith("scf.for "))
+            self.assertTrue(
+                any("arith.addi" in ln for ln in z_lines[:z_for])
+                and any("arith.muli" in ln for ln in z_lines[:z_for]),
+                f"Expected LICM to hoist before 0-trip scf.for:\n{br_0trip.compiled_mlir}",
+            )
+            self.assertEqual(jit_run_i32(br_0trip.compiled_mlir, "mem_0trip_compiled", (42, 99)), 42)
+            self.assertEqual(jit_run_i32(br_0trip.compiled_mlir, "mem_0trip_compiled", (-123, 7)), -123)
+
+            # Negative stateful test: false `@proof.assert_eq` inside stateful `memref` loop MUST be rejected!
+            proof_mlir_mem_bad = """
+            module {
+              func.func @mem_loop_bad(%a: i32, %b: i32) -> i32 {
+                %buf = memref.alloc() : memref<4xi32>
+                %c0 = arith.constant 0 : index
+                %c4 = arith.constant 4 : index
+                %c1 = arith.constant 1 : index
+                scf.for %iv = %c0 to %c4 step %c1 {
+                  %d1 = arith.subi %a, %b : i32
+                  %d2 = arith.subi %b, %a : i32
+                  "proof.assert_eq"(%d1, %d2) : (i32, i32) -> ()
+                  memref.store %d1, %buf[%iv] : memref<4xi32>
+                }
+                %r0 = memref.load %buf[%c0] : memref<4xi32>
+                return %r0 : i32
+              }
+            }
+            """
+            self.assertTrue(verify_mlir_with_proof_dialect(proof_mlir_mem_bad))
+            br_mem_bad = compile_stateful_mlir_via_lean_core(
+                proof_mlir_mem_bad,
+                func_name="mem_loop_bad",
+            )
+            self.assertFalse(
+                br_mem_bad.certified,
+                "False @proof.assert_eq inside stateful memref scf.for must be rejected by Lean 4",
             )
 
         print(f"\nODS Differential checked: {checked} arith + {cast_checked} cast + {rep1.checked} ir-slice = {checked + cast_checked + rep1.checked} cases (0 false accept, 0 false reject)")
