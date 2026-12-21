@@ -1,19 +1,76 @@
-"""Bridge between real MLIR Python bindings (`mlir.ir`) and `model/meta` GraphImpl.
+"""Bidirectional bridge between real MLIR (`mlir.ir`) and `model/meta` Graph/Module IR.
 
-Enables:
-  1. Importing real MLIR `func.func` bodies into `GraphImpl` for composite Schema derivation.
-  2. Emitting concrete MLIR IR for any `(GraphImpl, port_types)` instantiation.
-  3. Differential auditing of derived composite Schemas against the real MLIR verifier.
+Strictly stops at MLIR builtin/upstream dialects & native MLIR Verifier (no LLVM lowering or JIT):
+  1. Importing real MLIR `func.func` / `builtin.module` into `GraphImpl` / `FuncDef` / `ModuleIR`.
+  2. Emitting `GraphImpl` / `FuncDef` / `ModuleIR` back to valid MLIR generic assembly
+     (preserving multi-block CFGs, nested regions, inherent properties, discardable metadata,
+     `operandSegmentSizes`, `SymbolTable` declarations/definitions, and `loc("node:<id>")`).
+  3. Native MLIR Verifier invocation with node-level Location diagnostic attribution (`VerifyResult`).
+  4. Differential auditing (`diff_composite_cases`) against the native MLIR Verifier.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from .affine_model import AffineMap, parse_affine_map
 from .check import Verdict, check_instance
-from .derive import derive_composite
-from .schema import Block, GraphImpl, Node, Region, Registry, Schema
-from .types import Ranked, ShapedT, StaticDim, TypeTerm, parse_type
+from .schema import Block, GraphImpl, Node, Region, Schema
+
+
+_NODE_LOC_RE = re.compile(r'loc\("node:([^"]+)"\)')
+
+
+@dataclass(frozen=True)
+class Diagnostic:
+    """A native MLIR diagnostic mapped back to a frontend node id (if present)."""
+    node_id: Optional[str]
+    location: str
+    message: str
+
+
+@dataclass(frozen=True)
+class VerifyResult:
+    """Result of running the native MLIR parser + verifier with diagnostic attribution."""
+    ok: bool
+    diagnostics: Tuple[Diagnostic, ...] = ()
+
+    def node_ids(self) -> Tuple[str, ...]:
+        return tuple(d.node_id for d in self.diagnostics if d.node_id is not None)
+
+
+@dataclass(frozen=True)
+class FuncDef:
+    """A `func.func` declaration or definition with full SSA value type map."""
+    name: str
+    graph: Optional[GraphImpl]
+    in_types: Tuple[Tuple[str, str], ...]
+    out_types: Tuple[Tuple[str, str], ...]
+    value_types: Tuple[Tuple[str, str], ...] = ()
+    visibility: str = "public"  # "public" | "private" | "nested"
+    metadata: Tuple[Tuple[str, Any], ...] = ()
+
+    @property
+    def is_declaration(self) -> bool:
+        return self.graph is None
+
+    def value_type_dict(self) -> Dict[str, str]:
+        d = dict(self.value_types)
+        d.update(self.in_types)
+        d.update(self.out_types)
+        return d
+
+
+@dataclass(frozen=True)
+class ModuleIR:
+    """A `builtin.module` containing multiple functions (definitions & declarations)."""
+    funcs: Tuple[FuncDef, ...]
+    sym_name: Optional[str] = None
+    metadata: Tuple[Tuple[str, Any], ...] = ()
+
+    def func_map(self) -> Dict[str, FuncDef]:
+        return {f.name: f for f in self.funcs}
 
 
 def _py_attr(attr: Any) -> Any:
@@ -41,13 +98,16 @@ def _py_attr(attr: Any) -> Any:
         return tuple(int(x) for x in attr)
     if isinstance(attr, ir.AffineMapAttr):
         amap = attr.value
-        res: List[Optional[int]] = []
-        for expr in amap.results:
-            if ir.AffineDimExpr.isinstance(expr):
-                res.append(int(ir.AffineDimExpr(expr).position))
-            else:
-                res.append(None)
-        return tuple(res)
+        try:
+            return parse_affine_map(str(amap))
+        except ValueError:
+            res: List[Optional[int]] = []
+            for expr in amap.results:
+                if ir.AffineDimExpr.isinstance(expr):
+                    res.append(int(ir.AffineDimExpr(expr).position))
+                else:
+                    res.append(None)
+            return tuple(res)
     if isinstance(attr, ir.ArrayAttr):
         return tuple(_py_attr(a) for a in attr)
     s = str(attr)
@@ -60,36 +120,65 @@ def _py_attr(attr: Any) -> Any:
     return s
 
 
-def mlir_func_to_graph(func_op: Any) -> Tuple[GraphImpl, Dict[str, str], Dict[str, str]]:
-    """Convert a parsed MLIR `func.func` operation into a `GraphImpl`.
+def _raw_attr_dict(op: Any) -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    for attr_item in op.attributes:
+        if isinstance(attr_item, str):
+            out[attr_item] = str(op.attributes[attr_item])
+        else:
+            out[attr_item.name] = str(attr_item.attr)
+    return out
 
-    Returns (graph, orig_in_types, orig_out_types) where type dicts map
-    graph port names to MLIR type strings.
-    """
+
+def _mlir_func_to_parts(
+    func_op: Any,
+    preserve_returns: bool = False,
+) -> Tuple[Optional[GraphImpl], Dict[str, str], Dict[str, str], Dict[str, str]]:
+    """Internal helper converting `func.func` to `(graph, in_types, out_types, value_types)`."""
     val_names: Dict[Any, str] = {}
+    val_types: Dict[str, str] = {}
     counter = [0]
 
     def vname(v: Any, hint: str = "v") -> str:
         if v not in val_names:
             counter[0] += 1
-            val_names[v] = f"{hint}{counter[0]}"
+            nm = f"{hint}{counter[0]}"
+            val_names[v] = nm
+            val_types[nm] = str(v.type)
         return val_names[v]
 
     entry_region = func_op.regions[0]
-    entry_block = entry_region.blocks[0]
+    blocks_list = list(entry_region.blocks)
+    if not blocks_list:
+        # External function declaration
+        raw = _raw_attr_dict(func_op)
+        ftype = raw.get("function_type", "() -> ()")
+        in_t, out_t = _parse_fn_type_strings(ftype)
+        return None, in_t, out_t, {}
+
+    entry_block = blocks_list[0]
     inputs: List[str] = []
     in_types: Dict[str, str] = {}
     for i, arg in enumerate(entry_block.arguments):
         nm = f"in{i}"
         val_names[arg] = nm
+        ty_s = str(arg.type)
+        val_types[nm] = ty_s
         inputs.append(nm)
-        in_types[nm] = str(arg.type)
+        in_types[nm] = ty_s
 
     outputs: List[str] = []
     out_types: Dict[str, str] = {}
     node_id = [0]
 
+    # Count top-level func.returns to know whether stripping is lossless
+    top_returns = sum(
+        1 for blk in blocks_list for op in blk.operations if op.operation.name == "func.return"
+    )
+    keep_ret = preserve_returns or (top_returns > 1)
+
     def convert_region(mlir_reg: Any, is_top: bool = False) -> Region:
+        blk_names = {blk: f"bb{bi}" for bi, blk in enumerate(mlir_reg.blocks)}
         blocks: List[Block] = []
         for bi, blk in enumerate(mlir_reg.blocks):
             b_args: List[str] = []
@@ -100,28 +189,106 @@ def mlir_func_to_graph(func_op: Any) -> Tuple[GraphImpl, Dict[str, str], Dict[st
             for op in blk.operations:
                 opname = op.operation.name
                 if is_top and opname == "func.return":
-                    for oi, operand in enumerate(op.operands):
-                        nm = vname(operand)
-                        outputs.append(nm)
-                        out_types[nm] = str(operand.type)
-                    continue
+                    if not outputs:
+                        for operand in op.operands:
+                            nm = vname(operand)
+                            outputs.append(nm)
+                            out_types[nm] = str(operand.type)
+                    if not keep_ret:
+                        continue
                 node_id[0] += 1
                 nid = f"n{node_id[0]}"
                 n_ins = tuple(vname(x) for x in op.operands)
                 n_outs = tuple(vname(r, "r") for r in op.results)
                 props: Dict[str, Any] = {}
+                raw_attrs: Dict[str, str] = {}
                 for attr_item in op.attributes:
                     if isinstance(attr_item, str):
-                        props[attr_item] = _py_attr(op.attributes[attr_item])
+                        k = attr_item
+                        a_obj = op.attributes[k]
                     else:
-                        props[attr_item.name] = _py_attr(attr_item.attr)
+                        k = attr_item.name
+                        a_obj = attr_item.attr
+                    props[k] = _py_attr(a_obj)
+                    raw_attrs[k] = str(a_obj)
                 sub_regs = tuple(convert_region(sr, is_top=False) for sr in op.regions)
-                nodes.append(Node(nid, opname, n_ins, n_outs, props=props, regions=sub_regs))
+                succs = tuple(blk_names[s] for s in getattr(op, "successors", ()) if s in blk_names)
+                meta = {"__mlir_attrs__": tuple(sorted(raw_attrs.items()))} if raw_attrs else ()
+                nodes.append(
+                    Node(nid, opname, n_ins, n_outs, props=props, metadata=meta, regions=sub_regs, successors=succs)
+                )
             blocks.append(Block(f"bb{bi}", tuple(b_args), tuple(nodes)))
         return Region(tuple(blocks))
 
     body = convert_region(entry_region, is_top=True)
-    return GraphImpl(tuple(inputs), tuple(outputs), body), in_types, out_types
+    return GraphImpl(tuple(inputs), tuple(outputs), body), in_types, out_types, val_types
+
+
+def _split_top_level_csv(s: str) -> List[str]:
+    out: List[str] = []
+    cur: List[str] = []
+    depth = 0
+    for ch in s:
+        if ch in "(<[":
+            depth += 1
+        elif ch in ")>]":
+            depth -= 1
+        if ch == "," and depth == 0:
+            tok = "".join(cur).strip()
+            if tok:
+                out.append(tok)
+            cur = []
+        else:
+            cur.append(ch)
+    tok = "".join(cur).strip()
+    if tok:
+        out.append(tok)
+    return out
+
+
+def _parse_fn_type_strings(ftype: str) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """Split `(t0, t1) -> (r0, r1)` or `(t0) -> r0` into `in_types`, `out_types` dicts."""
+    s = ftype.strip()
+    if "->" not in s:
+        return {}, {}
+    lhs, rhs = s.split("->", 1)
+    lhs = lhs.strip()
+    rhs = rhs.strip()
+    if lhs.startswith("(") and lhs.endswith(")"):
+        lhs = lhs[1:-1]
+    if rhs.startswith("(") and rhs.endswith(")"):
+        rhs = rhs[1:-1]
+    ins = {f"in{i}": t for i, t in enumerate(_split_top_level_csv(lhs))}
+    outs = {f"out{i}": t for i, t in enumerate(_split_top_level_csv(rhs))}
+    return ins, outs
+
+
+def mlir_func_to_graph(func_op: Any) -> Tuple[GraphImpl, Dict[str, str], Dict[str, str]]:
+    """Convert a parsed MLIR `func.func` operation into a `GraphImpl`.
+
+    Returns (graph, orig_in_types, orig_out_types) where type dicts map
+    graph port names to MLIR type strings.
+    """
+    g, in_t, out_t, _ = _mlir_func_to_parts(func_op, preserve_returns=False)
+    if g is None:
+        raise ValueError("Cannot convert external func.func declaration to GraphImpl")
+    return g, in_t, out_t
+
+
+def mlir_func_to_funcdef(func_op: Any) -> FuncDef:
+    """Convert a parsed MLIR `func.func` (definition or declaration) into a `FuncDef`."""
+    raw = _raw_attr_dict(func_op)
+    sym_name = raw.get("sym_name", '"anonymous"').strip('"')
+    vis = raw.get("sym_visibility", '"public"').strip('"')
+    g, in_t, out_t, val_t = _mlir_func_to_parts(func_op, preserve_returns=True)
+    return FuncDef(
+        name=sym_name,
+        graph=g,
+        in_types=tuple(in_t.items()),
+        out_types=tuple(out_t.items()),
+        value_types=tuple(sorted(val_t.items())),
+        visibility=vis,
+    )
 
 
 def parse_mlir_func_to_graph(mlir_src: str) -> Tuple[GraphImpl, Dict[str, str], Dict[str, str]]:
@@ -137,354 +304,220 @@ def parse_mlir_func_to_graph(mlir_src: str) -> Tuple[GraphImpl, Dict[str, str], 
     raise ValueError("No func.func found in MLIR source")
 
 
-def verify_mlir_src(mlir_src: str) -> bool:
-    """Return True iff MLIR parses and verifies `mlir_src` without error."""
+def parse_mlir_module(mlir_src: str) -> ModuleIR:
+    """Parse a `builtin.module` containing zero or more `func.func` ops into `ModuleIR`."""
+    from mlir import ir
+
+    with ir.Context() as ctx:
+        mod = ir.Module.parse(mlir_src, ctx)
+        mod.operation.verify()
+        funcs: List[FuncDef] = []
+        for op in mod.body.operations:
+            if op.operation.name == "func.func":
+                funcs.append(mlir_func_to_funcdef(op))
+        raw = _raw_attr_dict(mod.operation)
+        sym = raw.get("sym_name")
+        if sym is not None:
+            sym = sym.strip('"')
+        return ModuleIR(funcs=tuple(funcs), sym_name=sym)
+
+
+# ---------------------------------------------------------------------------
+# Bidirectional Emit: GraphImpl / FuncDef / ModuleIR -> MLIR generic assembly
+# ---------------------------------------------------------------------------
+
+def _format_mlir_attr(key: str, val: Any, opname: str) -> str:
+    """Format a Python property value into MLIR attribute assembly syntax."""
+    if isinstance(val, bool):
+        return "true" if val else "false"
+    if isinstance(val, int):
+        return f"{val} : i64"
+    if isinstance(val, AffineMap):
+        return f"affine_map<{val.pretty()}>"
+    if isinstance(val, tuple):
+        if key in ("operandSegmentSizes", "resultSegmentSizes", "branch_weights"):
+            elems = ", ".join(str(int(x)) for x in val)
+            return f"array<i32: {elems}>"
+        if all(isinstance(x, int) for x in val):
+            elems = ", ".join(str(x) for x in val)
+            return f"array<i64: {elems}>"
+        if all(isinstance(x, AffineMap) for x in val):
+            elems = ", ".join(f"affine_map<{x.pretty()}>" for x in val)
+            return f"[{elems}]"
+        return "[" + ", ".join(_format_mlir_attr(key, x, opname) for x in val) + "]"
+    if isinstance(val, str):
+        if key in ("callee", "value") and opname in ("func.call", "func.constant", "memref.get_global"):
+            return f"@{val.lstrip('@')}"
+        if key == "name" and opname == "memref.get_global":
+            return f"@{val.lstrip('@')}"
+        if val.startswith("#") or val.startswith("@") or val.startswith("affine_map<") or val.startswith("dense<"):
+            return val
+        escaped = val.replace("\\", "\\\\").replace('"', '\\"')
+        return f'"{escaped}"'
+    return str(val)
+
+
+def _format_type_tuple(tys: Sequence[str]) -> str:
+    if len(tys) == 0:
+        return "()"
+    if len(tys) == 1:
+        return tys[0]
+    return "(" + ", ".join(tys) + ")"
+
+
+def _emit_region(
+    reg: Region,
+    val_types: Mapping[str, str],
+    indent: str,
+    emit_locs: bool,
+    top_entry_args: Optional[Sequence[str]] = None,
+    auto_return_outs: Optional[Sequence[str]] = None,
+) -> List[str]:
+    lines: List[str] = []
+    for bi, blk in enumerate(reg.blocks):
+        args = top_entry_args if (bi == 0 and top_entry_args is not None) else blk.args
+        if args or len(reg.blocks) > 1:
+            arg_str = ", ".join(f"%{a}: {val_types[a]}" for a in args)
+            if args:
+                lines.append(f"{indent}^{blk.name}({arg_str}):")
+            else:
+                lines.append(f"{indent}^{blk.name}:")
+        for n in blk.nodes:
+            lines.extend(_emit_node(n, val_types, indent + "  ", emit_locs))
+        # Auto-append func.return for top-level single-exit graphs whose return was stripped
+        if auto_return_outs is not None and bi == len(reg.blocks) - 1:
+            has_term = bool(blk.nodes) and (
+                blk.nodes[-1].op == "func.return" or bool(blk.nodes[-1].successors)
+            )
+            if not has_term:
+                ops_s = ", ".join(f"%{v}" for v in auto_return_outs)
+                tys_s = ", ".join(val_types[v] for v in auto_return_outs)
+                loc_s = ' loc("node:__return__")' if emit_locs else ""
+                lines.append(f'{indent}  "func.return"({ops_s}) : ({tys_s}) -> (){loc_s}')
+    return lines
+
+
+def _emit_node(
+    node: Node,
+    val_types: Mapping[str, str],
+    indent: str,
+    emit_locs: bool,
+) -> List[str]:
+    meta_dict = dict(node.metadata)
+    raw_attrs: Dict[str, str] = dict(meta_dict.get("__mlir_attrs__", ()))
+    discardable_meta = {k: v for k, v in meta_dict.items() if k != "__mlir_attrs__"}
+
+    # Result prefix
+    if len(node.outputs) == 0:
+        lhs = ""
+    elif len(node.outputs) == 1:
+        lhs = f"%{node.outputs[0]} = "
+    else:
+        lhs = ", ".join(f"%{o}" for o in node.outputs) + " = "
+
+    ops_s = ", ".join(f"%{i}" for i in node.inputs)
+    succ_s = "[" + ", ".join(f"^{s}" for s in node.successors) + "]" if node.successors else ""
+
+    # Inherent properties `<{...}>` vs discardable attributes `{...}`
+    prop_parts: List[str] = []
+    for k, v in node.props:
+        if k in raw_attrs:
+            prop_parts.append(f"{k} = {raw_attrs[k]}")
+        else:
+            prop_parts.append(f"{k} = {_format_mlir_attr(k, v, node.op)}")
+    # Include any raw attrs not present in node.props (rare)
+    prop_keys = {k for k, _ in node.props}
+    for k, rv in raw_attrs.items():
+        if k not in prop_keys:
+            prop_parts.append(f"{k} = {rv}")
+    prop_s = " <{" + ", ".join(prop_parts) + "}>" if prop_parts else ""
+
+    meta_parts: List[str] = []
+    for k, v in sorted(discardable_meta.items()):
+        meta_parts.append(f"{k} = {_format_mlir_attr(k, v, node.op)}")
+    meta_s = " {" + ", ".join(meta_parts) + "}" if meta_parts else ""
+
+    in_tys = ", ".join(val_types[i] for i in node.inputs)
+    out_tys = _format_type_tuple([val_types[o] for o in node.outputs])
+    loc_s = f' loc("node:{node.id}")' if emit_locs else ""
+
+    if not node.regions:
+        return [f'{indent}{lhs}"{node.op}"({ops_s}){succ_s}{prop_s}{meta_s} : ({in_tys}) -> {out_tys}{loc_s}']
+
+    out_lines: List[str] = []
+    out_lines.append(f'{indent}{lhs}"{node.op}"({ops_s}){succ_s}{prop_s} ({{')
+    for ri, reg in enumerate(node.regions):
+        if ri > 0:
+            out_lines.append(f"{indent}}}, {{")
+        out_lines.extend(_emit_region(reg, val_types, indent + "  ", emit_locs))
+    out_lines.append(f"{indent}}}){meta_s} : ({in_tys}) -> {out_tys}{loc_s}")
+    return out_lines
+
+
+def emit_func_mlir(func: FuncDef, emit_locs: bool = True, indent: str = "  ") -> str:
+    """Emit a `FuncDef` (definition or external declaration) as MLIR generic assembly."""
+    in_ty_str = ", ".join(ty for _, ty in func.in_types)
+    out_ty_str = _format_type_tuple([ty for _, ty in func.out_types])
+    fn_type = f"({in_ty_str}) -> {out_ty_str}"
+    props = [f"function_type = {fn_type}", f'sym_name = "{func.name}"']
+    if func.visibility != "public":
+        props.append(f'sym_visibility = "{func.visibility}"')
+    prop_s = "<{" + ", ".join(props) + "}>"
+    loc_s = f' loc("node:{func.name}")' if emit_locs else ""
+
+    if func.graph is None:
+        return f'{indent}"func.func"() {prop_s} ({{\n{indent}}}) : () -> (){loc_s}'
+
+    vtypes = func.value_type_dict()
+    body_lines = _emit_region(
+        func.graph.body,
+        vtypes,
+        indent + "  ",
+        emit_locs,
+        top_entry_args=func.graph.inputs,
+        auto_return_outs=func.graph.outputs,
+    )
+    body = "\n".join(body_lines)
+    return f'{indent}"func.func"() {prop_s} ({{\n{body}\n{indent}}}) : () -> (){loc_s}'
+
+
+def emit_module_mlir(mod: ModuleIR, emit_locs: bool = True) -> str:
+    """Emit a `ModuleIR` as a complete `builtin.module` in MLIR generic assembly."""
+    attrs = [f'sym_name = "{mod.sym_name}"'] if mod.sym_name else []
+    attr_s = " {" + ", ".join(attrs) + "}" if attrs else ""
+    body = "\n".join(emit_func_mlir(f, emit_locs=emit_locs, indent="  ") for f in mod.funcs)
+    return f'"builtin.module"() ({{\n{body}\n}}){attr_s} : () -> ()'
+
+
+def verify_mlir_with_diagnostics(mlir_src: str) -> VerifyResult:
+    """Parse and verify `mlir_src` with native MLIR, mapping `loc("node:<id>")` back to node ids."""
     from mlir import ir
 
     with ir.Context() as ctx:
         try:
             mod = ir.Module.parse(mlir_src, ctx)
             mod.operation.verify()
-            return True
-        except Exception:
-            return False
+            return VerifyResult(ok=True, diagnostics=())
+        except Exception as exc:
+            diags: List[Diagnostic] = []
+            for ed in getattr(exc, "error_diagnostics", ()):
+                loc_s = str(ed.location)
+                m = _NODE_LOC_RE.search(loc_s)
+                nid = m.group(1) if m else None
+                diags.append(Diagnostic(node_id=nid, location=loc_s, message=str(ed.message)))
+            if not diags:
+                diags.append(Diagnostic(node_id=None, location="", message=str(exc)))
+            return VerifyResult(ok=False, diagnostics=tuple(diags))
 
 
-def emit_mlir_func_i32(graph: GraphImpl, func_name: str, *, c_interface: bool = True) -> str:
-    """Emit a single-block pure `i32` `GraphImpl` as executable MLIR `func.func` text."""
-    if len(graph.body.blocks) != 1:
-        raise ValueError("emit_mlir_func_i32 requires a single-block GraphImpl")
-    bool_vals: set[str] = set()
-    for n in graph.all_nodes():
-        if n.op in ("arith.select", "scf.if") and n.inputs:
-            bool_vals.add(n.inputs[0])
-        if n.op == "arith.cmpi" and n.outputs:
-            bool_vals.add(n.outputs[0])
-
-    def ty_of(v: str) -> str:
-        return "i1" if v in bool_vals else "i32"
-
-    in_sig = ", ".join(f"%{v}: {ty_of(v)}" for v in graph.inputs)
-    out_sig = ", ".join(ty_of(v) for v in graph.outputs)
-    attr_str = " attributes { llvm.emit_c_interface }" if c_interface else ""
-    lines = [f"func.func @{func_name}({in_sig}) -> ({out_sig}){attr_str} {{"]
-    for n in graph.body.blocks[0].nodes:
-        if n.op in ("arith.addi", "arith.subi", "arith.muli", "arith.andi", "arith.ori", "arith.xori"):
-            o = n.outputs[0]
-            lines.append(f"  %{o} = {n.op} %{n.inputs[0]}, %{n.inputs[1]} : i32")
-        elif n.op == "arith.constant":
-            o = n.outputs[0]
-            val = n.prop_dict().get("value", 0)
-            lines.append(f"  %{o} = arith.constant {val} : i32")
-        elif n.op == "arith.select":
-            o = n.outputs[0]
-            lines.append(f"  %{o} = arith.select %{n.inputs[0]}, %{n.inputs[1]}, %{n.inputs[2]} : i32")
-        else:
-            raise ValueError(f"Unsupported op in emit_mlir_func_i32: {n.op!r}")
-    ret_vals = ", ".join(f"%{v}" for v in graph.outputs)
-    lines.append(f"  return {ret_vals} : {out_sig}")
-    lines.append("}")
-    return "\n".join(lines)
+def verify_module_ir(mod: ModuleIR) -> VerifyResult:
+    """Emit `ModuleIR` with node locations and run native MLIR Verifier with node attribution."""
+    return verify_mlir_with_diagnostics(emit_module_mlir(mod, emit_locs=True))
 
 
-_CMPI_PRED_TO_STR = {
-    0: "eq", "eq": "eq",
-    1: "ne", "ne": "ne",
-    2: "slt", "slt": "slt",
-    3: "sle", "sle": "sle",
-    4: "sgt", "sgt": "sgt",
-    5: "sge", "sge": "sge",
-    6: "ult", "ult": "ult",
-    7: "ule", "ule": "ule",
-    8: "ugt", "ugt": "ugt",
-    9: "uge", "uge": "uge",
-}
-
-
-def _parse_tensor_nd_shape(ty_str: str) -> Tuple[Tuple[int, ...], str]:
-    """Parse static N-D `tensor<D0xD1x...xElem>` (or scalar `Elem`) -> `(dims, elem)`."""
-    t = parse_type(ty_str)
-    if isinstance(t, ShapedT) and t.container == "tensor" and isinstance(t.shape, Ranked):
-        dims: List[int] = []
-        for d in t.shape.dims:
-            if not isinstance(d, StaticDim):
-                raise ValueError(f"Expected static tensor dims, got {ty_str!r}")
-            dims.append(d.val)
-        return tuple(dims), t.elem.pretty()
-    if not isinstance(t, ShapedT):
-        return (), t.pretty()
-    raise ValueError(f"Expected static tensor or scalar type, got {ty_str!r}")
-
-
-def _parse_tensor2d_shape(ty_str: str) -> Tuple[int, int, str]:
-    """Parse `tensor<RxCxElem>` -> `(R, C, elem)`."""
-    dims, elem = _parse_tensor_nd_shape(ty_str)
-    if len(dims) != 2:
-        raise ValueError(f"Expected static 2D tensor type, got {ty_str!r}")
-    return dims[0], dims[1], elem
-
-
-def _fmt_nd_tensor(dims: Tuple[int, ...], elem: str) -> str:
-    if not dims:
-        return f"tensor<{elem}>"
-    return "tensor<" + "x".join(str(d) for d in dims) + f"x{elem}>"
-
-
-def _fmt_affine_map(n_loops: int, dims: Sequence[int]) -> str:
-    lhs = ", ".join(f"d{i}" for i in range(n_loops))
-    rhs = ", ".join(f"d{p}" for p in dims)
-    return f"affine_map<({lhs}) -> ({rhs})>"
-
-
-def _emit_generic_body_lines(blk: Block, elem_ty: str, indent: str = "    ") -> List[str]:
-    out_lines: List[str] = []
-    args_sig = ", ".join(f"%{a}: {elem_ty}" for a in blk.args)
-    out_lines.append(f"  ^bb0({args_sig}):")
-    for bn in blk.nodes:
-        if bn.op in ("arith.addi", "arith.subi", "arith.muli", "arith.andi", "arith.ori", "arith.xori"):
-            out_lines.append(f"{indent}%{bn.outputs[0]} = {bn.op} %{bn.inputs[0]}, %{bn.inputs[1]} : {elem_ty}")
-        elif bn.op == "arith.constant":
-            val = bn.prop_dict().get("value", 0)
-            out_lines.append(f"{indent}%{bn.outputs[0]} = arith.constant {val} : {elem_ty}")
-        elif bn.op == "arith.cmpi":
-            pred = _CMPI_PRED_TO_STR[bn.prop_dict()["predicate"]]
-            out_lines.append(f"{indent}%{bn.outputs[0]} = arith.cmpi {pred}, %{bn.inputs[0]}, %{bn.inputs[1]} : {elem_ty}")
-        elif bn.op == "arith.select":
-            out_lines.append(
-                f"{indent}%{bn.outputs[0]} = arith.select %{bn.inputs[0]}, %{bn.inputs[1]}, %{bn.inputs[2]} : {elem_ty}"
-            )
-        elif bn.op == "linalg.yield":
-            out_lines.append(f"{indent}linalg.yield %{bn.inputs[0]} : {elem_ty}")
-        else:
-            raise ValueError(f"Unsupported op in linalg.generic body emission: {bn.op!r}")
-    return out_lines
-
-
-def _infer_concrete_linalg_shapes(
-    graph: GraphImpl,
-    in_types: Mapping[str, str],
-) -> Tuple[Dict[str, Tuple[int, ...]], str]:
-    """Forward + backward fixpoint concrete N-D shape inference for a single-block `linalg` graph."""
-    if len(graph.body.blocks) != 1:
-        raise ValueError("_infer_concrete_linalg_shapes requires a single-block GraphImpl")
-    nodes = graph.body.blocks[0].nodes
-
-    shapes: Dict[str, Tuple[int, ...]] = {}
-    elem_ty: Optional[str] = None
-    for inp in graph.inputs:
-        dims, elem = _parse_tensor_nd_shape(in_types[inp])
-        shapes[inp] = dims
-        if elem_ty is None:
-            elem_ty = elem
-    if elem_ty is None:
-        elem_ty = "i32"
-
-    for _ in range(len(nodes) + 4):
-        changed = False
-
-        def set_sh(v: str, sh: Tuple[int, ...]) -> None:
-            nonlocal changed
-            if v not in shapes:
-                shapes[v] = sh
-                changed = True
-            elif shapes[v] != sh:
-                raise ValueError(f"Shape conflict on {v}: {shapes[v]} vs {sh}")
-
-        for n in nodes:
-            if n.op == "linalg.matmul":
-                a, b, c = n.inputs
-                out = n.outputs[0]
-                if a in shapes and b in shapes:
-                    if shapes[a][1] != shapes[b][0]:
-                        raise ValueError(f"Matmul contracting dim mismatch: {shapes[a]} x {shapes[b]}")
-                    sh = (shapes[a][0], shapes[b][1])
-                    set_sh(out, sh)
-                    set_sh(c, sh)
-            elif n.op == "linalg.add":
-                x, y, dst = n.inputs
-                out = n.outputs[0]
-                sh = shapes.get(x) or shapes.get(y) or shapes.get(dst) or shapes.get(out)
-                if sh is not None:
-                    set_sh(x, sh)
-                    set_sh(y, sh)
-                    set_sh(dst, sh)
-                    set_sh(out, sh)
-            elif n.op == "linalg.transpose":
-                src, dst = n.inputs
-                out = n.outputs[0]
-                perm = n.prop_dict().get("permutation", (1, 0))
-                if src in shapes:
-                    sh = tuple(shapes[src][p] for p in perm)
-                    set_sh(dst, sh)
-                    set_sh(out, sh)
-                elif out in shapes:
-                    inv = [0] * len(perm)
-                    for q, p in enumerate(perm):
-                        inv[p] = shapes[out][q]
-                    set_sh(src, tuple(inv))
-                    set_sh(dst, shapes[out])
-            elif n.op == "linalg.fill":
-                _, dst = n.inputs
-                out = n.outputs[0]
-                if out in shapes:
-                    set_sh(dst, shapes[out])
-                elif dst in shapes:
-                    set_sh(out, shapes[dst])
-            elif n.op == "linalg.generic":
-                props = n.prop_dict()
-                imaps = props["indexing_maps"]
-                itypes = props["iterator_types"]
-                n_loops = len(itypes)
-                loop_sz: List[Optional[int]] = [None] * n_loops
-                out_v = n.outputs[0]
-                pairs = list(zip(n.inputs, imaps)) + [(out_v, imaps[-1])]
-                for v, m in pairs:
-                    if v in shapes:
-                        for q, p in enumerate(m):
-                            if loop_sz[p] is None:
-                                loop_sz[p] = shapes[v][q]
-                            elif loop_sz[p] != shapes[v][q]:
-                                raise ValueError(
-                                    f"linalg.generic dim conflict on axis {p}: {loop_sz[p]} vs {shapes[v][q]}"
-                                )
-                for v, m in pairs:
-                    if v not in shapes and all(loop_sz[p] is not None for p in m):
-                        set_sh(v, tuple(int(loop_sz[p]) for p in m))  # type: ignore[arg-type]
-        if not changed:
-            break
-
-    return shapes, elem_ty
-
-
-def emit_mlir_linalg_func(
-    graph: GraphImpl,
-    func_name: str,
-    in_types: Mapping[str, str],
-    *,
-    c_interface: bool = False,
-) -> str:
-    """Emit a single-block pure tensor `linalg` / `linalg.generic` `GraphImpl` as valid MLIR text.
-
-    Automatically infers concrete N-D `tensor<...xT>` types for every intermediate
-    SSA value (including `tensor.empty()`) from `in_types`.
-    """
-    shapes, elem_ty = _infer_concrete_linalg_shapes(graph, in_types)
-    nodes = graph.body.blocks[0].nodes
-
-    def tty(v: str) -> str:
-        return _fmt_nd_tensor(shapes[v], elem_ty)
-
-    in_sig = ", ".join(f"%{v}: {tty(v)}" for v in graph.inputs)
-    out_sig = ", ".join(tty(v) for v in graph.outputs)
-    attr_str = " attributes { llvm.emit_c_interface }" if c_interface else ""
-    lines = [f"func.func @{func_name}({in_sig}) -> ({out_sig}){attr_str} {{"]
-
-    for n in nodes:
-        if n.op == "arith.constant":
-            val = n.prop_dict().get("value", 0)
-            lines.append(f"  %{n.outputs[0]} = arith.constant {val} : {elem_ty}")
-        elif n.op == "tensor.empty":
-            o = n.outputs[0]
-            lines.append(f"  %{o} = tensor.empty() : {tty(o)}")
-        elif n.op == "linalg.fill":
-            val_v, dst_v = n.inputs
-            o = n.outputs[0]
-            lines.append(
-                f"  %{o} = linalg.fill ins(%{val_v} : {elem_ty}) outs(%{dst_v} : {tty(dst_v)}) -> {tty(o)}"
-            )
-        elif n.op == "linalg.add":
-            x, y, dst = n.inputs
-            o = n.outputs[0]
-            lines.append(
-                f"  %{o} = linalg.add ins(%{x}, %{y} : {tty(x)}, {tty(y)}) outs(%{dst} : {tty(dst)}) -> {tty(o)}"
-            )
-        elif n.op == "linalg.transpose":
-            src, dst = n.inputs
-            o = n.outputs[0]
-            perm = n.prop_dict().get("permutation", (1, 0))
-            perm_s = ", ".join(str(p) for p in perm)
-            lines.append(
-                f"  %{o} = linalg.transpose ins(%{src} : {tty(src)}) outs(%{dst} : {tty(dst)}) permutation = [{perm_s}]"
-            )
-        elif n.op == "linalg.matmul":
-            a, b, c = n.inputs
-            o = n.outputs[0]
-            lines.append(
-                f"  %{o} = linalg.matmul ins(%{a}, %{b} : {tty(a)}, {tty(b)}) outs(%{c} : {tty(c)}) -> {tty(o)}"
-            )
-        elif n.op == "linalg.generic":
-            props = n.prop_dict()
-            imaps = props["indexing_maps"]
-            itypes = props["iterator_types"]
-            n_loops = len(itypes)
-            maps_str = ", ".join(_fmt_affine_map(n_loops, m) for m in imaps)
-            iters_str = ", ".join(f'"{it}"' for it in itypes)
-            ins_vals = n.inputs[:-1]
-            out_init = n.inputs[-1]
-            o = n.outputs[0]
-            ins_part = (
-                "ins("
-                + ", ".join(f"%{v}" for v in ins_vals)
-                + " : "
-                + ", ".join(tty(v) for v in ins_vals)
-                + ") "
-                if ins_vals
-                else ""
-            )
-            lines.append(
-                f"  %{o} = linalg.generic {{indexing_maps = [{maps_str}], iterator_types = [{iters_str}]}} "
-                f"{ins_part}outs(%{out_init} : {tty(out_init)}) {{"
-            )
-            lines.extend(_emit_generic_body_lines(n.regions[0].blocks[0], elem_ty))
-            lines.append(f"  }} -> {tty(o)}")
-        else:
-            raise ValueError(f"Unsupported op in emit_mlir_linalg_func: {n.op!r}")
-
-    ret_vals = ", ".join(f"%{v}" for v in graph.outputs)
-    lines.append(f"  return {ret_vals} : {out_sig}")
-    lines.append("}")
-    return "\n".join(lines)
-
-
-def jit_run_i32(mlir_src: str, func_name: str, args: Sequence[int]) -> int:
-    """Lower a single-result `i32` MLIR `func.func` to LLVM and execute via MLIR ExecutionEngine."""
-    import ctypes
-    import os
-    from mlir import ir
-    from mlir.execution_engine import ExecutionEngine
-    from mlir.passmanager import PassManager
-
-    shared_libs: List[str] = []
-    if getattr(ir, "__file__", None):
-        c_runner = os.path.join(os.path.dirname(ir.__file__), "_mlir_libs", "libmlir_c_runner_utils.so")
-        if os.path.isfile(c_runner):
-            shared_libs.append(c_runner)
-
-    with ir.Context() as ctx:
-        mod = ir.Module.parse(mlir_src, ctx)
-        mod.operation.verify()
-        pm = PassManager.parse(
-            "builtin.module("
-            "one-shot-bufferize{bufferize-function-boundaries},"
-            "convert-linalg-to-loops,"
-            "expand-strided-metadata,"
-            "lower-affine,"
-            "convert-scf-to-cf,"
-            "convert-cf-to-llvm,"
-            "convert-math-to-llvm,"
-            "convert-arith-to-llvm,"
-            "finalize-memref-to-llvm,"
-            "convert-func-to-llvm,"
-            "reconcile-unrealized-casts"
-            ")",
-            ctx,
-        )
-        pm.run(mod.operation)
-        ee = ExecutionEngine(mod, opt_level=2, shared_libs=shared_libs)
-        c_args = [ctypes.pointer(ctypes.c_int32(a)) for a in args]
-        c_res = ctypes.c_int32(0)
-        ee.invoke(func_name, *c_args, ctypes.pointer(c_res))
-        return int(c_res.value)
+def verify_mlir_src(mlir_src: str) -> bool:
+    """Return True iff MLIR parses and verifies `mlir_src` without error."""
+    return verify_mlir_with_diagnostics(mlir_src).ok
 
 
 @dataclass(frozen=True)

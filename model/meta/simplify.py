@@ -13,17 +13,30 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
+from .affine_model import (
+    AddExpr,
+    AffineExpr,
+    AffineMap,
+    CeilDivExpr,
+    ConstExpr,
+    DimExpr,
+    FloorDivExpr,
+    MulExpr,
+    parse_affine_map,
+)
 from .constraints import (
     And,
     AttrCmp,
     AttrDomain,
     AttrEq,
+    AttrTypeEq,
     Bitwidth,
     BroadcastTail,
     Concat,
     Constraint,
     ContainerEq,
     DimCmp,
+    DynDimCountEq,
     ElemEq,
     ElemKindIn,
     EncodingEq,
@@ -32,6 +45,9 @@ from .constraints import (
     IndexingMap,
     IsStatic,
     KindIn,
+    LastDimScale,
+    LayoutCompat,
+    LayoutEq,
     LayoutIdentity,
     MemspaceEq,
     NumelEq,
@@ -49,6 +65,7 @@ from .constraints import (
     SliceShape,
     WidthOrder,
 )
+from .dialect_registry import BUILTIN_TYPE_INTERFACES
 from .types import (
     AttrTerm,
     AttrVal,
@@ -73,7 +90,47 @@ from .types import (
     Unranked,
     bitwidth_of,
     elem_of,
+    parse_type,
 )
+
+_TYPE_IFACE_MAP = {spec.name: spec.predicate for spec in BUILTIN_TYPE_INTERFACES}
+
+
+def _affine_dims_used(expr: AffineExpr) -> Optional[Set[int]]:
+    """Return referenced dim indices if `expr` is monotone non-negative in dims (no symbols/mod)."""
+    if isinstance(expr, DimExpr):
+        return {expr.pos}
+    if isinstance(expr, ConstExpr):
+        return set() if expr.value >= 0 else None
+    if isinstance(expr, AddExpr):
+        la, ra = _affine_dims_used(expr.lhs), _affine_dims_used(expr.rhs)
+        return (la | ra) if (la is not None and ra is not None) else None
+    if isinstance(expr, MulExpr):
+        if isinstance(expr.lhs, ConstExpr) and expr.lhs.value >= 0:
+            return _affine_dims_used(expr.rhs)
+        if isinstance(expr.rhs, ConstExpr) and expr.rhs.value >= 0:
+            return _affine_dims_used(expr.lhs)
+        return None
+    if isinstance(expr, (FloorDivExpr, CeilDivExpr)):
+        if isinstance(expr.rhs, ConstExpr) and expr.rhs.value > 0:
+            return _affine_dims_used(expr.lhs)
+        return None
+    return None
+
+
+def _extract_attr_type(val: Any) -> Optional[TypeTerm]:
+    """Extract a concrete TypeTerm from a typed attribute value (e.g. `(42, IntT(32))` or `'42 : i32'`)."""
+    if isinstance(val, TypeTerm):
+        return val
+    if isinstance(val, tuple) and len(val) == 2 and isinstance(val[1], TypeTerm):
+        return val[1]
+    if isinstance(val, str) and ":" in val:
+        rhs = val.rsplit(":", 1)[1].strip()
+        try:
+            return parse_type(rhs)
+        except Exception:
+            return None
+    return None
 
 
 class UnsatError(ValueError):
@@ -291,6 +348,13 @@ def _unify_types(
 
 def _eval_ground(c: Constraint) -> Optional[bool]:
     """Evaluate a constraint if fully ground. Returns True/False, or None if symbolic."""
+    if isinstance(c, Eq):
+        if c.lhs == c.rhs:
+            return True
+        if not c.lhs.free_tvars() and not c.rhs.free_tvars() and not c.lhs.free_avars() and not c.rhs.free_avars():
+            return False
+        return None
+
     if isinstance(c, KindIn):
         k = c.t.kind()
         if k is not None:
@@ -332,6 +396,8 @@ def _eval_ground(c: Constraint) -> Optional[bool]:
     if isinstance(c, Implements):
         if isinstance(c.t, ExtT):
             return c.iface in c.t.interfaces
+        if c.iface in _TYPE_IFACE_MAP and not isinstance(c.t, TVar):
+            return _TYPE_IFACE_MAP[c.iface](c.t)
         if isinstance(c.t, ShapedT) and c.iface == "ShapedType":
             return True
         if isinstance(c.t, (IntT, FloatT, IndexT, ComplexT)) and c.iface == "ShapedType":
@@ -446,7 +512,7 @@ def _eval_ground(c: Constraint) -> Optional[bool]:
                     return False
                 for i, p in enumerate(perm):
                     ds, dd = c.src.shape.dims[p], c.dst.shape.dims[i]
-                    if isinstance(ds, StaticDim) and isinstance(dd, StaticDim) and ds.val != dd.val:
+                    if ds != dd:
                         return False
                 return True
         return None
@@ -471,6 +537,8 @@ def _eval_ground(c: Constraint) -> Optional[bool]:
         return None
 
     if isinstance(c, Concat):
+        if not c.inputs:
+            return False
         if isinstance(c.out, ShapedT) and isinstance(c.out.shape, Ranked) and isinstance(c.axis, AttrVal):
             ax = c.axis.value
             if not isinstance(ax, int) or ax < 0 or ax >= len(c.out.shape.dims):
@@ -479,6 +547,7 @@ def _eval_ground(c: Constraint) -> Optional[bool]:
                 r = len(c.out.shape.dims)
                 acc = 0
                 all_static = True
+                non_concat_static: Dict[int, int] = {}
                 for inp in c.inputs:
                     assert isinstance(inp, ShapedT) and isinstance(inp.shape, Ranked)
                     if len(inp.shape.dims) != r:
@@ -489,8 +558,14 @@ def _eval_ground(c: Constraint) -> Optional[bool]:
                                 acc += di.val
                             else:
                                 all_static = False
-                        elif isinstance(di, StaticDim) and isinstance(do, StaticDim) and di.val != do.val:
-                            return False
+                        else:
+                            if isinstance(di, StaticDim):
+                                prev = non_concat_static.get(i)
+                                if prev is not None and prev != di.val:
+                                    return False
+                                non_concat_static[i] = di.val
+                                if isinstance(do, StaticDim) and di.val != do.val:
+                                    return False
                 out_ax = c.out.shape.dims[ax]
                 if all_static and isinstance(out_ax, StaticDim) and acc != out_ax.val:
                     return False
@@ -511,6 +586,9 @@ def _eval_ground(c: Constraint) -> Optional[bool]:
                     return False
                 s_dims, d_dims = c.src.shape.dims, c.dst.shape.dims
                 hi, lo = (s_dims, d_dims) if len(s_dims) >= len(d_dims) else (d_dims, s_dims)
+                # 0-D target (`lo == ()`) with empty reassociation `()` is valid for any ranked `hi` in MLIR
+                if len(lo) == 0:
+                    return len(groups) == 0
                 if len(groups) != len(lo):
                     return False
                 flat: List[int] = []
@@ -529,9 +607,22 @@ def _eval_ground(c: Constraint) -> Optional[bool]:
                             prod *= hd.val
                         else:
                             all_st = False
-                    if all_st and isinstance(ld, StaticDim) and prod != ld.val:
-                        return False
+                    if all_st:
+                        if not isinstance(ld, StaticDim) or prod != ld.val:
+                            return False
+                    else:
+                        if isinstance(ld, StaticDim):
+                            return False
                 return True
+        return None
+
+    if isinstance(c, DynDimCountEq):
+        if isinstance(c.t, ShapedT):
+            if isinstance(c.t.shape, Unranked):
+                return False
+            if isinstance(c.t.shape, Ranked):
+                if all(isinstance(d, (StaticDim, DynDim)) for d in c.t.shape.dims):
+                    return sum(1 for d in c.t.shape.dims if isinstance(d, DynDim)) == c.count
         return None
 
     if isinstance(c, NumelEq):
@@ -549,30 +640,62 @@ def _eval_ground(c: Constraint) -> Optional[bool]:
                     return pa == pb
         return None
 
+    if isinstance(c, LastDimScale):
+        if isinstance(c.src, ShapedT) and isinstance(c.dst, ShapedT):
+            if isinstance(c.src.shape, Ranked) and isinstance(c.dst.shape, Ranked):
+                sd, dd = c.src.shape.dims, c.dst.shape.dims
+                if len(sd) == 0:
+                    if c.rank0_out is None:
+                        return False
+                    return len(dd) == 1 and isinstance(dd[0], StaticDim) and dd[0].val == c.rank0_out
+                if len(sd) != len(dd):
+                    return False
+                for a_d, b_d in zip(sd[:-1], dd[:-1]):
+                    if isinstance(a_d, StaticDim) and isinstance(b_d, StaticDim) and a_d.val != b_d.val:
+                        return False
+                sl, dl = sd[-1], dd[-1]
+                if isinstance(sl, StaticDim) and isinstance(dl, StaticDim):
+                    if sl.val * c.factor_num != dl.val * c.factor_den:
+                        return False
+                    if (sl.val * c.factor_num) % c.factor_den != 0:
+                        return False
+                    return dl.val > 0
+                return None
+        return None
+
     if isinstance(c, SliceShape):
         if isinstance(c.src, ShapedT) and isinstance(c.dst, ShapedT):
             if isinstance(c.src.shape, Ranked) and isinstance(c.dst.shape, Ranked) and isinstance(c.sizes, AttrVal):
                 sizes = c.sizes.value
                 if not isinstance(sizes, tuple) or len(sizes) != len(c.src.shape.dims):
                     return False
-                # Negative size denotes dynamic (ShapedType::kDynamic = -9223372036854775808)
+                # MLIR ShapedType::kDynamic = INT64_MIN = -9223372036854775808
+                K_DYNAMIC = -9223372036854775808
                 mid: List[Dim] = []
                 offs = c.offsets.value if isinstance(c.offsets, AttrVal) and isinstance(c.offsets.value, tuple) else None
                 strs = c.strides.value if isinstance(c.strides, AttrVal) and isinstance(c.strides.value, tuple) else None
+                if offs is not None and len(offs) != len(sizes):
+                    return False
+                if strs is not None and len(strs) != len(sizes):
+                    return False
                 for i, (sd, sz) in enumerate(zip(c.src.shape.dims, sizes)):
                     if not isinstance(sz, int):
                         return False
-                    if sz < 0:
+                    if sz == K_DYNAMIC:
                         mid.append(DynDim())
+                    elif sz < 0:
+                        return False
                     else:
                         mid.append(StaticDim(sz))
-                        if offs is not None and strs is not None and i < len(offs) and i < len(strs):
-                            off, st = offs[i], strs[i]
-                            if isinstance(off, int) and isinstance(st, int) and off >= 0 and st >= 0:
-                                if st == 0:
-                                    return False
-                                if isinstance(sd, StaticDim) and sz > 0 and off + (sz - 1) * st >= sd.val:
-                                    return False
+                        if offs is not None and i < len(offs):
+                            off = offs[i]
+                            if isinstance(off, int) and off != K_DYNAMIC and off < 0:
+                                return False
+                            if strs is not None and i < len(strs):
+                                st = strs[i]
+                                if isinstance(off, int) and isinstance(st, int) and off >= 0 and st > 0:
+                                    if isinstance(sd, StaticDim) and sz > 0 and off + (sz - 1) * st >= sd.val:
+                                        return False
                 return _rank_reduce_dims(tuple(mid), c.dst.shape.dims)
         return None
 
@@ -581,29 +704,149 @@ def _eval_ground(c: Constraint) -> Optional[bool]:
             maps = c.maps_attr.value
             if len(maps) != len(c.ports):
                 return False
-            # Each map entry is a tuple of loop-dim indices (int) or None for non-trivial affine exprs
+            # Support both compact dim-index tuples AND full MLIR AffineMap / affine_map strings
+            parsed_maps: List[Tuple[str, Any]] = []
+            for m in maps:
+                if isinstance(m, AffineMap):
+                    parsed_maps.append(("affine", m))
+                elif isinstance(m, str):
+                    try:
+                        parsed_maps.append(("affine", parse_affine_map(m)))
+                    except ValueError:
+                        return None
+                elif isinstance(m, tuple):
+                    parsed_maps.append(("tuple", m))
+                else:
+                    return None
+
             loop_dim_val: Dict[int, int] = {}
             all_ranked = True
-            for m, pt in zip(maps, c.ports):
-                if not isinstance(m, tuple):
-                    return None
+            pending_affine: List[Tuple[AffineExpr, Dim, int]] = []  # (expr, dim, num_dims)
+
+            for (kind, m), pt in zip(parsed_maps, c.ports):
                 if not isinstance(pt, ShapedT) or not isinstance(pt.shape, Ranked):
                     all_ranked = False
                     continue
-                if len(pt.shape.dims) != len(m):
-                    return False
-                for loop_idx, d in zip(m, pt.shape.dims):
-                    if isinstance(loop_idx, int) and isinstance(d, StaticDim):
-                        prev = loop_dim_val.get(loop_idx)
-                        if prev is not None and prev != d.val:
+                if kind == "tuple":
+                    if len(pt.shape.dims) != len(m):
+                        return False
+                    for loop_idx, d in zip(m, pt.shape.dims):
+                        if isinstance(loop_idx, int) and isinstance(d, StaticDim):
+                            prev = loop_dim_val.get(loop_idx)
+                            if prev is not None and prev != d.val:
+                                return False
+                            loop_dim_val[loop_idx] = d.val
+                else:
+                    amap: AffineMap = m
+                    if len(pt.shape.dims) != amap.num_results:
+                        return False
+                    for expr, d in zip(amap.results, pt.shape.dims):
+                        if isinstance(expr, DimExpr):
+                            if isinstance(d, StaticDim):
+                                prev = loop_dim_val.get(expr.pos)
+                                if prev is not None and prev != d.val:
+                                    return False
+                                loop_dim_val[expr.pos] = d.val
+                        else:
+                            pending_affine.append((expr, d, amap.num_dims))
+
+            # Verify non-trivial monotone AffineExpr bounds (e.g. conv `d0 + d1` => dim >= D0 + D1 - 1)
+            for expr, d, ndims in pending_affine:
+                if isinstance(d, StaticDim):
+                    used = _affine_dims_used(expr)
+                    if used is not None and all(k in loop_dim_val and loop_dim_val[k] > 0 for k in used):
+                        max_coords = [loop_dim_val.get(i, 1) - 1 for i in range(ndims)]
+                        max_idx = expr.eval(max_coords)
+                        if d.val < max_idx + 1:
                             return False
-                        loop_dim_val[loop_idx] = d.val
             return True if all_ranked else None
         return None
 
     if isinstance(c, LayoutIdentity):
         if isinstance(c.t, ShapedT) and c.t.container == "memref":
             return "layout" not in c.t.mod_dict()
+        return None
+
+    if isinstance(c, LayoutEq):
+        if c.a == c.b:
+            return True
+        if isinstance(c.a, ShapedT) and isinstance(c.b, ShapedT):
+            return c.a.mod_dict().get("layout") == c.b.mod_dict().get("layout")
+        return None
+
+    if isinstance(c, LayoutCompat):
+        if c.a == c.b:
+            return True
+        if isinstance(c.a, ShapedT) and isinstance(c.b, ShapedT):
+            if isinstance(c.a.shape, Unranked) or isinstance(c.b.shape, Unranked):
+                return True
+            la, lb = c.a.mod_dict().get("layout"), c.b.mod_dict().get("layout")
+            if la == lb:
+                return True
+            # Compare strided<[s0, ...], offset: o> layouts if parseable
+            def _parse_strided(s: Optional[str], shape: Shape) -> Optional[Tuple[Tuple[Optional[int], ...], Optional[int]]]:
+                if s is None:
+                    # Default row-major identity layout for ranked static shapes
+                    if not isinstance(shape, Ranked):
+                        return None
+                    if all(isinstance(d, StaticDim) for d in shape.dims):
+                        strides: List[Optional[int]] = []
+                        acc = 1
+                        for d in reversed(shape.dims):
+                            assert isinstance(d, StaticDim)
+                            strides.append(acc)
+                            acc *= d.val
+                        strides.reverse()
+                        return (tuple(strides), 0)
+                    return (tuple(None for _ in shape.dims), 0)
+                if not isinstance(s, str) or not s.startswith("strided<[") or not s.endswith(">"):
+                    return None
+                inner = s[len("strided<[") : -1]
+                if "]" not in inner:
+                    return None
+                st_str, tail = inner.split("]", 1)
+                st_vals: List[Optional[int]] = []
+                for tok in st_str.split(","):
+                    tok = tok.strip()
+                    if not tok:
+                        continue
+                    if tok == "?":
+                        st_vals.append(None)
+                    elif tok.lstrip("-").isdigit():
+                        st_vals.append(int(tok))
+                    else:
+                        return None
+                off: Optional[int] = 0
+                if "offset:" in tail:
+                    ot = tail.split("offset:", 1)[1].strip()
+                    if ot == "?":
+                        off = None
+                    elif ot.lstrip("-").isdigit():
+                        off = int(ot)
+                    else:
+                        return None
+                return (tuple(st_vals), off)
+
+            pa = _parse_strided(la, c.a.shape)
+            pb = _parse_strided(lb, c.b.shape)
+            if pa is not None and pb is not None:
+                sa, oa = pa
+                sb, ob = pb
+                if len(sa) != len(sb):
+                    return False
+                if oa is not None and ob is not None and oa != ob:
+                    return False
+                for x, y in zip(sa, sb):
+                    if x is not None and y is not None and x != y:
+                        return False
+                return True
+        return None
+
+    if isinstance(c, AttrTypeEq):
+        if isinstance(c.attr, AttrVal) and not isinstance(c.t, TVar) and not c.t.free_tvars():
+            at = _extract_attr_type(c.attr.value)
+            if at is not None:
+                return at == c.t
         return None
 
     if isinstance(c, (EncodingEq, MemspaceEq, ScalableEq)):

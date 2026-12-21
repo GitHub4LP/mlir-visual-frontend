@@ -26,6 +26,7 @@ from .constraints import (
     Signless,
     WidthOrder,
 )
+from .kernel_client import kernel_available, kernel_project_schema, kernel_simplify
 from .schema import Registry, Schema
 from .simplify import UnsatError, simplify
 from .types import AttrTerm, AttrVar, TVar, TypeTerm
@@ -124,6 +125,38 @@ def port_summary(schema: Schema, port: str) -> PortSummary:
                 inv = {"<": ">", ">": "<", "<=": ">=", ">=": "<=", "==": "=="}[c.op]
                 relations.append(f"width{inv}{aname}")
 
+    # Enrich with machine-checked Lean 4 maximal PortLattice + transitive inter-port relations
+    # (captures domains propagated across Eq chains and hidden internal existentials!).
+    if kernel_available() and schema.constraints:
+        all_ports = list(schema.port_names())
+        if port not in all_ports:
+            all_ports.append(port)
+        proj = kernel_project_schema(schema.constraints, all_ports, schema.traits.opaque)
+        pl_by_port = {pl["port"]: pl for pl in proj.get("portLattices", ())}
+        pl = pl_by_port.get(port)
+        if pl is not None:
+            if pl.get("allowedKinds") is not None:
+                kset = frozenset(pl["allowedKinds"])
+                kinds = kset if kinds is None else (kinds & kset)
+            if pl.get("allowedElemKinds") is not None:
+                ekset = frozenset(pl["allowedElemKinds"])
+                elem_kinds = ekset if elem_kinds is None else (elem_kinds & ekset)
+            if pl.get("signless"):
+                signless = True
+            for peer in pl.get("eqPorts", ()):
+                relations.append(f"eq:{peer}")
+            for peer in pl.get("shapeEqPorts", ()):
+                relations.append(f"shape_eq:{peer}")
+            for peer in pl.get("elemEqPorts", ()):
+                relations.append(f"elem_eq:{peer}")
+            for peer in pl.get("containerEqPorts", ()):
+                relations.append(f"container_eq:{peer}")
+        for a, b in proj.get("widthLtPairs", ()):
+            if a == port:
+                relations.append(f"width<{b}")
+            elif b == port:
+                relations.append(f"width>{a}")
+
     opaques = tuple(
         o.id for o in schema.traits.opaque
         if not o.dep_terms or port in o.dep_ports()
@@ -175,6 +208,11 @@ def connectable(
     if dst_type is not None:
         cs.append(Eq(TVar(f"d.{dst_port}"), dst_type))
 
+    if kernel_available() and cs:
+        kres = kernel_simplify(cs)
+        if kres.get("status") == "unsat":
+            return Verdict("reject", reasons=("Lean 4 kernel proved ports incompatible",))
+
     try:
         simplify(cs)
     except UnsatError as e:
@@ -190,6 +228,10 @@ def type_connectable(ty: TypeTerm, dst: Schema, dst_port: str) -> Verdict:
     """Fast algebraic check: can concrete type `ty` feed `dst.dst_port`?"""
     cs = list(dst.constraints)
     cs.append(Eq(TVar(dst_port), ty))
+    if kernel_available():
+        kres = kernel_simplify(cs)
+        if kres.get("status") == "unsat":
+            return Verdict("reject", reasons=("Lean 4 kernel proved concrete type incompatible",))
     try:
         simplify(cs)
     except UnsatError as e:

@@ -24,7 +24,13 @@ from .constraints import (
     ShapeEq,
     SymSig,
 )
-from .interfaces import expand_dps_constraints, expand_indexing_map_constraints
+from .dominance import verify_graph_dominance
+from .interfaces import (
+    expand_dialect_op_constraints,
+    expand_dps_constraints,
+    expand_indexing_map_constraints,
+    expand_offset_size_stride_checks,
+)
 from .schema import (
     AttrSpec,
     Block,
@@ -44,6 +50,7 @@ from .schema import (
     TraitsSpec,
 )
 from .simplify import SimplifyResult, UnsatError, simplify
+from .kernel_client import kernel_available, kernel_simplify
 from .types import AttrTerm, AttrVal, AttrVar, FnT, TVar, TypeTerm
 
 
@@ -95,51 +102,57 @@ def _bind_port_groups(
     return out
 
 
-def _resolve_flow_endpoint(
+def _resolve_flow_endpoints(
     ep: str,
     in_groups: Mapping[str, Tuple[str, ...]],
     out_groups: Mapping[str, Tuple[str, ...]],
     node: Node,
-) -> Tuple[str, ...]:
-    """Resolve a RegionFlow endpoint specification to a tuple of SSA value names.
+) -> List[Tuple[str, ...]]:
+    """Resolve a RegionFlow endpoint specification to one or more SSA value tuples.
 
-    Supported formats:
-      - "in:<group>"          (all values in input group)
-      - "in:<group>:<idx>"    (single value at idx)
-      - "out:<group>"         (all values in output group)
-      - "out:<group>:<idx>"
-      - "region:<r>:arg:<k>"  (single block arg k of entry block in region r)
-      - "region:<r>:arg:<k>+" (slice block args [k:] of entry block in region r)
-      - "region:<r>:term:<k>" (single operand k of terminator in region r's entry block)
-      - "region:<r>:term:<k>+"(slice operands [k:] of terminator in region r's entry block)
+    For single-entry endpoints (ports, block args), returns a 1-element list.
+    For `region:<r>:term:<k>[+]` in multi-block regions (e.g. `scf.execute_region`,
+    `memref.alloca_scope`), returns one tuple per exit block (blocks whose terminator
+    has no CFG successors).
     """
     parts = ep.split(":")
     head = parts[0]
     if head == "in":
         vals = in_groups[parts[1]]
-        return (vals[int(parts[2])],) if len(parts) == 3 else vals
+        return [(vals[int(parts[2])],) if len(parts) == 3 else vals]
     if head == "out":
         vals = out_groups[parts[1]]
-        return (vals[int(parts[2])],) if len(parts) == 3 else vals
+        return [(vals[int(parts[2])],) if len(parts) == 3 else vals]
     if head == "region":
         r_idx = int(parts[1])
         kind = parts[2]
         spec = parts[3]
         reg = node.regions[r_idx]
         if not reg.blocks:
-            return ()
-        blk = reg.blocks[0]
+            return [()]
         if kind == "arg":
+            blk = reg.blocks[0]
             if spec.endswith("+"):
-                return blk.args[int(spec[:-1]) :]
-            return (blk.args[int(spec)],)
+                return [blk.args[int(spec[:-1]) :]]
+            if int(spec) >= len(blk.args):
+                return [()]
+            return [(blk.args[int(spec)],)]
         if kind == "term":
-            if not blk.nodes:
-                return ()
-            term = blk.nodes[-1]
-            if spec.endswith("+"):
-                return term.inputs[int(spec[:-1]) :]
-            return (term.inputs[int(spec)],)
+            exit_tuples: List[Tuple[str, ...]] = []
+            for blk in reg.blocks:
+                if not blk.nodes:
+                    continue
+                term = blk.nodes[-1]
+                # Skip internal CFG branches (blocks that transfer to another block in the same region)
+                if term.successors:
+                    continue
+                if spec.endswith("+"):
+                    exit_tuples.append(term.inputs[int(spec[:-1]) :])
+                elif int(spec) < len(term.inputs):
+                    exit_tuples.append((term.inputs[int(spec)],))
+                else:
+                    exit_tuples.append(())
+            return exit_tuples if exit_tuples else [()]
     raise ValueError(f"Unknown RegionFlow endpoint: {ep!r}")
 
 
@@ -182,6 +195,17 @@ def _collect_cfg_branch_constraints(
                                 )
                             for iv, ba in zip(s_vals, target_args):
                                 out.append(Eq(TVar(iv), TVar(ba)))
+                    # WeightedBranchOpInterface: optional branch_weights must match len(successors) and not be all zero
+                    bw = props.get("branch_weights")
+                    if bw is not None:
+                        if not isinstance(bw, tuple) or len(bw) != len(n.successors):
+                            raise UnsatError(
+                                f"{name}: node {n.id} ({n.op}) branch_weights length mismatch (expected {len(n.successors)}, got {bw!r})"
+                            )
+                        if all(isinstance(w, int) and w == 0 for w in bw):
+                            raise UnsatError(
+                                f"{name}: node {n.id} ({n.op}) branch_weights cannot be all zero"
+                            )
                 for sr in n.regions:
                     walk(sr)
 
@@ -330,6 +354,7 @@ def derive_composite(
     registry: Registry,
     lift_attrs: Optional[Mapping[Tuple[str, str], str]] = None,
     user_constraints: Iterable[Constraint] = (),
+    check_dominance: bool = True,
 ) -> Op:
     """Derive a complete 6-dim Op=<Schema, GraphImpl> from an implementation graph."""
     lift = dict(lift_attrs or {})
@@ -337,6 +362,14 @@ def derive_composite(
     ext_out = tuple(graph.outputs)
     if len(set(ext_in)) != len(ext_in) or len(set(ext_out)) != len(ext_out):
         raise ValueError(f"{name}: duplicate external port names in graph")
+    if check_dominance:
+        dom_rep = verify_graph_dominance(graph, registry=registry)
+        structural_errs = [
+            e for e in dom_rep.errors
+            if e.kind in ("duplicate_def", "not_dominated", "isolated_capture", "invalid_successor", "terminator_position")
+        ]
+        if structural_errs:
+            raise UnsatError(f"{name}: SSA/CFG dominance error: {structural_errs[0].message}")
     ext_ports = set(ext_in) | set(ext_out)
 
     # Track lifted attribute specs (merged across all lift sites)
@@ -357,6 +390,18 @@ def derive_composite(
 
     # Track which nodes have unknown_effects or opaque external calls on values
     opaque_effect_vals: Set[str] = set()
+
+    # Top-level func.return operands must match graph.outputs (arity + elementwise Eq)
+    for blk in graph.body.blocks:
+        if blk.nodes and blk.nodes[-1].op == "func.return":
+            ret_ins = blk.nodes[-1].inputs
+            if len(ret_ins) != len(ext_out):
+                raise UnsatError(
+                    f"{name}: func.return operand count ({len(ret_ins)}) != graph outputs ({len(ext_out)})"
+                )
+            for rv, ov in zip(ret_ins, ext_out):
+                if rv != ov:
+                    constraints.append(Eq(TVar(rv), TVar(ov)))
 
     for n in all_nodes:
         callee = registry.get(n.op).schema
@@ -400,11 +445,27 @@ def derive_composite(
         for ex in callee.existentials:
             tmap[ex] = TVar(f"__ex_{n.id}_{ex}")
 
-        # 3. Instantiate callee's type/attr constraints
+        # 3. Instantiate callee's type/attr constraints (expanding variadic/optional groups to bound ports;
+        # dropping constraints targeting empty 0-arity opt/var port groups!)
+        bound_groups = {**in_g, **out_g}
+        empty_groups = {gname for gname, vals in bound_groups.items() if len(vals) == 0}
+        var_groups = {gname: vals for gname, vals in bound_groups.items() if len(vals) > 1}
         for c in callee.constraints:
-            constraints.append(c.subst(tmap, amap))
+            ftvs = c.free_tvars()
+            if ftvs & empty_groups:
+                continue
+            hit_vars = [g for g in var_groups if g in ftvs]
+            if len(hit_vars) == 1:
+                g = hit_vars[0]
+                for v in var_groups[g]:
+                    sub_t = dict(tmap)
+                    sub_t[g] = TVar(v)
+                    constraints.append(c.subst(sub_t, amap))
+            else:
+                constraints.append(c.subst(tmap, amap))
 
-        # 3b. Expand parametric DestinationStyleOpInterface & IndexingMapOpInterface
+        # 3b. Expand parametric DestinationStyleOpInterface, OffsetSizeAndStrideOpInterface,
+        # IndexingMapOpInterface, and func.call_indirect
         if "DestinationStyleOpInterface" in callee.traits.parametric:
             try:
                 dps_cs, dps_opqs = expand_dps_constraints(
@@ -414,23 +475,39 @@ def derive_composite(
                 raise UnsatError(f"{name}: node {n.id} ({e})") from e
             constraints.extend(dps_cs)
             opaques.extend(dps_opqs)
-        constraints.extend(expand_indexing_map_constraints(callee.name, in_g, props))
+        try:
+            expand_offset_size_stride_checks(callee.name, in_g, props)
+            constraints.extend(expand_indexing_map_constraints(callee.name, in_g, props))
+            constraints.extend(expand_dialect_op_constraints(callee.name, in_g, out_g, props, node=n))
+        except ValueError as e:
+            raise UnsatError(f"{name}: node {n.id} ({e})") from e
+        if callee.name == "func.call_indirect":
+            callee_v = in_g.get("callee", ())
+            call_args = in_g.get("callee_operands", ())
+            call_res = out_g.get("results", ())
+            if len(callee_v) == 1:
+                constraints.append(Eq(
+                    TVar(callee_v[0]),
+                    FnT(tuple(TVar(v) for v in call_args), tuple(TVar(v) for v in call_res)),
+                ))
 
-        # 4. Instantiate RegionFlow constraints (unified region type flow)
+        # 4. Instantiate RegionFlow constraints (unified region type flow, incl. multi-block exits)
         for rf in callee.structure.flows:
-            srcs = _resolve_flow_endpoint(rf.src, in_g, out_g, n)
-            dsts = _resolve_flow_endpoint(rf.dst, in_g, out_g, n)
-            if len(srcs) != len(dsts):
-                raise UnsatError(
-                    f"{name}: node {n.id} ({n.op}) RegionFlow arity mismatch {rf.src} ({len(srcs)}) -> {rf.dst} ({len(dsts)})"
-                )
-            for sv, dv in zip(srcs, dsts):
-                if rf.compat == "eq":
-                    constraints.append(Eq(TVar(sv), TVar(dv)))
-                elif rf.compat == "shape_compat":
-                    constraints.append(ShapeCompat(TVar(sv), TVar(dv)))
-                else:
-                    raise ValueError(f"Unknown RegionFlow compat mode: {rf.compat!r}")
+            src_list = _resolve_flow_endpoints(rf.src, in_g, out_g, n)
+            dst_list = _resolve_flow_endpoints(rf.dst, in_g, out_g, n)
+            for srcs in src_list:
+                for dsts in dst_list:
+                    if len(srcs) != len(dsts):
+                        raise UnsatError(
+                            f"{name}: node {n.id} ({n.op}) RegionFlow arity mismatch {rf.src} ({len(srcs)}) -> {rf.dst} ({len(dsts)})"
+                        )
+                    for sv, dv in zip(srcs, dsts):
+                        if rf.compat == "eq":
+                            constraints.append(Eq(TVar(sv), TVar(dv)))
+                        elif rf.compat == "shape_compat":
+                            constraints.append(ShapeCompat(TVar(sv), TVar(dv)))
+                        else:
+                            raise ValueError(f"Unknown RegionFlow compat mode: {rf.compat!r}")
 
         # 5. Instantiate Opaque constraints
         for o in callee.traits.opaque:
@@ -494,7 +571,19 @@ def derive_composite(
         dom = specs[0].domain if len(specs) == 1 else None
         ext_attrs.append(AttrSpec(name=aname, required=req, default=dflt, domain=dom))
 
-    # Run algebraic simplification & variable elimination
+    # 0. Machine-checked Lean 4 closed-core pre-check on all pure core constraints:
+    # runs `KernelCore.simplifyFormula` (back-substitution + exact ground evaluation +
+    # maximal port-lattice emptiness + transitive strict width-order cycle detection).
+    # Soundness theorems (`simplifyFormula_unsat_sound`, `isResidualUnsat_sound`) guarantee
+    # 0 false rejects!
+    if kernel_available() and constraints:
+        kres = kernel_simplify(constraints, opaques)
+        if kres.get("status") == "unsat":
+            raise UnsatError(
+                f"{name}: Lean 4 kernel proved core constraints unsatisfiable"
+            )
+
+    # Run algebraic simplification & variable elimination (handling Attr/Dim/ShapeVar/etc.)
     sim = simplify(
         constraints=constraints,
         external_tvars=ext_ports,

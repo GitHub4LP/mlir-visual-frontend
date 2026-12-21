@@ -561,10 +561,10 @@ class TestODSAdapter(unittest.TestCase):
         self.assertEqual(comp_mem.structure.escaping_allocs, ())
 
         # Live Python -> Lean 4 proof obligation export & machine-check (when lean is available)
-        from meta.lean_export import export_pure_effect_proof, find_lean_bin, verify_lean_code
+        from meta.lean_model import export_pure_effect_proof, find_lean_bin, verify_lean_code
         if find_lean_bin() is not None:
             lean_src = export_pure_effect_proof(comp_mem_op, reg)
-            ok, out = verify_lean_code(lean_src)
+            ok, out = verify_lean_code(lean_src, import_metamodel=True)
             self.assertTrue(ok, f"Lean 4 failed to certify ods.scratch_id Pure: {out}")
             # Negative check: escaping alloca must NOT be certifiable as Pure by Lean 4
             g_esc = GraphImpl(
@@ -575,7 +575,7 @@ class TestODSAdapter(unittest.TestCase):
                 ]),
             )
             esc_op = derive_composite("ods.esc_alloc", g_esc, reg)
-            ok_esc, _ = verify_lean_code(export_pure_effect_proof(esc_op, reg))
+            ok_esc, _ = verify_lean_code(export_pure_effect_proof(esc_op, reg), import_metamodel=True)
             self.assertFalse(ok_esc, "Lean 4 must reject false Pure claim on escaping alloca")
 
         # Batch differential check on all fully-declarative arith binary/unary ops vs real MLIR verifier
@@ -665,7 +665,7 @@ class TestODSAdapter(unittest.TestCase):
             ]),
         )
         comp_if = derive_composite("ods.select_like", g_if, reg).schema
-        self.assertEqual(check_instance(comp_if, {"cond": "i1", "x": "i32", "y": "i32"}, {"res": "i32"}).status, "unknown")
+        self.assertEqual(check_instance(comp_if, {"cond": "i1", "x": "i32", "y": "i32"}, {"res": "i32"}).status, "accept")
         self.assertEqual(check_instance(comp_if, {"cond": "i1", "x": "i32", "y": "f32"}, {"res": "i32"}).status, "reject")
 
         # DestinationStyleOpInterface: real ODS linalg.matmul (tensor mode vs buffer mode)
@@ -681,14 +681,14 @@ class TestODSAdapter(unittest.TestCase):
             ]),
         )
         comp_mm_t = derive_composite("ods.matmul_bias", g_mm_t, reg).schema
-        # C == T == bias == Y, and all must be tensor<...xf*>!
+        # C == T == bias == Y, and all must be tensor<...xf*>; matmul is now fully declarative -> accept!
         self.assertEqual(
             check_instance(
                 comp_mm_t,
                 {"A": "tensor<4x8xf32>", "B": "tensor<8x16xf32>", "C": "tensor<4x16xf32>", "bias": "tensor<4x16xf32>"},
                 {"Y": "tensor<4x16xf32>"},
             ).status,
-            "unknown",  # LinalgOp/ContractionOpInterface remain honestly Opaque
+            "accept",
         )
         # Mismatch between C and Y is immediately rejected by declarative DPS!
         self.assertEqual(
@@ -728,7 +728,7 @@ class TestODSAdapter(unittest.TestCase):
         comp_mm_b = derive_composite("ods.matmul_buf", g_mm_b, reg).schema
         self.assertEqual(
             check_instance(comp_mm_b, {"A": "memref<4x8xf32>", "B": "memref<8x16xf32>", "C": "memref<4x16xf32>"}, {}).status,
-            "unknown",
+            "accept",
         )
         self.assertEqual(
             check_instance(comp_mm_b, {"A": "tensor<4x8xf32>", "B": "tensor<8x16xf32>", "C": "tensor<4x16xf32>"}, {}).status,
@@ -806,7 +806,7 @@ class TestODSAdapter(unittest.TestCase):
         g2, _, _ = parse_mlir_func_to_graph(slice2_src)
         s2 = derive_composite("ir.cond_add_sub", g2, reg).schema
         out2 = s2.outputs[0].name
-        self.assertEqual(check_instance(s2, {"in0": "i1", "in1": "f64", "in2": "f64"}, {out2: "f64"}).status, "unknown")
+        self.assertEqual(check_instance(s2, {"in0": "i1", "in1": "f64", "in2": "f64"}, {out2: "f64"}).status, "accept")
         self.assertEqual(check_instance(s2, {"in0": "i1", "in1": "i32", "in2": "i32"}, {out2: "i32"}).status, "reject")
         self.assertEqual(check_instance(s2, {"in0": "i32", "in1": "f32", "in2": "f32"}, {out2: "f32"}).status, "reject")
 
@@ -1005,1887 +1005,2501 @@ class TestODSAdapter(unittest.TestCase):
         self.assertIsNotNone(resolve_symbol(root_tbl, "@sub::@priv_fn")[1])  # private blocked cross-table
         self.assertIsNotNone(resolve_symbol(root_tbl, "@sub::@missing")[1])
 
-        # 6. End-to-end verified rewrite loop: MLIR IR -> 6-dim Schema -> Lean 4 BitVec w proof -> MLIR LLVM JIT
-        from meta.ir_bridge import jit_run_i32
-        from meta.lean_export import export_arith_equiv_proof
 
-        dist_src = """
-        func.func @dist_src(%a: i32, %b: i32, %c: i32) -> i32 attributes { llvm.emit_c_interface } {
-          %m1 = arith.muli %a, %b : i32
-          %m2 = arith.muli %a, %c : i32
-          %y = arith.addi %m1, %m2 : i32
-          return %y : i32
-        }
-        """
-        dist_dst = """
-        func.func @dist_dst(%a: i32, %b: i32, %c: i32) -> i32 attributes { llvm.emit_c_interface } {
-          %s = arith.addi %b, %c : i32
-          %y = arith.muli %a, %s : i32
-          return %y : i32
-        }
-        """
-        dist_bad = """
-        func.func @dist_bad(%a: i32, %b: i32, %c: i32) -> i32 attributes { llvm.emit_c_interface } {
-          %m1 = arith.muli %a, %b : i32
-          %y = arith.addi %m1, %c : i32
-          return %y : i32
-        }
-        """
-        g_ds, _, _ = parse_mlir_func_to_graph(dist_src)
-        g_dd, _, _ = parse_mlir_func_to_graph(dist_dst)
-        g_db, _, _ = parse_mlir_func_to_graph(dist_bad)
-        s_ds = derive_composite("rw.dist_src", g_ds, reg).schema
-        s_dd = derive_composite("rw.dist_dst", g_dd, reg).schema
-        self.assertIn("Pure", s_ds.traits.derived)
-        self.assertIn("Pure", s_dd.traits.derived)
-        self.assertEqual(s_ds.traits.opaque, ())
-        self.assertEqual(s_dd.traits.opaque, ())
-
-        # Lean 4 polymorphic BitVec w proof (valid rewrite accepted, invalid rewrite rejected)
-        if find_lean_bin() is not None:
-            ok_dist, out_dist = verify_lean_code(export_arith_equiv_proof("dist", g_ds, g_dd))
-            self.assertTrue(ok_dist, f"Lean 4 failed distributivity proof: {out_dist}")
-            ok_bad, _ = verify_lean_code(export_arith_equiv_proof("dist_bad", g_db, g_dd))
-            self.assertFalse(ok_bad, "Lean 4 must reject invalid rewrite a*b+c = a*(b+c)")
-
-            xor_src = """
-            func.func @xor_src(%a: i32, %b: i32) -> i32 {
-              %t = arith.xori %a, %b : i32
-              %y = arith.xori %t, %b : i32
-              return %y : i32
-            }
-            """
-            xor_dst = """
-            func.func @xor_dst(%a: i32, %b: i32) -> i32 {
-              return %a : i32
-            }
-            """
-            g_xs, _, _ = parse_mlir_func_to_graph(xor_src)
-            g_xd, _, _ = parse_mlir_func_to_graph(xor_dst)
-            ok_xor, out_xor = verify_lean_code(export_arith_equiv_proof("xor_cancel", g_xs, g_xd))
-            self.assertTrue(ok_xor, f"Lean 4 failed xor cancellation proof: {out_xor}")
-
-        # Real MLIR -> LLVM lowering + JIT execution (including overflow wraparound edge cases)
-        for sample in ((7, 3, 5), (-13, 42, -9), (0x7FFFFFFF, 2, 3), (-0x80000000, 3, 5)):
-            r1 = jit_run_i32(dist_src, "dist_src", sample)
-            r2 = jit_run_i32(dist_dst, "dist_dst", sample)
-            self.assertEqual(r1, r2, f"MLIR JIT mismatch on {sample}: {r1} != {r2}")
-
-        # 7. Cross-dialect scf.if -> arith.select & Verify-Before-Rewrite engine + MLIR re-emission + JIT
-        from meta.ir_bridge import emit_mlir_func_i32, verify_mlir_src
-        from meta.rewrite import RewriteRule, apply_rule, apply_rules, certify_rule
-
-        if find_lean_bin() is not None:
-            # 7a. Cross-dialect scf.if <-> arith.select & sinking equivalence
-            if_src = """
-            func.func @if_sink(%c: i1, %a: i32, %b: i32, %d: i32) -> i32 {
-              %r = scf.if %c -> (i32) {
-                %t = arith.addi %a, %b : i32
-                scf.yield %t : i32
-              } else {
-                %f = arith.addi %a, %d : i32
-                scf.yield %f : i32
-              }
-              return %r : i32
-            }
-            """
-            sel_dst = """
-            func.func @sel_sink(%c: i1, %a: i32, %b: i32, %d: i32) -> i32 {
-              %s = arith.select %c, %b, %d : i32
-              %r = arith.addi %a, %s : i32
-              return %r : i32
-            }
-            """
-            g_ifs, _, _ = parse_mlir_func_to_graph(if_src)
-            g_seld, _, _ = parse_mlir_func_to_graph(sel_dst)
-            ok_if, out_if = verify_lean_code(export_arith_equiv_proof("scf_if_to_select_sink", g_ifs, g_seld))
-            self.assertTrue(ok_if, f"Lean 4 failed scf.if -> arith.select sink proof: {out_if}")
-
-            # 7b. Signed vs unsigned comparison must be rejected by Lean 4!
-            cmp_slt = """
-            func.func @cmp_s(%a: i32, %b: i32) -> i32 {
-              %c = arith.cmpi slt, %a, %b : i32
-              %r = arith.select %c, %a, %b : i32
-              return %r : i32
-            }
-            """
-            cmp_ult = """
-            func.func @cmp_u(%a: i32, %b: i32) -> i32 {
-              %c = arith.cmpi ult, %a, %b : i32
-              %r = arith.select %c, %a, %b : i32
-              return %r : i32
-            }
-            """
-            g_cs, _, _ = parse_mlir_func_to_graph(cmp_slt)
-            g_cu, _, _ = parse_mlir_func_to_graph(cmp_ult)
-            ok_cmp, _ = verify_lean_code(export_arith_equiv_proof("slt_vs_ult", g_cs, g_cu))
-            self.assertFalse(ok_cmp, "Lean 4 must reject slt == ult")
-
-            # 7c. Verify-Before-Rewrite engine on 5-op program -> 2-op program -> re-emit MLIR -> JIT
-            rule_dist = certify_rule(RewriteRule("factor_dist", g_ds, g_dd), reg)
-            rule_xor = certify_rule(RewriteRule("xor_cancel", g_xs, g_xd), reg)
-            rule_bad = certify_rule(RewriteRule("bad_factor", g_db, g_dd), reg)
-            self.assertTrue(rule_dist.certified, rule_dist.reason)
-            self.assertTrue(rule_xor.certified, rule_xor.reason)
-            self.assertFalse(rule_bad.certified)
-
-            prog_src = """
-            func.func @prog_orig(%a: i32, %b: i32, %c: i32, %k: i32) -> i32 attributes { llvm.emit_c_interface } {
-              %m1 = arith.muli %a, %b : i32
-              %m2 = arith.muli %a, %c : i32
-              %sum = arith.addi %m1, %m2 : i32
-              %x1 = arith.xori %sum, %k : i32
-              %x2 = arith.xori %x1, %k : i32
-              return %x2 : i32
-            }
-            """
-            g_prog, _, _ = parse_mlir_func_to_graph(prog_src)
-            self.assertEqual(len(g_prog.body.blocks[0].nodes), 5)
-
-            # Uncertified rule MUST be refused
-            with self.assertRaises(ValueError):
-                apply_rule(g_prog, rule_bad)
-
-            # Certified rules shrink 5 ops -> 2 ops
-            g_opt, applied = apply_rules(g_prog, [rule_dist, rule_xor])
-            self.assertEqual(set(applied), {"factor_dist", "xor_cancel"})
-            self.assertEqual(len(g_opt.body.blocks[0].nodes), 2)
-
-            # Re-emit optimized GraphImpl as real MLIR, verify, and JIT-compare bit-for-bit!
-            opt_mlir = emit_mlir_func_i32(g_opt, "prog_opt")
-            self.assertTrue(verify_mlir_src(opt_mlir), f"Re-emitted MLIR failed verify:\n{opt_mlir}")
-            for sample in ((7, 3, 5, 99), (-11, 23, -17, 0x5555), (0x7FFFFFFF, 2, 3, -1)):
-                v_orig = jit_run_i32(prog_src, "prog_orig", sample)
-                v_opt = jit_run_i32(opt_mlir, "prog_opt", sample)
-                self.assertEqual(v_orig, v_opt, f"JIT mismatch after verified rewrite on {sample}")
-
-            # 8. Linalg tensor algebra: Lean 4 all-dim/all-bitwidth certificates + MLIR linalg->LLVM JIT
-            from meta.lean_export import export_linalg_equiv_proof
-
-            ok_lfuse, out_lfuse = verify_lean_code(export_linalg_equiv_proof(
-                "matmul_add_fusion",
-                ("m", "k", "n"),
-                (("A", "m", "k"), ("B", "k", "n"), ("C", "k", "n")),
-                "matAdd (matMul A B) (matMul A C)",
-                "matMul A (matAdd B C)",
-            ))
-            self.assertTrue(ok_lfuse, f"Lean 4 failed matmul+add fusion: {out_lfuse}")
-
-            ok_lassoc, out_lassoc = verify_lean_code(export_linalg_equiv_proof(
-                "matmul_assoc",
-                ("m", "k", "l", "n"),
-                (("A", "m", "k"), ("B", "k", "l"), ("C", "l", "n")),
-                "matMul (matMul A B) C",
-                "matMul A (matMul B C)",
-            ))
-            self.assertTrue(ok_lassoc, f"Lean 4 failed matmul assoc: {out_lassoc}")
-
-            ok_ltrans, out_ltrans = verify_lean_code(export_linalg_equiv_proof(
-                "matmul_trans_simp",
-                ("m", "k", "n"),
-                (("A", "k", "m"), ("B", "k", "n")),
-                "matTrans (matMul (matTrans A) B)",
-                "matMul (matTrans B) A",
-            ))
-            self.assertTrue(ok_ltrans, f"Lean 4 failed transpose-matmul simp: {out_ltrans}")
-
-            ok_lbad, _ = verify_lean_code(export_linalg_equiv_proof(
-                "matmul_noncomm",
-                ("n",),
-                (("A", "n", "n"), ("B", "n", "n")),
-                "matMul A B",
-                "matMul B A",
-            ))
-            self.assertFalse(ok_lbad, "Lean 4 must reject false matmul commutativity A*B = B*A")
-
-            # Real MLIR linalg.matmul + linalg.add lowering -> LLVM JIT: A*B + A*C vs A*(B+C)
-            linalg_unfused = """
-            func.func @mm_unfused(%a0: i32, %a1: i32, %a2: i32, %a3: i32,
-                                  %b0: i32, %b1: i32, %b2: i32, %b3: i32,
-                                  %c0v: i32, %c1v: i32, %c2v: i32, %c3v: i32) -> i32 attributes { llvm.emit_c_interface } {
-              %i0 = arith.constant 0 : index
-              %i1 = arith.constant 1 : index
-              %z = arith.constant 0 : i32
-              %A = memref.alloca() : memref<2x2xi32>
-              %B = memref.alloca() : memref<2x2xi32>
-              %C = memref.alloca() : memref<2x2xi32>
-              %P1 = memref.alloca() : memref<2x2xi32>
-              %P2 = memref.alloca() : memref<2x2xi32>
-              %Y = memref.alloca() : memref<2x2xi32>
-              memref.store %a0, %A[%i0, %i0] : memref<2x2xi32>
-              memref.store %a1, %A[%i0, %i1] : memref<2x2xi32>
-              memref.store %a2, %A[%i1, %i0] : memref<2x2xi32>
-              memref.store %a3, %A[%i1, %i1] : memref<2x2xi32>
-              memref.store %b0, %B[%i0, %i0] : memref<2x2xi32>
-              memref.store %b1, %B[%i0, %i1] : memref<2x2xi32>
-              memref.store %b2, %B[%i1, %i0] : memref<2x2xi32>
-              memref.store %b3, %B[%i1, %i1] : memref<2x2xi32>
-              memref.store %c0v, %C[%i0, %i0] : memref<2x2xi32>
-              memref.store %c1v, %C[%i0, %i1] : memref<2x2xi32>
-              memref.store %c2v, %C[%i1, %i0] : memref<2x2xi32>
-              memref.store %c3v, %C[%i1, %i1] : memref<2x2xi32>
-              linalg.fill ins(%z : i32) outs(%P1 : memref<2x2xi32>)
-              linalg.fill ins(%z : i32) outs(%P2 : memref<2x2xi32>)
-              linalg.matmul ins(%A, %B : memref<2x2xi32>, memref<2x2xi32>) outs(%P1 : memref<2x2xi32>)
-              linalg.matmul ins(%A, %C : memref<2x2xi32>, memref<2x2xi32>) outs(%P2 : memref<2x2xi32>)
-              linalg.add ins(%P1, %P2 : memref<2x2xi32>, memref<2x2xi32>) outs(%Y : memref<2x2xi32>)
-              %y0 = memref.load %Y[%i0, %i0] : memref<2x2xi32>
-              %y1 = memref.load %Y[%i0, %i1] : memref<2x2xi32>
-              %y2 = memref.load %Y[%i1, %i0] : memref<2x2xi32>
-              %y3 = memref.load %Y[%i1, %i1] : memref<2x2xi32>
-              %k1 = arith.constant 3 : i32
-              %k2 = arith.constant 7 : i32
-              %k3 = arith.constant 13 : i32
-              %t1 = arith.muli %y1, %k1 : i32
-              %t2 = arith.muli %y2, %k2 : i32
-              %t3 = arith.muli %y3, %k3 : i32
-              %s0 = arith.addi %y0, %t1 : i32
-              %s1 = arith.addi %s0, %t2 : i32
-              %s2 = arith.addi %s1, %t3 : i32
-              return %s2 : i32
-            }
-            """
-            linalg_fused = """
-            func.func @mm_fused(%a0: i32, %a1: i32, %a2: i32, %a3: i32,
-                                %b0: i32, %b1: i32, %b2: i32, %b3: i32,
-                                %c0v: i32, %c1v: i32, %c2v: i32, %c3v: i32) -> i32 attributes { llvm.emit_c_interface } {
-              %i0 = arith.constant 0 : index
-              %i1 = arith.constant 1 : index
-              %z = arith.constant 0 : i32
-              %A = memref.alloca() : memref<2x2xi32>
-              %B = memref.alloca() : memref<2x2xi32>
-              %C = memref.alloca() : memref<2x2xi32>
-              %S = memref.alloca() : memref<2x2xi32>
-              %Y = memref.alloca() : memref<2x2xi32>
-              memref.store %a0, %A[%i0, %i0] : memref<2x2xi32>
-              memref.store %a1, %A[%i0, %i1] : memref<2x2xi32>
-              memref.store %a2, %A[%i1, %i0] : memref<2x2xi32>
-              memref.store %a3, %A[%i1, %i1] : memref<2x2xi32>
-              memref.store %b0, %B[%i0, %i0] : memref<2x2xi32>
-              memref.store %b1, %B[%i0, %i1] : memref<2x2xi32>
-              memref.store %b2, %B[%i1, %i0] : memref<2x2xi32>
-              memref.store %b3, %B[%i1, %i1] : memref<2x2xi32>
-              memref.store %c0v, %C[%i0, %i0] : memref<2x2xi32>
-              memref.store %c1v, %C[%i0, %i1] : memref<2x2xi32>
-              memref.store %c2v, %C[%i1, %i0] : memref<2x2xi32>
-              memref.store %c3v, %C[%i1, %i1] : memref<2x2xi32>
-              linalg.add ins(%B, %C : memref<2x2xi32>, memref<2x2xi32>) outs(%S : memref<2x2xi32>)
-              linalg.fill ins(%z : i32) outs(%Y : memref<2x2xi32>)
-              linalg.matmul ins(%A, %S : memref<2x2xi32>, memref<2x2xi32>) outs(%Y : memref<2x2xi32>)
-              %y0 = memref.load %Y[%i0, %i0] : memref<2x2xi32>
-              %y1 = memref.load %Y[%i0, %i1] : memref<2x2xi32>
-              %y2 = memref.load %Y[%i1, %i0] : memref<2x2xi32>
-              %y3 = memref.load %Y[%i1, %i1] : memref<2x2xi32>
-              %k1 = arith.constant 3 : i32
-              %k2 = arith.constant 7 : i32
-              %k3 = arith.constant 13 : i32
-              %t1 = arith.muli %y1, %k1 : i32
-              %t2 = arith.muli %y2, %k2 : i32
-              %t3 = arith.muli %y3, %k3 : i32
-              %s0 = arith.addi %y0, %t1 : i32
-              %s1 = arith.addi %s0, %t2 : i32
-              %s2 = arith.addi %s1, %t3 : i32
-              return %s2 : i32
-            }
-            """
-            for mat_in in (
-                (1, 2, 3, 4, 5, 6, 7, 8, -2, 3, 9, -4),
-                (0x7FFFFFFF, -3, 5, 11, 2, -7, 13, 17, 19, -23, 29, 31),
-            ):
-                u_val = jit_run_i32(linalg_unfused, "mm_unfused", mat_in)
-                f_val = jit_run_i32(linalg_fused, "mm_fused", mat_in)
-                self.assertEqual(u_val, f_val, f"Linalg JIT mismatch on {mat_in}: {u_val} != {f_val}")
-
-            # 9. End-to-end Verify-Before-Rewrite on real tensor-mode MLIR Linalg IR:
-            #    Parse MLIR rules -> 6-dim Schema + Lean 4 LinalgSem (all dims, all w)
-            #    -> Apply certified rules to non-square (3x2, 3x4) tensor program
-            #    -> Re-emit MLIR -> MLIR Verifier -> one-shot-bufferize -> LLVM JIT!
-            from meta.ir_bridge import emit_mlir_linalg_func
-
-            # Rule A: matmul_add_fusion: A*B + A*C -> A*(B + C)
-            r_fuse_pat, _, _ = parse_mlir_func_to_graph("""
-            func.func @pat(%A: tensor<2x2xi32>, %B: tensor<2x2xi32>, %C: tensor<2x2xi32>) -> tensor<2x2xi32> {
-              %z = arith.constant 0 : i32
-              %e1 = tensor.empty() : tensor<2x2xi32>
-              %i1 = linalg.fill ins(%z : i32) outs(%e1 : tensor<2x2xi32>) -> tensor<2x2xi32>
-              %p1 = linalg.matmul ins(%A, %B : tensor<2x2xi32>, tensor<2x2xi32>) outs(%i1 : tensor<2x2xi32>) -> tensor<2x2xi32>
-              %e2 = tensor.empty() : tensor<2x2xi32>
-              %i2 = linalg.fill ins(%z : i32) outs(%e2 : tensor<2x2xi32>) -> tensor<2x2xi32>
-              %p2 = linalg.matmul ins(%A, %C : tensor<2x2xi32>, tensor<2x2xi32>) outs(%i2 : tensor<2x2xi32>) -> tensor<2x2xi32>
-              %e3 = tensor.empty() : tensor<2x2xi32>
-              %y = linalg.add ins(%p1, %p2 : tensor<2x2xi32>, tensor<2x2xi32>) outs(%e3 : tensor<2x2xi32>) -> tensor<2x2xi32>
-              return %y : tensor<2x2xi32>
-            }
-            """)
-            r_fuse_rep, _, _ = parse_mlir_func_to_graph("""
-            func.func @rep(%A: tensor<2x2xi32>, %B: tensor<2x2xi32>, %C: tensor<2x2xi32>) -> tensor<2x2xi32> {
-              %z = arith.constant 0 : i32
-              %e1 = tensor.empty() : tensor<2x2xi32>
-              %s = linalg.add ins(%B, %C : tensor<2x2xi32>, tensor<2x2xi32>) outs(%e1 : tensor<2x2xi32>) -> tensor<2x2xi32>
-              %e2 = tensor.empty() : tensor<2x2xi32>
-              %i = linalg.fill ins(%z : i32) outs(%e2 : tensor<2x2xi32>) -> tensor<2x2xi32>
-              %y = linalg.matmul ins(%A, %s : tensor<2x2xi32>, tensor<2x2xi32>) outs(%i : tensor<2x2xi32>) -> tensor<2x2xi32>
-              return %y : tensor<2x2xi32>
-            }
-            """)
-
-            # Rule B: transpose_matmul_left_trans: (A^T * B)^T -> B^T * A
-            r_tr_pat, _, _ = parse_mlir_func_to_graph("""
-            func.func @pat(%A: tensor<2x2xi32>, %B: tensor<2x2xi32>) -> tensor<2x2xi32> {
-              %z = arith.constant 0 : i32
-              %e1 = tensor.empty() : tensor<2x2xi32>
-              %At = linalg.transpose ins(%A : tensor<2x2xi32>) outs(%e1 : tensor<2x2xi32>) permutation = [1, 0]
-              %e2 = tensor.empty() : tensor<2x2xi32>
-              %i = linalg.fill ins(%z : i32) outs(%e2 : tensor<2x2xi32>) -> tensor<2x2xi32>
-              %p = linalg.matmul ins(%At, %B : tensor<2x2xi32>, tensor<2x2xi32>) outs(%i : tensor<2x2xi32>) -> tensor<2x2xi32>
-              %e3 = tensor.empty() : tensor<2x2xi32>
-              %y = linalg.transpose ins(%p : tensor<2x2xi32>) outs(%e3 : tensor<2x2xi32>) permutation = [1, 0]
-              return %y : tensor<2x2xi32>
-            }
-            """)
-            r_tr_rep, _, _ = parse_mlir_func_to_graph("""
-            func.func @rep(%A: tensor<2x2xi32>, %B: tensor<2x2xi32>) -> tensor<2x2xi32> {
-              %z = arith.constant 0 : i32
-              %e1 = tensor.empty() : tensor<2x2xi32>
-              %Bt = linalg.transpose ins(%B : tensor<2x2xi32>) outs(%e1 : tensor<2x2xi32>) permutation = [1, 0]
-              %e2 = tensor.empty() : tensor<2x2xi32>
-              %i = linalg.fill ins(%z : i32) outs(%e2 : tensor<2x2xi32>) -> tensor<2x2xi32>
-              %y = linalg.matmul ins(%Bt, %A : tensor<2x2xi32>, tensor<2x2xi32>) outs(%i : tensor<2x2xi32>) -> tensor<2x2xi32>
-              return %y : tensor<2x2xi32>
-            }
-            """)
-
-            # Negative rule 1: dropping non-zero DPS accumulator C in linalg.matmul ins(A, B) outs(C)
-            r_acc_pat, _, _ = parse_mlir_func_to_graph("""
-            func.func @pat(%A: tensor<2x2xi32>, %B: tensor<2x2xi32>, %C: tensor<2x2xi32>) -> tensor<2x2xi32> {
-              %y = linalg.matmul ins(%A, %B : tensor<2x2xi32>, tensor<2x2xi32>) outs(%C : tensor<2x2xi32>) -> tensor<2x2xi32>
-              return %y : tensor<2x2xi32>
-            }
-            """)
-            r_acc_bad, _, _ = parse_mlir_func_to_graph("""
-            func.func @bad(%A: tensor<2x2xi32>, %B: tensor<2x2xi32>, %C: tensor<2x2xi32>) -> tensor<2x2xi32> {
-              %z = arith.constant 0 : i32
-              %e = tensor.empty() : tensor<2x2xi32>
-              %i = linalg.fill ins(%z : i32) outs(%e : tensor<2x2xi32>) -> tensor<2x2xi32>
-              %y = linalg.matmul ins(%A, %B : tensor<2x2xi32>, tensor<2x2xi32>) outs(%i : tensor<2x2xi32>) -> tensor<2x2xi32>
-              return %y : tensor<2x2xi32>
-            }
-            """)
-
-            # Negative rule 2: reading uninitialized tensor.empty in linalg.matmul outs
-            r_uninit_pat, _, _ = parse_mlir_func_to_graph("""
-            func.func @bad_uninit(%A: tensor<2x2xi32>, %B: tensor<2x2xi32>) -> tensor<2x2xi32> {
-              %e = tensor.empty() : tensor<2x2xi32>
-              %y = linalg.matmul ins(%A, %B : tensor<2x2xi32>, tensor<2x2xi32>) outs(%e : tensor<2x2xi32>) -> tensor<2x2xi32>
-              return %y : tensor<2x2xi32>
-            }
-            """)
-
-            rule_lfuse = certify_rule(RewriteRule("linalg_matmul_add_fusion", r_fuse_pat, r_fuse_rep), reg)
-            rule_ltrans = certify_rule(RewriteRule("linalg_trans_matmul", r_tr_pat, r_tr_rep), reg)
-            rule_lbad_acc = certify_rule(RewriteRule("linalg_drop_accum", r_acc_pat, r_acc_bad), reg)
-            rule_lbad_uninit = certify_rule(RewriteRule("linalg_uninit_accum", r_uninit_pat, r_uninit_pat), reg)
-            self.assertTrue(rule_lfuse.certified, rule_lfuse.reason)
-            self.assertTrue(rule_ltrans.certified, rule_ltrans.reason)
-            self.assertFalse(rule_lbad_acc.certified, "Lean 4 must reject dropping DPS accumulator C")
-            self.assertFalse(rule_lbad_uninit.certified, "Must reject reading uninitialized tensor.empty in matmul")
-
-            # Apply BOTH certified rules to a NON-SQUARE (3x2, 3x2, 3x2) -> (2x2) tensor program!
-            # Computes ((A^T * B) + (A^T * C))^T  ==>  (B + C)^T * A
-            # Drops from 2 matmuls + 2 transposes + 1 add -> 1 add + 1 transpose + 1 matmul!
-            tensor_orig_src = """
-            func.func @mm_pipe_orig(%A: tensor<3x2xi32>, %B: tensor<3x2xi32>, %C: tensor<3x2xi32>) -> tensor<2x2xi32> {
-              %z = arith.constant 0 : i32
-              %et = tensor.empty() : tensor<2x3xi32>
-              %At = linalg.transpose ins(%A : tensor<3x2xi32>) outs(%et : tensor<2x3xi32>) permutation = [1, 0]
-              %e1 = tensor.empty() : tensor<2x2xi32>
-              %i1 = linalg.fill ins(%z : i32) outs(%e1 : tensor<2x2xi32>) -> tensor<2x2xi32>
-              %p1 = linalg.matmul ins(%At, %B : tensor<2x3xi32>, tensor<3x2xi32>) outs(%i1 : tensor<2x2xi32>) -> tensor<2x2xi32>
-              %e2 = tensor.empty() : tensor<2x2xi32>
-              %i2 = linalg.fill ins(%z : i32) outs(%e2 : tensor<2x2xi32>) -> tensor<2x2xi32>
-              %p2 = linalg.matmul ins(%At, %C : tensor<2x3xi32>, tensor<3x2xi32>) outs(%i2 : tensor<2x2xi32>) -> tensor<2x2xi32>
-              %e3 = tensor.empty() : tensor<2x2xi32>
-              %sum = linalg.add ins(%p1, %p2 : tensor<2x2xi32>, tensor<2x2xi32>) outs(%e3 : tensor<2x2xi32>) -> tensor<2x2xi32>
-              %e4 = tensor.empty() : tensor<2x2xi32>
-              %out = linalg.transpose ins(%sum : tensor<2x2xi32>) outs(%e4 : tensor<2x2xi32>) permutation = [1, 0]
-              return %out : tensor<2x2xi32>
-            }
-            """
-            g_torig, tin_types, _ = parse_mlir_func_to_graph(tensor_orig_src)
-            orig_mm_cnt = sum(1 for n in g_torig.body.blocks[0].nodes if n.op == "linalg.matmul")
-            orig_tr_cnt = sum(1 for n in g_torig.body.blocks[0].nodes if n.op == "linalg.transpose")
-            self.assertEqual((orig_mm_cnt, orig_tr_cnt), (2, 2))
-
-            g_topt, l_applied = apply_rules(g_torig, [rule_lfuse, rule_ltrans])
-            self.assertEqual(l_applied, ["linalg_matmul_add_fusion", "linalg_trans_matmul"])
-            opt_mm_cnt = sum(1 for n in g_topt.body.blocks[0].nodes if n.op == "linalg.matmul")
-            opt_tr_cnt = sum(1 for n in g_topt.body.blocks[0].nodes if n.op == "linalg.transpose")
-            self.assertEqual((opt_mm_cnt, opt_tr_cnt), (1, 1))
-
-            tensor_opt_src = emit_mlir_linalg_func(g_topt, "mm_pipe_opt", tin_types)
-            self.assertTrue(verify_mlir_src(tensor_opt_src), f"Re-emitted linalg MLIR failed verify:\n{tensor_opt_src}")
-
-            # JIT-execute BOTH original and rewritten non-square tensor pipelines via one-shot-bufferize -> LLVM!
-            def _wrap_3x2_harness(fn_src: str, fn_name: str) -> str:
-                return fn_src + f"""
-                func.func @run_{fn_name}(
-                    %a0: i32, %a1: i32, %a2: i32, %a3: i32, %a4: i32, %a5: i32,
-                    %b0: i32, %b1: i32, %b2: i32, %b3: i32, %b4: i32, %b5: i32,
-                    %c0: i32, %c1: i32, %c2: i32, %c3: i32, %c4: i32, %c5: i32) -> i32 attributes {{ llvm.emit_c_interface }} {{
-                  %i0 = arith.constant 0 : index
-                  %i1 = arith.constant 1 : index
-                  %A = tensor.from_elements %a0, %a1, %a2, %a3, %a4, %a5 : tensor<3x2xi32>
-                  %B = tensor.from_elements %b0, %b1, %b2, %b3, %b4, %b5 : tensor<3x2xi32>
-                  %C = tensor.from_elements %c0, %c1, %c2, %c3, %c4, %c5 : tensor<3x2xi32>
-                  %Y = func.call @{fn_name}(%A, %B, %C) : (tensor<3x2xi32>, tensor<3x2xi32>, tensor<3x2xi32>) -> tensor<2x2xi32>
-                  %y0 = tensor.extract %Y[%i0, %i0] : tensor<2x2xi32>
-                  %y1 = tensor.extract %Y[%i0, %i1] : tensor<2x2xi32>
-                  %y2 = tensor.extract %Y[%i1, %i0] : tensor<2x2xi32>
-                  %y3 = tensor.extract %Y[%i1, %i1] : tensor<2x2xi32>
-                  %k1 = arith.constant 3 : i32
-                  %k2 = arith.constant 7 : i32
-                  %k3 = arith.constant 13 : i32
-                  %t1 = arith.muli %y1, %k1 : i32
-                  %t2 = arith.muli %y2, %k2 : i32
-                  %t3 = arith.muli %y3, %k3 : i32
-                  %s0 = arith.addi %y0, %t1 : i32
-                  %s1 = arith.addi %s0, %t2 : i32
-                  %s2 = arith.addi %s1, %t3 : i32
-                  return %s2 : i32
-                }}
-                """
-
-            mod_orig = _wrap_3x2_harness(tensor_orig_src, "mm_pipe_orig")
-            mod_opt = _wrap_3x2_harness(tensor_opt_src, "mm_pipe_opt")
-            for vec18 in (
-                (1, 2, 3, 4, 5, 6, -2, 3, 7, -1, 4, 5, 9, -8, 2, 6, -3, 1),
-                (0x7FFFFFFF, -3, 5, 11, -13, 17, 2, -7, 13, 19, -23, 29, 31, -37, 41, -43, 47, 53),
-            ):
-                vo = jit_run_i32(mod_orig, "run_mm_pipe_orig", vec18)
-                vp = jit_run_i32(mod_opt, "run_mm_pipe_opt", vec18)
-                self.assertEqual(vo, vp, f"Non-square tensor rewrite JIT mismatch: {vo} != {vp}")
-
-            # 10. Verified 3D (M, N, K) & (N, M, K) Non-Dividing Loop Tiling + Interchange:
-            #     Lean 4 TilingSem certification -> MLIR emission -> MLIR Verifier
-            #     -> 6-dim Schema derivation (Pure) -> one-shot-bufferize -> LLVM JIT!
-            from meta.tiling import tile_matmul_func
-
-            mm_5x7x6_src = """
-            func.func @mm_orig_5x7x6(%A: tensor<5x7xi32>, %B: tensor<7x6xi32>, %C: tensor<5x6xi32>) -> tensor<5x6xi32> {
-              %y = linalg.matmul ins(%A, %B : tensor<5x7xi32>, tensor<7x6xi32>) outs(%C : tensor<5x6xi32>) -> tensor<5x6xi32>
-              return %y : tensor<5x6xi32>
-            }
-            """
-            res_mnk = tile_matmul_func(mm_5x7x6_src, "mm_tiled_mnk", tile_sizes=(2, 4, 3), order="MNK", registry=reg)
-            res_nmk = tile_matmul_func(mm_5x7x6_src, "mm_tiled_nmk", tile_sizes=(3, 2, 5), order="NMK", registry=reg)
-            res_bad = tile_matmul_func(mm_5x7x6_src, "mm_tiled_bad", tile_sizes=(2, 0, 3), order="MNK", registry=reg)
-
-            self.assertTrue(res_mnk.certified, res_mnk.reason)
-            self.assertTrue(res_nmk.certified, res_nmk.reason)
-            self.assertFalse(res_bad.certified, "Lean 4 must reject zero tile size (infinite loop)")
-            self.assertIsNotNone(res_mnk.schema)
-            self.assertIsNotNone(res_nmk.schema)
-            self.assertIn("Pure", res_mnk.schema.traits.derived)
-            self.assertIn("Pure", res_nmk.schema.traits.derived)
-
-            # Bit-exact differential LLVM JIT check across ALL 30 entries (5x6) of orig vs MNK vs NMK
-            tiling_diff_mod = (
-                mm_5x7x6_src
-                + "\n"
-                + res_mnk.mlir_src
-                + "\n"
-                + res_nmk.mlir_src
-                + """
-                func.func @diff_tiled_5x7x6(%seed: i32) -> i32 attributes { llvm.emit_c_interface } {
-                  %c0 = arith.constant 0 : index
-                  %c1 = arith.constant 1 : index
-                  %c5 = arith.constant 5 : index
-                  %c6 = arith.constant 6 : index
-                  %z = arith.constant 0 : i32
-                  %k1 = arith.constant 17 : i32
-                  %k2 = arith.constant 31 : i32
-                  %k3 = arith.constant 13 : i32
-                  %A0 = tensor.generate {
-                  ^bb0(%i: index, %j: index):
-                    %ii = arith.index_cast %i : index to i32
-                    %jj = arith.index_cast %j : index to i32
-                    %t0 = arith.muli %ii, %k1 : i32
-                    %t1 = arith.addi %t0, %jj : i32
-                    %v = arith.addi %t1, %seed : i32
-                    tensor.yield %v : i32
-                  } : tensor<5x7xi32>
-                  %B0 = tensor.generate {
-                  ^bb0(%i: index, %j: index):
-                    %ii = arith.index_cast %i : index to i32
-                    %jj = arith.index_cast %j : index to i32
-                    %t0 = arith.muli %ii, %k2 : i32
-                    %t1 = arith.subi %t0, %jj : i32
-                    %v = arith.muli %t1, %seed : i32
-                    tensor.yield %v : i32
-                  } : tensor<7x6xi32>
-                  %C0 = tensor.generate {
-                  ^bb0(%i: index, %j: index):
-                    %ii = arith.index_cast %i : index to i32
-                    %jj = arith.index_cast %j : index to i32
-                    %t0 = arith.muli %ii, %k3 : i32
-                    %t1 = arith.addi %t0, %jj : i32
-                    %v = arith.xori %t1, %seed : i32
-                    tensor.yield %v : i32
-                  } : tensor<5x6xi32>
-                  %Y0 = func.call @mm_orig_5x7x6(%A0, %B0, %C0) : (tensor<5x7xi32>, tensor<7x6xi32>, tensor<5x6xi32>) -> tensor<5x6xi32>
-                  %Y1 = func.call @mm_tiled_mnk(%A0, %B0, %C0) : (tensor<5x7xi32>, tensor<7x6xi32>, tensor<5x6xi32>) -> tensor<5x6xi32>
-                  %Y2 = func.call @mm_tiled_nmk(%A0, %B0, %C0) : (tensor<5x7xi32>, tensor<7x6xi32>, tensor<5x6xi32>) -> tensor<5x6xi32>
-                  %diff = scf.for %i = %c0 to %c5 step %c1 iter_args(%acc_i = %z) -> (i32) {
-                    %d2 = scf.for %j = %c0 to %c6 step %c1 iter_args(%acc_j = %acc_i) -> (i32) {
-                      %v0 = tensor.extract %Y0[%i, %j] : tensor<5x6xi32>
-                      %v1 = tensor.extract %Y1[%i, %j] : tensor<5x6xi32>
-                      %v2 = tensor.extract %Y2[%i, %j] : tensor<5x6xi32>
-                      %x1 = arith.xori %v0, %v1 : i32
-                      %x2 = arith.xori %v0, %v2 : i32
-                      %x12 = arith.ori %x1, %x2 : i32
-                      %o = arith.ori %acc_j, %x12 : i32
-                      scf.yield %o : i32
-                    }
-                    scf.yield %d2 : i32
-                  }
-                  return %diff : i32
-                }
-                """
-            )
-            for seed in (1, -42, 0x7FFFFFFF):
-                self.assertEqual(
-                    jit_run_i32(tiling_diff_mod, "diff_tiled_5x7x6", (seed,)),
-                    0,
-                    f"3D tiled matmul JIT mismatch for seed={seed}",
-                )
-
-            # 11. `linalg.generic` Affine Indexing & Parallel/Reduction Fusion:
-            #     Mixed-rank tensors + broadcast + transpose + ReLU + zero-copy transpose-matmul
-            #     + scaled reduction -> Lean 4 (all dims, all w, 0 sorry) -> Rewrite -> MLIR -> JIT!
-
-            # 11a. Transpose + 1D Broadcast Bias + ReLU -> Single Fused `linalg.generic`
-            g_tbr_pat, _, _ = parse_mlir_func_to_graph("""
-            func.func @pat(%A: tensor<2x2xi32>, %bias: tensor<2xi32>) -> tensor<2x2xi32> {
-              %e1 = tensor.empty() : tensor<2x2xi32>
-              %At = linalg.transpose ins(%A : tensor<2x2xi32>) outs(%e1 : tensor<2x2xi32>) permutation = [1, 0]
-              %e2 = tensor.empty() : tensor<2x2xi32>
-              %added = linalg.generic {
-                indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d1)>, affine_map<(d0, d1) -> (d0, d1)>],
-                iterator_types = ["parallel", "parallel"]
-              } ins(%At, %bias : tensor<2x2xi32>, tensor<2xi32>) outs(%e2 : tensor<2x2xi32>) {
-              ^bb0(%a: i32, %b: i32, %o: i32):
-                %s = arith.addi %a, %b : i32
-                linalg.yield %s : i32
-              } -> tensor<2x2xi32>
-              %e3 = tensor.empty() : tensor<2x2xi32>
-              %relu = linalg.generic {
-                indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>],
-                iterator_types = ["parallel", "parallel"]
-              } ins(%added : tensor<2x2xi32>) outs(%e3 : tensor<2x2xi32>) {
-              ^bb0(%x: i32, %o: i32):
-                %z = arith.constant 0 : i32
-                %pos = arith.cmpi sgt, %x, %z : i32
-                %r = arith.select %pos, %x, %z : i32
-                linalg.yield %r : i32
-              } -> tensor<2x2xi32>
-              return %relu : tensor<2x2xi32>
-            }
-            """)
-            g_tbr_rep, _, _ = parse_mlir_func_to_graph("""
-            func.func @rep(%A: tensor<2x2xi32>, %bias: tensor<2xi32>) -> tensor<2x2xi32> {
-              %e = tensor.empty() : tensor<2x2xi32>
-              %y = linalg.generic {
-                indexing_maps = [affine_map<(d0, d1) -> (d1, d0)>, affine_map<(d0, d1) -> (d1)>, affine_map<(d0, d1) -> (d0, d1)>],
-                iterator_types = ["parallel", "parallel"]
-              } ins(%A, %bias : tensor<2x2xi32>, tensor<2xi32>) outs(%e : tensor<2x2xi32>) {
-              ^bb0(%a: i32, %b: i32, %o: i32):
-                %z = arith.constant 0 : i32
-                %s = arith.addi %a, %b : i32
-                %pos = arith.cmpi sgt, %s, %z : i32
-                %r = arith.select %pos, %s, %z : i32
-                linalg.yield %r : i32
-              } -> tensor<2x2xi32>
-              return %y : tensor<2x2xi32>
-            }
-            """)
-            # Negative 1: wrong ReLU predicate (ugt instead of sgt)
-            g_tbr_bad_ugt, _, _ = parse_mlir_func_to_graph("""
-            func.func @bad_ugt(%A: tensor<2x2xi32>, %bias: tensor<2xi32>) -> tensor<2x2xi32> {
-              %e = tensor.empty() : tensor<2x2xi32>
-              %y = linalg.generic {
-                indexing_maps = [affine_map<(d0, d1) -> (d1, d0)>, affine_map<(d0, d1) -> (d1)>, affine_map<(d0, d1) -> (d0, d1)>],
-                iterator_types = ["parallel", "parallel"]
-              } ins(%A, %bias : tensor<2x2xi32>, tensor<2xi32>) outs(%e : tensor<2x2xi32>) {
-              ^bb0(%a: i32, %b: i32, %o: i32):
-                %z = arith.constant 0 : i32
-                %s = arith.addi %a, %b : i32
-                %pos = arith.cmpi ugt, %s, %z : i32
-                %r = arith.select %pos, %s, %z : i32
-                linalg.yield %r : i32
-              } -> tensor<2x2xi32>
-              return %y : tensor<2x2xi32>
-            }
-            """)
-            # Negative 2: wrong broadcast axis (d0 instead of d1)
-            g_tbr_bad_axis, _, _ = parse_mlir_func_to_graph("""
-            func.func @bad_axis(%A: tensor<2x2xi32>, %bias: tensor<2xi32>) -> tensor<2x2xi32> {
-              %e = tensor.empty() : tensor<2x2xi32>
-              %y = linalg.generic {
-                indexing_maps = [affine_map<(d0, d1) -> (d1, d0)>, affine_map<(d0, d1) -> (d0)>, affine_map<(d0, d1) -> (d0, d1)>],
-                iterator_types = ["parallel", "parallel"]
-              } ins(%A, %bias : tensor<2x2xi32>, tensor<2xi32>) outs(%e : tensor<2x2xi32>) {
-              ^bb0(%a: i32, %b: i32, %o: i32):
-                %z = arith.constant 0 : i32
-                %s = arith.addi %a, %b : i32
-                %pos = arith.cmpi sgt, %s, %z : i32
-                %r = arith.select %pos, %s, %z : i32
-                linalg.yield %r : i32
-              } -> tensor<2x2xi32>
-              return %y : tensor<2x2xi32>
-            }
-            """)
-
-            rule_tbr = certify_rule(RewriteRule("fuse_tr_bias_relu", g_tbr_pat, g_tbr_rep), reg)
-            rule_tbr_bad1 = certify_rule(RewriteRule("bad_relu_ugt", g_tbr_pat, g_tbr_bad_ugt), reg)
-            rule_tbr_bad2 = certify_rule(RewriteRule("bad_bias_axis", g_tbr_pat, g_tbr_bad_axis), reg)
-            self.assertTrue(rule_tbr.certified, rule_tbr.reason)
-            self.assertFalse(rule_tbr_bad1.certified, "Lean 4 must reject ugt vs sgt in ReLU fusion")
-            self.assertFalse(rule_tbr_bad2.certified, "Lean 4 must reject wrong broadcast axis in generic fusion")
-
-            # Apply certified fusion to non-square 3x5 matrix + 3-elem bias -> 5x3 output, re-emit & JIT!
-            tbr_orig_src = """
-            func.func @tbr_orig(%A: tensor<3x5xi32>, %bias: tensor<3xi32>) -> tensor<5x3xi32> {
-              %e1 = tensor.empty() : tensor<5x3xi32>
-              %At = linalg.transpose ins(%A : tensor<3x5xi32>) outs(%e1 : tensor<5x3xi32>) permutation = [1, 0]
-              %e2 = tensor.empty() : tensor<5x3xi32>
-              %added = linalg.generic {
-                indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d1)>, affine_map<(d0, d1) -> (d0, d1)>],
-                iterator_types = ["parallel", "parallel"]
-              } ins(%At, %bias : tensor<5x3xi32>, tensor<3xi32>) outs(%e2 : tensor<5x3xi32>) {
-              ^bb0(%a: i32, %b: i32, %o: i32):
-                %s = arith.addi %a, %b : i32
-                linalg.yield %s : i32
-              } -> tensor<5x3xi32>
-              %e3 = tensor.empty() : tensor<5x3xi32>
-              %relu = linalg.generic {
-                indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0, d1)>],
-                iterator_types = ["parallel", "parallel"]
-              } ins(%added : tensor<5x3xi32>) outs(%e3 : tensor<5x3xi32>) {
-              ^bb0(%x: i32, %o: i32):
-                %z = arith.constant 0 : i32
-                %pos = arith.cmpi sgt, %x, %z : i32
-                %r = arith.select %pos, %x, %z : i32
-                linalg.yield %r : i32
-              } -> tensor<5x3xi32>
-              return %relu : tensor<5x3xi32>
-            }
-            """
-            g_tbr_orig, tbr_in_types, _ = parse_mlir_func_to_graph(tbr_orig_src)
-            g_tbr_opt, tbr_applied = apply_rules(g_tbr_orig, [rule_tbr])
-            self.assertEqual(tbr_applied, ["fuse_tr_bias_relu"])
-            self.assertEqual(sum(1 for n in g_tbr_opt.body.blocks[0].nodes if n.op.startswith("linalg.")), 1)
-            tbr_opt_src = emit_mlir_linalg_func(g_tbr_opt, "tbr_opt", tbr_in_types)
-            self.assertTrue(verify_mlir_src(tbr_opt_src), f"Re-emitted fused generic failed verify:\n{tbr_opt_src}")
-
-            # 11b. Zero-copy Transpose-Matmul Contraction Fusion:
-            #      linalg.transpose(A) -> linalg.matmul(At, B, init=0) === single linalg.generic [(k,m),(k,n),(m,n)]
-            g_tmm_pat, _, _ = parse_mlir_func_to_graph("""
-            func.func @pat(%A: tensor<2x2xi32>, %B: tensor<2x2xi32>) -> tensor<2x2xi32> {
-              %z = arith.constant 0 : i32
-              %e1 = tensor.empty() : tensor<2x2xi32>
-              %At = linalg.transpose ins(%A : tensor<2x2xi32>) outs(%e1 : tensor<2x2xi32>) permutation = [1, 0]
-              %e2 = tensor.empty() : tensor<2x2xi32>
-              %i2 = linalg.fill ins(%z : i32) outs(%e2 : tensor<2x2xi32>) -> tensor<2x2xi32>
-              %y = linalg.matmul ins(%At, %B : tensor<2x2xi32>, tensor<2x2xi32>) outs(%i2 : tensor<2x2xi32>) -> tensor<2x2xi32>
-              return %y : tensor<2x2xi32>
-            }
-            """)
-            g_tmm_rep, _, _ = parse_mlir_func_to_graph("""
-            func.func @rep(%A: tensor<2x2xi32>, %B: tensor<2x2xi32>) -> tensor<2x2xi32> {
-              %z = arith.constant 0 : i32
-              %e = tensor.empty() : tensor<2x2xi32>
-              %i = linalg.fill ins(%z : i32) outs(%e : tensor<2x2xi32>) -> tensor<2x2xi32>
-              %y = linalg.generic {
-                indexing_maps = [affine_map<(d0, d1, d2) -> (d2, d0)>, affine_map<(d0, d1, d2) -> (d2, d1)>, affine_map<(d0, d1, d2) -> (d0, d1)>],
-                iterator_types = ["parallel", "parallel", "reduction"]
-              } ins(%A, %B : tensor<2x2xi32>, tensor<2x2xi32>) outs(%i : tensor<2x2xi32>) {
-              ^bb0(%a: i32, %b: i32, %c: i32):
-                %p = arith.muli %a, %b : i32
-                %s = arith.addi %c, %p : i32
-                linalg.yield %s : i32
-              } -> tensor<2x2xi32>
-              return %y : tensor<2x2xi32>
-            }
-            """)
-            rule_tmm = certify_rule(RewriteRule("fuse_trans_matmul_generic", g_tmm_pat, g_tmm_rep), reg)
-            self.assertTrue(rule_tmm.certified, rule_tmm.reason)
-
-            tmm_orig_src = """
-            func.func @tmm_orig(%A: tensor<5x3xi32>, %B: tensor<5x4xi32>) -> tensor<3x4xi32> {
-              %z = arith.constant 0 : i32
-              %e1 = tensor.empty() : tensor<3x5xi32>
-              %At = linalg.transpose ins(%A : tensor<5x3xi32>) outs(%e1 : tensor<3x5xi32>) permutation = [1, 0]
-              %e2 = tensor.empty() : tensor<3x4xi32>
-              %i2 = linalg.fill ins(%z : i32) outs(%e2 : tensor<3x4xi32>) -> tensor<3x4xi32>
-              %y = linalg.matmul ins(%At, %B : tensor<3x5xi32>, tensor<5x4xi32>) outs(%i2 : tensor<3x4xi32>) -> tensor<3x4xi32>
-              return %y : tensor<3x4xi32>
-            }
-            """
-            g_tmm_orig, tmm_in_types, _ = parse_mlir_func_to_graph(tmm_orig_src)
-            g_tmm_opt, tmm_applied = apply_rules(g_tmm_orig, [rule_tmm])
-            self.assertEqual(tmm_applied, ["fuse_trans_matmul_generic"])
-            self.assertEqual(sum(1 for n in g_tmm_opt.body.blocks[0].nodes if n.op == "linalg.transpose"), 0)
-            tmm_opt_src = emit_mlir_linalg_func(g_tmm_opt, "tmm_opt", tmm_in_types)
-            self.assertTrue(verify_mlir_src(tmm_opt_src), f"Re-emitted fused transpose-matmul failed verify:\n{tmm_opt_src}")
-
-            # 11c. Scaled Row-Sum Reduction Fusion: scale[i] * sum_k A[i, k] === sum_k (scale[i] * A[i, k])
-            g_red_src, _, _ = parse_mlir_func_to_graph("""
-            func.func @red_unfused(%A: tensor<4x6xi32>, %s: tensor<4xi32>) -> tensor<4xi32> {
-              %z = arith.constant 0 : i32
-              %e1 = tensor.empty() : tensor<4xi32>
-              %i1 = linalg.fill ins(%z : i32) outs(%e1 : tensor<4xi32>) -> tensor<4xi32>
-              %sum = linalg.generic {
-                indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0)>],
-                iterator_types = ["parallel", "reduction"]
-              } ins(%A : tensor<4x6xi32>) outs(%i1 : tensor<4xi32>) {
-              ^bb0(%a: i32, %acc: i32):
-                %nxt = arith.addi %acc, %a : i32
-                linalg.yield %nxt : i32
-              } -> tensor<4xi32>
-              %e2 = tensor.empty() : tensor<4xi32>
-              %y = linalg.generic {
-                indexing_maps = [affine_map<(d0) -> (d0)>, affine_map<(d0) -> (d0)>, affine_map<(d0) -> (d0)>],
-                iterator_types = ["parallel"]
-              } ins(%s, %sum : tensor<4xi32>, tensor<4xi32>) outs(%e2 : tensor<4xi32>) {
-              ^bb0(%sv: i32, %rv: i32, %o: i32):
-                %p = arith.muli %sv, %rv : i32
-                linalg.yield %p : i32
-              } -> tensor<4xi32>
-              return %y : tensor<4xi32>
-            }
-            """)
-            g_red_dst, _, _ = parse_mlir_func_to_graph("""
-            func.func @red_fused(%A: tensor<4x6xi32>, %s: tensor<4xi32>) -> tensor<4xi32> {
-              %z = arith.constant 0 : i32
-              %e = tensor.empty() : tensor<4xi32>
-              %i = linalg.fill ins(%z : i32) outs(%e : tensor<4xi32>) -> tensor<4xi32>
-              %y = linalg.generic {
-                indexing_maps = [affine_map<(d0, d1) -> (d0, d1)>, affine_map<(d0, d1) -> (d0)>, affine_map<(d0, d1) -> (d0)>],
-                iterator_types = ["parallel", "reduction"]
-              } ins(%A, %s : tensor<4x6xi32>, tensor<4xi32>) outs(%i : tensor<4xi32>) {
-              ^bb0(%a: i32, %sv: i32, %acc: i32):
-                %p = arith.muli %sv, %a : i32
-                %nxt = arith.addi %acc, %p : i32
-                linalg.yield %nxt : i32
-              } -> tensor<4xi32>
-              return %y : tensor<4xi32>
-            }
-            """)
-            rule_red = certify_rule(RewriteRule("fuse_scaled_rowsum", g_red_src, g_red_dst), reg)
-            self.assertTrue(rule_red.certified, rule_red.reason)
-
-            # Differential LLVM JIT check for BOTH rewritten generic pipelines (tbr_orig vs tbr_opt & tmm_orig vs tmm_opt)
-            generic_diff_mod = (
-                tbr_orig_src + "\n" + tbr_opt_src + "\n" + tmm_orig_src + "\n" + tmm_opt_src + """
-                func.func @diff_generic_fusions(%seed: i32) -> i32 attributes { llvm.emit_c_interface } {
-                  %c0 = arith.constant 0 : index
-                  %c1 = arith.constant 1 : index
-                  %c3 = arith.constant 3 : index
-                  %c4 = arith.constant 4 : index
-                  %c5 = arith.constant 5 : index
-                  %z = arith.constant 0 : i32
-                  %k1 = arith.constant 19 : i32
-                  %k2 = arith.constant -7 : i32
-                  %k3 = arith.constant 23 : i32
-                  %A35 = tensor.generate {
-                  ^bb0(%i: index, %j: index):
-                    %ii = arith.index_cast %i : index to i32
-                    %jj = arith.index_cast %j : index to i32
-                    %t0 = arith.muli %ii, %k1 : i32
-                    %t1 = arith.subi %t0, %jj : i32
-                    %v = arith.addi %t1, %seed : i32
-                    tensor.yield %v : i32
-                  } : tensor<3x5xi32>
-                  %bias3 = tensor.generate {
-                  ^bb0(%i: index):
-                    %ii = arith.index_cast %i : index to i32
-                    %v = arith.muli %ii, %k2 : i32
-                    tensor.yield %v : i32
-                  } : tensor<3xi32>
-                  %R1 = func.call @tbr_orig(%A35, %bias3) : (tensor<3x5xi32>, tensor<3xi32>) -> tensor<5x3xi32>
-                  %R2 = func.call @tbr_opt(%A35, %bias3) : (tensor<3x5xi32>, tensor<3xi32>) -> tensor<5x3xi32>
-                  %d_tbr = scf.for %i = %c0 to %c5 step %c1 iter_args(%ai = %z) -> (i32) {
-                    %dj = scf.for %j = %c0 to %c3 step %c1 iter_args(%aj = %ai) -> (i32) {
-                      %v1 = tensor.extract %R1[%i, %j] : tensor<5x3xi32>
-                      %v2 = tensor.extract %R2[%i, %j] : tensor<5x3xi32>
-                      %x = arith.xori %v1, %v2 : i32
-                      %o = arith.ori %aj, %x : i32
-                      scf.yield %o : i32
-                    }
-                    scf.yield %dj : i32
-                  }
-                  %A53 = tensor.generate {
-                  ^bb0(%i: index, %j: index):
-                    %ii = arith.index_cast %i : index to i32
-                    %jj = arith.index_cast %j : index to i32
-                    %t0 = arith.muli %ii, %k3 : i32
-                    %t1 = arith.addi %t0, %jj : i32
-                    %v = arith.xori %t1, %seed : i32
-                    tensor.yield %v : i32
-                  } : tensor<5x3xi32>
-                  %B54 = tensor.generate {
-                  ^bb0(%i: index, %j: index):
-                    %ii = arith.index_cast %i : index to i32
-                    %jj = arith.index_cast %j : index to i32
-                    %t0 = arith.muli %ii, %k1 : i32
-                    %t1 = arith.subi %t0, %jj : i32
-                    %v = arith.muli %t1, %seed : i32
-                    tensor.yield %v : i32
-                  } : tensor<5x4xi32>
-                  %M1 = func.call @tmm_orig(%A53, %B54) : (tensor<5x3xi32>, tensor<5x4xi32>) -> tensor<3x4xi32>
-                  %M2 = func.call @tmm_opt(%A53, %B54) : (tensor<5x3xi32>, tensor<5x4xi32>) -> tensor<3x4xi32>
-                  %d_all = scf.for %i = %c0 to %c3 step %c1 iter_args(%ai = %d_tbr) -> (i32) {
-                    %dj = scf.for %j = %c0 to %c4 step %c1 iter_args(%aj = %ai) -> (i32) {
-                      %v1 = tensor.extract %M1[%i, %j] : tensor<3x4xi32>
-                      %v2 = tensor.extract %M2[%i, %j] : tensor<3x4xi32>
-                      %x = arith.xori %v1, %v2 : i32
-                      %o = arith.ori %aj, %x : i32
-                      scf.yield %o : i32
-                    }
-                    scf.yield %dj : i32
-                  }
-                  return %d_all : i32
-                }
-                """
-            )
-            for seed in (-15, 3, 0x7FFFFFFF):
-                self.assertEqual(
-                    jit_run_i32(generic_diff_mod, "diff_generic_fusions", (seed,)),
-                    0,
-                    f"linalg.generic fusion JIT mismatch for seed={seed}",
-                )
-
-            # 12. Multi-Stage Certified Compilation Pipeline (`Rewrite -> 3D Tile -> Atomic Lean 4 Cert -> LLVM JIT`):
-            #     Non-square (7x5, 7x6, 7x6) -> (6x5): ((A^T * B) + (A^T * C))^T
-            #     Stage 1: algebraic fusion + transpose simplification -> (B + C)^T * A
-            #     Stage 2: in-context 3D non-dividing tiling MNK(4,3,2) & NMK(2,3,4)
-            #     Stage 3: ONE atomic Lean 4 transitivity certificate (evalStage0 = evalStage1 = evalStage2)
-            #     Stage 4: one-shot-bufferize -> convert-linalg-to-loops -> LLVM JIT bit-exact across 30 entries!
-            from meta.pipeline import compile_verified_linalg_pipeline
-
-            pipe_orig_src = """
-            func.func @pipe_orig_7x5x6(%A: tensor<7x5xi32>, %B: tensor<7x6xi32>, %C: tensor<7x6xi32>) -> tensor<6x5xi32> {
-              %z = arith.constant 0 : i32
-              %et = tensor.empty() : tensor<5x7xi32>
-              %At = linalg.transpose ins(%A : tensor<7x5xi32>) outs(%et : tensor<5x7xi32>) permutation = [1, 0]
-              %e1 = tensor.empty() : tensor<5x6xi32>
-              %i1 = linalg.fill ins(%z : i32) outs(%e1 : tensor<5x6xi32>) -> tensor<5x6xi32>
-              %p1 = linalg.matmul ins(%At, %B : tensor<5x7xi32>, tensor<7x6xi32>) outs(%i1 : tensor<5x6xi32>) -> tensor<5x6xi32>
-              %e2 = tensor.empty() : tensor<5x6xi32>
-              %i2 = linalg.fill ins(%z : i32) outs(%e2 : tensor<5x6xi32>) -> tensor<5x6xi32>
-              %p2 = linalg.matmul ins(%At, %C : tensor<5x7xi32>, tensor<7x6xi32>) outs(%i2 : tensor<5x6xi32>) -> tensor<5x6xi32>
-              %e3 = tensor.empty() : tensor<5x6xi32>
-              %sum = linalg.add ins(%p1, %p2 : tensor<5x6xi32>, tensor<5x6xi32>) outs(%e3 : tensor<5x6xi32>) -> tensor<5x6xi32>
-              %e4 = tensor.empty() : tensor<6x5xi32>
-              %out = linalg.transpose ins(%sum : tensor<5x6xi32>) outs(%e4 : tensor<6x5xi32>) permutation = [1, 0]
-              return %out : tensor<6x5xi32>
-            }
-            """
-            pipe_mnk = compile_verified_linalg_pipeline(
-                pipe_orig_src, "pipe_opt_mnk",
-                rewrite_rules=[rule_lfuse, rule_ltrans],
-                tile_sizes=(4, 3, 2), tile_order="MNK", registry=reg,
-            )
-            pipe_nmk = compile_verified_linalg_pipeline(
-                pipe_orig_src, "pipe_opt_nmk",
-                rewrite_rules=[rule_lfuse, rule_ltrans],
-                tile_sizes=(2, 3, 4), tile_order="NMK", registry=reg,
-            )
-            pipe_bad_rule = compile_verified_linalg_pipeline(
-                pipe_orig_src, "pipe_bad_rule",
-                rewrite_rules=[rule_lbad_acc],
-                tile_sizes=(4, 3, 2), tile_order="MNK", registry=reg,
-            )
-            pipe_bad_tile = compile_verified_linalg_pipeline(
-                pipe_orig_src, "pipe_bad_tile",
-                rewrite_rules=[rule_lfuse, rule_ltrans],
-                tile_sizes=(4, 0, 2), tile_order="MNK", registry=reg,
-            )
-
-            self.assertTrue(pipe_mnk.certified, pipe_mnk.reason)
-            self.assertTrue(pipe_nmk.certified, pipe_nmk.reason)
-            self.assertEqual(pipe_mnk.applied_rules, ("linalg_matmul_add_fusion", "linalg_trans_matmul"))
-            self.assertEqual(pipe_nmk.applied_rules, ("linalg_matmul_add_fusion", "linalg_trans_matmul"))
-            self.assertFalse(pipe_bad_rule.certified, "Pipeline must refuse uncertified rewrite rule")
-            self.assertFalse(pipe_bad_tile.certified, "Pipeline must reject zero tile size in atomic Lean 4 cert")
-            self.assertIsNotNone(pipe_mnk.stage2_schema)
-            self.assertIn("Pure", pipe_mnk.stage2_schema.traits.derived)
-
-            pipe_diff_mod = (
-                pipe_orig_src + "\n" + pipe_mnk.stage2_mlir + "\n" + pipe_nmk.stage2_mlir + """
-                func.func @diff_verified_pipeline(%seed: i32) -> i32 attributes { llvm.emit_c_interface } {
-                  %c0 = arith.constant 0 : index
-                  %c1 = arith.constant 1 : index
-                  %c5 = arith.constant 5 : index
-                  %c6 = arith.constant 6 : index
-                  %z = arith.constant 0 : i32
-                  %k1 = arith.constant 17 : i32
-                  %k2 = arith.constant 29 : i32
-                  %k3 = arith.constant -11 : i32
-                  %A0 = tensor.generate {
-                  ^bb0(%i: index, %j: index):
-                    %ii = arith.index_cast %i : index to i32
-                    %jj = arith.index_cast %j : index to i32
-                    %t0 = arith.muli %ii, %k1 : i32
-                    %t1 = arith.addi %t0, %jj : i32
-                    %v = arith.addi %t1, %seed : i32
-                    tensor.yield %v : i32
-                  } : tensor<7x5xi32>
-                  %B0 = tensor.generate {
-                  ^bb0(%i: index, %j: index):
-                    %ii = arith.index_cast %i : index to i32
-                    %jj = arith.index_cast %j : index to i32
-                    %t0 = arith.muli %ii, %k2 : i32
-                    %t1 = arith.subi %t0, %jj : i32
-                    %v = arith.muli %t1, %seed : i32
-                    tensor.yield %v : i32
-                  } : tensor<7x6xi32>
-                  %C0 = tensor.generate {
-                  ^bb0(%i: index, %j: index):
-                    %ii = arith.index_cast %i : index to i32
-                    %jj = arith.index_cast %j : index to i32
-                    %t0 = arith.muli %ii, %k3 : i32
-                    %t1 = arith.addi %t0, %jj : i32
-                    %v = arith.xori %t1, %seed : i32
-                    tensor.yield %v : i32
-                  } : tensor<7x6xi32>
-                  %Y0 = func.call @pipe_orig_7x5x6(%A0, %B0, %C0) : (tensor<7x5xi32>, tensor<7x6xi32>, tensor<7x6xi32>) -> tensor<6x5xi32>
-                  %Y1 = func.call @pipe_opt_mnk(%A0, %B0, %C0) : (tensor<7x5xi32>, tensor<7x6xi32>, tensor<7x6xi32>) -> tensor<6x5xi32>
-                  %Y2 = func.call @pipe_opt_nmk(%A0, %B0, %C0) : (tensor<7x5xi32>, tensor<7x6xi32>, tensor<7x6xi32>) -> tensor<6x5xi32>
-                  %diff = scf.for %i = %c0 to %c6 step %c1 iter_args(%ai = %z) -> (i32) {
-                    %dj = scf.for %j = %c0 to %c5 step %c1 iter_args(%aj = %ai) -> (i32) {
-                      %v0 = tensor.extract %Y0[%i, %j] : tensor<6x5xi32>
-                      %v1 = tensor.extract %Y1[%i, %j] : tensor<6x5xi32>
-                      %v2 = tensor.extract %Y2[%i, %j] : tensor<6x5xi32>
-                      %x1 = arith.xori %v0, %v1 : i32
-                      %x2 = arith.xori %v0, %v2 : i32
-                      %x12 = arith.ori %x1, %x2 : i32
-                      %o = arith.ori %aj, %x12 : i32
-                      scf.yield %o : i32
-                    }
-                    scf.yield %dj : i32
-                  }
-                  return %diff : i32
-                }
-                """
-            )
-            for seed in (-19, 7, 0x7FFFFFFF):
-                self.assertEqual(
-                    jit_run_i32(pipe_diff_mod, "diff_verified_pipeline", (seed,)),
-                    0,
-                    f"Multi-stage verified pipeline JIT mismatch for seed={seed}",
-                )
-
-            # 13. Verified Strided Multi-Channel 2D Convolution (`conv2d -> im2col + 3D Non-Dividing Tiled Matmul`):
-            #     Single atomic Lean 4 certificate composing `ConvSem` (3-reduction-axis conv2d = im2col + matmul)
-            #     + `TilingSem` (3D non-dividing MNK/NMK loop tiling) + spatial bounds (`omega`), 0 sorryAx,
-            #     validated by real MLIR Verifier + 6-dim `Pure` + bit-exact LLVM JIT across all output elements.
-            from meta.conv_pass import Conv2dSpec, lower_conv2d_to_im2col_matmul
-
-            conv_s1 = Conv2dSpec(ih=4, iw=6, oh=3, ow=4, kh=2, kw=3, ic=2, oc=5, sh=1, sw=1)
-            conv_s2 = Conv2dSpec(ih=6, iw=7, oh=3, ow=3, kh=2, kw=3, ic=2, oc=4, sh=2, sw=2)
-            conv_oob = Conv2dSpec(ih=3, iw=6, oh=3, ow=4, kh=2, kw=3, ic=2, oc=5, sh=1, sw=1)
-
-            c_res1 = lower_conv2d_to_im2col_matmul(
-                conv_s1, "conv2d_s1_mnk", tile_sizes=(5, 3, 7), order="MNK", registry=reg,
-            )
-            c_res2 = lower_conv2d_to_im2col_matmul(
-                conv_s2, "conv2d_s2_nmk", tile_sizes=(4, 3, 5), order="NMK", registry=reg,
-            )
-            c_bad_oob = lower_conv2d_to_im2col_matmul(
-                conv_oob, "conv2d_bad_oob", tile_sizes=(5, 3, 7), order="MNK", registry=reg,
-            )
-            c_bad_tile = lower_conv2d_to_im2col_matmul(
-                conv_s1, "conv2d_bad_tile", tile_sizes=(5, 0, 7), order="MNK", registry=reg,
-            )
-
-            self.assertTrue(c_res1.certified, c_res1.reason)
-            self.assertTrue(c_res2.certified, c_res2.reason)
-            self.assertFalse(c_bad_oob.certified, "Out-of-bounds conv2d IH must be rejected by Lean 4")
-            self.assertFalse(c_bad_tile.certified, "Zero tile size in conv2d lowering must be rejected by Lean 4")
-            self.assertIsNotNone(c_res1.schema)
-            self.assertIn("Pure", c_res1.schema.traits.derived)
-            self.assertIsNotNone(c_res2.schema)
-            self.assertIn("Pure", c_res2.schema.traits.derived)
-
-            conv_diff_mod = (
-                c_res1.direct_mlir + "\n" + c_res1.lowered_mlir + "\n"
-                + c_res2.direct_mlir + "\n" + c_res2.lowered_mlir + """
-                func.func @diff_conv2d_s1_s2(%seed: i32) -> i32 attributes { llvm.emit_c_interface } {
-                  %c0 = arith.constant 0 : index
-                  %c1 = arith.constant 1 : index
-                  %c3 = arith.constant 3 : index
-                  %c4 = arith.constant 4 : index
-                  %c5 = arith.constant 5 : index
-                  %z = arith.constant 0 : i32
-                  %k1 = arith.constant 13 : i32
-                  %k2 = arith.constant 7 : i32
-                  %k3 = arith.constant 3 : i32
-                  %k4 = arith.constant -5 : i32
-                  %Img1 = tensor.generate {
-                  ^bb0(%h: index, %w: index, %c: index):
-                    %hi = arith.index_cast %h : index to i32
-                    %wi = arith.index_cast %w : index to i32
-                    %ci = arith.index_cast %c : index to i32
-                    %t0 = arith.muli %hi, %k1 : i32
-                    %t1 = arith.muli %wi, %k2 : i32
-                    %t2 = arith.addi %t0, %t1 : i32
-                    %t3 = arith.addi %t2, %ci : i32
-                    %v = arith.addi %t3, %seed : i32
-                    tensor.yield %v : i32
-                  } : tensor<4x6x2xi32>
-                  %Ker1 = tensor.generate {
-                  ^bb0(%kh: index, %kw: index, %ic: index, %oc: index):
-                    %khi = arith.index_cast %kh : index to i32
-                    %kwi = arith.index_cast %kw : index to i32
-                    %ici = arith.index_cast %ic : index to i32
-                    %oci = arith.index_cast %oc : index to i32
-                    %t0 = arith.muli %khi, %k3 : i32
-                    %t1 = arith.subi %kwi, %ici : i32
-                    %t2 = arith.addi %t0, %t1 : i32
-                    %t3 = arith.muli %oci, %k4 : i32
-                    %v = arith.xori %t2, %t3 : i32
-                    tensor.yield %v : i32
-                  } : tensor<2x3x2x5xi32>
-                  %Init1 = tensor.generate {
-                  ^bb0(%oh: index, %ow: index, %oc: index):
-                    %ohi = arith.index_cast %oh : index to i32
-                    %owi = arith.index_cast %ow : index to i32
-                    %oci = arith.index_cast %oc : index to i32
-                    %t0 = arith.addi %ohi, %owi : i32
-                    %t1 = arith.muli %t0, %oci : i32
-                    %v = arith.addi %t1, %seed : i32
-                    tensor.yield %v : i32
-                  } : tensor<3x4x5xi32>
-                  %Y1a = func.call @conv2d_s1_mnk_direct(%Img1, %Ker1, %Init1) : (tensor<4x6x2xi32>, tensor<2x3x2x5xi32>, tensor<3x4x5xi32>) -> tensor<3x4x5xi32>
-                  %Y1b = func.call @conv2d_s1_mnk(%Img1, %Ker1, %Init1) : (tensor<4x6x2xi32>, tensor<2x3x2x5xi32>, tensor<3x4x5xi32>) -> tensor<3x4x5xi32>
-                  %d1 = scf.for %h = %c0 to %c3 step %c1 iter_args(%ah = %z) -> (i32) {
-                    %dw = scf.for %w = %c0 to %c4 step %c1 iter_args(%aw = %ah) -> (i32) {
-                      %dc = scf.for %c = %c0 to %c5 step %c1 iter_args(%ac = %aw) -> (i32) {
-                        %va = tensor.extract %Y1a[%h, %w, %c] : tensor<3x4x5xi32>
-                        %vb = tensor.extract %Y1b[%h, %w, %c] : tensor<3x4x5xi32>
-                        %x = arith.xori %va, %vb : i32
-                        %o = arith.ori %ac, %x : i32
-                        scf.yield %o : i32
-                      }
-                      scf.yield %dc : i32
-                    }
-                    scf.yield %dw : i32
-                  }
-
-                  %Img2 = tensor.generate {
-                  ^bb0(%h: index, %w: index, %c: index):
-                    %hi = arith.index_cast %h : index to i32
-                    %wi = arith.index_cast %w : index to i32
-                    %ci = arith.index_cast %c : index to i32
-                    %t0 = arith.muli %hi, %k2 : i32
-                    %t1 = arith.subi %t0, %wi : i32
-                    %t2 = arith.addi %t1, %ci : i32
-                    %v = arith.xori %t2, %seed : i32
-                    tensor.yield %v : i32
-                  } : tensor<6x7x2xi32>
-                  %Ker2 = tensor.generate {
-                  ^bb0(%kh: index, %kw: index, %ic: index, %oc: index):
-                    %khi = arith.index_cast %kh : index to i32
-                    %kwi = arith.index_cast %kw : index to i32
-                    %ici = arith.index_cast %ic : index to i32
-                    %oci = arith.index_cast %oc : index to i32
-                    %t0 = arith.muli %khi, %k1 : i32
-                    %t1 = arith.addi %t0, %kwi : i32
-                    %t2 = arith.subi %t1, %ici : i32
-                    %t3 = arith.addi %t2, %oci : i32
-                    %v = arith.addi %t3, %seed : i32
-                    tensor.yield %v : i32
-                  } : tensor<2x3x2x4xi32>
-                  %Init2 = tensor.generate {
-                  ^bb0(%oh: index, %ow: index, %oc: index):
-                    %ohi = arith.index_cast %oh : index to i32
-                    %owi = arith.index_cast %ow : index to i32
-                    %oci = arith.index_cast %oc : index to i32
-                    %t0 = arith.subi %ohi, %owi : i32
-                    %t1 = arith.addi %t0, %oci : i32
-                    tensor.yield %t1 : i32
-                  } : tensor<3x3x4xi32>
-                  %Y2a = func.call @conv2d_s2_nmk_direct(%Img2, %Ker2, %Init2) : (tensor<6x7x2xi32>, tensor<2x3x2x4xi32>, tensor<3x3x4xi32>) -> tensor<3x3x4xi32>
-                  %Y2b = func.call @conv2d_s2_nmk(%Img2, %Ker2, %Init2) : (tensor<6x7x2xi32>, tensor<2x3x2x4xi32>, tensor<3x3x4xi32>) -> tensor<3x3x4xi32>
-                  %d2 = scf.for %h = %c0 to %c3 step %c1 iter_args(%ah = %d1) -> (i32) {
-                    %dw = scf.for %w = %c0 to %c3 step %c1 iter_args(%aw = %ah) -> (i32) {
-                      %dc = scf.for %c = %c0 to %c4 step %c1 iter_args(%ac = %aw) -> (i32) {
-                        %va = tensor.extract %Y2a[%h, %w, %c] : tensor<3x3x4xi32>
-                        %vb = tensor.extract %Y2b[%h, %w, %c] : tensor<3x3x4xi32>
-                        %x = arith.xori %va, %vb : i32
-                        %o = arith.ori %ac, %x : i32
-                        scf.yield %o : i32
-                      }
-                      scf.yield %dc : i32
-                    }
-                    scf.yield %dw : i32
-                  }
-                  return %d2 : i32
-                }
-                """
-            )
-            for seed in (-23, 5, 0x7FFFFFFF):
-                self.assertEqual(
-                    jit_run_i32(conv_diff_mod, "diff_conv2d_s1_s2", (seed,)),
-                    0,
-                    f"Conv2d -> im2col + 3D tiled matmul JIT mismatch for seed={seed}",
-                )
-
-            # 14. Verified IEEE-754 Floating-Point Error-Budget Fusion + Strict Bit-Exact 3D Tiling:
-            #     Unlike bit-exact `BitVec w` integers, IEEE-754 float fusion `fl(A*B)+fl(A*C) -> fl(A*(B+C))`
-            #     carries a quantitative Higham error budget `2 * γ(u, k+2) ≤ eps`, while 3D non-dividing
-            #     in-place tiling (`MNK`/`NMK`) is strictly bit-exact (0 ULP / 0 bit diff) for arbitrary
-            #     non-associative `(fadd, fmul)`. Certified in Lean 4 (O(1) `omega` even at k=4096),
-            #     validated by MLIR Verifier + 6-dim `Pure` + real LLVM JIT on `f32`!
-            from meta.float_pass import FloatFusionSpec, compile_verified_float_fusion
-            from meta.lean_export import export_float_splitk_budget_proof, verify_lean_code
-
-            fp_spec_ok = FloatFusionSpec(m=5, k=7, n=6, elem="f32", eps_num=1, eps_den=500000)
-            fp_spec_tight = FloatFusionSpec(m=5, k=7, n=6, elem="f32", eps_num=1, eps_den=10000000)
-            fp_spec_bigk = FloatFusionSpec(m=128, k=4096, n=64, elem="f32", eps_num=5, eps_den=10000)
-
-            fp_mnk = compile_verified_float_fusion(
-                fp_spec_ok, "fp32_fused_mnk", tile_sizes=(3, 4, 3), order="MNK", registry=reg,
-            )
-            fp_nmk = compile_verified_float_fusion(
-                fp_spec_ok, "fp32_fused_nmk", tile_sizes=(2, 5, 4), order="NMK", registry=reg,
-            )
-            fp_bigk = compile_verified_float_fusion(
-                fp_spec_bigk, "fp32_bigk_mnk", tile_sizes=(32, 32, 64), order="MNK",
-            )
-            fp_reject_budget = compile_verified_float_fusion(
-                fp_spec_tight, "fp32_reject_budget", tile_sizes=(3, 4, 3), order="MNK", registry=reg,
-            )
-            fp_reject_tile = compile_verified_float_fusion(
-                fp_spec_ok, "fp32_reject_tile", tile_sizes=(3, 0, 3), order="MNK", registry=reg,
-            )
-
-            self.assertTrue(fp_mnk.certified, fp_mnk.reason)
-            self.assertTrue(fp_nmk.certified, fp_nmk.reason)
-            self.assertTrue(fp_bigk.certified, fp_bigk.reason)
-            self.assertFalse(fp_reject_budget.certified, "Too-tight IEEE-754 budget must be rejected by Lean 4")
-            self.assertFalse(fp_reject_tile.certified, "Zero tile size in float tiling must be rejected by Lean 4")
-            self.assertIsNotNone(fp_mnk.schema)
-            self.assertIn("Pure", fp_mnk.schema.traits.derived)
-            self.assertIsNotNone(fp_nmk.schema)
-            self.assertIn("Pure", fp_nmk.schema.traits.derived)
-
-            # Split-K error-budget certification: accept valid budget, reject too-tight budget
-            splitk_ok_code = export_float_splitk_budget_proof("splitk_f32_ok", 512, 512, elem="f32", eps_num=1, eps_den=5000)
-            splitk_bad_code = export_float_splitk_budget_proof("splitk_f32_bad", 512, 512, elem="f32", eps_num=1, eps_den=1000000)
-            sk_ok, sk_out = verify_lean_code(splitk_ok_code)
-            sk_bad, _ = verify_lean_code(splitk_bad_code)
-            self.assertTrue(sk_ok, f"Split-K valid budget rejected: {sk_out}")
-            self.assertFalse(sk_bad, "Split-K too-tight budget must be rejected by Lean 4")
-
-            # Empirical LLVM JIT check on real IEEE-754 `f32` hardware execution:
-            #  (a) Bit-exactness of 3D tiling: `bitcast<f32->i32>(tiled_mnk ^ fused) == 0`
-            #      AND `bitcast<f32->i32>(tiled_nmk ^ fused) == 0` across ALL 30 elements!
-            #  (b) Certified Higham budget: for ALL 30 elements,
-            #      `|fused[i,j] - unfused[i,j]| <= (1/500000) * ((|A|*|B|)[i,j] + (|A|*|C|)[i,j])`,
-            #      AND nontrivial FP rounding actually occurs (`fused != unfused` on ill-conditioned cancellation).
-            fp_jit_mod = (
-                fp_mnk.unfused_mlir + "\n" + fp_mnk.fused_mlir + "\n"
-                + fp_mnk.tiled_mlir + "\n" + fp_nmk.tiled_mlir + """
-                func.func @check_fp32_fusion_and_tiling(%seed: i32) -> i32 attributes { llvm.emit_c_interface } {
-                  %c0 = arith.constant 0 : index
-                  %c1 = arith.constant 1 : index
-                  %c5 = arith.constant 5 : index
-                  %c6 = arith.constant 6 : index
-                  %c7 = arith.constant 7 : index
-                  %z_i32 = arith.constant 0 : i32
-                  %one_i32 = arith.constant 1 : i32
-                  %z_f32 = arith.constant 0.0 : f32
-                  %eps = arith.constant 2.0e-6 : f32
-                  %scale_a = arith.constant 0.37 : f32
-                  %scale_b = arith.constant 1.29 : f32
-                  %scale_c = arith.constant -1.27 : f32
-                  %big = arith.constant 100.0 : f32
-                  %s_f = arith.sitofp %seed : i32 to f32
-                  %A0 = tensor.generate {
-                  ^bb0(%i: index, %k: index):
-                    %ii = arith.index_cast %i : index to i32
-                    %ki = arith.index_cast %k : index to i32
-                    %if = arith.sitofp %ii : i32 to f32
-                    %kf = arith.sitofp %ki : i32 to f32
-                    %t0 = arith.mulf %if, %scale_a : f32
-                    %t1 = arith.addf %t0, %kf : f32
-                    %t2 = arith.addf %t1, %s_f : f32
-                    tensor.yield %t2 : f32
-                  } : tensor<5x7xf32>
-                  %B0 = tensor.generate {
-                  ^bb0(%k: index, %j: index):
-                    %ki = arith.index_cast %k : index to i32
-                    %ji = arith.index_cast %j : index to i32
-                    %kf = arith.sitofp %ki : i32 to f32
-                    %jf = arith.sitofp %ji : i32 to f32
-                    %t0 = arith.mulf %kf, %scale_b : f32
-                    %t1 = arith.addf %t0, %jf : f32
-                    %t2 = arith.addf %t1, %big : f32
-                    tensor.yield %t2 : f32
-                  } : tensor<7x6xf32>
-                  %C0 = tensor.generate {
-                  ^bb0(%k: index, %j: index):
-                    %ki = arith.index_cast %k : index to i32
-                    %ji = arith.index_cast %j : index to i32
-                    %kf = arith.sitofp %ki : i32 to f32
-                    %jf = arith.sitofp %ji : i32 to f32
-                    %t0 = arith.mulf %kf, %scale_c : f32
-                    %t1 = arith.subf %t0, %jf : f32
-                    %t2 = arith.subf %t1, %big : f32
-                    tensor.yield %t2 : f32
-                  } : tensor<7x6xf32>
-                  %Y_unf = func.call @fp32_fused_mnk_unfused(%A0, %B0, %C0) : (tensor<5x7xf32>, tensor<7x6xf32>, tensor<7x6xf32>) -> tensor<5x6xf32>
-                  %Y_fus = func.call @fp32_fused_mnk_fused(%A0, %B0, %C0) : (tensor<5x7xf32>, tensor<7x6xf32>, tensor<7x6xf32>) -> tensor<5x6xf32>
-                  %Y_mnk = func.call @fp32_fused_mnk(%A0, %B0, %C0) : (tensor<5x7xf32>, tensor<7x6xf32>, tensor<7x6xf32>) -> tensor<5x6xf32>
-                  %Y_nmk = func.call @fp32_fused_nmk(%A0, %B0, %C0) : (tensor<5x7xf32>, tensor<7x6xf32>, tensor<7x6xf32>) -> tensor<5x6xf32>
-                  %res = scf.for %i = %c0 to %c5 step %c1 iter_args(%ai = %z_i32) -> (i32) {
-                    %rj = scf.for %j = %c0 to %c6 step %c1 iter_args(%aj = %ai) -> (i32) {
-                      %vu = tensor.extract %Y_unf[%i, %j] : tensor<5x6xf32>
-                      %vf = tensor.extract %Y_fus[%i, %j] : tensor<5x6xf32>
-                      %vm = tensor.extract %Y_mnk[%i, %j] : tensor<5x6xf32>
-                      %vn = tensor.extract %Y_nmk[%i, %j] : tensor<5x6xf32>
-                      // (a) Check strict bit-exactness of MNK and NMK 3D tiling vs untiled fused kernel
-                      %bf = arith.bitcast %vf : f32 to i32
-                      %bm = arith.bitcast %vm : f32 to i32
-                      %bn = arith.bitcast %vn : f32 to i32
-                      %xm = arith.xori %bf, %bm : i32
-                      %xn = arith.xori %bf, %bn : i32
-                      %tile_err = arith.ori %xm, %xn : i32
-                      // (b) Compute (|A|*|B| + |A|*|C|)[i,j] and check |vf - vu| <= eps * cond
-                      %cond = scf.for %k = %c0 to %c7 step %c1 iter_args(%ak = %z_f32) -> (f32) {
-                        %av = tensor.extract %A0[%i, %k] : tensor<5x7xf32>
-                        %bv = tensor.extract %B0[%k, %j] : tensor<7x6xf32>
-                        %cv = tensor.extract %C0[%k, %j] : tensor<7x6xf32>
-                        %aa = math.absf %av : f32
-                        %ba = math.absf %bv : f32
-                        %ca = math.absf %cv : f32
-                        %p1 = arith.mulf %aa, %ba : f32
-                        %p2 = arith.mulf %aa, %ca : f32
-                        %ps = arith.addf %p1, %p2 : f32
-                        %nk = arith.addf %ak, %ps : f32
-                        scf.yield %nk : f32
-                      }
-                      %diff = arith.subf %vf, %vu : f32
-                      %adiff = math.absf %diff : f32
-                      %bound = arith.mulf %eps, %cond : f32
-                      %viol = arith.cmpf ogt, %adiff, %bound : f32
-                      %viol_i32 = arith.select %viol, %one_i32, %z_i32 : i32
-                      %err = arith.ori %tile_err, %viol_i32 : i32
-                      %out_j = arith.ori %aj, %err : i32
-                      scf.yield %out_j : i32
-                    }
-                    scf.yield %rj : i32
-                  }
-                  return %res : i32
-                }
-                """
-            )
-            for seed in (-13, 0, 7, 1023):
-                self.assertEqual(
-                    jit_run_i32(fp_jit_mod, "check_fp32_fusion_and_tiling", (seed,)),
-                    0,
-                    f"IEEE-754 f32 fusion bound or bit-exact 3D tiling failed for seed={seed}",
-                )
-
-            # 15. Native MLIR IRDL `@proof` Dialect + Zero-Semantic-Gap `MLIR <-> Lean 4 MlirCore` Bridge:
-            #     (a) Register `@proof` dialect natively in MLIR via IRDL (`allow_unregistered_dialects = False`),
-            #         confirm native MLIR Verifier accepts valid `@proof.assert_eq` & rejects mismatched types.
-            #     (b) Pass real MLIR carrying `proof.assert_eq` ghost ops into Lean 4's universally-proved
-            #         `MlirCore.compileVerified` pass, which canonicalizes commutative ops AND erases all
-            #         `proof.*` ghost ops (via `eraseProofs_sound`), then re-emit to MLIR + LLVM JIT!
-            from meta.proof_dialect import (
-                compile_mlir_via_lean_core,
-                compile_stateful_mlir_via_lean_core,
-                register_proof_dialect_in_metamodel,
-                verify_mlir_with_proof_dialect,
-                verify_module_equiv_via_lean_core,
-            )
-
-            register_proof_dialect_in_metamodel(reg)
-            self.assertIn("proof.assert_eq", reg)
-            self.assertIn("Pure", reg.get("proof.assert_eq").schema.traits.derived)
-
-            proof_mlir_good = """
-            module {
-              func.func @poly_with_proof(%x: i32, %y: i32, %z: i32) -> i32 {
-                %s = arith.addi %y, %x : i32
-                %lhs = arith.muli %s, %z : i32
-                %p1 = arith.muli %z, %y : i32
-                %p2 = arith.muli %z, %x : i32
-                %rhs = arith.addi %p1, %p2 : i32
-                "proof.assert_eq"(%lhs, %rhs) : (i32, i32) -> ()
-                return %lhs : i32
-              }
-            }
-            """
-            proof_mlir_false_oblig = """
-            module {
-              func.func @false_proof(%x: i32, %y: i32) -> i32 {
-                %d1 = arith.subi %x, %y : i32
-                %d2 = arith.subi %y, %x : i32
-                "proof.assert_eq"(%d1, %d2) : (i32, i32) -> ()
-                return %d1 : i32
-              }
-            }
-            """
-            proof_mlir_bad_ty = """
-            module {
-              func.func @bad_proof(%x: i32, %y: i64) {
-                "proof.assert_eq"(%x, %y) : (i32, i64) -> ()
-                return
-              }
-            }
-            """
-            self.assertTrue(verify_mlir_with_proof_dialect(proof_mlir_good))
-            self.assertTrue(verify_mlir_with_proof_dialect(proof_mlir_false_oblig))
-            self.assertFalse(verify_mlir_with_proof_dialect(proof_mlir_bad_ty))
-
-            br = compile_mlir_via_lean_core(
-                proof_mlir_good,
-                func_name="poly_with_proof",
-                out_func_name="poly_compiled_by_lean",
-                emit_c_interface=True,
-            )
-            self.assertTrue(br.certified, br.reason)
-            # Confirm Lean 4 discharged `(y+x)*z = z*y + z*x`, erased `proof.assert_eq`,
-            # eliminated ALL 3 dead proof-witness ops (`%p1`, `%p2`, `%rhs`) via universally proved DCE,
-            # and canonicalized operand order!
-            self.assertNotIn("proof.assert_eq", br.compiled_mlir)
-            self.assertIn("arith.addi %arg0, %arg1", br.compiled_mlir)
-            compiled_arith_ops = [ln for ln in br.compiled_mlir.splitlines() if " = arith." in ln]
-            self.assertEqual(len(compiled_arith_ops), 2, f"Expected dead proof-witness ops erased, got:\n{br.compiled_mlir}")
-
-            # Negative semantic test: well-typed MLIR with FALSE `@proof.assert_eq(x-y, y-x)` MUST be rejected by Lean 4!
-            br_false = compile_mlir_via_lean_core(
-                proof_mlir_false_oblig,
-                func_name="false_proof",
-                out_func_name="false_compiled",
-            )
-            self.assertFalse(br_false.certified, "False @proof.assert_eq obligation must be rejected by Lean 4")
-
-            # Execute Lean-compiled MLIR directly on LLVM ExecutionEngine JIT
-            for xv, yv, zv in ((7, 11, 3), (-5, 19, -4), (0x1234567, -99, 17)):
-                expected = ((xv + yv) * zv) & 0xFFFFFFFF
-                if expected >= 0x80000000:
-                    expected -= 0x100000000
-                self.assertEqual(
-                    jit_run_i32(br.compiled_mlir, "poly_compiled_by_lean", (xv, yv, zv)),
-                    expected,
-                    f"Lean MlirCore compiled MLIR JIT mismatch for ({xv}, {yv}, {zv})",
-                )
-
-            # 15b. Nested-Region `scf.if` + Path-Sensitive `@proof.assert_eq` in BOTH branches + Recursive Region-Aware DCE:
-            #      Lean 4 discharges `@proof.assert_eq` inside both `then` and `else` regions for ALL bitwidths `w`,
-            #      canonicalizes commutative ops inside nested regions, erases `@proof.assert_eq` AND eliminates ALL dead
-            #      proof-witness ops inside BOTH regions while preserving captured outer SSA values!
-            proof_mlir_nested_if = """
-            module {
-              func.func @branch_with_proof(%x: i32, %y: i32, %z: i32) -> i32 {
-                %cond = arith.cmpi slt, %x, %y : i32
-                %res = scf.if %cond -> (i32) {
-                  %s = arith.addi %y, %x : i32
-                  %lhs = arith.muli %s, %z : i32
-                  %w0 = arith.muli %z, %y : i32
-                  %w1 = arith.muli %z, %x : i32
-                  %w2 = arith.addi %w0, %w1 : i32
-                  "proof.assert_eq"(%lhs, %w2) : (i32, i32) -> ()
-                  scf.yield %lhs : i32
-                } else {
-                  %a = arith.xori %x, %y : i32
-                  %b = arith.xori %y, %x : i32
-                  "proof.assert_eq"(%a, %b) : (i32, i32) -> ()
-                  scf.yield %a : i32
-                }
-                return %res : i32
-              }
-            }
-            """
-            self.assertTrue(verify_mlir_with_proof_dialect(proof_mlir_nested_if))
-            br_if = compile_mlir_via_lean_core(
-                proof_mlir_nested_if,
-                func_name="branch_with_proof",
-                out_func_name="branch_compiled_by_lean",
-                emit_c_interface=True,
-            )
-            self.assertTrue(br_if.certified, br_if.reason)
-            self.assertNotIn("proof.assert_eq", br_if.compiled_mlir)
-            self.assertIn("scf.if", br_if.compiled_mlir)
-            # Inside the `then` branch, `arith.addi %arg1, %arg0` was canonicalized to `arith.addi %arg0, %arg1`
-            self.assertIn("arith.addi %arg0, %arg1", br_if.compiled_mlir)
-            # Original had 8 arith ops (1 cmpi + 5 in then + 2 in else); recursive region-aware DCE must
-            # eliminate ALL 4 dead proof-witness ops (3 in then + 1 in else), leaving exactly 4 arith ops!
-            nested_arith_ops = [ln for ln in br_if.compiled_mlir.splitlines() if " = arith." in ln]
-            self.assertEqual(
-                len(nested_arith_ops),
-                4,
-                f"Expected recursive region-aware DCE to leave 4 arith ops, got:\n{br_if.compiled_mlir}",
-            )
-            # JIT-execute Lean-compiled nested `scf.if` MLIR across inputs hitting BOTH `then` (x < y) and `else` (x >= y)
-            for xv, yv, zv in ((3, 11, 5), (-10, 4, -7), (15, 3, 9), (7, 7, 13)):
-                expected = (((xv + yv) * zv) if xv < yv else (xv ^ yv)) & 0xFFFFFFFF
-                if expected >= 0x80000000:
-                    expected -= 0x100000000
-                self.assertEqual(
-                    jit_run_i32(br_if.compiled_mlir, "branch_compiled_by_lean", (xv, yv, zv)),
-                    expected,
-                    f"Lean MlirCore nested scf.if JIT mismatch for ({xv}, {yv}, {zv})",
-                )
-
-            # Negative nested-region test: false `@proof.assert_eq` hidden inside the `else` branch MUST be rejected!
-            proof_mlir_nested_bad_else = """
-            module {
-              func.func @branch_bad_else(%x: i32, %y: i32) -> i32 {
-                %cond = arith.cmpi slt, %x, %y : i32
-                %res = scf.if %cond -> (i32) {
-                  %s1 = arith.addi %x, %y : i32
-                  %s2 = arith.addi %y, %x : i32
-                  "proof.assert_eq"(%s1, %s2) : (i32, i32) -> ()
-                  scf.yield %s1 : i32
-                } else {
-                  %d1 = arith.subi %x, %y : i32
-                  %d2 = arith.subi %y, %x : i32
-                  "proof.assert_eq"(%d1, %d2) : (i32, i32) -> ()
-                  scf.yield %d1 : i32
-                }
-                return %res : i32
-              }
-            }
-            """
-            self.assertTrue(verify_mlir_with_proof_dialect(proof_mlir_nested_bad_else))
-            br_if_bad = compile_mlir_via_lean_core(
-                proof_mlir_nested_bad_else,
-                func_name="branch_bad_else",
-            )
-            self.assertFalse(
-                br_if_bad.certified,
-                "False @proof.assert_eq hidden inside scf.if else-branch must be rejected by Lean 4",
-            )
-
-            # 15c. Module-Level `@proof.equiv` Verification across `scf.if` Functions (∀ w : Nat):
-            mod_equiv_good = """
-            module {
-              func.func @spec_if(%x: i32, %y: i32, %z: i32) -> i32 {
-                %c = arith.cmpi slt, %x, %y : i32
-                %r = scf.if %c -> (i32) {
-                  %s = arith.addi %y, %x : i32
-                  %p = arith.muli %s, %z : i32
-                  scf.yield %p : i32
-                } else {
-                  %d = arith.xori %x, %y : i32
-                  scf.yield %d : i32
-                }
-                return %r : i32
-              }
-              func.func @opt_if(%x: i32, %y: i32, %z: i32) -> i32 {
-                %c = arith.cmpi slt, %x, %y : i32
-                %r = scf.if %c -> (i32) {
-                  %p1 = arith.muli %z, %x : i32
-                  %p2 = arith.muli %z, %y : i32
-                  %s = arith.addi %p2, %p1 : i32
-                  scf.yield %s : i32
-                } else {
-                  %d = arith.xori %y, %x : i32
-                  scf.yield %d : i32
-                }
-                return %r : i32
-              }
-              "proof.equiv"() {lhs = @spec_if, rhs = @opt_if} : () -> ()
-            }
-            """
-            self.assertTrue(verify_mlir_with_proof_dialect(mod_equiv_good))
-            eq_ok = verify_module_equiv_via_lean_core(mod_equiv_good)
-            self.assertTrue(eq_ok.certified, eq_ok.reason)
-            self.assertEqual(eq_ok.equiv_pairs, (("spec_if", "opt_if"),))
-
-            mod_equiv_bad = """
-            module {
-              func.func @spec_if(%x: i32, %y: i32) -> i32 {
-                %c = arith.cmpi slt, %x, %y : i32
-                %r = scf.if %c -> (i32) {
-                  %s = arith.addi %x, %y : i32
-                  scf.yield %s : i32
-                } else {
-                  %d = arith.subi %x, %y : i32
-                  scf.yield %d : i32
-                }
-                return %r : i32
-              }
-              func.func @buggy_if(%x: i32, %y: i32) -> i32 {
-                %c = arith.cmpi slt, %x, %y : i32
-                %r = scf.if %c -> (i32) {
-                  %s = arith.addi %y, %x : i32
-                  scf.yield %s : i32
-                } else {
-                  %d = arith.subi %y, %x : i32
-                  scf.yield %d : i32
-                }
-                return %r : i32
-              }
-              "proof.equiv"() {lhs = @spec_if, rhs = @buggy_if} : () -> ()
-            }
-            """
-            self.assertTrue(verify_mlir_with_proof_dialect(mod_equiv_bad))
-            eq_bad = verify_module_equiv_via_lean_core(mod_equiv_bad)
-            self.assertFalse(
-                eq_bad.certified,
-                "Non-equivalent @proof.equiv (bug in scf.if else branch) must be rejected by Lean 4",
-            )
-
-            # 15d. Iterative Loop Region (`scf.for` with `iter_args`) + Embedded `@proof.assert_eq`
-            #      + Loop-Body Canonicalization + Recursive Loop-Body DCE + LLVM JIT!
-            proof_mlir_for = """
-            module {
-              func.func @loop_with_proof(%init: i32, %step_val: i32) -> i32 {
-                %c0 = arith.constant 0 : index
-                %c4 = arith.constant 4 : index
-                %c1 = arith.constant 1 : index
-                %res = scf.for %iv = %c0 to %c4 step %c1 iter_args(%acc = %init) -> (i32) {
-                  %next = arith.addi %step_val, %acc : i32
-                  %witness = arith.addi %acc, %step_val : i32
-                  "proof.assert_eq"(%next, %witness) : (i32, i32) -> ()
-                  scf.yield %next : i32
-                }
-                return %res : i32
-              }
-            }
-            """
-            self.assertTrue(verify_mlir_with_proof_dialect(proof_mlir_for))
-            br_for = compile_mlir_via_lean_core(
-                proof_mlir_for,
-                func_name="loop_with_proof",
-                out_func_name="loop_compiled_by_lean",
-                emit_c_interface=True,
-            )
-            self.assertTrue(br_for.certified, br_for.reason)
-            self.assertNotIn("proof.assert_eq", br_for.compiled_mlir)
-            self.assertIn("scf.for", br_for.compiled_mlir)
-            # Dead `%witness = arith.addi` inside `scf.for` must be eliminated by recursive loop-body DCE!
-            loop_addi_ops = [ln for ln in br_for.compiled_mlir.splitlines() if "arith.addi" in ln]
-            self.assertEqual(
-                len(loop_addi_ops),
-                1,
-                f"Expected loop-body DCE to leave 1 arith.addi, got:\n{br_for.compiled_mlir}",
-            )
-            for init_v, step_v in ((10, 3), (-7, 5), (0x1234567, 19)):
-                expected = (init_v + 4 * step_v) & 0xFFFFFFFF
-                if expected >= 0x80000000:
-                    expected -= 0x100000000
-                self.assertEqual(
-                    jit_run_i32(br_for.compiled_mlir, "loop_compiled_by_lean", (init_v, step_v)),
-                    expected,
-                    f"Lean MlirCore scf.for JIT mismatch for ({init_v}, {step_v})",
-                )
-
-            # Symbolic-bounds `scf.for` (`%lb`, `%ub`, `%st` unknown at compile time):
-            # Lean 4 discharges loop obligations via `runLoopObligs_of_invariant` WITHOUT unrolling!
-            proof_mlir_for_sym = """
-            module {
-              func.func @loop_sym_bounds(%lb: index, %ub: index, %st: index, %init: i32, %d: i32) -> i32 {
-                %res = scf.for %iv = %lb to %ub step %st iter_args(%acc = %init) -> (i32) {
-                  %next = arith.addi %d, %acc : i32
-                  %witness = arith.addi %acc, %d : i32
-                  "proof.assert_eq"(%next, %witness) : (i32, i32) -> ()
-                  scf.yield %next : i32
-                }
-                return %res : i32
-              }
-            }
-            """
-            self.assertTrue(verify_mlir_with_proof_dialect(proof_mlir_for_sym))
-            br_for_sym = compile_mlir_via_lean_core(
-                proof_mlir_for_sym,
-                func_name="loop_sym_bounds",
-                out_func_name="loop_sym_compiled",
-            )
-            self.assertTrue(br_for_sym.certified, br_for_sym.reason)
-            self.assertNotIn("proof.assert_eq", br_for_sym.compiled_mlir)
-            self.assertEqual(
-                len([ln for ln in br_for_sym.compiled_mlir.splitlines() if "arith.addi" in ln]),
-                1,
-                f"Expected symbolic-bound loop DCE to leave 1 arith.addi:\n{br_for_sym.compiled_mlir}",
-            )
-            sym_harness = br_for_sym.compiled_mlir + """
-            func.func @run_sym_loop(%init: i32, %d: i32) -> i32 attributes { llvm.emit_c_interface } {
-              %c2 = arith.constant 2 : index
-              %c9 = arith.constant 9 : index
-              %c2s = arith.constant 2 : index
-              %r = func.call @loop_sym_compiled(%c2, %c9, %c2s, %init, %d) : (index, index, index, i32, i32) -> i32
-              return %r : i32
-            }
-            """
-            # Iterations: iv ∈ {2, 4, 6, 8} -> 4 additions of %d
-            self.assertEqual(jit_run_i32(sym_harness, "run_sym_loop", (100, -7)), 72)
-
-            # Negative loop test: false `@proof.assert_eq` inside `scf.for` body MUST be rejected by Lean 4!
-            proof_mlir_for_bad = """
-            module {
-              func.func @loop_bad_proof(%init: i32, %step_val: i32) -> i32 {
-                %c0 = arith.constant 0 : index
-                %c4 = arith.constant 4 : index
-                %c1 = arith.constant 1 : index
-                %res = scf.for %iv = %c0 to %c4 step %c1 iter_args(%acc = %init) -> (i32) {
-                  %d1 = arith.subi %acc, %step_val : i32
-                  %d2 = arith.subi %step_val, %acc : i32
-                  "proof.assert_eq"(%d1, %d2) : (i32, i32) -> ()
-                  scf.yield %d1 : i32
-                }
-                return %res : i32
-              }
-            }
-            """
-            self.assertTrue(verify_mlir_with_proof_dialect(proof_mlir_for_bad))
-            br_for_bad = compile_mlir_via_lean_core(
-                proof_mlir_for_bad,
-                func_name="loop_bad_proof",
-            )
-            self.assertFalse(
-                br_for_bad.certified,
-                "False @proof.assert_eq inside scf.for body must be rejected by Lean 4",
-            )
-
-            # 15e. Certified Cross-Dialect Lowering (`scf.if → arith.select` via `compileVerifiedPipeline`):
-            #      After `@proof.assert_eq` erasure + DCE empties both branches to yield outer SSA values
-            #      `%t` and `%f`, `ruleScfIfToSelect` lowers the entire `scf.if` to branchless `arith.select`!
-            proof_mlir_lower_if = """
-            module {
-              func.func @if_to_select(%x: i32, %y: i32) -> i32 {
-                %cond = arith.cmpi slt, %x, %y : i32
-                %t = arith.addi %y, %x : i32
-                %f = arith.xori %y, %x : i32
-                %res = scf.if %cond -> (i32) {
-                  %wt = arith.addi %x, %y : i32
-                  "proof.assert_eq"(%t, %wt) : (i32, i32) -> ()
-                  scf.yield %t : i32
-                } else {
-                  %wf = arith.xori %x, %y : i32
-                  "proof.assert_eq"(%f, %wf) : (i32, i32) -> ()
-                  scf.yield %f : i32
-                }
-                return %res : i32
-              }
-            }
-            """
-            self.assertTrue(verify_mlir_with_proof_dialect(proof_mlir_lower_if))
-            br_low = compile_mlir_via_lean_core(
-                proof_mlir_lower_if,
-                func_name="if_to_select",
-                out_func_name="select_lowered_by_lean",
-                enable_lowering=True,
-                emit_c_interface=True,
-            )
-            self.assertTrue(br_low.certified, br_low.reason)
-            self.assertNotIn("proof.assert_eq", br_low.compiled_mlir)
-            self.assertNotIn("scf.if", br_low.compiled_mlir)
-            self.assertIn("arith.select", br_low.compiled_mlir)
-            self.assertIn("arith.addi %arg0, %arg1", br_low.compiled_mlir)
-            self.assertIn("arith.xori %arg0, %arg1", br_low.compiled_mlir)
-            for xv, yv in ((3, 11), (-10, 4), (15, 3), (7, 7)):
-                expected = ((xv + yv) if xv < yv else (xv ^ yv)) & 0xFFFFFFFF
-                if expected >= 0x80000000:
-                    expected -= 0x100000000
-                self.assertEqual(
-                    jit_run_i32(br_low.compiled_mlir, "select_lowered_by_lean", (xv, yv)),
-                    expected,
-                    f"Lean MlirCore lowered arith.select JIT mismatch for ({xv}, {yv})",
-                )
-
-            # 15f. Quantitative IEEE-754 Higham Error-Budget Ghost Op (`@proof.budget`):
-            #      Large `steps = 1024`, `u_den = 2^24 = 16777216` (f32), `factor = 4`,
-            #      `eps = 1/1000` proved in O(1) via Bernoulli-Nat `budget_cert_of_nat` + erased!
-            self.assertIn("proof.budget", reg)
-            proof_mlir_budget_ok = """
-            module {
-              func.func @with_budget(%x: i32, %y: i32) -> i32 {
-                "proof.budget"() {eps_num = 1, eps_den = 1000, u_den = 16777216, steps = 1024, factor = 4} : () -> ()
-                %s = arith.addi %y, %x : i32
-                return %s : i32
-              }
-            }
-            """
-            proof_mlir_budget_fail = """
-            module {
-              func.func @with_bad_budget(%x: i32, %y: i32) -> i32 {
-                "proof.budget"() {eps_num = 1, eps_den = 100000000, u_den = 16777216, steps = 1024, factor = 4} : () -> ()
-                %s = arith.addi %y, %x : i32
-                return %s : i32
-              }
-            }
-            """
-            self.assertTrue(verify_mlir_with_proof_dialect(proof_mlir_budget_ok))
-            self.assertTrue(verify_mlir_with_proof_dialect(proof_mlir_budget_fail))
-
-            br_b_ok = compile_mlir_via_lean_core(
-                proof_mlir_budget_ok,
-                func_name="with_budget",
-                out_func_name="budget_compiled",
-            )
-            self.assertTrue(br_b_ok.certified, br_b_ok.reason)
-            self.assertNotIn("proof.budget", br_b_ok.compiled_mlir)
-
-            br_b_fail = compile_mlir_via_lean_core(
-                proof_mlir_budget_fail,
-                func_name="with_bad_budget",
-            )
-            self.assertFalse(
-                br_b_fail.certified,
-                "Impossible tight @proof.budget must be rejected by Lean 4",
-            )
-
-            # 15g. Stateful Memory (`memref.alloc` / `memref.load` / `memref.store`) + `scf.for`
-            #      + `@proof.assert_eq` + Effect-Aware Recursive DCE + Certified LICM + LLVM JIT!
-            proof_mlir_mem_licm = """
-            module {
-              func.func @mem_loop_licm(%a: i32, %b: i32) -> i32 {
-                %buf = memref.alloc() : memref<4xi32>
-                %c0 = arith.constant 0 : index
-                %c4 = arith.constant 4 : index
-                %c1 = arith.constant 1 : index
-                scf.for %iv = %c0 to %c4 step %c1 {
-                  %inv1 = arith.addi %a, %b : i32
-                  %inv2 = arith.muli %inv1, %a : i32
-                  %w = arith.addi %b, %a : i32
-                  "proof.assert_eq"(%inv1, %w) : (i32, i32) -> ()
-                  memref.store %inv2, %buf[%iv] : memref<4xi32>
-                }
-                %c3 = arith.constant 3 : index
-                %r0 = memref.load %buf[%c0] : memref<4xi32>
-                %r3 = memref.load %buf[%c3] : memref<4xi32>
-                %sum = arith.addi %r0, %r3 : i32
-                return %sum : i32
-              }
-            }
-            """
-            self.assertTrue(verify_mlir_with_proof_dialect(proof_mlir_mem_licm))
-            br_mem = compile_stateful_mlir_via_lean_core(
-                proof_mlir_mem_licm,
-                func_name="mem_loop_licm",
-                out_func_name="mem_licm_compiled",
-                emit_c_interface=True,
-            )
-            self.assertTrue(br_mem.certified, br_mem.reason)
-            self.assertNotIn("proof.assert_eq", br_mem.compiled_mlir)
-            self.assertIn("memref.alloc", br_mem.compiled_mlir)
-            self.assertIn("memref.store", br_mem.compiled_mlir)
-            self.assertIn("memref.load", br_mem.compiled_mlir)
-            self.assertIn("scf.for", br_mem.compiled_mlir)
-
-            # Verify effect-aware DCE erased dead `%w` (only 2 `arith.addi`: hoisted `%inv1` + final `%sum`)
-            # AND certified LICM hoisted BOTH `%inv1 = arith.addi` and `%inv2 = arith.muli` BEFORE `scf.for`,
-            # leaving ONLY `memref.store` inside the `scf.for` body!
-            mem_lines = [ln.strip() for ln in br_mem.compiled_mlir.splitlines()]
-            for_idx = next(i for i, ln in enumerate(mem_lines) if ln.startswith("scf.for "))
-            end_for_idx = next(i for i in range(for_idx + 1, len(mem_lines)) if mem_lines[i] == "}")
-            pre_loop = mem_lines[:for_idx]
-            in_loop = mem_lines[for_idx + 1 : end_for_idx]
-            self.assertTrue(
-                any("arith.addi" in ln for ln in pre_loop) and any("arith.muli" in ln for ln in pre_loop),
-                f"Expected LICM to hoist arith.addi & arith.muli before scf.for:\n{br_mem.compiled_mlir}",
-            )
-            self.assertEqual(
-                len([ln for ln in mem_lines if "arith.addi" in ln]),
-                2,
-                f"Expected effect-aware DCE to eliminate dead %w:\n{br_mem.compiled_mlir}",
-            )
-            self.assertEqual(
-                len(in_loop),
-                1,
-                f"Expected only memref.store remaining inside scf.for after LICM + DCE:\n{br_mem.compiled_mlir}",
-            )
-            self.assertTrue(in_loop[0].startswith("memref.store "))
-
-            # Bit-exact LLVM ExecutionEngine JIT verification across edge cases
-            for av, bv in ((7, 5), (-11, 23), (0x12345, -77), (0x7FFFFFFF, 2)):
-                expected = (2 * ((av + bv) * av)) & 0xFFFFFFFF
-                if expected >= 0x80000000:
-                    expected -= 0x100000000
-                self.assertEqual(
-                    jit_run_i32(br_mem.compiled_mlir, "mem_licm_compiled", (av, bv)),
-                    expected,
-                    f"Lean MlirMemCore stateful LICM JIT mismatch for ({av}, {bv})",
-                )
-
-            # Zero-trip loop soundness test: LICM hoists pure total arith ops before a 0-trip loop safely!
-            proof_mlir_mem_0trip = """
-            module {
-              func.func @mem_loop_0trip(%a: i32, %b: i32) -> i32 {
-                %buf = memref.alloc() : memref<4xi32>
-                %c0 = arith.constant 0 : index
-                %c4 = arith.constant 4 : index
-                %c1 = arith.constant 1 : index
-                memref.store %a, %buf[%c0] : memref<4xi32>
-                scf.for %iv = %c4 to %c4 step %c1 {
-                  %inv1 = arith.addi %a, %b : i32
-                  %inv2 = arith.muli %inv1, %a : i32
-                  memref.store %inv2, %buf[%iv] : memref<4xi32>
-                }
-                %r0 = memref.load %buf[%c0] : memref<4xi32>
-                return %r0 : i32
-              }
-            }
-            """
-            self.assertTrue(verify_mlir_with_proof_dialect(proof_mlir_mem_0trip))
-            br_0trip = compile_stateful_mlir_via_lean_core(
-                proof_mlir_mem_0trip,
-                func_name="mem_loop_0trip",
-                out_func_name="mem_0trip_compiled",
-                emit_c_interface=True,
-            )
-            self.assertTrue(br_0trip.certified, br_0trip.reason)
-            z_lines = [ln.strip() for ln in br_0trip.compiled_mlir.splitlines()]
-            z_for = next(i for i, ln in enumerate(z_lines) if ln.startswith("scf.for "))
-            self.assertTrue(
-                any("arith.addi" in ln for ln in z_lines[:z_for])
-                and any("arith.muli" in ln for ln in z_lines[:z_for]),
-                f"Expected LICM to hoist before 0-trip scf.for:\n{br_0trip.compiled_mlir}",
-            )
-            self.assertEqual(jit_run_i32(br_0trip.compiled_mlir, "mem_0trip_compiled", (42, 99)), 42)
-            self.assertEqual(jit_run_i32(br_0trip.compiled_mlir, "mem_0trip_compiled", (-123, 7)), -123)
-
-            # Negative stateful test: false `@proof.assert_eq` inside stateful `memref` loop MUST be rejected!
-            proof_mlir_mem_bad = """
-            module {
-              func.func @mem_loop_bad(%a: i32, %b: i32) -> i32 {
-                %buf = memref.alloc() : memref<4xi32>
-                %c0 = arith.constant 0 : index
-                %c4 = arith.constant 4 : index
-                %c1 = arith.constant 1 : index
-                scf.for %iv = %c0 to %c4 step %c1 {
-                  %d1 = arith.subi %a, %b : i32
-                  %d2 = arith.subi %b, %a : i32
-                  "proof.assert_eq"(%d1, %d2) : (i32, i32) -> ()
-                  memref.store %d1, %buf[%iv] : memref<4xi32>
-                }
-                %r0 = memref.load %buf[%c0] : memref<4xi32>
-                return %r0 : i32
-              }
-            }
-            """
-            self.assertTrue(verify_mlir_with_proof_dialect(proof_mlir_mem_bad))
-            br_mem_bad = compile_stateful_mlir_via_lean_core(
-                proof_mlir_mem_bad,
-                func_name="mem_loop_bad",
-            )
-            self.assertFalse(
-                br_mem_bad.certified,
-                "False @proof.assert_eq inside stateful memref scf.for must be rejected by Lean 4",
-            )
-
-        print(f"\nODS Differential checked: {checked} arith + {cast_checked} cast + {rep1.checked} ir-slice = {checked + cast_checked + rep1.checked} cases (0 false accept, 0 false reject)")
+        # 6. ODS Type Constraint Modeling Coverage & Ranked/Unranked Differential Audit
+        ods_type_opaques = [
+            (nm, o.id)
+            for nm in sorted(reg.names())
+            for o in reg.get(nm).schema.traits.opaque
+            if o.id.startswith("ods.type:")
+        ]
+        # After recognizing CPred<"(true)">, multi-clause Or, and 3-sign int unions,
+        # `ods.type` opaque count across the 8 builtin dialects drops sharply (from 56 -> <= 35).
+        self.assertLessEqual(
+            len(ods_type_opaques),
+            35,
+            f"Too many ods.type opaques ({len(ods_type_opaques)}): {ods_type_opaques[:10]}",
+        )
+
+        # Ranked vs Unranked differential checks against native MLIR Verifier
+        ranked_checks = [
+            # memref.load requires ranked memref (rejects memref<*xi32>!)
+            (
+                "memref.load",
+                {"memref": "memref<*xi32>"},
+                {"result": "i32"},
+                'func.func @f(%m: memref<*xi32>) -> i32 { %r = "memref.load"(%m) : (memref<*xi32>) -> (i32)\n return %r : i32 }',
+                False,
+            ),
+            (
+                "memref.load",
+                {"memref": "memref<i32>"},
+                {"result": "i32"},
+                'func.func @f(%m: memref<i32>) -> i32 { %r = "memref.load"(%m) : (memref<i32>) -> (i32)\n return %r : i32 }',
+                True,
+            ),
+            # tensor.rank accepts BOTH ranked and unranked tensors (tensor<*xf32> & tensor<4xf32>)
+            (
+                "tensor.rank",
+                {"tensor": "tensor<*xf32>"},
+                {"result": "index"},
+                'func.func @f(%t: tensor<*xf32>) -> index { %r = "tensor.rank"(%t) : (tensor<*xf32>) -> (index)\n return %r : index }',
+                True,
+            ),
+            (
+                "tensor.rank",
+                {"tensor": "tensor<4xf32>"},
+                {"result": "index"},
+                'func.func @f(%t: tensor<4xf32>) -> index { %r = "tensor.rank"(%t) : (tensor<4xf32>) -> (index)\n return %r : index }',
+                True,
+            ),
+            # tensor.extract requires ranked tensor (rejects unranked tensor<*xf32>!)
+            (
+                "tensor.extract",
+                {"tensor": "tensor<*xf32>"},
+                {"result": "f32"},
+                'func.func @f(%t: tensor<*xf32>) -> f32 { %r = "tensor.extract"(%t) : (tensor<*xf32>) -> (f32)\n return %r : f32 }',
+                False,
+            ),
+            # arith.addi rejects unsigned/signed integers (ui32, si32) and accepts signless i32
+            (
+                "arith.addi",
+                {"lhs": "ui32", "rhs": "ui32"},
+                {"result": "ui32"},
+                'func.func @f(%a: ui32, %b: ui32) -> ui32 { %r = "arith.addi"(%a, %b) : (ui32, ui32) -> (ui32)\n return %r : ui32 }',
+                False,
+            ),
+            (
+                "arith.addi",
+                {"lhs": "si32", "rhs": "si32"},
+                {"result": "si32"},
+                'func.func @f(%a: si32, %b: si32) -> si32 { %r = "arith.addi"(%a, %b) : (si32, si32) -> (si32)\n return %r : si32 }',
+                False,
+            ),
+        ]
+        for op_nm, ins_m, outs_m, mlir_src, expected_ok in ranked_checks:
+            v = check_instance(reg.get(op_nm).schema, ins_m, outs_m)
+            mlir_ok = True
+            with ir.Context() as ctx:
+                try:
+                    mod = ir.Module.parse(mlir_src, ctx)
+                    mod.operation.verify()
+                except Exception:
+                    mlir_ok = False
+            self.assertEqual(mlir_ok, expected_ok, f"MLIR expectation mismatch on {op_nm} {ins_m}")
+            if expected_ok:
+                self.assertIn(v.status, ("accept", "unknown"), f"False reject on {op_nm} {ins_m}: {v}")
+            else:
+                self.assertEqual(v.status, "reject", f"False accept on {op_nm} {ins_m}: {v}")
+
+        # 7. Fully declarative tensor.cast / tensor.bitcast, tensor.dim / memref.dim,
+        #    func.call_indirect, and named linalg contractions differential checks!
+        self.assertEqual(reg.get("tensor.cast").schema.traits.opaque, ())
+        self.assertEqual(reg.get("tensor.bitcast").schema.traits.opaque, ())
+        self.assertNotIn("iface.verify:ShapedDimOpInterface", [o.id for o in reg.get("tensor.dim").schema.traits.opaque])
+        self.assertNotIn("iface.verify:ShapedDimOpInterface", [o.id for o in reg.get("memref.dim").schema.traits.opaque])
+        self.assertNotIn("ods.TypesMatchWith:func.call_indirect", [o.id for o in reg.get("func.call_indirect").schema.traits.opaque])
+
+        tensor_cast_cases = (
+            ("tensor.cast", "tensor<4xi32>", "tensor<?xi32>", True),
+            ("tensor.cast", "tensor<*xi32>", "tensor<4xi32>", True),
+            ("tensor.cast", "tensor<4xi32>", "tensor<8xi32>", False),
+            ("tensor.cast", "tensor<4xi32>", "tensor<4xf32>", False),
+            ("tensor.cast", "tensor<4xi32>", "tensor<4xui32>", False),
+            ("tensor.bitcast", "tensor<4xi32>", "tensor<4xf32>", True),
+            ("tensor.bitcast", "tensor<4xi32>", "tensor<?xf32>", True),
+            ("tensor.bitcast", "tensor<*xi32>", "tensor<4xf32>", True),
+            ("tensor.bitcast", "tensor<4xui32>", "tensor<4xf32>", True),
+            ("tensor.bitcast", "tensor<4xi32>", "tensor<4xi64>", False),
+            ("tensor.bitcast", "tensor<4xi32>", "tensor<4xindex>", False),
+            ("tensor.bitcast", "tensor<4xi32>", "tensor<8xf32>", False),
+        )
+        for op_nm, ti, to, expected_ok in tensor_cast_cases:
+            s = reg.get(op_nm).schema
+            v = check_instance(s, {"source": ti}, {"dest": to})
+            src = f'func.func @f(%a: {ti}) -> {to} {{\n  %r = "{op_nm}"(%a) : ({ti}) -> ({to})\n  return %r : {to}\n}}'
+            mlir_ok = True
+            with ir.Context() as ctx:
+                try:
+                    mod = ir.Module.parse(src, ctx)
+                    mod.operation.verify()
+                except Exception:
+                    mlir_ok = False
+            self.assertEqual(mlir_ok, expected_ok, f"MLIR expectation mismatch on {op_nm}({ti} -> {to})")
+            if expected_ok:
+                self.assertEqual(v.status, "accept", f"Expected accept on {op_nm}({ti} -> {to}): {v}")
+            else:
+                self.assertEqual(v.status, "reject", f"False accept on {op_nm}({ti} -> {to}): {v}")
+
+        # func.call_indirect FnT <-> operand/result unification
+        g_ci = GraphImpl(
+            inputs=("fn", "a", "b"),
+            outputs=("y",),
+            body=_single_block([
+                Node("ci", "func.call_indirect", ("fn", "a", "b"), ("y",)),
+            ]),
+        )
+        s_ci = derive_composite("ods.call_ind", g_ci, reg).schema
+        self.assertEqual(
+            check_instance(s_ci, {"fn": "(i32, f32) -> (f64)", "a": "i32", "b": "f32"}, {"y": "f64"}).status,
+            "accept",
+        )
+        self.assertEqual(
+            check_instance(s_ci, {"fn": "(i32, f32) -> (f64)", "a": "i64", "b": "f32"}, {"y": "f64"}).status,
+            "reject",
+        )
+        self.assertEqual(
+            check_instance(s_ci, {"fn": "(i32, f32) -> (f64)", "a": "i32", "b": "f32"}, {"y": "i32"}).status,
+            "reject",
+        )
+
+        # Named linalg contractions (`batch_matvec`, `mmt4d`) IndexingMap alignment
+        g_bmv = GraphImpl(
+            inputs=("A", "B", "C"),
+            outputs=("Y",),
+            body=_single_block([
+                Node("bmv", "linalg.batch_matvec", ("A", "B", "C"), ("Y",), props={"operandSegmentSizes": (2, 1)}),
+            ]),
+        )
+        s_bmv = derive_composite("ods.bmv", g_bmv, reg).schema
+        self.assertEqual(
+            check_instance(s_bmv, {"A": "tensor<2x4x8xf32>", "B": "tensor<2x8xf32>", "C": "tensor<2x4xf32>"}, {"Y": "tensor<2x4xf32>"}).status,
+            "accept",
+        )
+        self.assertEqual(
+            check_instance(s_bmv, {"A": "tensor<2x4x8xf32>", "B": "tensor<3x8xf32>", "C": "tensor<2x4xf32>"}, {"Y": "tensor<2x4xf32>"}).status,
+            "reject",
+        )
+
+        print(
+            f"\nODS Differential checked: {checked} arith + {cast_checked} cast + {rep1.checked} ir-slice + "
+            f"{len(ranked_checks)} ranked/sign + {len(tensor_cast_cases)} tensor-cast = "
+            f"{checked + cast_checked + rep1.checked + len(ranked_checks) + len(tensor_cast_cases)} cases (0 false accept, 0 false reject); "
+            f"ods.type opaques = {len(ods_type_opaques)}"
+        )
         print("ODS Import Ledgers:")
         for dia, info in ledgers.items():
             print(" ", info)
+
+
+class TestLeanModelingMechanisms(unittest.TestCase):
+    """Tests Lean 4 formal modeling mechanisms integrated into `model/meta/lean_model.py`:
+      1. 6-dim Schema Refinement (`Φ_user ⊨ Φ_comp`) with concrete counterexamples
+      2. Proof-Carrying Derived Trait Witnessing (`Pure`, `Speculatable`, `IsolatedFromAbove`,
+         `SameOperandsAndResultType`, `InferType`)
+      3. Symbolic Type/Shape/Width Obligation Discharge over `MetaModel.MlirTy`
+    """
+
+    def test_lean_modeling_mechanisms(self):
+        from meta.constraints import And, BroadcastTail, Or, Permute, RankCmp, RankEq, RankReduce, ShapeEq, Signless, WidthOrder
+        from meta.schema import EffectsSpec, PortGroup, Schema, StructureSpec, TraitsSpec
+        from meta.lean_model import (
+            certify_composite_traits,
+            check_schema_refinement,
+            find_lean_bin,
+            verify_modeling_obligation,
+        )
+        from meta.ods_adapter import import_dialect
+
+        if find_lean_bin() is None:
+            self.skipTest("Lean 4 binary not available")
+
+        reg = Registry()
+        for dia in ("arith", "memref", "func", "tensor"):
+            import_dialect(dia, reg)
+
+        # ------------------------------------------------------------------
+        # 1. Symbolic Type/Shape/Width Modeling Obligations (0 sorryAx)
+        # ------------------------------------------------------------------
+        ta, tb, tc = TVar("a"), TVar("b"), TVar("c")
+
+        # 1a. WidthOrder transitivity: width(a) < width(b) ∧ width(b) < width(c) ⊨ width(a) < width(c)
+        ob_w = verify_modeling_obligation(
+            [WidthOrder(ta, "<", tb), WidthOrder(tb, "<", tc)],
+            WidthOrder(ta, "<", tc),
+        )
+        self.assertTrue(ob_w.proved, f"WidthOrder transitivity failed: {ob_w.lean_output}")
+
+        # 1b. ShapeEq ⊨ ShapeCompat
+        ob_sc = verify_modeling_obligation([ShapeEq(ta, tb)], ShapeCompat(ta, tb))
+        self.assertTrue(ob_sc.proved, f"ShapeEq -> ShapeCompat failed: {ob_sc.lean_output}")
+
+        # 1c. Permute(a, b, [1, 0]) ⊨ RankEq(a, b)
+        ob_perm = verify_modeling_obligation(
+            [Permute(ta, tb, AttrVal((1, 0)))],
+            RankEq(ta, tb),
+        )
+        self.assertTrue(ob_perm.proved, f"Permute -> RankEq failed: {ob_perm.lean_output}")
+
+        # 1d. RankReduce(a, b) ∧ RankCmp(a, "<=", 4) ⊨ RankCmp(b, "<=", 4)
+        ob_rr = verify_modeling_obligation(
+            [RankReduce(ta, tb), RankCmp(ta, "<=", 4)],
+            RankCmp(tb, "<=", 4),
+        )
+        self.assertTrue(ob_rr.proved, f"RankReduce rank bound failed: {ob_rr.lean_output}")
+
+        # 1e. BroadcastTail commutativity & ShapeCompat symmetry
+        ob_bc = verify_modeling_obligation([BroadcastTail(ta, tb, tc)], BroadcastTail(tb, ta, tc))
+        self.assertTrue(ob_bc.proved, f"BroadcastTail commutativity failed: {ob_bc.lean_output}")
+
+        ob_sym = verify_modeling_obligation([ShapeCompat(ta, tb)], ShapeCompat(tb, ta))
+        self.assertTrue(ob_sym.proved, f"ShapeCompat symmetry failed: {ob_sym.lean_output}")
+
+        # 1f. Negative: ShapeCompat(a, b) ⊭ ShapeEq(a, b) (must NOT be proved!)
+        ob_bad = verify_modeling_obligation([ShapeCompat(ta, tb)], ShapeEq(ta, tb))
+        self.assertFalse(ob_bad.proved, "False entailment ShapeCompat |- ShapeEq must be rejected")
+
+        # ------------------------------------------------------------------
+        # 2. 6-Dim Schema Refinement (`Φ_user ⊨ Φ_comp`) on Real ODS Composites
+        # ------------------------------------------------------------------
+        g_fma = GraphImpl(
+            inputs=("a", "b", "c"),
+            outputs=("y",),
+            body=_single_block([
+                Node("m", "arith.muli", ("a", "b"), ("t",), props={"overflowFlags": "none"}),
+                Node("a", "arith.addi", ("t", "c"), ("y",), props={"overflowFlags": "none"}),
+            ]),
+        )
+        fma_op = derive_composite("ods.fma", g_fma, reg)
+        comp_fma = fma_op.schema
+
+        # 2a. Valid narrower user specification: exact signless 32-bit integer FMA
+        user_fma_i32 = Schema(
+            name="user.fma_i32",
+            inputs=(PortGroup("a"), PortGroup("b"), PortGroup("c")),
+            outputs=(PortGroup("y"),),
+            constraints=(
+                Eq(TVar("a"), parse_type("i32")),
+                Eq(TVar("b"), parse_type("i32")),
+                Eq(TVar("c"), parse_type("i32")),
+                Eq(TVar("y"), parse_type("i32")),
+            ),
+            effects=EffectsSpec(effects=(), may_ub=False, may_not_terminate=False, unknown_effects=False),
+            traits=TraitsSpec(derived=("Pure", "Speculatable", "IsolatedFromAbove", "SameOperandsAndResultType")),
+        )
+        rep_ok = check_schema_refinement(user_fma_i32, comp_fma)
+        self.assertEqual(rep_ok.status, "certified", f"Expected certified refinement: {rep_ok}")
+        self.assertTrue(rep_ok.lean_certified)
+        self.assertTrue(rep_ok.ledger.is_clean, f"Expected clean VerdictLedger: {rep_ok.ledger}")
+        self.assertNotIn("sorryAx", rep_ok.ledger.lean_axioms)
+        self.assertIsNotNone(rep_ok.obligations)
+        self.assertEqual(rep_ok.obligations.open_fields, ())
+
+        # 2b. Valid polymorphic refinement: any signless integer scalar FMA
+        user_fma_int = Schema(
+            name="user.fma_signless_int",
+            inputs=(PortGroup("a"), PortGroup("b"), PortGroup("c")),
+            outputs=(PortGroup("y"),),
+            constraints=(
+                Eq(TVar("a"), TVar("b")),
+                Eq(TVar("b"), TVar("c")),
+                Eq(TVar("c"), TVar("y")),
+                KindIn(TVar("a"), frozenset({"int"})),
+                Signless(TVar("a")),
+            ),
+            effects=EffectsSpec(effects=(), may_ub=False, may_not_terminate=False, unknown_effects=False),
+            traits=TraitsSpec(derived=("Pure", "Speculatable", "IsolatedFromAbove", "SameOperandsAndResultType")),
+        )
+        rep_poly = check_schema_refinement(user_fma_int, comp_fma)
+        self.assertEqual(rep_poly.status, "certified", f"Expected polymorphic certified refinement: {rep_poly}")
+        self.assertTrue(rep_poly.lean_certified)
+
+        # 2c. Negative (Dim 1 — missing Signless): user forgets `Signless` -> counterexample (`ui32` or `si32`)!
+        user_fma_nosign = Schema(
+            name="user.fma_nosign",
+            inputs=(PortGroup("a"), PortGroup("b"), PortGroup("c")),
+            outputs=(PortGroup("y"),),
+            constraints=(
+                Eq(TVar("a"), TVar("b")),
+                Eq(TVar("b"), TVar("c")),
+                Eq(TVar("c"), TVar("y")),
+                KindIn(TVar("a"), frozenset({"int"})),
+            ),
+            effects=EffectsSpec(),
+        )
+        rep_nosign = check_schema_refinement(user_fma_nosign, comp_fma)
+        self.assertEqual(rep_nosign.status, "rejected", f"Missing Signless must be rejected: {rep_nosign}")
+        self.assertIsNotNone(rep_nosign.counterexample)
+        self.assertIn(rep_nosign.counterexample["a"], ("ui32", "si32"))
+
+        # 2d. Negative (Dim 1 — allows float): user allows signless-int OR float -> counterexample (`f32`)!
+        user_fma_float = Schema(
+            name="user.fma_float",
+            inputs=(PortGroup("a"), PortGroup("b"), PortGroup("c")),
+            outputs=(PortGroup("y"),),
+            constraints=(
+                Eq(TVar("a"), TVar("b")),
+                Eq(TVar("b"), TVar("c")),
+                Eq(TVar("c"), TVar("y")),
+                Or((
+                    And((KindIn(TVar("a"), frozenset({"int"})), Signless(TVar("a")))),
+                    KindIn(TVar("a"), frozenset({"float"})),
+                )),
+            ),
+            effects=EffectsSpec(),
+        )
+        rep_flt = check_schema_refinement(user_fma_float, comp_fma)
+        self.assertEqual(rep_flt.status, "rejected")
+        self.assertIsNotNone(rep_flt.counterexample)
+        self.assertIn("f", rep_flt.counterexample["a"])
+
+        # 2e. Negative (Dim 5 — Effects): user claims Pure on a composite that writes to external memref!
+        g_store = GraphImpl(
+            inputs=("v", "buf"),
+            outputs=(),
+            body=_single_block([
+                Node("st", "memref.store", ("v", "buf"), ()),
+            ]),
+        )
+        comp_store = derive_composite("ods.write_buf", g_store, reg).schema
+        user_claim_pure = Schema(
+            name="user.fake_pure_write",
+            inputs=comp_store.inputs,
+            outputs=comp_store.outputs,
+            constraints=comp_store.constraints,
+            effects=EffectsSpec(effects=(), may_ub=False, may_not_terminate=False, unknown_effects=False),
+            traits=TraitsSpec(derived=("Pure",), opaque=comp_store.traits.opaque),
+        )
+        rep_eff = check_schema_refinement(user_claim_pure, comp_store)
+        self.assertEqual(rep_eff.status, "rejected")
+        self.assertTrue(any(f.dimension == "effects" for f in rep_eff.failures))
+
+        # 2f. Negative (Dim 3 — Structure/Isolation): user omits capture of outer SSA value `%k`!
+        g_cap = GraphImpl(
+            inputs=("a",),
+            outputs=("y",),
+            body=_single_block([
+                Node("add", "arith.addi", ("a", "k"), ("y",), props={"overflowFlags": "none"}),
+            ]),
+        )
+        comp_cap = derive_composite("ods.add_captured", g_cap, reg).schema
+        self.assertIn("k", comp_cap.structure.captures)
+        user_iso = Schema(
+            name="user.claim_isolated",
+            inputs=(PortGroup("a"),),
+            outputs=(PortGroup("y"),),
+            constraints=(Eq(TVar("a"), parse_type("i32")), Eq(TVar("y"), parse_type("i32"))),
+            structure=StructureSpec(isolated_from_above=True, captures=()),
+            effects=EffectsSpec(),
+        )
+        rep_cap = check_schema_refinement(user_iso, comp_cap)
+        self.assertEqual(rep_cap.status, "rejected")
+        self.assertTrue(any(f.dimension == "structure" for f in rep_cap.failures))
+
+        # 2g. Negative (Dim 4 — Symbols): user fails to declare external `@helper` symbol!
+        g_call = GraphImpl(
+            inputs=("a",),
+            outputs=("y",),
+            body=_single_block([
+                Node("c0", "func.call", ("a",), ("y",), props={"callee": "helper"}),
+            ]),
+        )
+        comp_call = derive_composite("ods.call_helper", g_call, reg).schema
+        user_nosym = Schema(
+            name="user.no_sym",
+            inputs=(PortGroup("a"),),
+            outputs=(PortGroup("y"),),
+            effects=comp_call.effects,
+            free_syms=(),
+            traits=comp_call.traits,
+        )
+        rep_sym = check_schema_refinement(user_nosym, comp_call)
+        self.assertEqual(rep_sym.status, "rejected")
+        self.assertTrue(any(f.dimension == "symbols" for f in rep_sym.failures))
+
+        # ------------------------------------------------------------------
+        # 3. Proof-Carrying Derived Trait Witnessing (0 sorryAx)
+        # ------------------------------------------------------------------
+        cert_fma = certify_composite_traits(
+            fma_op,
+            reg,
+            traits_to_check=("Pure", "Speculatable", "IsolatedFromAbove", "SameOperandsAndResultType", "InferType"),
+        )
+        self.assertTrue(cert_fma.ok, f"Failed to certify ods.fma traits: {cert_fma}")
+        self.assertTrue(cert_fma.ledger.is_clean, f"Expected clean trait ledger: {cert_fma.ledger}")
+        self.assertEqual(
+            set(cert_fma.certified_traits),
+            {"Pure", "Speculatable", "IsolatedFromAbove", "SameOperandsAndResultType", "InferType"},
+        )
+
+        # 4. Structured ObligationRecord (`Needs` structure) & VerdictLedger for open obligations
+        from meta.constraints import IsStatic
+        from meta.lean_model import verify_lean_code
+        user_ext = Schema(
+            name="user.ext_a",
+            inputs=(PortGroup("a"),),
+            outputs=(),
+            constraints=(KindIn(TVar("a"), frozenset({"ext"})),),
+            effects=EffectsSpec(),
+        )
+        comp_ext = Schema(
+            name="comp.ext_static",
+            inputs=(PortGroup("a"),),
+            outputs=(),
+            constraints=(IsStatic(TVar("a")),),
+            effects=EffectsSpec(),
+        )
+        rep_open = check_schema_refinement(user_ext, comp_ext)
+        self.assertEqual(rep_open.status, "unknown")
+        self.assertIsNotNone(rep_open.obligations)
+        self.assertEqual(len(rep_open.obligations.open_fields), 1)
+        self.assertIn("structure Needs where", rep_open.obligations.lean_skeleton)
+        self.assertFalse(rep_open.ledger.is_clean)
+        ok_skel, out_skel = verify_lean_code(rep_open.obligations.lean_skeleton, import_metamodel=True)
+        self.assertTrue(ok_skel, f"Generated Needs skeleton failed Lean 4 check: {out_skel}")
+
+        # Local-effect-eliminated composite (`memref.alloca` + `store` + `load`) certifies `Pure` + `IsolatedFromAbove`
+        g_scratch = GraphImpl(
+            inputs=("v",),
+            outputs=("out",),
+            body=_single_block([
+                Node("a", "memref.alloca", (), ("buf",), props={"operandSegmentSizes": (0, 0)}),
+                Node("st", "memref.store", ("v", "buf"), ()),
+                Node("ld", "memref.load", ("buf",), ("out",)),
+            ]),
+        )
+        scratch_op = derive_composite("ods.scratch_id", g_scratch, reg)
+        cert_scratch = certify_composite_traits(
+            scratch_op,
+            reg,
+            traits_to_check=("Pure", "IsolatedFromAbove"),
+        )
+        self.assertTrue(cert_scratch.ok, f"Failed to certify ods.scratch_id: {cert_scratch}")
+
+        # Negative: escaping `memref.alloca` MUST fail `Pure` witness certification!
+        g_esc = GraphImpl(
+            inputs=(),
+            outputs=("buf",),
+            body=_single_block([
+                Node("a", "memref.alloca", (), ("buf",), props={"operandSegmentSizes": (0, 0)}),
+            ]),
+        )
+        esc_op = derive_composite("ods.esc_alloc", g_esc, reg)
+        cert_esc = certify_composite_traits(esc_op, reg, traits_to_check=("Pure",))
+        self.assertFalse(cert_esc.ok, "Escaping alloca must NOT receive a Pure Lean 4 witness")
+        self.assertEqual(cert_esc.certified_traits, ())
+
+        print(
+            f"\nLean 4 Modeling Mechanisms: obligations=4/4+1neg, "
+            f"refinement=2cert+5neg(cex={rep_nosign.counterexample}), "
+            f"trait_witnesses={len(cert_fma.certified_traits)}+{len(cert_scratch.certified_traits)}+1neg (0 sorryAx)"
+        )
+
+    def test_16_ssa_dominance_and_multiblock_cfg(self) -> None:
+        from meta.dominance import (
+            compute_dominators,
+            dominates,
+            verify_region_dominance,
+        )
+
+        # 1. Valid diamond CFG: entry -> (left, right) -> merge
+        diamond = Region(
+            blocks=(
+                Block("entry", ("x",), (
+                    Node("n0", "arith.addi", ("x", "x"), ("a",)),
+                    Node("br0", "cf.cond_br", ("a",), (), successors=("left", "right")),
+                )),
+                Block("left", (), (
+                    Node("n1", "arith.addi", ("a", "x"), ("b",)),
+                    Node("br1", "cf.br", (), (), successors=("merge",)),
+                )),
+                Block("right", (), (
+                    Node("n2", "arith.addi", ("a", "x"), ("c",)),
+                    Node("br2", "cf.br", (), (), successors=("merge",)),
+                )),
+                Block("merge", (), (
+                    Node("n3", "arith.addi", ("a", "x"), ("res",)),
+                )),
+            ),
+            kind="SSACFG",
+        )
+        idom, reachable = compute_dominators(diamond)
+        self.assertEqual(reachable, {"entry", "left", "right", "merge"})
+        self.assertTrue(dominates(idom, "entry", "merge"))
+        self.assertFalse(dominates(idom, "left", "merge"))
+        rep = verify_region_dominance(diamond)
+        self.assertTrue(rep.ok, f"Valid diamond CFG should pass: {rep.errors}")
+
+        # 2. Invalid diamond: merge uses %b defined only in ^left (does not dominate ^merge)
+        bad_diamond = Region(
+            blocks=(
+                diamond.blocks[0],
+                diamond.blocks[1],
+                diamond.blocks[2],
+                Block("merge", (), (
+                    Node("n3", "arith.addi", ("b", "x"), ("res",)),
+                )),
+            ),
+            kind="SSACFG",
+        )
+        rep_bad = verify_region_dominance(bad_diamond)
+        self.assertFalse(rep_bad.ok)
+        self.assertTrue(any(e.kind == "not_dominated" and e.value == "b" for e in rep_bad.errors))
+
+        # 3. Graph region allows cyclic / out-of-order def-use
+        graph_reg = Region(
+            blocks=(
+                Block("g0", (), (
+                    Node("u", "arith.addi", ("later", "later"), ("first",)),
+                    Node("d", "arith.addi", ("first", "first"), ("later",)),
+                )),
+            ),
+            kind="Graph",
+        )
+        self.assertTrue(verify_region_dominance(graph_reg).ok)
+
+        # 4. IsolatedFromAbove blocks outer value capture
+        iso_reg = Region(
+            blocks=(Block("bb0", (), (Node("n", "arith.addi", ("outer_v", "outer_v"), ("y",)),)),),
+            kind="SSACFG",
+        )
+        rep_iso = verify_region_dominance(iso_reg, outer_in_scope=("outer_v",), isolated=True)
+        self.assertFalse(rep_iso.ok)
+        self.assertTrue(any(e.kind == "isolated_capture" for e in rep_iso.errors))
+
+    def test_17_affine_map_and_integer_set(self) -> None:
+        from meta.affine_model import DimExpr, IntegerSet, SymExpr, parse_affine_map
+
+        m1 = parse_affine_map("(d0, d1)[s0] -> (d1 + s0, d0 floordiv 2, d0 ceildiv 2, d0 mod 2)")
+        self.assertEqual(m1.eval((5, 3), (10,)), (13, 2, 3, 1))
+
+        # Composition: f(g(d0, d1)) where g swaps dims and f adds 1 to first dim
+        g = parse_affine_map("(d0, d1) -> (d1, d0)")
+        f = parse_affine_map("(d0, d1) -> (d0 + 1, d1)")
+        self.assertTrue(g.is_permutation())
+        self.assertTrue(g.is_projected_permutation())
+        fg = f.compose(g)
+        self.assertEqual(fg.eval((4, 9)), (10, 4))
+
+        # IntegerSet: d0 >= 0 and s0 - d0 - 1 >= 0 and (d0 mod 2) == 0
+        iset = IntegerSet(
+            num_dims=1,
+            num_symbols=1,
+            constraints=(
+                (DimExpr(0), False),
+                (SymExpr(0) - DimExpr(0) - 1, False),
+            ),
+        )
+        self.assertTrue(iset.is_satisfied((3,), (5,)))
+        self.assertFalse(iset.is_satisfied((5,), (5,)))
+        self.assertFalse(iset.is_satisfied((-1,), (5,)))
+
+    def test_18_dialect_and_interface_registry_and_zero_ods_type_opaques(self) -> None:
+        from meta.dialect_registry import DialectRegistry
+        from meta.ods_adapter import import_dialect
+
+        reg = Registry()
+        for d in ("arith", "tensor", "memref", "scf", "func", "vector", "linalg", "affine"):
+            import_dialect(d, reg)
+
+        # All 8 builtin dialects must now have 0 `ods.type:` opaques!
+        ods_type_opaques = [
+            (name, o.id)
+            for name in reg.names()
+            for o in reg.get(name).schema.traits.opaque
+            if o.id.startswith("ods.type:")
+        ]
+        self.assertEqual(ods_type_opaques, [], f"Expected 0 ods.type opaques, got: {ods_type_opaques}")
+
+        dr = DialectRegistry.from_op_registry(reg)
+        self.assertEqual(
+            dr.dialect_names(),
+            ("affine", "arith", "func", "linalg", "memref", "scf", "tensor", "vector"),
+        )
+        self.assertTrue(dr.type_implements(parse_type("tensor<4xf32>"), "ShapedTypeInterface"))
+        self.assertFalse(dr.type_implements(parse_type("f32"), "ShapedTypeInterface"))
+        self.assertTrue(dr.type_implements(parse_type("vector<4xf32>"), "MemRefElementTypeInterface"))
+        self.assertFalse(dr.type_implements(parse_type("tensor<4xf32>"), "MemRefElementTypeInterface"))
+        self.assertTrue(dr.type_implements(parse_type("i32"), "VectorElementTypeInterface"))
+        self.assertFalse(dr.type_implements(parse_type("complex<f32>"), "VectorElementTypeInterface"))
+
+        ok_if, errs_if = dr.verify_op_interfaces(reg.get("tensor.cast"))
+        self.assertTrue(ok_if, f"tensor.cast interface check failed: {errs_if}")
+
+    def test_19_pipeline_integration_dominance_affine_and_zero_ods_opaques(self) -> None:
+        from meta.dialect_registry import DialectRegistry
+        from meta.ir_bridge import parse_mlir_func_to_graph
+        from meta.ods_adapter import import_dialect
+
+        reg = Registry()
+        dr = DialectRegistry()
+        for d in ("arith", "tensor", "memref", "scf", "func", "vector", "linalg", "affine"):
+            led = import_dialect(d, reg, dialect_registry=dr)
+            self.assertEqual(led.get("interface_violations"), [], f"Interface violation in {d}: {led}")
+
+        # 1. ALL `ods.*` opaques across all 8 builtin dialects must be ZERO!
+        ods_all_opaques = [
+            (name, o.id)
+            for name in reg.names()
+            for o in reg.get(name).schema.traits.opaque
+            if o.id.startswith("ods.")
+        ]
+        self.assertEqual(ods_all_opaques, [], f"Expected 0 ods.* opaques, got: {ods_all_opaques}")
+
+        # 2. memref.memory_space_cast is fully declarative (0 opaques) and enforces LayoutEq + ShapeEq + ElemEq
+        mscast = reg.get("memref.memory_space_cast").schema
+        self.assertEqual(mscast.traits.opaque, ())
+        self.assertEqual(
+            check_instance(mscast, {"source": "memref<4xf32, 1>"}, {"dest": "memref<4xf32, 2>"}).status,
+            "accept",
+        )
+        self.assertEqual(
+            check_instance(mscast, {"source": "memref<4x4xf32, strided<[4, 1]>, 1>"}, {"dest": "memref<4x4xf32, strided<[4, 1]>, 2>"}).status,
+            "accept",
+        )
+        self.assertEqual(
+            check_instance(mscast, {"source": "memref<4x4xf32, strided<[4, 1]>, 1>"}, {"dest": "memref<4x4xf32, strided<[8, 1]>, 2>"}).status,
+            "reject",
+        )
+        self.assertEqual(
+            check_instance(mscast, {"source": "memref<4xf32, 1>"}, {"dest": "memref<?xf32, 2>"}).status,
+            "reject",
+        )
+
+        # 3. vector.deinterleave & vector.interleave LastDimScale checks + arith.constant AttrTypeEq
+        vdeint = reg.get("vector.deinterleave").schema
+        self.assertEqual(
+            check_instance(vdeint, {"source": "vector<4x7xf32>"}, {"res1": "vector<4x3xf32>", "res2": "vector<4x3xf32>"}).status,
+            "reject",
+        )
+        vint = reg.get("vector.interleave").schema
+        self.assertEqual(
+            check_instance(vint, {"lhs": "vector<4x4xf32>", "rhs": "vector<4x4xf32>"}, {"result": "vector<4x9xf32>"}).status,
+            "reject",
+        )
+        aconst = reg.get("arith.constant").schema
+        self.assertEqual(
+            check_instance(aconst, {}, {"result": "i32"}, attrs={"value": "42 : f32"}).status,
+            "reject",
+        )
+
+        # 4. derive_composite rejects SSA dominance violation automatically
+        bad_ssa = GraphImpl(
+            inputs=("x",),
+            outputs=("y",),
+            body=Region(
+                blocks=(
+                    Block("bb0", (), (
+                        Node("n1", "arith.addi", ("later", "x"), ("y",)),
+                        Node("n2", "arith.addi", ("x", "x"), ("later",)),
+                    )),
+                ),
+                kind="SSACFG",
+            ),
+        )
+        with self.assertRaises(UnsatError):
+            derive_composite("bad.use_before_def", bad_ssa, reg)
+
+        # 5. End-to-end MLIR linalg.generic 1D convolution with AffineMap `(d0, d1) -> (d0 + d1)`
+        conv_src = """
+        #m0 = affine_map<(d0, d1) -> (d0 + d1)>
+        #m1 = affine_map<(d0, d1) -> (d1)>
+        #m2 = affine_map<(d0, d1) -> (d0)>
+        func.func @conv1d(%in: tensor<5xf32>, %k: tensor<3xf32>, %out: tensor<3xf32>) -> tensor<3xf32> {
+          %r = linalg.generic {
+            indexing_maps = [#m0, #m1, #m2],
+            iterator_types = ["parallel", "reduction"]
+          } ins(%in, %k : tensor<5xf32>, tensor<3xf32>) outs(%out : tensor<3xf32>) {
+          ^bb0(%a: f32, %b: f32, %c: f32):
+            %p = arith.mulf %a, %b : f32
+            %s = arith.addf %c, %p : f32
+            linalg.yield %s : f32
+          } -> tensor<3xf32>
+          return %r : tensor<3xf32>
+        }
+        """
+        g_conv, _, _ = parse_mlir_func_to_graph(conv_src)
+        s_conv = derive_composite("ir.conv1d", g_conv, reg).schema
+        out_c = s_conv.outputs[0].name
+        # Valid: 5 >= 3 + 3 - 1 and 6 >= 5 (unknown due to linalg.generic cpp.verify opaque, never rejected)
+        self.assertEqual(
+            check_instance(s_conv, {"in0": "tensor<5xf32>", "in1": "tensor<3xf32>", "in2": "tensor<3xf32>"}, {out_c: "tensor<3xf32>"}).status,
+            "unknown",
+        )
+        self.assertEqual(
+            check_instance(s_conv, {"in0": "tensor<6xf32>", "in1": "tensor<3xf32>", "in2": "tensor<3xf32>"}, {out_c: "tensor<3xf32>"}).status,
+            "unknown",
+        )
+        # Invalid: 4 < 3 + 3 - 1 -> rejected algebraically via AffineMap evaluation!
+        self.assertEqual(
+            check_instance(s_conv, {"in0": "tensor<4xf32>", "in1": "tensor<3xf32>", "in2": "tensor<3xf32>"}, {out_c: "tensor<3xf32>"}).status,
+            "reject",
+        )
+
+    def test_20_lean_cfg_dominance_affine_certifiers_and_memref_cast_diff(self) -> None:
+        from meta.affine_model import parse_affine_map
+        from meta.ir_bridge import verify_mlir_src
+        from meta.lean_model import (
+            audit_dialect_trust_boundary,
+            certify_affine_composition,
+            certify_region_dominance,
+        )
+        from meta.ods_adapter import import_dialect
+
+        # 1. Machine-checked Lean 4 CFG dominance certificate on a cyclic loop + diamond CFG
+        loop_cfg = Region(
+            blocks=(
+                Block("entry", ("n",), (
+                    Node("b0", "cf.br", (), (), successors=("header",)),
+                )),
+                Block("header", (), (
+                    Node("b1", "cf.cond_br", (), (), successors=("body", "exit")),
+                )),
+                Block("body", (), (
+                    Node("b2", "cf.cond_br", (), (), successors=("header", "exit")),
+                )),
+                Block("exit", (), (
+                    Node("r0", "func.return", (), ()),
+                )),
+            ),
+            kind="SSACFG",
+        )
+        dom_cert = certify_region_dominance(loop_cfg)
+        self.assertTrue(dom_cert.ok, f"Lean 4 CFG dominance cert failed: {dom_cert}")
+        self.assertTrue(dom_cert.ledger.is_clean)
+        self.assertNotIn("sorryAx", dom_cert.ledger.lean_axioms)
+        self.assertIn(("entry", "exit"), dom_cert.certified_pairs)
+        self.assertIn(("header", "exit"), dom_cert.certified_pairs)
+        self.assertNotIn(("body", "exit"), dom_cert.certified_pairs)
+
+        # 2. Machine-checked Lean 4 AffineMap composition certificate (with symbols)
+        g = parse_affine_map("(d0, d1)[s0] -> (d1 + s0, d0)")
+        f = parse_affine_map("(d0, d1)[s0] -> (d0 + d1 + s0, d1)")
+        aff_cert = certify_affine_composition(f, g)
+        self.assertTrue(aff_cert.ok, f"Lean 4 AffineMap cert failed: {aff_cert}")
+        self.assertTrue(aff_cert.ledger.is_clean)
+        self.assertNotIn("sorryAx", aff_cert.ledger.lean_axioms)
+
+        # 3. memref.cast differential verification (0 opaques, 0 FA, 0 FR)
+        reg = Registry()
+        for d in ("arith", "tensor", "memref", "scf", "func", "vector", "linalg", "affine"):
+            import_dialect(d, reg)
+        mcast = reg.get("memref.cast").schema
+        self.assertEqual(mcast.traits.opaque, ())
+        mcast_cases = [
+            ("memref<4xf32>", "memref<?xf32>"),
+            ("memref<?xf32>", "memref<4xf32>"),
+            ("memref<4xf32>", "memref<5xf32>"),
+            ("memref<4xf32>", "memref<*xf32>"),
+            ("memref<*xf32>", "memref<4xf32>"),
+            ("memref<4xf32>", "memref<4xi32>"),
+            ("memref<4xf32, 1>", "memref<4xf32, 2>"),
+            ("memref<4xf32, 1>", "memref<?xf32, 1>"),
+            ("memref<4x4xf32, strided<[4, 1]>>", "memref<?x4xf32, strided<[?, 1], offset: ?>>"),
+            ("memref<4x4xf32, strided<[4, 1]>>", "memref<4x4xf32, strided<[8, 1]>>"),
+        ]
+        for src_t, dst_t in mcast_cases:
+            mlir_src = (
+                f"func.func @f(%a: {src_t}) -> {dst_t} {{\n"
+                f"  %r = memref.cast %a : {src_t} to {dst_t}\n"
+                f"  return %r : {dst_t}\n"
+                f"}}"
+            )
+            mlir_ok = verify_mlir_src(mlir_src)
+            v = check_instance(mcast, {"source": src_t}, {"dest": dst_t})
+            self.assertEqual(
+                v.status,
+                "accept" if mlir_ok else "reject",
+                f"memref.cast mismatch for {src_t} -> {dst_t}: mlir_ok={mlir_ok}, verdict={v}",
+            )
+
+        # 4. Dialect-wide explicit trust-boundary audit (0 ods.* opaques across all 8 dialects)
+        for d in ("arith", "tensor", "memref", "scf", "func", "vector", "linalg", "affine"):
+            audit = audit_dialect_trust_boundary(d, reg)
+            self.assertEqual(audit.ods_opaques, 0, f"{d} still has ods opaques: {audit}")
+        mem_audit = audit_dialect_trust_boundary("memref", reg)
+        self.assertGreaterEqual(mem_audit.fully_declarative_ops, 8)
+        self.assertTrue(mem_audit.op_ledgers["memref.cast"].is_clean)
+        self.assertTrue(mem_audit.op_ledgers["memref.memory_space_cast"].is_clean)
+
+    def test_21_interface_opaque_reduction_and_differential_cf_scf_slice_linalg(self) -> None:
+        """Verify cleared interfaces across cf, scf, memref, tensor, linalg against real MLIR Verifier."""
+        from meta.ir_bridge import parse_mlir_func_to_graph, verify_mlir_src
+        from meta.ods_adapter import import_dialect
+
+        reg = Registry()
+        for d in ("arith", "cf", "tensor", "memref", "scf", "func", "vector", "linalg", "affine"):
+            import_dialect(d, reg)
+
+        # 1. Verify expected interface opaques are cleared (0 iface.verify on modeled ops)
+        self.assertEqual(reg.get("cf.br").schema.traits.opaque, ())
+        self.assertEqual(reg.get("cf.cond_br").schema.traits.opaque, ())
+        self.assertEqual(reg.get("memref.alloca_scope").schema.traits.opaque, ())
+        self.assertEqual(reg.get("scf.yield").schema.traits.opaque, ())
+        self.assertEqual(reg.get("scf.condition").schema.traits.opaque, ())
+        self.assertEqual(reg.get("linalg.copy").schema.traits.opaque, ())
+        self.assertEqual(reg.get("linalg.fill").schema.traits.opaque, ())
+        self.assertEqual(reg.get("linalg.transpose").schema.traits.opaque, ())
+        for opname in ("scf.if", "scf.for", "scf.while", "scf.execute_region", "affine.for", "affine.if"):
+            opqs = {o.id for o in reg.get(opname).schema.traits.opaque}
+            self.assertNotIn("iface.verify:RegionBranchOpInterface", opqs, opname)
+            self.assertNotIn("iface.verify:LoopLikeOpInterface", opqs, opname)
+        for opname in ("tensor.extract_slice", "tensor.insert_slice", "memref.subview"):
+            opqs = {o.id for o in reg.get(opname).schema.traits.opaque}
+            self.assertNotIn("iface.verify:OffsetSizeAndStrideOpInterface", opqs, opname)
+
+        # 2. cf.br / cf.cond_br differential multi-block CFG test via real MLIR IR
+        cf_ok_src = """
+module {
+  func.func @f(%c: i1, %a: i32, %b: i32) -> i32 {
+    cf.cond_br %c, ^bb1(%a : i32), ^bb1(%b : i32)
+  ^bb1(%x: i32):
+    return %x : i32
+  }
+}"""
+        self.assertTrue(verify_mlir_src(cf_ok_src))
+        g_cf, in_t, out_t = parse_mlir_func_to_graph(cf_ok_src)
+        cf_op = derive_composite("cf.diamond", g_cf, reg)
+        self.assertEqual(check_instance(cf_op.schema, in_t, out_t).status, "accept")
+        cf_out_name = next(iter(out_t))
+        self.assertEqual(check_instance(cf_op.schema, {"in0": "i1", "in1": "i32", "in2": "f32"}, {cf_out_name: "i32"}).status, "reject")
+
+        # 3. scf.execute_region multi-block exit differential test
+        exec_ok_src = """
+module {
+  func.func @f(%c: i1, %a: i32, %b: i32) -> i32 {
+    %r = scf.execute_region -> i32 {
+      cf.cond_br %c, ^bb1, ^bb2
+    ^bb1:
+      scf.yield %a : i32
+    ^bb2:
+      scf.yield %b : i32
+    }
+    return %r : i32
+  }
+}"""
+        self.assertTrue(verify_mlir_src(exec_ok_src))
+        g_ex, ex_in, ex_out = parse_mlir_func_to_graph(exec_ok_src)
+        ex_op = derive_composite("scf.exec_mb", g_ex, reg)
+        # All exit blocks yield matched types -> in1 == in2 == out
+        ex_out_name = next(iter(ex_out))
+        self.assertEqual(check_instance(ex_op.schema, ex_in, ex_out).status, "accept")  # scf.execute_region fully declarative
+        self.assertEqual(check_instance(ex_op.schema, {"in0": "i1", "in1": "i32", "in2": "f32"}, {ex_out_name: "i32"}).status, "reject")
+
+        # 4. memref.alloca_scope (fully declarative, 0 opaques)
+        scope_src = """
+module {
+  func.func @f(%a: i32) -> i32 {
+    %r = memref.alloca_scope -> (i32) {
+      memref.alloca_scope.return %a : i32
+    }
+    return %r : i32
+  }
+}"""
+        self.assertTrue(verify_mlir_src(scope_src))
+        g_sc, sc_in, sc_out = parse_mlir_func_to_graph(scope_src)
+        sc_op = derive_composite("memref.scope_id", g_sc, reg)
+        self.assertEqual(sc_op.schema.traits.opaque, ())
+        sc_out_name = next(iter(sc_out))
+        self.assertEqual(check_instance(sc_op.schema, sc_in, sc_out).status, "accept")
+        self.assertEqual(check_instance(sc_op.schema, {"in0": "f32"}, {sc_out_name: "i32"}).status, "reject")
+
+        # 5. OffsetSizeAndStrideOpInterface: negative/zero stride (accepted by MLIR) vs negative offset/size/bad-dyn-count (rejected)
+        slice_base = """
+module {
+  func.func @f(%t: tensor<8x8xf32>) -> tensor<4x4xf32> {
+    %r = tensor.extract_slice %t[1, 2] [4, 4] [1, 1] : tensor<8x8xf32> to tensor<4x4xf32>
+    return %r : tensor<4x4xf32>
+  }
+}"""
+        g_sl, sl_in, sl_out = parse_mlir_func_to_graph(slice_base)
+        sl_op = derive_composite("slice.base", g_sl, reg)
+        # Positive & zero/neg stride cases accepted by MLIR
+        for name_c, offs, szs, strs, expected_ok in [
+            ("ok", (1, 2), (4, 4), (1, 1), True),
+            ("zero_stride", (0, 0), (4, 4), (0, 1), True),
+            ("neg_stride", (1, 2), (4, 4), (-1, 1), True),
+            ("neg_offset", (-1, 2), (4, 4), (1, 1), False),
+            ("neg_size", (0, 0), (-2, 4), (1, 1), False),
+            ("oob", (6, 2), (4, 4), (1, 1), False),
+        ]:
+            mlir_s = (
+                f'module {{ func.func @f(%t: tensor<8x8xf32>) -> tensor<4x4xf32> {{\n'
+                f'  %r = "tensor.extract_slice"(%t) <{{operandSegmentSizes = array<i32: 1, 0, 0, 0>, '
+                f'static_offsets = array<i64: {offs[0]}, {offs[1]}>, '
+                f'static_sizes = array<i64: {szs[0]}, {szs[1]}>, '
+                f'static_strides = array<i64: {strs[0]}, {strs[1]}>}}> : (tensor<8x8xf32>) -> tensor<4x4xf32>\n'
+                f'  return %r : tensor<4x4xf32>\n}} }}'
+            )
+            self.assertEqual(verify_mlir_src(mlir_s), expected_ok, name_c)
+            g_c = GraphImpl(
+                ("t",),
+                ("r",),
+                Region((Block("bb0", (), (
+                    Node("n1", "tensor.extract_slice", ("t",), ("r",), props={
+                        "operandSegmentSizes": (1, 0, 0, 0),
+                        "static_offsets": offs,
+                        "static_sizes": szs,
+                        "static_strides": strs,
+                    }),
+                )),)),
+            )
+            if expected_ok:
+                op_c = derive_composite(f"slice.{name_c}", g_c, reg)
+                v = check_instance(op_c.schema, {"t": "tensor<8x8xf32>"}, {"r": "tensor<4x4xf32>"})
+                self.assertNotEqual(v.status, "reject", f"{name_c} false reject: {v}")
+            else:
+                # Either derive_composite raises UnsatError (neg_offset/neg_size) or check_instance rejects (oob)
+                try:
+                    op_c = derive_composite(f"slice.{name_c}", g_c, reg)
+                    v = check_instance(op_c.schema, {"t": "tensor<8x8xf32>"}, {"r": "tensor<4x4xf32>"})
+                    self.assertEqual(v.status, "reject", f"{name_c} false accept: {v}")
+                except UnsatError:
+                    pass
+
+        # Bad dynamic operand count rejected at derivation time (matches MLIR)
+        g_bad_dyn = GraphImpl(
+            ("t", "d"),
+            ("r",),
+            Region((Block("bb0", (), (
+                Node("n1", "tensor.extract_slice", ("t", "d"), ("r",), props={
+                    "operandSegmentSizes": (1, 1, 0, 0),
+                    "static_offsets": (1, 2),
+                    "static_sizes": (4, 4),
+                    "static_strides": (1, 1),
+                }),
+            )),)),
+        )
+        with self.assertRaises(UnsatError):
+            derive_composite("slice.bad_dyn", g_bad_dyn, reg)
+
+        # 6. Fully-declarative linalg.copy, linalg.fill, linalg.transpose differential suite (0 FA, 0 FR)
+        copy_g = GraphImpl(("a", "b"), ("r",), Region((Block("bb0", (), (
+            Node("n1", "linalg.copy", ("a", "b"), ("r",), props={"operandSegmentSizes": (1, 1)}),
+        )),)))
+        copy_op = derive_composite("test.copy", copy_g, reg)
+        self.assertEqual(copy_op.schema.traits.opaque, ())
+        for ta, tb, tr, ok in [
+            ("tensor<4x8xf32>", "tensor<4x8xf32>", "tensor<4x8xf32>", True),
+            ("tensor<4x8xf32>", "tensor<4x4xf32>", "tensor<4x4xf32>", False),
+            ("tensor<4x8xi32>", "tensor<4x8xf32>", "tensor<4x8xf32>", True),
+            ("tensor<?x8xf32>", "tensor<4x?xf32>", "tensor<4x?xf32>", True),
+            ("tensor<4xf32>", "tensor<4x8xf32>", "tensor<4x8xf32>", False),
+            ("tensor<*xf32>", "tensor<*xf32>", "tensor<*xf32>", False),
+            ("f32", "tensor<4xf32>", "tensor<4xf32>", True),
+            ("memref<4xf32>", "tensor<4xf32>", "tensor<4xf32>", False),
+        ]:
+            mlir_s = f"module {{ func.func @f(%a: {ta}, %b: {tb}) -> {tr} {{ %r = linalg.copy ins(%a : {ta}) outs(%b : {tb}) -> {tr} return %r : {tr} }} }}"
+            self.assertEqual(verify_mlir_src(mlir_s), ok, f"copy mlir {ta},{tb}->{tr}")
+            v = check_instance(copy_op.schema, {"a": ta, "b": tb}, {"r": tr})
+            self.assertEqual(v.status, "accept" if ok else "reject", f"copy model {ta},{tb}->{tr}: {v}")
+
+        fill_g = GraphImpl(("v", "b"), ("r",), Region((Block("bb0", (), (
+            Node("n1", "linalg.fill", ("v", "b"), ("r",), props={"operandSegmentSizes": (1, 1)}),
+        )),)))
+        fill_op = derive_composite("test.fill", fill_g, reg)
+        self.assertEqual(fill_op.schema.traits.opaque, ())
+        for tv, tb, tr, ok in [
+            ("f32", "tensor<4x4xf32>", "tensor<4x4xf32>", True),
+            ("i32", "tensor<4x4xf32>", "tensor<4x4xf32>", True),
+            ("index", "tensor<4xindex>", "tensor<4xindex>", True),
+            ("index", "tensor<4x4xf32>", "tensor<4x4xf32>", False),
+            ("i32", "tensor<4xindex>", "tensor<4xindex>", False),
+            ("tensor<f32>", "tensor<4x4xf32>", "tensor<4x4xf32>", False),
+            ("vector<4xf32>", "tensor<4x4xf32>", "tensor<4x4xf32>", False),
+            ("f32", "tensor<*xf32>", "tensor<*xf32>", False),
+            ("f32", "tensor<f32>", "tensor<f32>", True),
+            ("complex<f32>", "tensor<4xcomplex<f32>>", "tensor<4xcomplex<f32>>", True),
+        ]:
+            mlir_s = f"module {{ func.func @f(%v: {tv}, %b: {tb}) -> {tr} {{ %r = linalg.fill ins(%v : {tv}) outs(%b : {tb}) -> {tr} return %r : {tr} }} }}"
+            self.assertEqual(verify_mlir_src(mlir_s), ok, f"fill mlir {tv},{tb}->{tr}")
+            v = check_instance(fill_op.schema, {"v": tv, "b": tb}, {"r": tr})
+            self.assertEqual(v.status, "accept" if ok else "reject", f"fill model {tv},{tb}->{tr}: {v}")
+
+        tr_g = GraphImpl(("a", "b"), ("r",), Region((Block("bb0", (), (
+            Node("n1", "linalg.transpose", ("a", "b"), ("r",), props={"permutation": (1, 0)}),
+        )),)))
+        tr_op = derive_composite("test.transpose", tr_g, reg)
+        self.assertEqual(tr_op.schema.traits.opaque, ())
+        for ta, tb, tr, ok in [
+            ("tensor<4x8xf32>", "tensor<8x4xf32>", "tensor<8x4xf32>", True),
+            ("tensor<4x8xf32>", "tensor<4x8xf32>", "tensor<4x8xf32>", False),
+            ("tensor<4x8xi32>", "tensor<8x4xf32>", "tensor<8x4xf32>", False),
+            ("tensor<?x8xf32>", "tensor<8x?xf32>", "tensor<8x?xf32>", True),
+            ("tensor<?x8xf32>", "tensor<8x4xf32>", "tensor<8x4xf32>", False),
+            ("tensor<4x8xf32>", "tensor<8x?xf32>", "tensor<8x?xf32>", False),
+            ("tensor<*xf32>", "tensor<*xf32>", "tensor<*xf32>", False),
+            ("memref<4x8xf32>", "tensor<8x4xf32>", "tensor<8x4xf32>", False),
+        ]:
+            mlir_s = f"module {{ func.func @f(%a: {ta}, %b: {tb}) -> {tr} {{ %r = linalg.transpose ins(%a : {ta}) outs(%b : {tb}) permutation = [1, 0] return %r : {tr} }} }}"
+            self.assertEqual(verify_mlir_src(mlir_s), ok, f"transpose mlir {ta},{tb}->{tr}")
+            v = check_instance(tr_op.schema, {"a": ta, "b": tb}, {"r": tr})
+            self.assertEqual(v.status, "accept" if ok else "reject", f"transpose model {ta},{tb}->{tr}: {v}")
+
+    def test_22_bidirectional_module_mlir_roundtrip_and_location_diagnostics(self) -> None:
+        """Test bidirectional ModuleIR <-> MLIR generic emit, multi-func SymbolTable, CFG, scf, and Location attribution."""
+        from meta.ir_bridge import (
+            FuncDef,
+            ModuleIR,
+            emit_module_mlir,
+            parse_mlir_module,
+            verify_mlir_with_diagnostics,
+            verify_module_ir,
+        )
+
+        # 1. Multi-function module with private declaration, func.call, multi-block cf.cond_br, and scf.if
+        src = """
+module @demo {
+  func.func private @helper(i32) -> i32
+  func.func @pipeline(%c: i1, %a: i32, %b: i32) -> i32 {
+    %x = arith.addi %a, %b : i32
+    %y = func.call @helper(%x) : (i32) -> i32
+    %z = scf.if %c -> (i32) {
+      scf.yield %y : i32
+    } else {
+      scf.yield %a : i32
+    }
+    cf.cond_br %c, ^bb1(%z : i32), ^bb2(%b : i32)
+  ^bb1(%v1: i32):
+    return %v1 : i32
+  ^bb2(%v2: i32):
+    return %v2 : i32
+  }
+}
+"""
+        mod1 = parse_mlir_module(src)
+        self.assertEqual(mod1.sym_name, "demo")
+        self.assertEqual([f.name for f in mod1.funcs], ["helper", "pipeline"])
+        self.assertTrue(mod1.func_map()["helper"].is_declaration)
+        self.assertEqual(mod1.func_map()["helper"].visibility, "private")
+        self.assertFalse(mod1.func_map()["pipeline"].is_declaration)
+
+        # Round-trip 1: ModuleIR -> MLIR generic assembly -> native MLIR Verifier
+        emitted1 = emit_module_mlir(mod1, emit_locs=True)
+        vr1 = verify_mlir_with_diagnostics(emitted1)
+        self.assertTrue(vr1.ok, f"Round-trip 1 failed:\n{emitted1}\n{vr1}")
+
+        # Round-trip 2: Re-parse emitted MLIR -> ModuleIR -> re-emit -> verify idempotence
+        mod2 = parse_mlir_module(emitted1)
+        self.assertEqual([f.name for f in mod2.funcs], ["helper", "pipeline"])
+        self.assertEqual(
+            len(mod1.func_map()["pipeline"].graph.body.blocks),
+            len(mod2.func_map()["pipeline"].graph.body.blocks),
+        )
+        vr2 = verify_module_ir(mod2)
+        self.assertTrue(vr2.ok, f"Round-trip 2 failed: {vr2}")
+
+        # 2. Frontend-constructed ModuleIR (pure GraphImpl, NO __mlir_attrs__ raw cache)
+        fg = GraphImpl(
+            ("a", "b"),
+            ("r",),
+            Region((Block("bb0", (), (
+                Node("n_add", "arith.addi", ("a", "b"), ("t",), metadata={"ui.label": "sum"}),
+                Node("n_call", "func.call", ("t",), ("r",), props={"callee": "ext_fn"}),
+            )),)),
+        )
+        synth_mod = ModuleIR(
+            funcs=(
+                FuncDef("ext_fn", None, (("in0", "i32"),), (("out0", "i32"),), visibility="private"),
+                FuncDef(
+                    "entry",
+                    fg,
+                    (("a", "i32"), ("b", "i32")),
+                    (("r", "i32"),),
+                    (("a", "i32"), ("b", "i32"), ("t", "i32"), ("r", "i32")),
+                ),
+            )
+        )
+        vr_synth = verify_module_ir(synth_mod)
+        self.assertTrue(vr_synth.ok, f"Synthesized ModuleIR failed:\n{emit_module_mlir(synth_mod)}\n{vr_synth}")
+
+        # 3. Diagnostic Location attribution: bad operand type on node `n_bad` maps directly back to `n_bad`
+        bad_g = GraphImpl(
+            ("a", "b"),
+            ("r",),
+            Region((Block("bb0", (), (
+                Node("n_bad", "arith.addi", ("a", "b"), ("r",)),
+            )),)),
+        )
+        bad_mod = ModuleIR(
+            funcs=(
+                FuncDef(
+                    "broken",
+                    bad_g,
+                    (("a", "i32"), ("b", "f32")),
+                    (("r", "i32"),),
+                    (("a", "i32"), ("b", "f32"), ("r", "i32")),
+                ),
+            )
+        )
+        vr_bad = verify_module_ir(bad_mod)
+        self.assertFalse(vr_bad.ok)
+        self.assertIn("n_bad", vr_bad.node_ids(), f"Expected n_bad attribution, got: {vr_bad}")
+
+    def test_23_edit_algebra_holes_incremental_merkle_and_unified_lean_cert(self) -> None:
+        """Test 7 total edits + typed holes + hole completion + L21 Merkle incremental cache + unified certify_composite_op."""
+        from meta.edit import (
+            IncrementalWorkspace,
+            delete_node,
+            disconnect,
+            ensure_hole_registered,
+            fill_hole,
+            hole_candidates,
+            insert_node,
+            rewire,
+            set_op,
+            set_prop,
+        )
+        from meta.lean_model import certify_composite_op
+        from meta.ods_adapter import import_dialect
+
+        reg = Registry()
+        for d in ("arith", "cf", "func"):
+            import_dialect(d, reg)
+        ensure_hole_registered(reg)
+
+        # 1. Total edits + typed holes + hole_candidates
+        g0 = GraphImpl(
+            ("a", "b", "c"),
+            ("y",),
+            Region((Block("bb0", (), (
+                Node("n1", "arith.muli", ("a", "b"), ("t",)),
+                Node("n2", "arith.addi", ("t", "c"), ("y",)),
+            )),)),
+        )
+        # disconnect -> introduces fresh edit.hole, graph still derives a valid partial Schema
+        g1, hid = disconnect(g0, "n2", 1)
+        op1 = derive_composite("partial.op", g1, reg)
+        self.assertIn("Pure", op1.schema.traits.derived)
+        # hole_candidates: a, b, c, t all dominate n2 and are int/index-compatible
+        cands = hole_candidates(g1, hid, reg)
+        self.assertEqual(set(cands), {"a", "b", "c", "t"})
+        # fill_hole restores exact equivalence
+        g2 = fill_hole(g1, hid, "c")
+        op2 = derive_composite("restored.op", g2, reg)
+        self.assertEqual(op2.schema.to_dict()["constraints"], derive_composite("orig.op", g0, reg).schema.to_dict()["constraints"])
+
+        # delete_node replaces used output with a fresh hole (never fails!)
+        g_del, created = delete_node(g0, "n1")
+        self.assertEqual(len(created), 1)
+        op_del = derive_composite("after.del", g_del, reg)
+        self.assertIn("Pure", op_del.schema.traits.derived)
+
+        # rewire, set_op, set_prop, insert_node
+        g_rw = rewire(g0, "n2", 1, "a")  # c becomes unused -> SameOperandsAndResultType no longer holds!
+        g_so = set_op(g_rw, "n1", "arith.subi")
+        g_sp = set_prop(g_so, "n1", "overflowFlags", "nsw")
+        g_ins = insert_node(g_sp, Node("n_dead", "arith.addi", ("a", "b"), ("dead",)), position=0)
+        op_ins = derive_composite("edited.op", g_ins, reg)
+        self.assertIn("InferTypeOpInterface", op_ins.schema.traits.derived)
+        self.assertNotIn("SameOperandsAndResultType", op_ins.schema.traits.derived)
+
+        # 2. L21 IncrementalWorkspace: Merkle cache + early cutoff == cold full derivation
+        ws = IncrementalWorkspace(reg)
+        ws.define("leaf", g0)
+        parent_g = GraphImpl(
+            ("x", "y", "z"),
+            ("out",),
+            Region((Block("bb0", (), (
+                Node("p1", "leaf", ("x", "y", "z"), ("out",)),
+            )),)),
+        )
+        ws.define("parent", parent_g)
+        p_op1 = ws.derive("parent")
+        self.assertEqual(ws.recompute_count, 2)
+        self.assertEqual(p_op1.schema.to_dict(), ws.derive_cold("parent").schema.to_dict())
+
+        # Re-querying without edits hits Merkle cache (0 recomputes)
+        ws.derive("parent")
+        self.assertEqual(ws.recompute_count, 2)
+        self.assertGreaterEqual(ws.cache_hits, 1)
+
+        # Dead-code edit on `leaf`: leaf recomputes, fingerprint unchanged -> early cutoff skips `parent` recompute!
+        leaf_dead = insert_node(g0, Node("n_dead", "arith.addi", ("a", "b"), ("dead",)), position=0)
+        ws.define("leaf", leaf_dead)
+        recomp_before = ws.recompute_count
+        p_op2 = ws.derive("parent")
+        self.assertEqual(ws.recompute_count, recomp_before + 1)  # only leaf recomputed, parent hit cache!
+        self.assertGreaterEqual(ws.early_cutoffs, 1)
+        self.assertEqual(p_op2.schema.to_dict(), ws.derive_cold("parent").schema.to_dict())
+
+        # Semantic edit on `leaf` (muli -> mulf): changes fingerprint -> parent MUST recompute and match cold
+        leaf_float = set_op(set_op(g0, "n1", "arith.mulf"), "n2", "arith.addf")
+        ws.define("leaf", leaf_float)
+        p_op3 = ws.derive("parent")
+        self.assertEqual(p_op3.schema.to_dict(), ws.derive_cold("parent").schema.to_dict())
+        self.assertEqual(check_instance(p_op3.schema, {"x": "f32", "y": "f32", "z": "f32"}, {"out": "f32"}).status, "accept")
+        self.assertEqual(check_instance(p_op3.schema, {"x": "i32", "y": "i32", "z": "i32"}, {"out": "i32"}).status, "reject")
+
+        # 3. Unified Lean 4 certify_composite_op on multi-block CFG composite (Traits + Dominance + 0 sorryAx)
+        cfg_g = GraphImpl(
+            ("c", "a", "b"),
+            ("r",),
+            Region((
+                Block("entry", (), (
+                    Node("b0", "cf.cond_br", ("c", "a", "b"), (), props={"operandSegmentSizes": (1, 1, 1)}, successors=("merge", "merge")),
+                )),
+                Block("merge", ("m",), (
+                    Node("n_add", "arith.addi", ("m", "a"), ("r",)),
+                )),
+            ), kind="SSACFG"),
+        )
+        cfg_op = derive_composite("cfg.diamond_add", cfg_g, reg)
+        cert = certify_composite_op(cfg_op, reg)
+        self.assertTrue(cert.ok, f"Unified certify_composite_op failed: {cert}")
+        self.assertEqual(len(cert.dominance), 1)
+        self.assertTrue(cert.dominance[0].ok)
+        self.assertTrue(cert.traits.ok)
+        self.assertTrue(cert.ledger.is_clean)
+        self.assertNotIn("sorryAx", cert.ledger.lean_axioms)
+        self.assertIn("dominance", cert.ledger.certified_dimensions)
+        self.assertIn("Pure", cert.ledger.certified_dimensions)
+        self.assertIn("IsolatedFromAbove", cert.ledger.certified_dimensions)
+
+    def test_24_nested_edit_l45_verifier_lean_constraints_and_dialect_diff(self) -> None:
+        from meta import (
+            EDIT_HOLE_OP,
+            IncrementalModuleVerifier,
+            IndexingMap,
+            LayoutCompat,
+            SliceShape,
+            check_schema_refinement,
+            delete_node,
+            diff_composite_cases,
+            disconnect,
+            ensure_hole_registered,
+            fill_hole,
+            hole_candidates,
+            insert_node,
+            parse_mlir_func_to_graph,
+            parse_mlir_module,
+            schema_fingerprint,
+            verify_modeling_obligation,
+        )
+        from meta.ods_adapter import import_dialect
+
+        reg = Registry()
+        for d in ("arith", "cf", "func", "scf", "tensor", "memref", "linalg"):
+            import_dialect(d, reg)
+        ensure_hole_registered(reg)
+
+        # 1. Nested-region insert_node + cross-region hole_candidates (scf.if non-isolated captures outer values)
+        g_if = GraphImpl(
+            ("cond", "a", "b"),
+            ("res",),
+            Region((Block("bb0", (), (
+                Node(
+                    "if0",
+                    "scf.if",
+                    ("cond",),
+                    ("res",),
+                    regions=(
+                        Region((Block("tb", (), (
+                            Node("y0", "scf.yield", ("a",), ()),
+                        )),)),
+                        Region((Block("eb", (), (
+                            Node("y1", "scf.yield", ("b",), ()),
+                        )),)),
+                    ),
+                ),
+            )),)),
+        )
+        # Insert arith.addi inside then-region before scf.yield, disconnect operand 1 -> hole inside nested region
+        g_ins = insert_node(
+            g_if,
+            Node("n_inner", "arith.addi", ("a", "b"), ("sum",)),
+            parent_node_id="if0",
+            region_index=0,
+            position=0,
+        )
+        g_disc, hid = disconnect(g_ins, "n_inner", 1)
+        cands = hole_candidates(g_disc, hid, reg)
+        # Outer `a`, `b` dominate the nested non-isolated region and are int-compatible; `cond` is i1 (also signless int!)
+        self.assertIn("a", cands)
+        self.assertIn("b", cands)
+        g_filled = fill_hole(g_disc, hid, "a")
+        op_filled = derive_composite("nested.if_add", g_filled, reg)
+        # scf.if retains cpp.verify:scf.if (unknown on valid types, reject on type mismatch)
+        self.assertIn(check_instance(op_filled.schema, {"cond": "i1", "a": "i32", "b": "i32"}, {"res": "i32"}).status, ("accept", "unknown"))
+        self.assertEqual(check_instance(op_filled.schema, {"cond": "i1", "a": "i32", "b": "f32"}, {"res": "i32"}).status, "reject")
+
+        # 2. Alpha-canonical schema_fingerprint: renaming external ports yields identical fingerprint
+        g_alpha1 = GraphImpl(
+            ("x", "y"),
+            ("z",),
+            Region((Block("bb0", (), (Node("n1", "arith.addi", ("x", "y"), ("z",)),)),)),
+        )
+        g_alpha2 = GraphImpl(
+            ("lhs", "rhs"),
+            ("out",),
+            Region((Block("bb0", (), (Node("n1", "arith.addi", ("lhs", "rhs"), ("out",)),)),)),
+        )
+        op_a1 = derive_composite("a1", g_alpha1, reg)
+        op_a2 = derive_composite("a2", g_alpha2, reg)
+        self.assertEqual(schema_fingerprint(op_a1.schema), schema_fingerprint(op_a2.schema))
+
+        # 3. ModuleIR L45 IncrementalModuleVerifier: body edit vs signature edit == cold whole-module verifier
+        mod_src = """
+module @inc_demo {
+  func.func @helper(%x: i32) -> i32 {
+    %s = arith.addi %x, %x : i32
+    return %s : i32
+  }
+  func.func @caller(%a: i32) -> i32 {
+    %r = func.call @helper(%a) : (i32) -> i32
+    return %r : i32
+  }
+  func.func @unrelated(%u: f32) -> f32 {
+    %v = arith.addf %u, %u : f32
+    return %v : f32
+  }
+}
+"""
+        mod = parse_mlir_module(mod_src)
+        iv = IncrementalModuleVerifier(mod)
+        r0 = iv.verify_incremental()
+        self.assertTrue(r0.ok)
+        self.assertEqual(r0.ok, iv.verify_cold().ok)
+        self.assertEqual(set(iv.last_reverified), {"helper", "caller", "unrelated"})
+
+        # Body-only edit on `helper`: signature unchanged -> only `helper` reverified, `caller` & `unrelated` cached!
+        helper_v2 = parse_mlir_module(
+            "module { func.func @helper(%x: i32) -> i32 { %s = arith.muli %x, %x : i32 return %s : i32 } }"
+        ).funcs[0]
+        inv1 = iv.update_func(helper_v2)
+        self.assertEqual(inv1, {"helper"})
+        r1 = iv.verify_incremental()
+        self.assertTrue(r1.ok)
+        self.assertEqual(r1.ok, iv.verify_cold().ok)
+        self.assertEqual(iv.last_reverified, ("helper",))
+        self.assertEqual(set(iv.last_cached), {"caller", "unrelated"})
+
+        # Signature-changing edit on `helper` (i32 -> f32): invalidates `helper` AND `caller`, keeps `unrelated` cached!
+        helper_f32 = parse_mlir_module(
+            "module { func.func @helper(%x: f32) -> f32 { %s = arith.addf %x, %x : f32 return %s : f32 } }"
+        ).funcs[0]
+        inv2 = iv.update_func(helper_f32)
+        self.assertEqual(inv2, {"helper", "caller"})
+        r2 = iv.verify_incremental()
+        self.assertFalse(r2.ok)  # caller still calls @helper with i32
+        self.assertEqual(r2.ok, iv.verify_cold().ok)
+        self.assertEqual(set(iv.last_reverified), {"helper", "caller"})
+        self.assertEqual(iv.last_cached, ("unrelated",))
+
+        # 4. Lean 4 kernel alignment for SliceShape, IndexingMap, LayoutCompat
+        ob_lc = verify_modeling_obligation(
+            premises=[
+                KindIn(TVar("a"), frozenset({"memref"})),
+                KindIn(TVar("b"), frozenset({"memref"})),
+                ShapeCompat(TVar("a"), TVar("b")),
+            ],
+            goal=LayoutCompat(TVar("a"), TVar("b")),
+        )
+        self.assertTrue(ob_lc.proved, f"Lean 4 ShapeCompat -> LayoutCompat failed: {ob_lc}")
+
+        # Schema refinement check with SliceShape & IndexingMap translated into Lean 4
+        s_slice = Schema(
+            name="slice_user",
+            inputs=(PortGroup("src", "one"),),
+            outputs=(PortGroup("dst", "one"),),
+            constraints=(
+                KindIn(TVar("src"), frozenset({"tensor"})),
+                KindIn(TVar("dst"), frozenset({"tensor"})),
+                SliceShape(TVar("src"), TVar("dst"), AttrVal((0, 0)), AttrVal((2, 4)), AttrVal((1, 1))),
+            ),
+        )
+        rep_slice = check_schema_refinement(s_slice, s_slice)
+        self.assertEqual(rep_slice.status, "certified", f"Lean 4 SliceShape self-refinement failed: {rep_slice}")
+
+        s_imap = Schema(
+            name="imap_user",
+            inputs=(PortGroup("a", "one"), PortGroup("b", "one")),
+            outputs=(PortGroup("c", "one"),),
+            constraints=(
+                IndexingMap(AttrVal(((0, 2), (2, 1), (0, 1))), (TVar("a"), TVar("b"), TVar("c"))),
+            ),
+        )
+        rep_imap = check_schema_refinement(s_imap, s_imap)
+        self.assertEqual(rep_imap.status, "certified", f"Lean 4 IndexingMap self-refinement failed: {rep_imap}")
+
+        # 5. Cleared opaques + MLIR Verifier differential checks for arith.select, tensor.*, linalg contractions
+        for opname in (
+            "arith.select",
+            "tensor.extract",
+            "tensor.insert",
+            "tensor.concat",
+            "linalg.matmul",
+            "linalg.batch_matmul",
+            "linalg.dot",
+            "linalg.matvec",
+            "linalg.vecmat",
+        ):
+            self.assertEqual(
+                reg.get(opname).schema.traits.opaque,
+                (),
+                f"Expected 0 opaques on {opname}, got {reg.get(opname).schema.traits.opaque}",
+            )
+
+        # arith.select differential
+        g_sel, _, _ = parse_mlir_func_to_graph(
+            "func.func @f(%c: i1, %a: f32, %b: f32) -> f32 { %r = arith.select %c, %a, %b : f32 return %r : f32 }"
+        )
+        s_sel = derive_composite("diff.select", g_sel, reg).schema
+        r_sel = next(iter(s_sel.outputs)).name
+        sel_cases = [
+            ({"in0": "i1", "in1": "f32", "in2": "f32"}, {r_sel: "f32"},
+             'func.func @f(%c: i1, %a: f32, %b: f32) -> f32 { %r = "arith.select"(%c, %a, %b) : (i1, f32, f32) -> f32 return %r : f32 }'),
+            ({"in0": "i1", "in1": "tensor<4xf32>", "in2": "tensor<4xf32>"}, {r_sel: "tensor<4xf32>"},
+             'func.func @f(%c: i1, %a: tensor<4xf32>, %b: tensor<4xf32>) -> tensor<4xf32> { %r = "arith.select"(%c, %a, %b) : (i1, tensor<4xf32>, tensor<4xf32>) -> tensor<4xf32> return %r : tensor<4xf32> }'),
+            ({"in0": "tensor<4xi1>", "in1": "tensor<4xf32>", "in2": "tensor<4xf32>"}, {r_sel: "tensor<4xf32>"},
+             'func.func @f(%c: tensor<4xi1>, %a: tensor<4xf32>, %b: tensor<4xf32>) -> tensor<4xf32> { %r = "arith.select"(%c, %a, %b) : (tensor<4xi1>, tensor<4xf32>, tensor<4xf32>) -> tensor<4xf32> return %r : tensor<4xf32> }'),
+            ({"in0": "tensor<2xi1>", "in1": "tensor<4xf32>", "in2": "tensor<4xf32>"}, {r_sel: "tensor<4xf32>"},
+             'func.func @f(%c: tensor<2xi1>, %a: tensor<4xf32>, %b: tensor<4xf32>) -> tensor<4xf32> { %r = "arith.select"(%c, %a, %b) : (tensor<2xi1>, tensor<4xf32>, tensor<4xf32>) -> tensor<4xf32> return %r : tensor<4xf32> }'),
+            ({"in0": "tensor<?xi1>", "in1": "tensor<4xf32>", "in2": "tensor<4xf32>"}, {r_sel: "tensor<4xf32>"},
+             'func.func @f(%c: tensor<?xi1>, %a: tensor<4xf32>, %b: tensor<4xf32>) -> tensor<4xf32> { %r = "arith.select"(%c, %a, %b) : (tensor<?xi1>, tensor<4xf32>, tensor<4xf32>) -> tensor<4xf32> return %r : tensor<4xf32> }'),
+            ({"in0": "tensor<4xi1>", "in1": "memref<4xf32>", "in2": "memref<4xf32>"}, {r_sel: "memref<4xf32>"},
+             'func.func @f(%c: tensor<4xi1>, %a: memref<4xf32>, %b: memref<4xf32>) -> memref<4xf32> { %r = "arith.select"(%c, %a, %b) : (tensor<4xi1>, memref<4xf32>, memref<4xf32>) -> memref<4xf32> return %r : memref<4xf32> }'),
+        ]
+        rep_sel = diff_composite_cases(s_sel, sel_cases)
+        self.assertTrue(rep_sel.ok, f"arith.select diff failed: {rep_sel}")
+        self.assertEqual(rep_sel.unknowns, 0)
+
+        # tensor.concat differential
+        g_cat, _, _ = parse_mlir_func_to_graph(
+            "func.func @f(%a: tensor<2x4xf32>, %b: tensor<3x4xf32>) -> tensor<5x4xf32> { %r = tensor.concat dim(0) %a, %b : (tensor<2x4xf32>, tensor<3x4xf32>) -> tensor<5x4xf32> return %r : tensor<5x4xf32> }"
+        )
+        s_cat = derive_composite("diff.concat", g_cat, reg).schema
+        r_cat = next(iter(s_cat.outputs)).name
+        cat_cases = [
+            ({"in0": "tensor<2x4xf32>", "in1": "tensor<3x4xf32>"}, {r_cat: "tensor<5x4xf32>"},
+             'func.func @f(%a: tensor<2x4xf32>, %b: tensor<3x4xf32>) -> tensor<5x4xf32> { %r = "tensor.concat"(%a, %b) <{dim = 0 : i64}> : (tensor<2x4xf32>, tensor<3x4xf32>) -> tensor<5x4xf32> return %r : tensor<5x4xf32> }'),
+            ({"in0": "tensor<2x4xf32>", "in1": "tensor<3x4xf32>"}, {r_cat: "tensor<6x4xf32>"},
+             'func.func @f(%a: tensor<2x4xf32>, %b: tensor<3x4xf32>) -> tensor<6x4xf32> { %r = "tensor.concat"(%a, %b) <{dim = 0 : i64}> : (tensor<2x4xf32>, tensor<3x4xf32>) -> tensor<6x4xf32> return %r : tensor<6x4xf32> }'),
+            ({"in0": "tensor<2x4xf32>", "in1": "tensor<3x5xf32>"}, {r_cat: "tensor<5x?xf32>"},
+             'func.func @f(%a: tensor<2x4xf32>, %b: tensor<3x5xf32>) -> tensor<5x?xf32> { %r = "tensor.concat"(%a, %b) <{dim = 0 : i64}> : (tensor<2x4xf32>, tensor<3x5xf32>) -> tensor<5x?xf32> return %r : tensor<5x?xf32> }'),
+            ({"in0": "tensor<?x4xf32>", "in1": "tensor<3x4xf32>"}, {r_cat: "tensor<5x4xf32>"},
+             'func.func @f(%a: tensor<?x4xf32>, %b: tensor<3x4xf32>) -> tensor<5x4xf32> { %r = "tensor.concat"(%a, %b) <{dim = 0 : i64}> : (tensor<?x4xf32>, tensor<3x4xf32>) -> tensor<5x4xf32> return %r : tensor<5x4xf32> }'),
+        ]
+        rep_cat = diff_composite_cases(s_cat, cat_cases)
+        self.assertTrue(rep_cat.ok, f"tensor.concat diff failed: {rep_cat}")
+        self.assertEqual(rep_cat.unknowns, 0)
+
+        # linalg.matmul differential (constructed as polymorphic Node without f32-specialized implicit body)
+        g_mm = GraphImpl(
+            ("in0", "in1", "in2"),
+            ("r1",),
+            Region((Block("bb0", (), (
+                Node("mm", "linalg.matmul", ("in0", "in1", "in2"), ("r1",), props={"operandSegmentSizes": (2, 1)}),
+            )),)),
+        )
+        s_mm = derive_composite("diff.matmul", g_mm, reg).schema
+        r_mm = "r1"
+        mm_cases = [
+            ({"in0": "tensor<4x8xf32>", "in1": "tensor<8x16xf32>", "in2": "tensor<4x16xf32>"}, {r_mm: "tensor<4x16xf32>"},
+             "func.func @f(%a: tensor<4x8xf32>, %b: tensor<8x16xf32>, %c: tensor<4x16xf32>) -> tensor<4x16xf32> { %r = linalg.matmul ins(%a, %b : tensor<4x8xf32>, tensor<8x16xf32>) outs(%c : tensor<4x16xf32>) -> tensor<4x16xf32> return %r : tensor<4x16xf32> }"),
+            ({"in0": "tensor<4x8xf32>", "in1": "tensor<7x16xf32>", "in2": "tensor<4x16xf32>"}, {r_mm: "tensor<4x16xf32>"},
+             "func.func @f(%a: tensor<4x8xf32>, %b: tensor<7x16xf32>, %c: tensor<4x16xf32>) -> tensor<4x16xf32> { %r = linalg.matmul ins(%a, %b : tensor<4x8xf32>, tensor<7x16xf32>) outs(%c : tensor<4x16xf32>) -> tensor<4x16xf32> return %r : tensor<4x16xf32> }"),
+            ({"in0": "tensor<4x8xi8>", "in1": "tensor<8x16xi8>", "in2": "tensor<4x16xi32>"}, {r_mm: "tensor<4x16xi32>"},
+             "func.func @f(%a: tensor<4x8xi8>, %b: tensor<8x16xi8>, %c: tensor<4x16xi32>) -> tensor<4x16xi32> { %r = linalg.matmul ins(%a, %b : tensor<4x8xi8>, tensor<8x16xi8>) outs(%c : tensor<4x16xi32>) -> tensor<4x16xi32> return %r : tensor<4x16xi32> }"),
+            ({"in0": "tensor<4x8xindex>", "in1": "tensor<8x16xindex>", "in2": "tensor<4x16xindex>"}, {r_mm: "tensor<4x16xindex>"},
+             "func.func @f(%a: tensor<4x8xindex>, %b: tensor<8x16xindex>, %c: tensor<4x16xindex>) -> tensor<4x16xindex> { %r = linalg.matmul ins(%a, %b : tensor<4x8xindex>, tensor<8x16xindex>) outs(%c : tensor<4x16xindex>) -> tensor<4x16xindex> return %r : tensor<4x16xindex> }"),
+            ({"in0": "tensor<4x8xui32>", "in1": "tensor<8x16xui32>", "in2": "tensor<4x16xui32>"}, {r_mm: "tensor<4x16xui32>"},
+             "func.func @f(%a: tensor<4x8xui32>, %b: tensor<8x16xui32>, %c: tensor<4x16xui32>) -> tensor<4x16xui32> { %r = linalg.matmul ins(%a, %b : tensor<4x8xui32>, tensor<8x16xui32>) outs(%c : tensor<4x16xui32>) -> tensor<4x16xui32> return %r : tensor<4x16xui32> }"),
+            ({"in0": "tensor<?x8xf32>", "in1": "tensor<8x?xf32>", "in2": "tensor<?x?xf32>"}, {r_mm: "tensor<?x?xf32>"},
+             "func.func @f(%a: tensor<?x8xf32>, %b: tensor<8x?xf32>, %c: tensor<?x?xf32>) -> tensor<?x?xf32> { %r = linalg.matmul ins(%a, %b : tensor<?x8xf32>, tensor<8x?xf32>) outs(%c : tensor<?x?xf32>) -> tensor<?x?xf32> return %r : tensor<?x?xf32> }"),
+        ]
+        rep_mm = diff_composite_cases(s_mm, mm_cases)
+        self.assertTrue(rep_mm.ok, f"linalg.matmul diff failed: {rep_mm}")
+        self.assertEqual(rep_mm.unknowns, 0)
+
+    def test_25_tensor_memref_scf_affine_opaque_clearance_and_corpus_roundtrip(self) -> None:
+        from meta import (
+            diff_composite_cases,
+            emit_module_mlir,
+            parse_mlir_func_to_graph,
+            parse_mlir_module,
+            verify_module_ir,
+        )
+        from meta.ods_adapter import import_dialect
+
+        reg = Registry()
+        for d in ("arith", "cf", "func", "scf", "tensor", "memref", "linalg", "affine"):
+            import_dialect(d, reg)
+
+        # 1. Verify 0 opaques on newly cleared ops across tensor, memref, scf, affine
+        for opname in (
+            "tensor.empty",
+            "tensor.collapse_shape",
+            "memref.load",
+            "memref.store",
+            "scf.if",
+            "scf.execute_region",
+            "affine.apply",
+            "affine.min",
+            "affine.max",
+        ):
+            self.assertEqual(
+                reg.get(opname).schema.traits.opaque,
+                (),
+                f"Expected 0 opaques on {opname}, got {reg.get(opname).schema.traits.opaque}",
+            )
+
+        # 2. tensor.empty differential
+        g_emp, _, _ = parse_mlir_func_to_graph(
+            "func.func @f(%d0: index) -> tensor<?x4xf32> { %r = tensor.empty(%d0) : tensor<?x4xf32> return %r : tensor<?x4xf32> }"
+        )
+        s_emp = derive_composite("diff.empty", g_emp, reg).schema
+        r_emp = next(iter(s_emp.outputs)).name
+        emp_cases = [
+            ({"in0": "index"}, {r_emp: "tensor<?x4xf32>"},
+             'func.func @f(%d: index) -> tensor<?x4xf32> { %r = "tensor.empty"(%d) : (index) -> tensor<?x4xf32> return %r : tensor<?x4xf32> }'),
+            ({"in0": "index"}, {r_emp: "tensor<4x4xf32>"},
+             'func.func @f(%d: index) -> tensor<4x4xf32> { %r = "tensor.empty"(%d) : (index) -> tensor<4x4xf32> return %r : tensor<4x4xf32> }'),
+            ({"in0": "index"}, {r_emp: "tensor<?x?xf32>"},
+             'func.func @f(%d: index) -> tensor<?x?xf32> { %r = "tensor.empty"(%d) : (index) -> tensor<?x?xf32> return %r : tensor<?x?xf32> }'),
+        ]
+        rep_emp = diff_composite_cases(s_emp, emp_cases)
+        self.assertTrue(rep_emp.ok, f"tensor.empty diff failed: {rep_emp}")
+        self.assertEqual(rep_emp.unknowns, 0)
+
+        # 3. tensor.collapse_shape differential (including exact static/dyn matching)
+        g_col, _, _ = parse_mlir_func_to_graph(
+            "func.func @f(%t: tensor<2x3x4xf32>) -> tensor<6x4xf32> { %r = tensor.collapse_shape %t [[0, 1], [2]] : tensor<2x3x4xf32> into tensor<6x4xf32> return %r : tensor<6x4xf32> }"
+        )
+        s_col = derive_composite("diff.collapse", g_col, reg).schema
+        r_col = next(iter(s_col.outputs)).name
+        col_cases = [
+            ({"in0": "tensor<2x3x4xf32>"}, {r_col: "tensor<6x4xf32>"},
+             "func.func @f(%t: tensor<2x3x4xf32>) -> tensor<6x4xf32> { %r = tensor.collapse_shape %t [[0, 1], [2]] : tensor<2x3x4xf32> into tensor<6x4xf32> return %r : tensor<6x4xf32> }"),
+            ({"in0": "tensor<2x3x4xf32>"}, {r_col: "tensor<5x4xf32>"},
+             "func.func @f(%t: tensor<2x3x4xf32>) -> tensor<5x4xf32> { %r = tensor.collapse_shape %t [[0, 1], [2]] : tensor<2x3x4xf32> into tensor<5x4xf32> return %r : tensor<5x4xf32> }"),
+            ({"in0": "tensor<?x3x4xf32>"}, {r_col: "tensor<?x4xf32>"},
+             "func.func @f(%t: tensor<?x3x4xf32>) -> tensor<?x4xf32> { %r = tensor.collapse_shape %t [[0, 1], [2]] : tensor<?x3x4xf32> into tensor<?x4xf32> return %r : tensor<?x4xf32> }"),
+            ({"in0": "tensor<?x3x4xf32>"}, {r_col: "tensor<6x4xf32>"},
+             "func.func @f(%t: tensor<?x3x4xf32>) -> tensor<6x4xf32> { %r = tensor.collapse_shape %t [[0, 1], [2]] : tensor<?x3x4xf32> into tensor<6x4xf32> return %r : tensor<6x4xf32> }"),
+            ({"in0": "tensor<2x3x4xf32>"}, {r_col: "tensor<?x4xf32>"},
+             "func.func @f(%t: tensor<2x3x4xf32>) -> tensor<?x4xf32> { %r = tensor.collapse_shape %t [[0, 1], [2]] : tensor<2x3x4xf32> into tensor<?x4xf32> return %r : tensor<?x4xf32> }"),
+        ]
+        rep_col = diff_composite_cases(s_col, col_cases)
+        self.assertTrue(rep_col.ok, f"tensor.collapse_shape diff failed: {rep_col}")
+        self.assertEqual(rep_col.unknowns, 0)
+
+        # 4. memref.load differential
+        g_ld, _, _ = parse_mlir_func_to_graph(
+            "func.func @f(%m: memref<4x8xf32>, %i: index, %j: index) -> f32 { %r = memref.load %m[%i, %j] : memref<4x8xf32> return %r : f32 }"
+        )
+        s_ld = derive_composite("diff.memref_load", g_ld, reg).schema
+        r_ld = next(iter(s_ld.outputs)).name
+        ld_cases = [
+            ({"in0": "memref<4x8xf32>", "in1": "index", "in2": "index"}, {r_ld: "f32"},
+             "func.func @f(%m: memref<4x8xf32>, %i: index, %j: index) -> f32 { %r = memref.load %m[%i, %j] : memref<4x8xf32> return %r : f32 }"),
+            ({"in0": "memref<4xf32>", "in1": "index", "in2": "index"}, {r_ld: "f32"},
+             'func.func @f(%m: memref<4xf32>, %i: index, %j: index) -> f32 { %r = "memref.load"(%m, %i, %j) : (memref<4xf32>, index, index) -> f32 return %r : f32 }'),
+            ({"in0": "memref<4x8xf32>", "in1": "index", "in2": "index"}, {r_ld: "i32"},
+             'func.func @f(%m: memref<4x8xf32>, %i: index, %j: index) -> i32 { %r = "memref.load"(%m, %i, %j) : (memref<4x8xf32>, index, index) -> i32 return %r : i32 }'),
+        ]
+        rep_ld = diff_composite_cases(s_ld, ld_cases)
+        self.assertTrue(rep_ld.ok, f"memref.load diff failed: {rep_ld}")
+        self.assertEqual(rep_ld.unknowns, 0)
+
+        # 5. scf.if & scf.execute_region structural + type differential (0 opaques!)
+        g_if, _, _ = parse_mlir_func_to_graph(
+            "func.func @f(%c: i1, %a: i32, %b: i32) -> i32 { %r = scf.if %c -> (i32) { scf.yield %a : i32 } else { scf.yield %b : i32 } return %r : i32 }"
+        )
+        s_if = derive_composite("diff.scf_if", g_if, reg).schema
+        r_if = next(iter(s_if.outputs)).name
+        self.assertEqual(s_if.traits.opaque, ())
+        if_cases = [
+            ({"in0": "i1", "in1": "i32", "in2": "i32"}, {r_if: "i32"},
+             "func.func @f(%c: i1, %a: i32, %b: i32) -> i32 { %r = scf.if %c -> (i32) { scf.yield %a : i32 } else { scf.yield %b : i32 } return %r : i32 }"),
+            ({"in0": "i1", "in1": "i32", "in2": "f32"}, {r_if: "i32"},
+             'func.func @f(%c: i1, %a: i32, %b: f32) -> i32 { %r = "scf.if"(%c) ({ "scf.yield"(%a) : (i32) -> () }, { "scf.yield"(%b) : (f32) -> () }) : (i1) -> i32 return %r : i32 }'),
+        ]
+        rep_if = diff_composite_cases(s_if, if_cases)
+        self.assertTrue(rep_if.ok, f"scf.if diff failed: {rep_if}")
+        self.assertEqual(rep_if.unknowns, 0)
+
+        # 6. affine.apply / affine.min differential (0 opaques!)
+        g_aff, _, _ = parse_mlir_func_to_graph(
+            "func.func @f(%i: index, %j: index) -> index { %r = affine.apply affine_map<(d0)[s0] -> (d0 + s0)>(%i)[%j] return %r : index }"
+        )
+        s_aff = derive_composite("diff.affine_apply", g_aff, reg).schema
+        r_aff = next(iter(s_aff.outputs)).name
+        self.assertEqual(s_aff.traits.opaque, ())
+        self.assertEqual(check_instance(s_aff, {"in0": "index", "in1": "index"}, {r_aff: "index"}).status, "accept")
+        self.assertEqual(check_instance(s_aff, {"in0": "i32", "in1": "index"}, {r_aff: "index"}).status, "reject")
+
+        # 7. Multi-dialect corpus module: parse -> derive all funcs -> check original types (0 reject) -> round-trip emit -> MLIR verify
+        corpus_mlir = """
+module @multi_dialect_corpus {
+  func.func @f_select(%c: tensor<4xi1>, %a: tensor<4xf32>, %b: tensor<4xf32>) -> tensor<4xf32> {
+    %r = arith.select %c, %a, %b : tensor<4xi1>, tensor<4xf32>
+    return %r : tensor<4xf32>
+  }
+  func.func @f_empty_extract(%d: index, %i: index, %j: index) -> f32 {
+    %t = tensor.empty(%d) : tensor<?x4xf32>
+    %v = tensor.extract %t[%i, %j] : tensor<?x4xf32>
+    return %v : f32
+  }
+  func.func @f_collapse(%t: tensor<2x3x4xf32>) -> tensor<6x4xf32> {
+    %r = tensor.collapse_shape %t [[0, 1], [2]] : tensor<2x3x4xf32> into tensor<6x4xf32>
+    return %r : tensor<6x4xf32>
+  }
+  func.func @f_memref_rw(%m: memref<4x8xf32>, %i: index, %j: index) -> f32 {
+    %v = memref.load %m[%i, %j] : memref<4x8xf32>
+    %s = arith.addf %v, %v : f32
+    memref.store %s, %m[%i, %j] : memref<4x8xf32>
+    return %s : f32
+  }
+  func.func @f_scf_if(%c: i1, %a: i32, %b: i32) -> i32 {
+    %r = scf.if %c -> (i32) {
+      %t = arith.addi %a, %b : i32
+      scf.yield %t : i32
+    } else {
+      scf.yield %b : i32
+    }
+    return %r : i32
+  }
+  func.func @f_affine(%i: index, %j: index) -> index {
+    %a = affine.apply affine_map<(d0)[s0] -> (d0 + s0)>(%i)[%j]
+    %m = affine.min affine_map<(d0, d1) -> (d0, d1)>(%a, %j)
+    return %m : index
+  }
+}
+"""
+        mod = parse_mlir_module(corpus_mlir)
+        self.assertEqual(len(mod.funcs), 6)
+        self.assertTrue(verify_module_ir(mod).ok)
+        for fdef in mod.funcs:
+            assert fdef.graph is not None
+            op_d = derive_composite(f"corpus.{fdef.name}", fdef.graph, reg)
+            ver = check_instance(op_d.schema, dict(fdef.in_types), dict(fdef.out_types))
+            self.assertEqual(
+                ver.status,
+                "accept",
+                f"Expected exact accept on corpus func {fdef.name}, got {ver}",
+            )
+
+    def test_26_closed_executable_lean4_kernel_rpc(self):
+        """End-to-end test of the machine-checked executable Lean 4 kernel binary
+        (`formal/.lake/build/bin/metamodel-kernel`):
+        1. `kernel_simplify`: algebraic equality elimination + unsat + closed `ExtConstraint` routing.
+        2. `kernel_derive_composite`: 6-dim composite op derivation with local alloc elimination,
+           `IsolatedFromAbove`, `Pure`, `Speculatable`, and external constraint preservation.
+        3. `kernel_edit_incremental`: total workspace edit + proven incremental verification."""
+        from meta import (
+            DynDimCountEq,
+            kernel_available,
+            kernel_derive_composite,
+            kernel_edit_incremental,
+            kernel_simplify,
+        )
+
+        if not kernel_available():
+            self.skipTest("Lean 4 executable metamodel-kernel not built")
+
+        # 1. Simplify: Eq(x, y) ∧ KindIn(x, {tensor}) + dialect ExtConstraint
+        res = kernel_simplify(
+            [
+                Eq(TVar("x"), TVar("y")),
+                KindIn(TVar("x"), frozenset({"tensor"})),
+                DynDimCountEq(TVar("y"), 1),
+            ],
+            [Opaque("cpp.verify:dialect.custom", (TVar("y"),), "dialect")],
+        )
+        self.assertEqual(res["status"], "residual")
+        self.assertEqual(res["substs"], [{"var": "x", "term": {"var": "y"}}])
+        self.assertEqual(
+            res["residual"],
+            [{"op": "kindIn", "a": {"var": "y"}, "kinds": ["tensor"]}],
+        )
+        ext_tags = {e["tag"] for e in res["ext"]}
+        self.assertIn("ext:DynDimCountEq", ext_tags)
+        self.assertIn("cpp.verify:dialect.custom", ext_tags)
+
+        # Unsat detection directly in machine-checked Lean 4 kernel
+        unsat_res = kernel_simplify(
+            [
+                Eq(TVar("a"), TVar("b")),
+                WidthOrder(TVar("a"), "<", TVar("b")),
+            ]
+        )
+        self.assertEqual(unsat_res["status"], "unsat")
+
+        # 2. Composite op derivation directly in machine-checked Lean 4 kernel
+        reg = standard_registry()
+        g_pure = GraphImpl(
+            inputs=("x", "y"),
+            outputs=("z",),
+            body=Region(
+                blocks=(
+                    Block(
+                        name="entry",
+                        args=("x", "y"),
+                        nodes=(
+                            Node("n1", "arith.addi", inputs=("x", "y"), outputs=("t",)),
+                            Node("n2", "arith.muli", inputs=("t", "y"), outputs=("z",)),
+                        ),
+                    ),
+                )
+            ),
+        )
+        s_pure = kernel_derive_composite(g_pure, reg)
+        self.assertNotEqual(s_pure["status"], "unsat")
+        self.assertTrue(s_pure["isolated"])
+        self.assertTrue(s_pure["isPure"])
+        self.assertTrue(s_pure["isSpeculatable"])
+        self.assertEqual(s_pure["effects"], [])
+
+        # Non-escaping local alloca eliminated to Pure inside Lean 4 kernel
+        g_local = GraphImpl(
+            inputs=("x",),
+            outputs=("y",),
+            body=Region(
+                blocks=(
+                    Block(
+                        name="entry",
+                        args=("x",),
+                        nodes=(
+                            Node("a", "memref.alloca", inputs=(), outputs=("buf",)),
+                            Node("c", "arith.addi", inputs=("x", "x"), outputs=("y",)),
+                        ),
+                    ),
+                )
+            ),
+        )
+        s_local = kernel_derive_composite(g_local, reg)
+        self.assertTrue(s_local["isPure"])
+        self.assertFalse(s_local["allocEscapes"])
+        self.assertEqual(s_local["effects"], [])
+
+        # 3. Total edit + proven incremental verification in Lean 4 kernel
+        inc = kernel_edit_incremental(
+            {"f_pure": g_pure, "f_local": g_local},
+            reg,
+            {"kind": "connectEdge", "opName": "f_pure", "src": "x", "dst": "y"},
+        )
+        self.assertTrue(inc["ok"])
+        self.assertEqual(inc["dirty"], ["f_pure"])
+        by_name = {entry["name"]: entry["schema"] for entry in inc["schemas"]}
+        self.assertIn("f_pure", by_name)
+        self.assertIn("f_local", by_name)
+        self.assertTrue(by_name["f_local"]["isPure"])
+        self.assertTrue(
+            any(
+                sub["var"] == "x" and sub["term"] == {"var": "y"}
+                for sub in by_name["f_pure"]["substs"]
+            )
+        )
+
+    def test_27_cross_dim_organic_interactions_and_isomorphic_nesting_in_lean4(self):
+        """Verify all 5 MLIR cross-dimensional organic interactions + maximal port-domain
+        projection + nested composite Op isomorphism executing inside the machine-checked
+        Lean 4 kernel (`CrossDim.lean` + `KernelCore.lean` + `metamodel-kernel`)."""
+        from meta import (
+            AttrSpec,
+            IntT,
+            FnT,
+            PrimitiveImpl,
+            Op,
+            PortGroup,
+            EffectsSpec,
+            StructureSpec,
+            SymbolRole,
+            kernel_available,
+            kernel_bind_ports,
+            kernel_check_dominance,
+            kernel_derive_composite,
+            kernel_derive_nested,
+        )
+
+        if not kernel_available():
+            self.skipTest("Lean 4 executable metamodel-kernel not built")
+
+        reg = standard_registry()
+
+        # 1. Attr -> Ports: Variadic/Optional segment binding in Lean 4
+        b_ok = kernel_bind_ports(
+            [("base", "one"), ("opt_mask", "opt"), ("indices", "var")],
+            [1, 0, 2],
+            ["m", "i0", "i1"],
+        )
+        self.assertTrue(b_ok["valid"])
+        self.assertEqual(
+            b_ok["bound"],
+            [
+                {"group": "base", "ports": ["m"]},
+                {"group": "opt_mask", "ports": []},
+                {"group": "indices", "ports": ["i0", "i1"]},
+            ],
+        )
+        b_bad = kernel_bind_ports(
+            [("base", "one"), ("opt_mask", "opt")],
+            [1, 2],
+            ["m", "x", "y"],
+        )
+        self.assertFalse(b_bad["valid"])
+
+        # 2. Attr <-> Attr lifting + domain intersection + Metadata exclusion
+        op_attr_a = Op(
+            Schema(
+                name="test.attr_a",
+                inputs=(PortGroup("x"),),
+                outputs=(PortGroup("y"),),
+                attrs=(AttrSpec("pred", required=True, domain=("enum", ("eq", "slt", "sle"))),),
+                constraints=(Eq(TVar("x"), TVar("y")),),
+            ),
+            PrimitiveImpl("test", "attr_a"),
+        )
+        op_attr_b = Op(
+            Schema(
+                name="test.attr_b",
+                inputs=(PortGroup("x"),),
+                outputs=(PortGroup("y"),),
+                attrs=(AttrSpec("pred", required=True, domain=("enum", ("slt", "sle", "ugt"))),),
+                constraints=(Eq(TVar("x"), TVar("y")),),
+            ),
+            PrimitiveImpl("test", "attr_b"),
+        )
+        reg.register(op_attr_a)
+        reg.register(op_attr_b)
+
+        g_lift = GraphImpl(
+            inputs=("a",),
+            outputs=("c",),
+            body=Region(
+                blocks=(
+                    Block(
+                        name="entry",
+                        args=("a",),
+                        nodes=(
+                            Node(
+                                "n1",
+                                "test.attr_a",
+                                inputs=("a",),
+                                outputs=("b",),
+                                metadata=(("ui.color", "red"),),
+                            ),
+                            Node(
+                                "n2",
+                                "test.attr_b",
+                                inputs=("b",),
+                                outputs=("c",),
+                                metadata=(("ui.pos", (10, 20)),),
+                            ),
+                        ),
+                    ),
+                )
+            ),
+        )
+        s_lift = kernel_derive_composite(
+            g_lift, reg, lift_attrs={("n1", "pred"): "cmp", ("n2", "pred"): "cmp"}
+        )
+        self.assertNotEqual(s_lift["status"], "unsat")
+        self.assertEqual(
+            s_lift["liftedAttrs"],
+            [{"name": "cmp", "domain": {"kind": "enum", "values": ["sle", "slt"]}}],
+        )
+        self.assertTrue(s_lift["sameOperandsResult"])
+        self.assertTrue(s_lift["inferType"])
+
+        # 3. Region <-> Types (RegionFlow across scf.if) + Multi-block CFG Dominance
+        g_if = GraphImpl(
+            inputs=("cond", "a", "b"),
+            outputs=("res",),
+            body=Region(
+                blocks=(
+                    Block(
+                        name="entry",
+                        args=("cond", "a", "b"),
+                        nodes=(
+                            Node(
+                                "if0",
+                                "scf.if",
+                                inputs=("cond",),
+                                outputs=("res",),
+                                regions=(
+                                    Region(
+                                        blocks=(
+                                            Block(
+                                                "then",
+                                                (),
+                                                (
+                                                    Node("t0", "arith.addi", ("a", "b"), ("t",)),
+                                                    Node("y0", "scf.yield", ("t",), ()),
+                                                ),
+                                            ),
+                                        )
+                                    ),
+                                    Region(
+                                        blocks=(
+                                            Block(
+                                                "else",
+                                                (),
+                                                (Node("y1", "scf.yield", ("b",), ()),),
+                                            ),
+                                        )
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                )
+            ),
+        )
+        s_if = kernel_derive_composite(g_if, reg)
+        self.assertNotEqual(s_if["status"], "unsat")
+        pdoms_if = {pd["port"]: pd for pd in s_if["portDomains"]}
+        # `a`, `b`, and `res` are unified via RegionFlow and share maximal allowedKinds
+        self.assertIn("b", pdoms_if["a"]["eqPorts"])
+        self.assertIn("res", pdoms_if["a"]["eqPorts"])
+        self.assertIn("int", pdoms_if["res"]["allowedKinds"])
+        self.assertIn("tensor", pdoms_if["res"]["allowedKinds"])
+        self.assertNotIn("float", pdoms_if["res"]["allowedKinds"])
+        self.assertTrue(s_if["inferType"])
+
+        # Diamond CFG dominance check in Lean 4: 0 -> {1, 2} -> 3
+        self.assertTrue(
+            kernel_check_dominance(
+                kind="SSACFG",
+                num_blocks=4,
+                entry=0,
+                succs=[[1, 2], [3], [3], []],
+                doms=[[0], [0, 1], [0, 2], [0, 3]],
+                uses=[("v0", 0, 3), ("v1", 1, 1)],
+            )
+        )
+        # Invalid use: value defined in block 1 does NOT dominate join block 3
+        self.assertFalse(
+            kernel_check_dominance(
+                kind="SSACFG",
+                num_blocks=4,
+                entry=0,
+                succs=[[1, 2], [3], [3], []],
+                doms=[[0], [0, 1], [0, 2], [0, 3]],
+                uses=[("v1", 1, 3)],
+            )
+        )
+
+        # 4. Attr <-> Symbols -> Types (visibility + signature back-propagation)
+        g_call = GraphImpl(
+            inputs=("x",),
+            outputs=("y",),
+            body=Region(
+                blocks=(
+                    Block(
+                        "entry",
+                        ("x",),
+                        (
+                            Node(
+                                "c0",
+                                "func.call1",
+                                inputs=("x",),
+                                outputs=("y",),
+                                props=(("callee", "@helper"),),
+                            ),
+                        ),
+                    ),
+                )
+            ),
+        )
+        sym_pub = [
+            {
+                "name": "helper",
+                "visibility": "public",
+                "inTypes": [{"tag": "scalar", "scalar": {"kind": "int", "width": 32, "sign": "signless"}}],
+                "outTypes": [{"tag": "scalar", "scalar": {"kind": "float", "width": 32}}],
+            }
+        ]
+        s_call = kernel_derive_composite(g_call, reg, sym_table=sym_pub, cross_table_syms=True)
+        self.assertIsNone(s_call["symError"])
+        self.assertEqual(s_call["freeSyms"], [])
+        pdoms_call = {pd["port"]: pd for pd in s_call["portDomains"]}
+        self.assertEqual(pdoms_call["x"]["allowedKinds"], ["int"])
+        self.assertEqual(pdoms_call["y"]["allowedKinds"], ["float"])
+        self.assertTrue(s_call["inferType"])
+
+        # Private symbol across table boundary MUST be rejected
+        sym_priv = [dict(sym_pub[0], visibility="private")]
+        s_priv = kernel_derive_composite(g_call, reg, sym_table=sym_priv, cross_table_syms=True)
+        self.assertEqual(s_priv["status"], "unsat")
+        self.assertIsNotNone(s_priv["symError"])
+
+        # Unresolved external symbol propagates into `freeSyms`
+        s_free = kernel_derive_composite(g_call, reg, sym_table=[])
+        self.assertEqual(s_free["freeSyms"], ["helper"])
+
+        # 5. Maximal port type-domain projection + Nested Composite Op Isomorphism
+        # Inner composite: addmul(a, b, c) = addi(muli(a, b), c)
+        g_addmul = GraphImpl(
+            inputs=("a", "b", "c"),
+            outputs=("r",),
+            body=Region(
+                blocks=(
+                    Block(
+                        "entry",
+                        ("a", "b", "c"),
+                        (
+                            Node("m", "arith.muli", ("a", "b"), ("p",)),
+                            Node("d", "arith.addi", ("p", "c"), ("r",)),
+                        ),
+                    ),
+                )
+            ),
+        )
+        # Outer composite calls `addmul` twice via isomorphic `schemaAsNodeInst`
+        g_outer_base = GraphImpl(
+            inputs=("u", "v", "w"),
+            outputs=("z",),
+            body=Region(
+                blocks=(
+                    Block(
+                        "entry",
+                        ("u", "v", "w"),
+                        (Node("add_end", "arith.addi", ("mid", "w"), ("z",)),),
+                    ),
+                )
+            ),
+        )
+        nested = kernel_derive_nested(
+            g_addmul,
+            g_outer_base,
+            reg,
+            call_id="call_addmul",
+            bindings=[("a", "u"), ("b", "v"), ("c", "w"), ("r", "mid")],
+        )
+        sub_s = nested["subSchema"]
+        out_s = nested["outerSchema"]
+        self.assertTrue(sub_s["sameOperandsResult"])
+        self.assertTrue(sub_s["inferType"])
+        self.assertTrue(sub_s["isPure"])
+        self.assertTrue(sub_s["isSpeculatable"])
+        self.assertTrue(out_s["sameOperandsResult"])
+        self.assertTrue(out_s["inferType"])
+        self.assertTrue(out_s["isPure"])
+        self.assertTrue(out_s["isSpeculatable"])
+        out_pdoms = {pd["port"]: pd for pd in out_s["portDomains"]}
+        self.assertEqual(set(out_pdoms["z"]["eqPorts"]), {"u", "v", "w"})
+        self.assertEqual(set(out_pdoms["z"]["allowedKinds"]), {"int", "index", "tensor", "vector"})
+
+        # Escaping local alloca sets `allocEscapes = True` and keeps Alloc effect (NOT Pure)
+        g_escape = GraphImpl(
+            inputs=(),
+            outputs=("buf",),
+            body=Region(
+                blocks=(
+                    Block(
+                        "entry",
+                        (),
+                        (Node("a", "memref.alloca", (), ("buf",)),),
+                    ),
+                )
+            ),
+        )
+        s_esc = kernel_derive_composite(g_escape, reg)
+        self.assertTrue(s_esc["allocEscapes"])
+        self.assertFalse(s_esc["isPure"])
+        self.assertFalse(s_esc["isSpeculatable"])
+
+    def test_28_type_lattice_ground_eval_contradictions_and_transitive_relations_in_lean4(self) -> None:
+        """Verify Lean 4 `TypeLattice` + `KernelCore` upgrades:
+        1. Exact ground evaluation across concrete constraints (`some true` dropped, `some false` -> unsat).
+        2. Cross-constraint contradiction detection in Lean 4 kernel (`arith.addi` + `arith.addf`,
+           conflicting bitwidth bounds `>= 16` & `<= 8`, conflicting rank bounds, strict width cycle).
+        3. Full maximal `portLattices` (allowedKinds, allowedElemKinds, bitwidth/rank intervals,
+           inter-port eq/elemEq/shapeEq/containerEq/rankEq).
+        4. Transitive inter-port relation closure across hidden internal existentials
+           (`x --extsi--> mid --extsi--> y` surfaces `widthLtPairs = [("x", "y")]`,
+           `elemEqPorts` / `shapeEqPorts` / `containerEqPorts` directly on external ports).
+        5. Unified `derive_composite` delegates core contradiction check to Lean 4 kernel
+           (including strict width cycles that legacy Python simplifier alone did not catch!).
+        """
+        from meta.kernel_client import (
+            kernel_available,
+            kernel_derive_composite,
+            kernel_simplify,
+        )
+        from meta.constraints import (
+            Bitwidth,
+            ContainerEq,
+            ElemEq,
+            ElemKindIn,
+            Eq,
+            KindIn,
+            Permute,
+            RankCmp,
+            RankEq,
+            ShapeEq,
+            WidthOrder,
+        )
+        from meta.types import AttrVal, FloatT, IntT, Ranked, ShapedT, StaticDim, TVar
+
+        self.assertTrue(kernel_available())
+        reg = standard_registry()
+
+        # 1. Exact ground evaluation in Lean 4:
+        #    ground-true constraints are dropped -> status == "taut"
+        i32 = IntT(32, "")
+        f32 = FloatT("f32")
+        t23 = ShapedT("tensor", Ranked((StaticDim(2), StaticDim(3))), f32)
+        t32 = ShapedT("tensor", Ranked((StaticDim(3), StaticDim(2))), f32)
+        res_taut = kernel_simplify([
+            Eq(i32, i32),
+            KindIn(i32, frozenset({"int", "float"})),
+            Bitwidth(i32, ">=", 16),
+            Permute(t23, t32, AttrVal((1, 0))),
+        ])
+        self.assertEqual(res_taut["status"], "taut")
+        self.assertEqual(res_taut["residual"], [])
+
+        #    ground-false constraints -> status == "unsat"
+        self.assertEqual(kernel_simplify([Eq(i32, f32)])["status"], "unsat")
+        self.assertEqual(kernel_simplify([Bitwidth(i32, "<", 16)])["status"], "unsat")
+        self.assertEqual(
+            kernel_simplify([Permute(t23, t23, AttrVal((1, 0)))])["status"], "unsat"
+        )
+
+        # 2. Cross-constraint lattice contradictions in Lean 4:
+        #    (a) arith.addi connected to arith.addf -> elemKindIn [int, index] ∩ [float] = [] -> unsat!
+        g_conflict = GraphImpl(
+            inputs=("a", "b", "c"),
+            outputs=("y",),
+            body=Region(
+                blocks=(
+                    Block(
+                        "entry",
+                        ("a", "b", "c"),
+                        (
+                            Node("n1", "arith.addi", ("a", "b"), ("t",)),
+                            Node("n2", "arith.addf", ("t", "c"), ("y",)),
+                        ),
+                    ),
+                )
+            ),
+        )
+        s_conf = kernel_derive_composite(g_conflict, reg)
+        self.assertEqual(s_conf["status"], "unsat")
+
+        #    (b) Conflicting bitwidth bounds: bitwidth(x) >= 32 ∧ bitwidth(x) <= 16 -> unsat!
+        self.assertEqual(
+            kernel_simplify([
+                Bitwidth(TVar("x"), ">=", 32),
+                Bitwidth(TVar("x"), "<=", 16),
+            ])["status"],
+            "unsat",
+        )
+        #    (c) Conflicting rank bounds: rank(x) == 2 ∧ rank(x) != 2 -> unsat!
+        self.assertEqual(
+            kernel_simplify([
+                RankCmp(TVar("x"), "==", 2),
+                RankCmp(TVar("x"), "!=", 2),
+            ])["status"],
+            "unsat",
+        )
+        #    (d) Multi-hop strict bitwidth cycle across internal variables: a < m < b ≤ a -> unsat!
+        self.assertEqual(
+            kernel_simplify([
+                WidthOrder(TVar("a"), "<", TVar("m")),
+                WidthOrder(TVar("m"), "<", TVar("b")),
+                WidthOrder(TVar("b"), "<=", TVar("a")),
+            ])["status"],
+            "unsat",
+        )
+
+        # 3. Full maximal PortLattice + Transitive inter-port relations across hidden existential `mid`:
+        #    Double sign-extension chain: x --extsi--> mid --extsi--> y
+        #    Notice `mid` is an internal existential that cannot be eliminated by Eq,
+        #    yet Lean 4 transitive closure surfaces `shapeEq`, `containerEq`, and
+        #    strict `width(x) < width(y)` directly on the composite op's external signature!
+        g_double_ext = GraphImpl(
+            inputs=("x",),
+            outputs=("y",),
+            body=Region(
+                blocks=(
+                    Block(
+                        "entry",
+                        ("x",),
+                        (
+                            Node("e1", "arith.extsi", ("x",), ("mid",)),
+                            Node("e2", "arith.extsi", ("mid",), ("y",)),
+                        ),
+                    ),
+                )
+            ),
+        )
+        s_dext = kernel_derive_composite(g_double_ext, reg)
+        self.assertEqual(s_dext["status"], "residual")
+        pl_map = {pl["port"]: pl for pl in s_dext["portLattices"]}
+        self.assertEqual(set(pl_map["x"]["allowedElemKinds"]), {"int"})
+        self.assertEqual(set(pl_map["y"]["allowedElemKinds"]), {"int"})
+        self.assertTrue(pl_map["x"]["signless"])
+        self.assertTrue(pl_map["y"]["signless"])
+        self.assertIn("y", pl_map["x"]["shapeEqPorts"])
+        self.assertIn("x", pl_map["y"]["shapeEqPorts"])
+        self.assertIn("y", pl_map["x"]["containerEqPorts"])
+        self.assertIn(["x", "y"], s_dext["widthLtPairs"])
+        self.assertNotIn(["y", "x"], s_dext["widthLtPairs"])
+
+        # 4. Maximal bitwidth & rank interval narrowing on a custom op in Lean 4:
+        reg.register(
+            Op(
+                Schema(
+                    name="test.narrow_bw",
+                    inputs=(PortGroup("in"),),
+                    outputs=(PortGroup("out"),),
+                    constraints=(
+                        KindIn(TVar("in"), frozenset({"tensor"})),
+                        KindIn(TVar("out"), frozenset({"tensor"})),
+                        Bitwidth(TVar("in"), ">=", 16),
+                        Bitwidth(TVar("in"), "<=", 64),
+                        RankCmp(TVar("in"), ">=", 2),
+                        RankCmp(TVar("in"), "<", 5),
+                        ElemEq(TVar("in"), TVar("out")),
+                        RankEq(TVar("in"), TVar("out")),
+                    ),
+                ),
+                PrimitiveImpl("test", "narrow_bw"),
+            )
+        )
+        g_chain = GraphImpl(
+            inputs=("a",),
+            outputs=("c",),
+            body=Region(
+                blocks=(
+                    Block(
+                        "entry",
+                        ("a",),
+                        (
+                            Node("n1", "test.narrow_bw", ("a",), ("b",)),
+                            Node("n2", "test.narrow_bw", ("b",), ("c",)),
+                        ),
+                    ),
+                )
+            ),
+        )
+        s_chain = kernel_derive_composite(g_chain, reg)
+        self.assertEqual(s_chain["status"], "residual")
+        pl_chain = {pl["port"]: pl for pl in s_chain["portLattices"]}
+        self.assertEqual(pl_chain["a"]["bitwidth"]["lo"], 16)
+        self.assertEqual(pl_chain["a"]["bitwidth"]["hi"], 64)
+        self.assertEqual(pl_chain["a"]["rank"]["lo"], 2)
+        self.assertEqual(pl_chain["a"]["rank"]["hi"], 4)
+        # Transitive elemEq and rankEq across hidden existential `b`!
+        self.assertIn("c", pl_chain["a"]["elemEqPorts"])
+        self.assertIn("c", pl_chain["a"]["rankEqPorts"])
+
+        # 5. Unified `derive_composite` catches strict width cycles via Lean 4 kernel!
+        #    x --extsi--> mid --extsi--> y with user constraint y == x => x < mid < x => UnsatError!
+        with self.assertRaises(UnsatError):
+            derive_composite(
+                "bad.extsi_cycle",
+                g_double_ext,
+                reg,
+                user_constraints=[Eq(TVar("y"), TVar("x"))],
+            )
+
+    def test_29_real_mlir_ods_composite_derivation_and_verifier_differential_in_lean4(self) -> None:
+        """End-to-end integration test across real upstream MLIR ODS schemas + Lean 4 kernel +
+        MLIR C++ Verifier:
+        1. Import real upstream MLIR dialects (`arith`, `tensor`, `scf`, `memref`, `func`)
+           directly from TableGen ODS via `ods_adapter.import_dialect`.
+        2. Build composite Ops over REAL ODS-imported schemas (arithmetic chain, double-extsi
+           with hidden existential, scf.if with RegionFlow, and conflicting arith.addi+addf).
+        3. Derive maximal `portLattices`, transitive relations (`widthLtPairs`, `eqPorts`,
+           `shapeEqPorts`), and traits inside the machine-checked Lean 4 kernel AND via unified
+           `derive_composite` + `port_summary` / `connectable`.
+        4. Differential-verify generated concrete MLIR IR modules against the real MLIR C++
+           Verifier (`mlir.ir.Module.parse` + `.operation.verify()`): 0 false accepts and
+           0 false rejects across valid & invalid type instantiations!
+        """
+        from meta.kernel_client import (
+            kernel_available,
+            kernel_derive_composite,
+            kernel_project_schema,
+        )
+        from meta.ods_adapter import import_dialect
+        from meta.query import connectable, port_summary
+        from mlir import ir
+
+        self.assertTrue(kernel_available())
+
+        ods_reg = Registry()
+        for dialect in ("arith", "tensor", "scf", "memref", "func"):
+            import_dialect(dialect, ods_reg)
+
+        # 1. Real ODS `arith.muli` + `arith.addi` composite derived in Lean 4 kernel
+        g_ods_fma = GraphImpl(
+            inputs=("a", "b", "c"),
+            outputs=("y",),
+            body=Region(
+                blocks=(
+                    Block(
+                        "entry",
+                        ("a", "b", "c"),
+                        (
+                            Node("m", "arith.muli", ("a", "b"), ("p",)),
+                            Node("d", "arith.addi", ("p", "c"), ("y",)),
+                        ),
+                    ),
+                )
+            ),
+        )
+        k_fma = kernel_derive_composite(g_ods_fma, ods_reg)
+        self.assertNotEqual(k_fma["status"], "unsat")
+        self.assertTrue(k_fma["sameOperandsResult"])
+        self.assertTrue(k_fma["inferType"])
+        self.assertTrue(k_fma["isPure"])
+        k_fma_pl = {pl["port"]: pl for pl in k_fma["portLattices"]}
+        self.assertEqual(set(k_fma_pl["a"]["eqPorts"]), {"b", "c", "y"})
+        self.assertIn("int", k_fma_pl["y"]["allowedElemKinds"])
+        self.assertNotIn("float", k_fma_pl["y"]["allowedElemKinds"])
+
+        # Unified `derive_composite` + `port_summary` (backed by Lean 4 `project_schema`)
+        op_fma = derive_composite("ods.fma_i", g_ods_fma, ods_reg)
+        ps_y = port_summary(op_fma.schema, "y")
+        self.assertIn("eq:a", ps_y.relations)
+        self.assertIn("eq:b", ps_y.relations)
+        self.assertIn("eq:c", ps_y.relations)
+        self.assertIn("int", ps_y.elem_kinds or ())
+        self.assertNotIn("float", ps_y.elem_kinds or ())
+
+        # 2. Real ODS `arith.extsi` x2 -> hidden existential `mid`, Lean 4 surfaces `width<y` in `port_summary`!
+        g_ods_dext = GraphImpl(
+            inputs=("x",),
+            outputs=("y",),
+            body=Region(
+                blocks=(
+                    Block(
+                        "entry",
+                        ("x",),
+                        (
+                            Node("e1", "arith.extsi", ("x",), ("mid",)),
+                            Node("e2", "arith.extsi", ("mid",), ("y",)),
+                        ),
+                    ),
+                )
+            ),
+        )
+        k_dext = kernel_derive_composite(g_ods_dext, ods_reg)
+        self.assertNotEqual(k_dext["status"], "unsat")
+        self.assertIn(["x", "y"], k_dext["widthLtPairs"])
+        op_dext = derive_composite("ods.double_extsi", g_ods_dext, ods_reg)
+        ps_x = port_summary(op_dext.schema, "x")
+        self.assertIn("width<y", ps_x.relations)
+        self.assertIn("shape_eq:y", ps_x.relations)
+
+        # 3. Real ODS contradiction: `arith.addi` feeding `arith.addf` -> Lean 4 kernel rejects as unsat!
+        g_ods_bad = GraphImpl(
+            inputs=("a", "b", "c"),
+            outputs=("y",),
+            body=Region(
+                blocks=(
+                    Block(
+                        "entry",
+                        ("a", "b", "c"),
+                        (
+                            Node("n1", "arith.addi", ("a", "b"), ("t",)),
+                            Node("n2", "arith.addf", ("t", "c"), ("y",)),
+                        ),
+                    ),
+                )
+            ),
+        )
+        self.assertEqual(kernel_derive_composite(g_ods_bad, ods_reg)["status"], "unsat")
+        self.assertEqual(
+            connectable(ods_reg.get("arith.addi").schema, "result", ods_reg.get("arith.addf").schema, "lhs").status,
+            "reject",
+        )
+
+        # 4. Real ODS `scf.if` with RegionFlow derived in Lean 4 kernel
+        g_ods_if = GraphImpl(
+            inputs=("cond", "a", "b"),
+            outputs=("res",),
+            body=Region(
+                blocks=(
+                    Block(
+                        "entry",
+                        ("cond", "a", "b"),
+                        (
+                            Node(
+                                "if0",
+                                "scf.if",
+                                ("cond",),
+                                ("res",),
+                                regions=(
+                                    Region(
+                                        (
+                                            Block(
+                                                "then",
+                                                (),
+                                                (
+                                                    Node("s", "arith.addi", ("a", "b"), ("t",)),
+                                                    Node("yt", "scf.yield", ("t",), ()),
+                                                ),
+                                            ),
+                                        )
+                                    ),
+                                    Region(
+                                        (
+                                            Block(
+                                                "else",
+                                                (),
+                                                (Node("ye", "scf.yield", ("b",), ()),),
+                                            ),
+                                        )
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                )
+            ),
+        )
+        k_if = kernel_derive_composite(g_ods_if, ods_reg)
+        self.assertNotEqual(k_if["status"], "unsat")
+        k_if_pl = {pl["port"]: pl for pl in k_if["portLattices"]}
+        self.assertIn("res", k_if_pl["a"]["eqPorts"])
+        self.assertIn("b", k_if_pl["a"]["eqPorts"])
+        self.assertTrue(k_if["inferType"])
+
+        # 5. Differential verification against real MLIR C++ Verifier for `ods.fma_i`:
+        #    every concrete type instantiation checked by Lean 4 + check_instance must agree
+        #    with MLIR C++ `Module.parse(...).operation.verify()` (0 false accept, 0 false reject)!
+        test_types = [
+            ("i32", "i32", "i32", "i32"),
+            ("i64", "i64", "i64", "i64"),
+            ("tensor<2x4xi32>", "tensor<2x4xi32>", "tensor<2x4xi32>", "tensor<2x4xi32>"),
+            ("tensor<?x4xi16>", "tensor<?x4xi16>", "tensor<?x4xi16>", "tensor<?x4xi16>"),
+            ("vector<4xi32>", "vector<4xi32>", "vector<4xi32>", "vector<4xi32>"),
+            # Invalid instances:
+            ("f32", "f32", "f32", "f32"),
+            ("si32", "si32", "si32", "si32"),
+            ("i32", "i64", "i32", "i32"),
+            ("tensor<2x4xi32>", "tensor<2x4xi32>", "tensor<2x4xi32>", "tensor<4x2xi32>"),
+            ("memref<4xi32>", "memref<4xi32>", "memref<4xi32>", "memref<4xi32>"),
+        ]
+        for ta, tb, tc, ty in test_types:
+            verdict = check_instance(op_fma.schema, {"a": ta, "b": tb, "c": tc}, {"y": ty})
+            mlir_src = (
+                f"module {{\n"
+                f"  func.func @f(%a: {ta}, %b: {tb}, %c: {tc}) -> {ty} {{\n"
+                f"    %p = arith.muli %a, %b : {ta}\n"
+                f"    %y = arith.addi %p, %c : {tc}\n"
+                f"    return %y : {ty}\n"
+                f"  }}\n"
+                f"}}\n"
+            )
+            try:
+                with ir.Context():
+                    m = ir.Module.parse(mlir_src)
+                    mlir_ok = bool(m.operation.verify())
+            except Exception:
+                mlir_ok = False
+            if verdict.status == "accept":
+                self.assertTrue(mlir_ok, f"FALSE ACCEPT on {(ta, tb, tc, ty)}")
+            elif verdict.status == "reject":
+                self.assertFalse(mlir_ok, f"FALSE REJECT on {(ta, tb, tc, ty)}")
+
+        # 6. `kernel_project_schema` directly on a real ODS native schema (`arith.cmpi`)
+        cmpi_s = ods_reg.get("arith.cmpi").schema
+        proj_cmpi = kernel_project_schema(
+            cmpi_s.constraints, list(cmpi_s.port_names()), cmpi_s.traits.opaque
+        )
+        self.assertNotEqual(proj_cmpi["status"], "unsat")
+        pl_cmpi = {pl["port"]: pl for pl in proj_cmpi["portLattices"]}
+        self.assertIn("rhs", pl_cmpi["lhs"]["eqPorts"])
+        self.assertEqual(pl_cmpi["result"]["bitwidth"]["lo"], 1)
+        self.assertEqual(pl_cmpi["result"]["bitwidth"]["hi"], 1)
 
 
 if __name__ == "__main__":

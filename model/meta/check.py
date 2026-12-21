@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from .constraints import AttrDomain, AttrEq, Constraint, Eq, Opaque, SymSig
+from .kernel_client import kernel_available, kernel_simplify
 from .schema import Block, GraphImpl, Node, Op, Region, Registry, Schema
 from .simplify import UnsatError, simplify
 from .types import AttrTerm, AttrVal, AttrVar, TVar, TypeTerm, parse_type
@@ -98,6 +99,13 @@ def check_instance(
         )
         for o in schema.traits.opaque
     )
+
+    if kernel_available() and inst_cons:
+        kres = kernel_simplify(inst_cons, inst_opaques)
+        if kres.get("status") == "unsat":
+            return Verdict("reject", ("Lean 4 kernel proved instance constraints unsatisfiable",))
+        if kres.get("status") == "taut" and not kres.get("ext"):
+            return Verdict("accept")
 
     try:
         res = simplify(inst_cons, external_tvars=(), external_avars=(), opaque=inst_opaques)

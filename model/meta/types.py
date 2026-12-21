@@ -461,6 +461,25 @@ def bitwidth_of(t: TypeTerm) -> Optional[int]:
     return None
 
 
+def _split_top_level_commas(s: str) -> list[str]:
+    """Split `s` on commas outside `<>`, `[]`, `()`, `{}`."""
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for i, ch in enumerate(s):
+        if ch in "<[({":
+            depth += 1
+        elif ch in ">])}":
+            depth = max(0, depth - 1)
+        elif ch == "," and depth == 0:
+            parts.append(s[start:i].strip())
+            start = i + 1
+    tail = s[start:].strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
 def parse_type(s: str) -> TypeTerm:
     """Compact parser for common MLIR-like type syntax (used in specs & tests)."""
     s = s.strip()
@@ -479,20 +498,40 @@ def parse_type(s: str) -> TypeTerm:
     for c in ("tensor", "memref", "vector"):
         if s.startswith(f"{c}<") and s.endswith(">"):
             body = s[len(c) + 1 : -1].strip()
-            parts = body.split(",", 1)
-            main = parts[0].strip()
+            segs = _split_top_level_commas(body)
+            main = segs[0] if segs else ""
             mods: list[tuple[str, Any]] = []
-            if len(parts) > 1:
-                for seg in parts[1].split(","):
-                    seg = seg.strip()
-                    if "=" in seg:
-                        k, v = seg.split("=", 1)
-                        mods.append((k.strip(), v.strip()))
-                    elif seg:
+            trailing = segs[1:]
+            has_layout = False
+            for idx, seg in enumerate(trailing):
+                if not seg:
+                    continue
+                if "=" in seg:
+                    k, v = seg.split("=", 1)
+                    ks = k.strip()
+                    if ks == "layout":
+                        has_layout = True
+                    mods.append((ks, v.strip()))
+                elif c == "memref":
+                    if not has_layout and (
+                        seg.startswith("strided<")
+                        or seg.startswith("affine_map<")
+                        or (len(trailing) >= 2 and idx == 0)
+                    ):
+                        mods.append(("layout", seg))
+                        has_layout = True
+                    elif seg.isdigit() or seg.startswith("#") or has_layout:
+                        mods.append(("space", seg))
+                    else:
                         mods.append(("mod", seg))
+                elif c == "tensor":
+                    mods.append(("encoding", seg))
+                else:
+                    mods.append(("mod", seg))
             if main.startswith("*x"):
                 return ShapedT(c, Unranked(), parse_type(main[2:]), tuple(sorted(mods)))
             dims: list[Dim] = []
+            scalable_axes: list[int] = []
             rest = main
             while True:
                 idx = rest.find("x")
@@ -506,6 +545,7 @@ def parse_type(s: str) -> TypeTerm:
                     dims.append(StaticDim(int(head)))
                     rest = rest[idx + 1 :]
                 elif head.startswith("[") and head.endswith("]") and head[1:-1].isdigit():
+                    scalable_axes.append(len(dims))
                     dims.append(StaticDim(int(head[1:-1])))
                     rest = rest[idx + 1 :]
                 elif head.isidentifier() and rest not in ("index", "none") and not rest.startswith("complex<"):
@@ -513,6 +553,8 @@ def parse_type(s: str) -> TypeTerm:
                     rest = rest[idx + 1 :]
                 else:
                     break
+            if scalable_axes and not any(k == "scalable" for k, _ in mods):
+                mods.append(("scalable", tuple(scalable_axes)))
             return ShapedT(c, Ranked(tuple(dims)), parse_type(rest), tuple(sorted(mods)))
     if s.startswith("(") and "->" in s:
         lhs, rhs = s.split("->", 1)

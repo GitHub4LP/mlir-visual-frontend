@@ -12,7 +12,9 @@ import re
 from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
 
 from .constraints import (
+    And,
     AttrDomain,
+    AttrTypeEq,
     Bitwidth,
     Constraint,
     ElemEq,
@@ -20,21 +22,29 @@ from .constraints import (
     Eq,
     IsStatic,
     KindIn,
+    LastDimScale,
     Opaque,
     Or,
     Pred,
     RankCmp,
     RankEq,
+    ScalableEq,
     ShapeCompat,
     ShapeEq,
     Signless,
     WidthOrder,
 )
+from .dialect_registry import DialectRegistry, DialectSpec
 from .interfaces import (
+    apply_arith_select_rule,
     apply_cast_interface,
     apply_dps_interface,
+    apply_linalg_transpose_interface,
     apply_offset_size_stride_interface,
     enrich_symbol_roles,
+    has_complete_loop_like,
+    has_complete_region_flows,
+    is_modeled_contraction,
     region_flows_for,
 )
 from .schema import (
@@ -162,27 +172,30 @@ def _parse_memory_effect(d: dict, ref: Any, target: Optional[str]) -> Optional[E
     return Effect(kind=kind, resource=res_raw, target=target)
 
 
-# Known simple ODS CPred leaf patterns -> declarative constraint factory(target_tvar, elem_mode)
+# Known simple ODS CPred leaf patterns -> declarative constraint list factory(target_tvar, elem_mode)
 _SIMPLE_CPRED = [
-    (re.compile(r"::llvm::isa<::mlir::IntegerType>\(\$_self\)"), lambda t, em: (ElemKindIn if em else KindIn)(t, frozenset({"int"}))),
-    (re.compile(r"::llvm::isa<::mlir::FloatType>\(\$_self\)"), lambda t, em: (ElemKindIn if em else KindIn)(t, frozenset({"float"}))),
-    (re.compile(r"::llvm::isa<::mlir::IndexType>\(\$_self\)"), lambda t, em: (ElemKindIn if em else KindIn)(t, frozenset({"index"}))),
-    (re.compile(r"::llvm::isa<::mlir::ComplexType>\(\$_self\)"), lambda t, em: (ElemKindIn if em else KindIn)(t, frozenset({"complex"}))),
-    (re.compile(r"::llvm::isa<::mlir::FunctionType>\(\$_self\)"), lambda t, em: KindIn(t, frozenset({"fn"}))),
-    (re.compile(r"::llvm::isa<::mlir::TensorType>\(\$_self\)"), lambda t, em: KindIn(t, frozenset({"tensor"}))),
-    (re.compile(r"::llvm::isa<::mlir::RankedTensorType>\(\$_self\)"), lambda t, em: KindIn(t, frozenset({"tensor"}))),
-    (re.compile(r"::llvm::isa<::mlir::MemRefType>\(\$_self\)"), lambda t, em: KindIn(t, frozenset({"memref"}))),
-    (re.compile(r"::llvm::isa<::mlir::BaseMemRefType>\(\$_self\)"), lambda t, em: KindIn(t, frozenset({"memref"}))),
-    (re.compile(r"::llvm::isa<::mlir::VectorType>\(\$_self\)"), lambda t, em: KindIn(t, frozenset({"vector"}))),
-    (re.compile(r"::llvm::isa<::mlir::ShapedType>\(\$_self\)"), lambda t, em: KindIn(t, frozenset({"tensor", "memref", "vector"}))),
-    (re.compile(r"\$_self\.isSignlessInteger\(\)"), lambda t, em: Signless(t)),
-    (re.compile(r"\$_self\.isSignlessInteger\((\d+)\)"), lambda t, em, w: Bitwidth(t, "==", int(w))),
-    (re.compile(r"\$_self\.isSignlessIntOrIndex\(\)"), lambda t, em: (ElemKindIn if em else KindIn)(t, frozenset({"int", "index"}))),
-    (re.compile(r"\$_self\.isSignlessIntOrIndexOrFloat\(\)"), lambda t, em: (ElemKindIn if em else KindIn)(t, frozenset({"int", "index", "float"}))),
-    (re.compile(r"\$_self\.isSignlessIntOrFloat\(\)"), lambda t, em: (ElemKindIn if em else KindIn)(t, frozenset({"int", "float"}))),
-    (re.compile(r"hasStaticShape\(\)"), lambda t, em: IsStatic(t)),
-    (re.compile(r"hasRank\(\)"), lambda t, em: RankCmp(t, ">=", 0)),
-    (re.compile(r"getRank\(\)(==|>=|>)(\d+)"), lambda t, em, op, n: RankCmp(t, op, int(n))),
+    (re.compile(r"::llvm::isa<::mlir::IntegerType>\(\$_self\)"), lambda t, em: [(ElemKindIn if em else KindIn)(t, frozenset({"int"}))]),
+    (re.compile(r"::llvm::isa<::mlir::FloatType>\(\$_self\)"), lambda t, em: [(ElemKindIn if em else KindIn)(t, frozenset({"float"}))]),
+    (re.compile(r"::llvm::isa<::mlir::IndexType>\(\$_self\)"), lambda t, em: [(ElemKindIn if em else KindIn)(t, frozenset({"index"}))]),
+    (re.compile(r"::llvm::isa<::mlir::ComplexType>\(\$_self\)"), lambda t, em: [(ElemKindIn if em else KindIn)(t, frozenset({"complex"}))]),
+    (re.compile(r"::llvm::isa<::mlir::FunctionType>\(\$_self\)"), lambda t, em: [KindIn(t, frozenset({"fn"}))]),
+    (re.compile(r"::llvm::isa<::mlir::TensorType>\(\$_self\)"), lambda t, em: [KindIn(t, frozenset({"tensor"}))]),
+    (re.compile(r"::llvm::isa<::mlir::RankedTensorType>\(\$_self\)"), lambda t, em: [KindIn(t, frozenset({"tensor"})), RankCmp(t, ">=", 0)]),
+    (re.compile(r"::llvm::isa<::mlir::MemRefType>\(\$_self\)"), lambda t, em: [KindIn(t, frozenset({"memref"})), RankCmp(t, ">=", 0)]),
+    (re.compile(r"::llvm::isa<::mlir::BaseMemRefType>\(\$_self\)"), lambda t, em: [KindIn(t, frozenset({"memref"}))]),
+    (re.compile(r"::llvm::isa<::mlir::VectorType>\(\$_self\)"), lambda t, em: [KindIn(t, frozenset({"vector"}))]),
+    (re.compile(r"::llvm::isa<::mlir::FixedVectorType>\(\$_self\)"), lambda t, em: [KindIn(t, frozenset({"vector"})), RankCmp(t, ">=", 0)]),
+    (re.compile(r"::llvm::isa<::mlir::ScalableVectorType>\(\$_self\)"), lambda t, em: [KindIn(t, frozenset({"vector"})), RankCmp(t, ">=", 0)]),
+    (re.compile(r"isStrided\(\)"), lambda t, em: [KindIn(t, frozenset({"memref"})), RankCmp(t, ">=", 0)]),
+    (re.compile(r"::llvm::isa<::mlir::ShapedType>\(\$_self\)"), lambda t, em: [KindIn(t, frozenset({"tensor", "memref", "vector"}))]),
+    (re.compile(r"\$_self\.isSignlessInteger\(\)"), lambda t, em: [(ElemKindIn if em else KindIn)(t, frozenset({"int"})), Signless(t)]),
+    (re.compile(r"\$_self\.isSignlessInteger\((\d+)\)"), lambda t, em, w: [(ElemKindIn if em else KindIn)(t, frozenset({"int"})), Signless(t), Bitwidth(t, "==", int(w))]),
+    (re.compile(r"\$_self\.isSignlessIntOrIndex\(\)"), lambda t, em: [Or((And(((ElemKindIn if em else KindIn)(t, frozenset({"int"})), Signless(t))), (ElemKindIn if em else KindIn)(t, frozenset({"index"}))))]),
+    (re.compile(r"\$_self\.isSignlessIntOrIndexOrFloat\(\)"), lambda t, em: [Or((And(((ElemKindIn if em else KindIn)(t, frozenset({"int"})), Signless(t))), (ElemKindIn if em else KindIn)(t, frozenset({"index", "float"}))))]),
+    (re.compile(r"\$_self\.isSignlessIntOrFloat\(\)"), lambda t, em: [Or((And(((ElemKindIn if em else KindIn)(t, frozenset({"int"})), Signless(t))), (ElemKindIn if em else KindIn)(t, frozenset({"float"}))))]),
+    (re.compile(r"hasStaticShape\(\)"), lambda t, em: [IsStatic(t)]),
+    (re.compile(r"hasRank\(\)"), lambda t, em: [RankCmp(t, ">=", 0)]),
+    (re.compile(r"getRank\(\)(==|>=|>)(\d+)"), lambda t, em, op, n: [RankCmp(t, op, int(n))]),
 ]
 
 
@@ -212,9 +225,10 @@ def _translate_type_constraint(
     if "SignlessIntegerLike" in rec_name:
         return [KindIn(target, frozenset({"int", "tensor", "vector"})), ElemKindIn(target, frozenset({"int"})), Signless(target)], True
     if "SignlessIntegerOrIndex" in rec_name or "SignlessIntOrIndex" in rec_name:
+        elem_ok = Or((And((ElemKindIn(target, frozenset({"int"})), Signless(target))), ElemKindIn(target, frozenset({"index"}))))
         if "Like" in rec_name:
-            return [KindIn(target, frozenset({"int", "index", "tensor", "vector"})), ElemKindIn(target, frozenset({"int", "index"}))], True
-        return [KindIn(target, frozenset({"int", "index"})), ElemKindIn(target, frozenset({"int", "index"}))], True
+            return [KindIn(target, frozenset({"int", "index", "tensor", "vector"})), ElemKindIn(target, frozenset({"int", "index"})), elem_ok], True
+        return [KindIn(target, frozenset({"int", "index"})), ElemKindIn(target, frozenset({"int", "index"})), elem_ok], True
     if rec_name in ("FloatLike", "AnyFloatLike"):
         return [KindIn(target, frozenset({"float", "tensor", "vector"})), ElemKindIn(target, frozenset({"float"}))], True
     if rec_name == "AnyFloat":
@@ -237,11 +251,19 @@ def _translate_type_constraint(
         return [KindIn(target, frozenset({"tensor"})), RankCmp(target, ">=", 0)], True
     if rec_name == "AnyStaticShapeTensor":
         return [KindIn(target, frozenset({"tensor"})), IsStatic(target)], True
-    if rec_name in ("AnyMemRef", "AnyRankedOrUnrankedMemRef"):
+    if rec_name == "AnyMemRef":
+        return [KindIn(target, frozenset({"memref"})), RankCmp(target, ">=", 0)], True
+    if rec_name == "AnyRankedOrUnrankedMemRef":
         return [KindIn(target, frozenset({"memref"}))], True
+    if rec_name == "AnyStridedMemRef":
+        return [KindIn(target, frozenset({"memref"})), RankCmp(target, ">=", 0)], True
+    if rec_name == "AnyNon0RankedOrUnrankedMemRef":
+        return [KindIn(target, frozenset({"memref"})), RankCmp(target, "!=", 0)], True
+    if rec_name == "AnyNon0RankedOrUnrankedTensor":
+        return [KindIn(target, frozenset({"tensor"})), RankCmp(target, "!=", 0)], True
     if rec_name == "AnyStaticShapeMemRef":
         return [KindIn(target, frozenset({"memref"})), IsStatic(target)], True
-    if rec_name == "AnyVectorOfAnyRank":
+    if rec_name in ("AnyVectorOfAnyRank", "AnyFixedVectorOfAnyRank"):
         return [KindIn(target, frozenset({"vector"}))], True
     if rec_name == "AnyVectorOfNonZeroRank":
         return [KindIn(target, frozenset({"vector"})), RankCmp(target, ">=", 1)], True
@@ -268,12 +290,14 @@ def _translate_pred(d: dict, pred_name: str, target: TVar, elem_mode: bool = Fal
         return [], True
     if "CPred" in sc:
         txt = _norm(r.get("predExpr") or "")
+        if txt in ("true", "(true)"):
+            return [], True
         for rx, fn in _SIMPLE_CPRED:
             m = rx.search(txt)
             if m:
                 if m.groups():
-                    return [fn(target, elem_mode, *m.groups())], True
-                return [fn(target, elem_mode)], True
+                    return fn(target, elem_mode, *m.groups()), True
+                return fn(target, elem_mode), True
         return [], False
     if "And" in sc:
         out: List[Constraint] = []
@@ -285,15 +309,44 @@ def _translate_pred(d: dict, pred_name: str, target: TVar, elem_mode: bool = Fal
                 ok = ok and ck
         return out, ok
     if "Or" in sc:
+        # Special sound pattern: Or(isSignlessInteger, isUnsignedInteger, isSignedInteger, ...) -> any int
+        child_defs = [
+            c["def"] for c in (r.get("children") or [])
+            if isinstance(c, dict) and c.get("kind") == "def"
+        ]
+        child_exprs = [
+            _norm((d.get(cd) or {}).get("predExpr") or "")
+            if "CPred" in ((d.get(cd) or {}).get("!superclasses") or [])
+            else ""
+            for cd in child_defs
+        ]
+        has_all_int_signs = (
+            any("$_self.isSignlessInteger()" in e for e in child_exprs)
+            and any("$_self.isUnsignedInteger()" in e for e in child_exprs)
+            and any("$_self.isSignedInteger()" in e for e in child_exprs)
+        )
         branches: List[Constraint] = []
         ok = True
-        for c in r.get("children") or []:
-            if isinstance(c, dict) and c.get("kind") == "def":
-                cs, ck = _translate_pred(d, c["def"], target, elem_mode)
-                if len(cs) == 1 and ck:
-                    branches.append(cs[0])
-                else:
-                    ok = False
+        added_any_int = False
+        for cd, expr in zip(child_defs, child_exprs):
+            if has_all_int_signs and (
+                "$_self.isSignlessInteger()" in expr
+                or "$_self.isUnsignedInteger()" in expr
+                or "$_self.isSignedInteger()" in expr
+            ):
+                if not added_any_int:
+                    branches.append((ElemKindIn if elem_mode else KindIn)(target, frozenset({"int"})))
+                    added_any_int = True
+                continue
+            cs, ck = _translate_pred(d, cd, target, elem_mode)
+            if ck and not cs:
+                return [], True
+            if ck and len(cs) == 1:
+                branches.append(cs[0])
+            elif ck and len(cs) > 1:
+                branches.append(And(tuple(cs)))
+            else:
+                ok = False
         if ok and branches:
             # Merge KindIn/ElemKindIn unions cleanly
             if all(isinstance(b, KindIn) and b.t == target for b in branches):
@@ -313,6 +366,16 @@ def _translate_pred(d: dict, pred_name: str, target: TVar, elem_mode: bool = Fal
         kids = r.get("children") or ([r["child"]] if r.get("child") else [])
         if len(kids) == 1 and isinstance(kids[0], dict) and kids[0].get("kind") == "def":
             if "getElementType" in rep:
+                return _translate_pred(d, kids[0]["def"], target, elem_mode=True)
+            return _translate_pred(d, kids[0]["def"], target, elem_mode)
+    if "Concat" in sc:
+        # ShapedContainerType wraps element predicates in:
+        #   Concat("[](::mlir::Type elementType) { return ", child, "; }(::llvm::cast<::mlir::ShapedType>($_self).getElementType())")
+        prefix = _norm(r.get("prefix") or "")
+        suffix = _norm(r.get("suffix") or "")
+        kids = r.get("children") or ([r["child"]] if r.get("child") else [])
+        if len(kids) == 1 and isinstance(kids[0], dict) and kids[0].get("kind") == "def":
+            if "getElementType" in suffix or "elementType" in prefix:
                 return _translate_pred(d, kids[0]["def"], target, elem_mode=True)
             return _translate_pred(d, kids[0]["def"], target, elem_mode)
     return [], False
@@ -419,10 +482,10 @@ def import_op(dialect: str, opname: str) -> Op:
             bc, arity = base_arity(uc)
             inputs.append(PortGroup(pname, arity))
             collect_port_effects(c, pname)
-            if arity == "one":
+            if arity in ("one", "opt", "var"):
                 cs, ok = _translate_type_constraint(d, bc, TVar(pname))
                 constraints.extend(cs)
-                if not ok:
+                if not ok and arity == "one":
                     opaques.append(Opaque(f"ods.type:{bc}", (TVar(pname),), f"ODS TypeConstraint {bc}"))
         else:
             attrs.append(_attr_spec_from_ods(d, uc, pname))
@@ -434,10 +497,10 @@ def import_op(dialect: str, opname: str) -> Op:
         bc, arity = base_arity(unwrap_var(c))
         outputs.append(PortGroup(pname, arity))
         collect_port_effects(c, pname)
-        if arity == "one":
+        if arity in ("one", "opt", "var"):
             cs, ok = _translate_type_constraint(d, bc, TVar(pname))
             constraints.extend(cs)
-            if not ok:
+            if not ok and arity == "one":
                 opaques.append(Opaque(f"ods.type:{bc}", (TVar(pname),), f"ODS TypeConstraint {bc}"))
 
     all_port_terms: Tuple[TypeTerm | AttrVar, ...] = tuple(TVar(p.name) for p in inputs + outputs) + tuple(AttrVar(a.name) for a in attrs)
@@ -480,10 +543,17 @@ def import_op(dialect: str, opname: str) -> Op:
                 for p in single_in[1:]:
                     constraints.append(Eq(TVar(single_in[0]), TVar(p)))
         elif trait_str == "SameOperandsAndResultShape":
-            derived_traits.add("AllShapesMatch")
-            if all_one and len(all_single) >= 2:
-                for p in all_single[1:]:
-                    constraints.append(ShapeEq(TVar(all_single[0]), TVar(p)))
+            # Note: `memref.cast` carries SameOperandsAndResultShape in ODS, which in MLIR
+            # means *compatible* shapes (verifyCompatibleShapes: 4x <-> ?x <-> *x), not strict ShapeEq!
+            if opname == "memref.cast":
+                if all_one and len(all_single) >= 2:
+                    for p in all_single[1:]:
+                        constraints.append(ShapeCompat(TVar(all_single[0]), TVar(p)))
+            else:
+                derived_traits.add("AllShapesMatch")
+                if all_one and len(all_single) >= 2:
+                    for p in all_single[1:]:
+                        constraints.append(ShapeEq(TVar(all_single[0]), TVar(p)))
         elif trait_str == "SameOperandsAndResultElementType":
             derived_traits.add("AllElementTypesMatch")
             if all_one and len(all_single) >= 2:
@@ -494,20 +564,33 @@ def import_op(dialect: str, opname: str) -> Op:
                 for p in all_single[1:]:
                     constraints.append(RankEq(TVar(all_single[0]), TVar(p)))
         elif trait_str == "Elementwise":
+            # MLIR Elementwise trait: all *non-scalar* (tensor/vector) operands & results share shape
+            # and container, while scalar operands (e.g. scalar i1 in arith.select) are allowed alongside shaped ones.
             derived_traits.add("Elementwise")
-            if all_one and len(all_single) >= 2:
+            if opname != "arith.select" and all_one and len(all_single) >= 2:
                 for p in all_single[1:]:
                     constraints.append(ShapeEq(TVar(all_single[0]), TVar(p)))
         elif any(k in sc for k in ("AllTypesMatch", "AllElementTypesMatch", "AllRanksMatch", "AllShapesMatch")):
             vals = tr.get("values") or []
             port_names = {p.name for p in inputs + outputs}
+            attr_names = {a.name for a in attrs}
             if len(vals) >= 2:
-                if any(v not in port_names for v in vals):
-                    opaques.append(Opaque(f"ods.AllTypesMatch:{opname}", all_port_terms, f"attr-port match {vals}"))
-                else:
+                if all(v in port_names for v in vals):
                     cls = Eq if "AllTypesMatch" in sc else (ElemEq if "AllElementTypesMatch" in sc else (RankEq if "AllRanksMatch" in sc else ShapeEq))
                     for v in vals[1:]:
                         constraints.append(cls(TVar(vals[0]), TVar(v)))
+                elif "AllTypesMatch" in sc and all(v in (port_names | attr_names) for v in vals):
+                    p_vals = [v for v in vals if v in port_names]
+                    a_vals = [v for v in vals if v in attr_names]
+                    if p_vals:
+                        for v in p_vals[1:]:
+                            constraints.append(Eq(TVar(p_vals[0]), TVar(v)))
+                        for av in a_vals:
+                            constraints.append(AttrTypeEq(AttrVar(av), TVar(p_vals[0])))
+                    else:
+                        opaques.append(Opaque(f"ods.AllTypesMatch:{opname}", all_port_terms, f"attr-only match {vals}"))
+                else:
+                    opaques.append(Opaque(f"ods.AllTypesMatch:{opname}", all_port_terms, f"attr-port match {vals}"))
         elif "TypesMatchWith" in sc:
             xf = _norm(tr.get("transformer") or "")
             lhs, rhs = tr.get("lhs"), tr.get("rhs")
@@ -523,6 +606,18 @@ def import_op(dialect: str, opname: str) -> Op:
                 elif "getI1SameShape" in xf:
                     constraints.append(ShapeEq(TVar(lhs), TVar(rhs)))
                     constraints.append(Bitwidth(TVar(rhs), "==", 1))
+                elif "ResultIsHalfSourceVectorType" in sc or tname == "ResultIsHalfSourceVectorType" or "getDimSize(lastDim)/2" in xf.replace(" ", ""):
+                    constraints.extend([
+                        ElemEq(TVar(lhs), TVar(rhs)),
+                        ScalableEq(TVar(lhs), TVar(rhs)),
+                        LastDimScale(TVar(lhs), TVar(rhs), 1, 2, rank0_out=None),
+                    ])
+                elif "ResultIsDoubleSourceVectorType" in sc or tname == "ResultIsDoubleSourceVectorType" or "getDimSize(lastDim)*2" in xf.replace(" ", ""):
+                    constraints.extend([
+                        ElemEq(TVar(lhs), TVar(rhs)),
+                        ScalableEq(TVar(lhs), TVar(rhs)),
+                        LastDimScale(TVar(lhs), TVar(rhs), 2, 1, rank0_out=2),
+                    ])
                 else:
                     opaques.append(Opaque(f"ods.TypesMatchWith:{opname}", (TVar(lhs), TVar(rhs)), f"transformer={xf[:60]}"))
         elif "MemoryEffects" in sc or trait_str.startswith("MemoryEffects"):
@@ -562,15 +657,69 @@ def import_op(dialect: str, opname: str) -> Op:
     # Apply general declarative interface rules (reduces boilerplate Opaques cleanly)
     if "CastOpInterface" in parametric_traits:
         if apply_cast_interface(opname, inputs, outputs, constraints, opaques):
-            derived_traits.add("AllShapesMatch")
-            opaques = [
-                o for o in opaques
-                if o.id not in ("iface.verify:CastOpInterface", f"cpp.verify:{opname}")
-            ]
+            if opname not in ("tensor.cast", "tensor.bitcast", "memref.cast"):
+                derived_traits.add("AllShapesMatch")
+            cleared = {"iface.verify:CastOpInterface", f"cpp.verify:{opname}"}
+            if opname == "memref.memory_space_cast":
+                cleared.add("iface.verify:MemorySpaceCastOpInterface")
+            opaques = [o for o in opaques if o.id not in cleared]
     if "DestinationStyleOpInterface" in parametric_traits:
         if apply_dps_interface(opname, inputs, outputs, constraints):
             opaques = [o for o in opaques if o.id != "iface.verify:DestinationStyleOpInterface"]
-    apply_offset_size_stride_interface(opname, inputs, outputs, constraints)
+    if opname in ("tensor.dim", "memref.dim"):
+        opaques = [o for o in opaques if o.id != "iface.verify:ShapedDimOpInterface"]
+    if opname == "func.call_indirect":
+        opaques = [o for o in opaques if o.id != "ods.TypesMatchWith:func.call_indirect"]
+    if apply_offset_size_stride_interface(opname, inputs, outputs, constraints):
+        opaques = [o for o in opaques if o.id != "iface.verify:OffsetSizeAndStrideOpInterface"]
+    # RegionBranchTerminatorOpInterface verify is pure compile-time static_assert on IsTerminator/ZeroResults/ZeroSuccessors
+    opaques = [o for o in opaques if o.id != "iface.verify:RegionBranchTerminatorOpInterface"]
+    # BranchOpInterface & WeightedBranchOpInterface for cf.br / cf.cond_br enforced by derive._collect_cfg_branch_constraints
+    if opname in ("cf.br", "cf.cond_br"):
+        opaques = [
+            o for o in opaques
+            if o.id not in ("iface.verify:BranchOpInterface", "iface.verify:WeightedBranchOpInterface")
+        ]
+    # RegionBranchOpInterface / LoopLikeOpInterface covered by unified RegionFlow
+    if has_complete_region_flows(opname):
+        opaques = [o for o in opaques if o.id != "iface.verify:RegionBranchOpInterface"]
+    if has_complete_loop_like(opname):
+        opaques = [o for o in opaques if o.id != "iface.verify:LoopLikeOpInterface"]
+    if opname == "scf.if":
+        opaques = [o for o in opaques if o.id != "iface.verify:InferTypeOpInterface"]
+    if apply_arith_select_rule(opname, inputs, outputs, constraints):
+        opaques = [o for o in opaques if o.id != "cpp.verify:arith.select"]
+    if opname in (
+        "func.return",
+        "tensor.extract",
+        "tensor.insert",
+        "tensor.concat",
+        "tensor.empty",
+        "tensor.collapse_shape",
+        "memref.load",
+        "memref.store",
+        "scf.if",
+        "scf.execute_region",
+        "affine.apply",
+        "affine.min",
+        "affine.max",
+    ):
+        opaques = [o for o in opaques if o.id != f"cpp.verify:{opname}"]
+    if is_modeled_contraction(opname):
+        opaques = [
+            o for o in opaques
+            if o.id not in (
+                "iface.verify:LinalgOp",
+                "iface.verify:ContractionOpInterface",
+                f"cpp.verify:{opname}",
+            )
+        ]
+    if apply_linalg_transpose_interface(opname, inputs, outputs, constraints):
+        opaques = [o for o in opaques if o.id not in ("iface.verify:LinalgOp", "cpp.verify:linalg.transpose")]
+    if opname == "linalg.fill":
+        opaques = [o for o in opaques if o.id not in ("iface.verify:LinalgOp", "iface.verify:FillOpInterface")]
+    if opname == "linalg.copy":
+        opaques = [o for o in opaques if o.id != "iface.verify:LinalgOp"]
 
     # Structure
     reg_args = O.dag_args(rec.get("regions"))
@@ -633,17 +782,28 @@ def import_op(dialect: str, opname: str) -> Op:
     return Op(schema=schema, impl=PrimitiveImpl(dia, short_nm))
 
 
-def import_dialect(dialect: str, registry: Optional[Registry] = None) -> Dict[str, Any]:
+def import_dialect(
+    dialect: str,
+    registry: Optional[Registry] = None,
+    dialect_registry: Optional[DialectRegistry] = None,
+) -> Dict[str, Any]:
     """Import all ops of an MLIR dialect and return a summary ledger."""
     O = _configure_odsjson()
     opnames = sorted(O.ops(dialect))
     clean = 0
     with_opaque = 0
     opaque_kinds: Dict[str, int] = {}
+    iface_violations: List[str] = []
+    if dialect_registry is not None:
+        dialect_registry.register_dialect(DialectSpec(name=dialect, ops=tuple(opnames)))
     for opname in opnames:
         op = import_op(dialect, opname)
         if registry is not None:
             registry.register(op)
+        if dialect_registry is not None:
+            ok_if, errs_if = dialect_registry.verify_op_interfaces(op)
+            if not ok_if:
+                iface_violations.extend(errs_if)
         if not op.schema.traits.opaque:
             clean += 1
         else:
@@ -651,10 +811,13 @@ def import_dialect(dialect: str, registry: Optional[Registry] = None) -> Dict[st
             for o in op.schema.traits.opaque:
                 cat = o.id.split(":", 1)[0]
                 opaque_kinds[cat] = opaque_kinds.get(cat, 0) + 1
-    return {
+    ledger: Dict[str, Any] = {
         "dialect": dialect,
         "total": len(opnames),
         "fully_declarative": clean,
         "with_opaque": with_opaque,
         "opaque_kinds": opaque_kinds,
     }
+    if dialect_registry is not None:
+        ledger["interface_violations"] = iface_violations
+    return ledger

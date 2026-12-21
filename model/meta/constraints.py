@@ -5,7 +5,7 @@ Every constraint is immutable, hashable, substitutable, and JSON-serializable.
 from __future__ import annotations
 
 from dataclasses import dataclass, fields
-from typing import Any, Mapping, Tuple
+from typing import Any, Mapping, Optional, Tuple
 
 from .types import AttrTerm, AttrVal, AttrVar, TypeTerm, _freeze
 
@@ -281,6 +281,27 @@ class NumelEq(Constraint):
     b: TypeTerm
 
 
+@dataclass(frozen=True)
+class DynDimCountEq(Constraint):
+    """Number of dynamic (`?`) dimensions in ranked ShapedT `t` equals `count` (e.g. `tensor.empty`, `memref.alloc`)."""
+    t: TypeTerm
+    count: int
+
+
+@dataclass(frozen=True)
+class LastDimScale(Constraint):
+    """Trailing static dimension scaling: dst_last * factor_den == src_last * factor_num.
+
+    Models MLIR `vector.deinterleave` (1/2, requires rank >= 1 and even last dim) and
+    `vector.interleave` (2/1, rank-0 vector<T> -> vector<2xT> via rank0_out=2).
+    """
+    src: TypeTerm
+    dst: TypeTerm
+    factor_num: int
+    factor_den: int = 1
+    rank0_out: Optional[int] = None
+
+
 # ---------------------------------------------------------------------------
 # C. Layout & Mods
 # ---------------------------------------------------------------------------
@@ -288,6 +309,23 @@ class NumelEq(Constraint):
 @dataclass(frozen=True)
 class LayoutIdentity(Constraint):
     t: TypeTerm
+
+
+@dataclass(frozen=True)
+class LayoutEq(Constraint):
+    a: TypeTerm
+    b: TypeTerm
+
+
+@dataclass(frozen=True)
+class LayoutCompat(Constraint):
+    """Strided / affine memref layout compatibility (MLIR `memref.cast`).
+
+    Accepts when layouts match, either side is unranked, or both are strided layouts whose
+    static strides/offset are mutually compatible (`?` matches any static integer).
+    """
+    a: TypeTerm
+    b: TypeTerm
 
 
 @dataclass(frozen=True)
@@ -342,6 +380,19 @@ class AttrCmp(Constraint):
 
     def pretty(self) -> str:
         return f"{self.lhs.pretty()} {self.op} {self.rhs.pretty()}"
+
+
+@dataclass(frozen=True)
+class AttrTypeEq(Constraint):
+    """TypedAttrInterface constraint: the type of attribute `attr` equals port type `t`.
+
+    Models MLIR `AllTypesMatch<["value", "result"]>` (e.g. `arith.constant`).
+    """
+    attr: AttrTerm
+    t: TypeTerm
+
+    def pretty(self) -> str:
+        return f"typeof({self.attr.pretty()}) = {self.t.pretty()}"
 
 
 @dataclass(frozen=True)

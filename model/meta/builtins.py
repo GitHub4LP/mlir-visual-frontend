@@ -6,6 +6,7 @@ from .constraints import (
     AttrEq,
     Bitwidth,
     BroadcastTail,
+    ContainerEq,
     ElemEq,
     ElemKindIn,
     Eq,
@@ -109,16 +110,19 @@ def standard_registry() -> Registry:
             traits=TraitsSpec(derived=frozenset({"Pure", "Speculatable", "SameOperandsAndResultType", "InferTypeOpInterface", "OneResult"})),
         )))
 
-    # arith.extsi: signless int widening with matching shape
+    # arith.extsi: signless int widening with matching shape & container
     reg.register(_prim(Schema(
         name="arith.extsi",
         inputs=(PortGroup("in"),),
         outputs=(PortGroup("out"),),
         constraints=(
+            KindIn(TVar("in"), _SCALAR_OR_SHAPED_INT),
+            KindIn(TVar("out"), _SCALAR_OR_SHAPED_INT),
             ElemKindIn(TVar("in"), frozenset({"int"})),
             ElemKindIn(TVar("out"), frozenset({"int"})),
             Signless(TVar("in")),
             Signless(TVar("out")),
+            ContainerEq(TVar("in"), TVar("out")),
             ShapeEq(TVar("in"), TVar("out")),
             WidthOrder(TVar("in"), "<", TVar("out")),
         ),
