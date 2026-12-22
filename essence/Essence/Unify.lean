@@ -3247,6 +3247,43 @@ theorem allVarsTermEq_sound (ρ : Env) (vars : List VarId) (cs : List Constraint
       intro v₁ h1 v₂ h2
       rw [h0 v₁ h1, h0 v₂ h2]
 
+def findTermRep (cs : List Constraint) (v : VarId) : VarId :=
+  match cs.find? (fun c => match c with | .termEq x _ => x == v | _ => false) with
+  | some (.termEq _ r) => r
+  | _ => v
+
+theorem findTermRep_sound (ρ : Env) (cs : List Constraint) (v : VarId)
+    (hsat : satCore ρ cs) :
+    ρ.tVal v = ρ.tVal (findTermRep cs v) := by
+  unfold findTermRep
+  cases h : cs.find? (fun c => match c with | .termEq x _ => x == v | _ => false) with
+  | none => rfl
+  | some c =>
+      have hmem := List.mem_of_find?_eq_some h
+      have hpred := List.find?_some h
+      cases c with
+      | termEq x r =>
+          simp only [_root_.beq_iff_eq] at hpred
+          subst hpred
+          exact hsat _ hmem
+      | _ => simp at hpred
+
+def coreTermVarsEq (cs : List Constraint) (u v : VarId) : Bool :=
+  u == v ||
+  cs.contains (.termEq u v) ||
+  cs.contains (.termEq v u) ||
+  findTermRep cs u == findTermRep cs v
+
+theorem coreTermVarsEq_sound (ρ : Env) (cs : List Constraint) (u v : VarId)
+    (hsat : satCore ρ cs) (heq : coreTermVarsEq cs u v = true) :
+    ρ.tVal u = ρ.tVal v := by
+  simp only [coreTermVarsEq, Bool.or_eq_true, _root_.beq_iff_eq, List.contains_iff_mem] at heq
+  rcases heq with ((rfl | h1) | h2) | hrep
+  · rfl
+  · exact hsat _ h1
+  · exact (hsat _ h2).symm
+  · rw [findTermRep_sound ρ cs u hsat, findTermRep_sound ρ cs v hsat, hrep]
+
 def detectInferableResults (b : CompositeBoundary) (cs : List Constraint) : List Nat :=
   let opVars := b.operands.filterMap fun p => p.1.elemVar?
   (b.results.zipIdx).filterMap fun ((slot, _), idx) =>
@@ -3328,6 +3365,22 @@ def deriveComposite (c : CompositeDef) (rounds : Nat := 8) : DerivedComposite :=
   let algMech : AlgebraicMech :=
     { sameOperandsAndResultType := sameType
       inferableResultSlots      := inferable }
+  -- Family 7: High-Level OpInterface Synthesis (`InferShapedType`, `Bufferizable`, `DestinationStyle`)
+  let isInferShaped :=
+    !c.boundary.results.isEmpty && inferable.length == c.boundary.results.length
+  let isBufSafe := netEffects.isEmpty
+  let dpsTailOps := c.boundary.operands.drop (c.boundary.operands.length - c.boundary.results.length)
+  let isDPS :=
+    !c.boundary.results.isEmpty &&
+    c.boundary.operands.length >= c.boundary.results.length &&
+    (dpsTailOps.zip c.boundary.results).all fun (opP, resP) =>
+      match opP.1.elemVar?, resP.1.elemVar? with
+      | some ov, some rv => coreTermVarsEq canon.formula.core ov rv
+      | _, _ => false
+  let ifaceMech : InterfaceMech :=
+    { isDestinationStyle := isDPS
+      isBufferizable     := isBufSafe
+      isInferShapedType  := isInferShaped }
   -- Port projections
   let opProjs := c.boundary.operands.filterMap fun (slot, _) =>
     slot.elemVar?.map fun v => ⟨slot.name, v, lookupPortDomain canon.formula.core v⟩
@@ -3345,12 +3398,13 @@ def deriveComposite (c : CompositeDef) (rounds : Nat := 8) : DerivedComposite :=
       successors := c.boundary.successors
       formula    := canon.formula
       mechanisms :=
-        { placement := { isolatedFromAbove := isIso }
-          flow      := flowMech
-          symbol    := symMech
-          effect    := effMech
-          segment   := segMech
-          algebraic := algMech } }
+        { placement  := { isolatedFromAbove := isIso }
+          flow       := flowMech
+          symbol     := symMech
+          effect     := effMech
+          segment    := segMech
+          algebraic  := algMech
+          interfaces := ifaceMech } }
   let wfRep := diagnoseCompositeWF c
   { schema        := derivedSchema
     unsat         := canon.unsat

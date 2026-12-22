@@ -546,6 +546,66 @@ theorem derived_node_L4_non_branch_terminator (c : CompositeDef) (rounds : Nat :
     (deriveComposite c rounds).schema.successors = c.boundary.successors :=
   ⟨rfl, rfl⟩
 
+/-- **Theorem 3g (Family 7a — Synthesized `Bufferizable` Safety)**:
+    Whenever `deriveComposite` synthesizes `interfaces.isBufferizable = true`,
+    the composite has ZERO escaping external memory effects (`effects = .known []`),
+    guaranteeing no external read-after-write buffer conflicts. -/
+theorem synth_bufferizable_no_external_effects (c : CompositeDef) (rounds : Nat := 8)
+    (hbuf : (deriveComposite c rounds).schema.mechanisms.interfaces.isBufferizable = true) :
+    (deriveComposite c rounds).schema.mechanisms.effect.effects = .known [] := by
+  have hdef : (deriveComposite c rounds).schema.mechanisms.interfaces.isBufferizable =
+      (deriveComposite c rounds).schema.mechanisms.effect.effects.isEmpty := rfl
+  rw [hdef] at hbuf
+  cases he : (deriveComposite c rounds).schema.mechanisms.effect.effects with
+  | unknown => rw [he] at hbuf; simp [EffectSet.isEmpty] at hbuf
+  | known es =>
+      cases es with
+      | nil => rfl
+      | cons _ _ => rw [he] at hbuf; simp [EffectSet.isEmpty] at hbuf
+
+/-- **Theorem 3h (Family 7b — Synthesized `DestinationStyle` Contract Soundness)**:
+    Whenever `deriveComposite` synthesizes `interfaces.isDestinationStyle = true`,
+    the composite has `results.length > 0`, `operands.length ≥ results.length`, and
+    in EVERY model `ρ` of the canonical formula, each trailing `outs` operand slot
+    has the exact same MLIR `Term` type as its paired result slot. -/
+theorem synth_destinationStyle_sound (c : CompositeDef) (rounds : Nat := 8)
+    (hdps : (deriveComposite c rounds).schema.mechanisms.interfaces.isDestinationStyle = true)
+    (ρ : Env) (hsat : satCore ρ (deriveComposite c rounds).schema.formula.core) :
+    c.boundary.results.length > 0 ∧
+    c.boundary.operands.length ≥ c.boundary.results.length ∧
+    ∀ pair ∈ (c.boundary.operands.drop (c.boundary.operands.length - c.boundary.results.length)).zip c.boundary.results,
+      ∃ ov rv, pair.1.1.elemVar? = some ov ∧ pair.2.1.elemVar? = some rv ∧
+        ρ.tVal ov = ρ.tVal rv := by
+  simp only [deriveComposite, Bool.and_eq_true, Bool.not_eq_true',
+    List.isEmpty_eq_false_iff, decide_eq_true_eq, List.all_eq_true] at hdps
+  rcases hdps with ⟨⟨hne, hge⟩, hall⟩
+  refine ⟨List.length_pos_iff.mpr hne, hge, ?_⟩
+  intro pair hmem
+  have hp := hall pair hmem
+  cases ho : pair.1.1.elemVar? with
+  | none => simp [ho] at hp
+  | some ov =>
+      cases hr : pair.2.1.elemVar? with
+      | none => simp [ho, hr] at hp
+      | some rv =>
+          refine ⟨ov, rv, rfl, rfl, ?_⟩
+          simp only [ho, hr] at hp
+          simp only [deriveComposite] at hsat
+          exact coreTermVarsEq_sound ρ _ ov rv hsat hp
+
+/-- **Theorem 3i (Family 7c — Synthesized `InferShapedType` Completeness)**:
+    Whenever `deriveComposite` synthesizes `interfaces.isInferShapedType = true`,
+    the composite has non-empty results and every single result index is certified
+    functionally inferable from operand types. -/
+theorem synth_inferShapedType_sound (c : CompositeDef) (rounds : Nat := 8)
+    (hinf : (deriveComposite c rounds).schema.mechanisms.interfaces.isInferShapedType = true) :
+    c.boundary.results.length > 0 ∧
+    (deriveComposite c rounds).schema.mechanisms.algebraic.inferableResultSlots.length =
+      c.boundary.results.length := by
+  simp only [deriveComposite, Bool.and_eq_true, Bool.not_eq_true',
+    List.isEmpty_eq_false_iff, _root_.beq_iff_eq] at hinf
+  exact ⟨List.length_pos_iff.mpr hinf.1, hinf.2⟩
+
 -- ============================================================================
 -- Axiom Audit (`#print axioms` — verified during `lake build Essence`)
 -- ============================================================================
@@ -566,5 +626,8 @@ theorem derived_node_L4_non_branch_terminator (c : CompositeDef) (rounds : Nat :
 #print axioms diagnoseCompositeWF_sound
 #print axioms lookupSymbolPath_nested_private_hidden
 #print axioms derived_node_preserves_L3
+#print axioms synth_bufferizable_no_external_effects
+#print axioms synth_destinationStyle_sound
+#print axioms synth_inferShapedType_sound
 
 end Essence

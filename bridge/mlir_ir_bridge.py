@@ -170,9 +170,9 @@ def mlir_type_to_term(ty: ir.Type) -> Dict[str, Any]:
             "tuple",
             [{"kind": "list", "elems": [mlir_type_to_term(ty.get_type(i)) for i in range(ty.num_types)]}],
         )
-    # Open dialect type fallback: `!dialect.name<...>`
+    # Open dialect type fallback: `!dialect.name<...>` (allowing dotted mnemonics like `!async.coro.handle`)
     raw = str(ty)
-    m = re.match(r"^!([A-Za-z0-9_]+)\.([A-Za-z0-9_]+)", raw)
+    m = re.match(r"^!([A-Za-z0-9_]+)\.([A-Za-z0-9_.]+)", raw)
     if m:
         return term_ctor(m.group(1), m.group(2), [term_atom("str", value=raw)])
     return term_ctor("dialect", "type", [term_atom("str", value=raw)])
@@ -708,7 +708,8 @@ def composite_to_mlir_generic(
         for bi, blk in enumerate(reg["blocks"]):
             arg_str = ", ".join(f"{a}: {vtype(a)}" for a in blk["args"])
             if bi > 0 or blk["args"]:
-                lines.append(f"{indent}^{blk['id']}({arg_str}):")
+                lbl = f"^{blk['id']}({arg_str}):" if blk["args"] else f"^{blk['id']}:"
+                lines.append(f"{indent}{lbl}")
             for node in blk["nodes"]:
                 sc = node["schema"]
                 full_op = f"{sc['dialect']}.{sc['name']}" if sc["dialect"] else sc["name"]

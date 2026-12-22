@@ -102,6 +102,22 @@ def tc_any_of(cs: List[Dict[str, Any]]) -> Dict[str, Any]:
     return {"kind": "anyOf", "constraints": cs}
 
 
+def tc_list_of(elem: Dict[str, Any], length: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    return {"kind": "listOf", "elem": elem, "len": length}
+
+
+def tc_int_val(expr: Dict[str, Any]) -> Dict[str, Any]:
+    return {"kind": "intVal", "expr": expr}
+
+
+def ie_const(v: int) -> Dict[str, Any]:
+    return {"kind": "const", "value": v}
+
+
+def ie_var(name: str) -> Dict[str, Any]:
+    return {"kind": "var", "var": name}
+
+
 def term_atom(kind: str, **kwargs: Any) -> Dict[str, Any]:
     return {"kind": "atom", "atom": {"kind": kind, **kwargs}}
 
@@ -171,11 +187,50 @@ _CPRED_SIGNLESS_W_RE = re.compile(r"\$_self\.isSignlessInteger\((\d+)\)")
 _CPRED_SIGNED_W_RE = re.compile(r"\$_self\.isSignedInteger\((\d+)\)")
 _CPRED_UNSIGNED_W_RE = re.compile(r"\$_self\.isUnsignedInteger\((\d+)\)")
 _CPRED_INT_W_RE = re.compile(r"\$_self\.isInteger\((\d+)\)")
+_CPRED_RANK_EQ_RE = re.compile(r"\.getRank\(\)\s*==\s*(\d+)")
+_CPRED_RANK_GE_RE = re.compile(r"\.getRank\(\)\s*>=\s*(\d+)")
+_CPRED_RANK_GT_RE = re.compile(r"\.getRank\(\)\s*>\s*(\d+)")
+_CPRED_DIALECT_TYPE_RE = re.compile(
+    r"isa<(?:(?:::)?mlir::)([A-Za-z0-9_]+)::([A-Za-z0-9_]+)>\s*\(\s*\$_self\s*\)"
+)
 
 
-def _compile_pred_ast(pred_rec: et.Record, depth: int = 0) -> Tuple[Dict[str, Any], bool]:
+def _camel_type_to_mnemonic(cpp_name: str) -> str:
+    """Convert MLIR C++ dialect type class name (e.g. `StorageSpecifierType`) to snake_case mnemonic."""
+    stem = cpp_name[:-4] if cpp_name.endswith("Type") and len(cpp_name) > 4 else cpp_name
+    s1 = re.sub(r"(.)([A-Z][a-z]+)", r"\1_\2", stem)
+    return re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", s1).lower()
+
+
+def _flatten_and_children(pred_rec: et.Record) -> List[et.Record]:
+    """Recursively flatten nested `And[...]` and singleton `Or[p]` conjuncts."""
+    out: List[et.Record] = []
+    for ch in _get_def_list(pred_rec, "children"):
+        if ch.is_sub_class_of("And"):
+            out.extend(_flatten_and_children(ch))
+        elif ch.is_sub_class_of("Or"):
+            sub = _get_def_list(ch, "children")
+            if len(sub) == 1:
+                if sub[0].is_sub_class_of("And"):
+                    out.extend(_flatten_and_children(sub[0]))
+                else:
+                    out.append(sub[0])
+            else:
+                out.append(ch)
+        else:
+            out.append(ch)
+    return out
+
+
+def _compile_pred_ast(
+    pred_rec: et.Record,
+    depth: int = 0,
+    cpp_type_map: Optional[Dict[str, Tuple[str, str]]] = None,
+    extra_core: Optional[List[Dict[str, Any]]] = None,
+    fresh_ctr: Optional[List[int]] = None,
+) -> Tuple[Dict[str, Any], bool]:
     """Structurally compile a TableGen `Pred` AST (`Or`/`And`/`SubstLeaves`/`Concat`/`CPred`)
-    into an Essence `TermConstraint`.
+    into an Essence `TermConstraint` (plus optional `IntRel` constraints in `extra_core`).
 
     Returns `(tc, is_exact)`. Any unrecognized C++ predicate degrades conservatively
     to `(tc_any(), False)` so the caller attaches an explicit `OpaquePred`.
@@ -183,33 +238,48 @@ def _compile_pred_ast(pred_rec: et.Record, depth: int = 0) -> Tuple[Dict[str, An
     if depth > 12:
         return tc_any(), False
 
+    def _fresh_int_var(prefix: str) -> str:
+        if fresh_ctr is None:
+            return f"{prefix}:0"
+        idx = fresh_ctr[0]
+        fresh_ctr[0] = idx + 1
+        return f"{prefix}:{idx}"
+
     # 1. Disjunction: Or<[p1, p2, ...]>
     if pred_rec.is_sub_class_of("Or"):
         children = _get_def_list(pred_rec, "children")
         if not children:
             return tc_any(), False
-        compiled = [_compile_pred_ast(ch, depth + 1) for ch in children]
+        compiled = [_compile_pred_ast(ch, depth + 1, cpp_type_map, extra_core, fresh_ctr) for ch in children]
+        # Tautology: Or<[true, ...]> is exact `any` (e.g., AnyType element predicate)!
+        if any(c.get("kind") == "any" and ex for c, ex in compiled):
+            return tc_any(), True
         tcs = [c for c, _ in compiled]
         all_exact = all(ex for _, ex in compiled)
         if any(c.get("kind") == "any" for c in tcs):
             return tc_any(), False
         return (tcs[0] if len(tcs) == 1 else tc_any_of(tcs)), all_exact
 
-    # 2. Conjunction: And<[p1, p2, ...]>
+    # 2. Conjunction: And<[p1, p2, ...]> (recursively flattened)
     if pred_rec.is_sub_class_of("And"):
-        children = _get_def_list(pred_rec, "children")
+        children = _flatten_and_children(pred_rec)
         if not children:
             return tc_any(), True
-        # Recognize container-of-element pattern:
-        #   And<[isa<Tensor/Vector/MemRef/ValueSemantics>, SubstLeaves/Concat(getElementType, elemPred)]>
+        # Recognize container-of-element + rank + non-zero-int patterns:
+        #   And<[isa<Tensor/Vector/MemRef/ValueSemantics>, hasRank/getRank, SubstLeaves/Concat(elemPred)]>
+        #   And<[isSignlessInteger()/isInteger(), !isInteger(0)]>
         container_kind: Optional[str] = None
         ranked_only = False
+        rank_eq: Optional[int] = None
+        rank_ge: Optional[int] = None
         elem_tc: Optional[Dict[str, Any]] = None
+        int_kind: Optional[str] = None  # "signless" | "any"
+        nonzero_int = False
         extra_tcs: List[Dict[str, Any]] = []
         all_exact = True
 
         for ch in children:
-            expr = _get_str(ch, "predExpr")
+            expr = _get_str(ch, "predExpr").strip()
             if "HasValueSemantics" in ch.get_name() or "ValueSemantics" in expr:
                 container_kind = "value_semantics"
                 continue
@@ -230,29 +300,101 @@ def _compile_pred_ast(pred_rec: et.Record, depth: int = 0) -> Tuple[Dict[str, An
             if "isa<::mlir::VectorType>" in expr or "isa<VectorType>" in expr:
                 container_kind = "vector"
                 continue
+            if "isa<::mlir::ShapedType>" in expr or "isa<ShapedType>" in expr:
+                container_kind = "shaped"
+                continue
+            if ".hasRank()" in expr and ("ShapedType" in expr or "TensorType" in expr or "MemRefType" in expr):
+                ranked_only = True
+                continue
+            rm_eq = _CPRED_RANK_EQ_RE.search(expr)
+            if rm_eq and ("ShapedType" in expr or "TensorType" in expr or "MemRefType" in expr or "VectorType" in expr):
+                ranked_only = True
+                rank_eq = int(rm_eq.group(1))
+                continue
+            rm_ge = _CPRED_RANK_GE_RE.search(expr)
+            if rm_ge and ("ShapedType" in expr or "TensorType" in expr or "MemRefType" in expr or "VectorType" in expr):
+                ranked_only = True
+                k = int(rm_ge.group(1))
+                rank_ge = max(rank_ge, k) if rank_ge is not None else k
+                continue
+            rm_gt = _CPRED_RANK_GT_RE.search(expr)
+            if rm_gt and ("ShapedType" in expr or "TensorType" in expr or "MemRefType" in expr or "VectorType" in expr):
+                ranked_only = True
+                k = int(rm_gt.group(1)) + 1
+                rank_ge = max(rank_ge, k) if rank_ge is not None else k
+                continue
+            if "$_self.isSignlessInteger()" in expr:
+                int_kind = "signless"
+                continue
+            if "$_self.isInteger()" in expr:
+                int_kind = int_kind or "any"
+                continue
+            if "!" in expr and "isInteger(0)" in expr:
+                nonzero_int = True
+                continue
             # Element predicate wrapped in Concat / SubstLeaves
             if ch.is_sub_class_of("Concat") or ch.is_sub_class_of("SubstLeaves"):
                 sub_children = _get_def_list(ch, "children")
                 if sub_children:
-                    e_tc, e_ex = _compile_pred_ast(sub_children[0], depth + 1)
+                    e_tc, e_ex = _compile_pred_ast(sub_children[0], depth + 1, cpp_type_map, extra_core, fresh_ctr)
                     elem_tc = e_tc
                     all_exact = all_exact and e_ex
                     continue
-            sub_tc, sub_ex = _compile_pred_ast(ch, depth + 1)
+            sub_tc, sub_ex = _compile_pred_ast(ch, depth + 1, cpp_type_map, extra_core, fresh_ctr)
             all_exact = all_exact and sub_ex
             if sub_tc.get("kind") != "any":
                 extra_tcs.append(sub_tc)
 
+        if int_kind is not None:
+            if nonzero_int and extra_core is not None:
+                wv = _fresh_int_var("ods_w")
+                extra_core.append({"kind": "intRel", "cmp": "le", "lhs": ie_const(1), "rhs": ie_var(wv)})
+                sign_tc = tc_eq_const(term_atom("str", value="signless")) if int_kind == "signless" else tc_any()
+                int_tc = tc_param("builtin", "int", [tc_int_val(ie_var(wv)), sign_tc])
+            else:
+                if nonzero_int:
+                    all_exact = False
+                int_tc = tc_signless_int() if int_kind == "signless" else tc_any_int()
+            extra_tcs.insert(0, int_tc)
+        elif nonzero_int:
+            # Standalone `!isInteger(0)` without `isInteger()` (allows floats etc.) -> conservative opaque
+            all_exact = False
+
         if container_kind is not None:
             el = elem_tc if elem_tc is not None else tc_any()
+            # Build shape/dims constraint with exact rank or lower-bounded rank
+            dims_tc: Optional[Dict[str, Any]] = None
+            if rank_eq is not None:
+                dims_tc = tc_list_of(tc_any(), ie_const(rank_eq))
+            elif rank_ge is not None:
+                if extra_core is not None:
+                    rv = _fresh_int_var("ods_rank")
+                    extra_core.append({"kind": "intRel", "cmp": "le", "lhs": ie_const(rank_ge), "rhs": ie_var(rv)})
+                    dims_tc = tc_list_of(tc_any(), ie_var(rv))
+                else:
+                    all_exact = False
+            shape_tc = tc_param("builtin", "shape", [dims_tc]) if dims_tc is not None else (
+                tc_base("builtin", "shape") if ranked_only else tc_any()
+            )
+            vec_dims_tc = dims_tc if dims_tc is not None else tc_any()
+
             if container_kind == "value_semantics":
-                base_tc = tc_any_of([tc_tensor_of(el), tc_vector_of(el)])
+                base_tc = tc_any_of([
+                    tc_param("builtin", "tensor", [shape_tc, el, tc_any()]),
+                    tc_param("builtin", "vector", [vec_dims_tc, tc_any(), el]),
+                ])
+            elif container_kind == "shaped":
+                base_tc = tc_any_of([
+                    tc_param("builtin", "tensor", [shape_tc, el, tc_any()]),
+                    tc_param("builtin", "memref", [shape_tc, el, tc_any(), tc_any()]),
+                    tc_param("builtin", "vector", [vec_dims_tc, tc_any(), el]),
+                ])
             elif container_kind == "tensor":
-                base_tc = tc_tensor_of(el, ranked=ranked_only)
+                base_tc = tc_param("builtin", "tensor", [shape_tc, el, tc_any()])
             elif container_kind == "memref":
-                base_tc = tc_memref_of(el, ranked=ranked_only)
+                base_tc = tc_param("builtin", "memref", [shape_tc, el, tc_any(), tc_any()])
             else:
-                base_tc = tc_vector_of(el)
+                base_tc = tc_param("builtin", "vector", [vec_dims_tc, tc_any(), el])
             if not extra_tcs:
                 return base_tc, all_exact
             return tc_all_of([base_tc, *extra_tcs]), all_exact
@@ -265,7 +407,7 @@ def _compile_pred_ast(pred_rec: et.Record, depth: int = 0) -> Tuple[Dict[str, An
     if pred_rec.is_sub_class_of("SubstLeaves") or pred_rec.is_sub_class_of("Concat"):
         sub_children = _get_def_list(pred_rec, "children")
         if sub_children:
-            return _compile_pred_ast(sub_children[0], depth + 1)
+            return _compile_pred_ast(sub_children[0], depth + 1, cpp_type_map, extra_core, fresh_ctr)
         return tc_any(), False
 
     # 4. Leaf CPred
@@ -273,8 +415,10 @@ def _compile_pred_ast(pred_rec: et.Record, depth: int = 0) -> Tuple[Dict[str, An
     if not expr or expr == "true":
         return tc_any(), True
     if "!" in expr and "isInteger(0)" in expr:
-        # Non-zero bitwidth refinement: keep exact=False so OpaquePred captures w != 0 if needed
+        # Standalone non-zero bitwidth refinement: keep exact=False so OpaquePred captures w != 0
         return tc_any(), False
+    if "$_self.isSignlessIntOrIndex()" in expr:
+        return tc_any_of([tc_signless_int(), tc_index()]), True
     m = _CPRED_SIGNLESS_W_RE.search(expr)
     if m:
         return tc_eq_const(term_int(int(m.group(1)), "signless")), True
@@ -306,20 +450,38 @@ def _compile_pred_ast(pred_rec: et.Record, depth: int = 0) -> Tuple[Dict[str, An
         return tc_base("builtin", "complex"), True
     if "isa<::mlir::RankedTensorType>" in expr or "isa<RankedTensorType>" in expr:
         return tc_tensor_of(tc_any(), ranked=True), True
+    if "isa<::mlir::UnrankedTensorType>" in expr or "isa<UnrankedTensorType>" in expr:
+        return tc_param("builtin", "tensor", [tc_base("builtin", "unranked"), tc_any(), tc_any()]), True
     if "isa<::mlir::TensorType>" in expr or "isa<TensorType>" in expr:
         return tc_base("builtin", "tensor"), True
     if "isa<::mlir::MemRefType>" in expr or "isa<MemRefType>" in expr:
         return tc_memref_of(tc_any(), ranked=True), True
+    if "isa<::mlir::UnrankedMemRefType>" in expr or "isa<UnrankedMemRefType>" in expr:
+        return tc_param("builtin", "memref", [tc_base("builtin", "unranked"), tc_any(), tc_any(), tc_any()]), True
     if "isa<::mlir::BaseMemRefType>" in expr or "isa<BaseMemRefType>" in expr:
         return tc_base("builtin", "memref"), True
     if "isa<::mlir::VectorType>" in expr or "isa<VectorType>" in expr:
         return tc_base("builtin", "vector"), True
     if "isa<::mlir::ShapedType>" in expr or "isa<ShapedType>" in expr:
         return tc_any_of([tc_base("builtin", "tensor"), tc_base("builtin", "memref"), tc_base("builtin", "vector")]), True
+    # Generic MLIR concrete DialectType / TypeDef check: `isa<::mlir::<dialect>::<Name>Type>($_self)`
+    # ONLY match concrete TypeDefs verified in `cpp_type_map` (never guess abstract C++ base classes
+    # like `quant::QuantizedType` or open `TypeInterface`s like `BufferLikeType`!).
+    dm = _CPRED_DIALECT_TYPE_RE.search(expr)
+    if dm:
+        ns, cls = dm.group(1), dm.group(2)
+        if cpp_type_map and f"{ns}::{cls}" in cpp_type_map:
+            dname, mn = cpp_type_map[f"{ns}::{cls}"]
+            return tc_base(dname, mn), True
     return tc_any(), False
 
 
-def translate_type_constraint(tc: et.TypeConstraint) -> Tuple[Dict[str, Any], bool]:
+def translate_type_constraint(
+    tc: et.TypeConstraint,
+    cpp_type_map: Optional[Dict[str, Tuple[str, str]]] = None,
+    extra_core: Optional[List[Dict[str, Any]]] = None,
+    fresh_ctr: Optional[List[int]] = None,
+) -> Tuple[Dict[str, Any], bool]:
     """Translate any MLIR ODS TypeConstraint structurally into an Essence TermConstraint.
 
     Uses the underlying TableGen `Pred` AST (`Or`/`And`/`SubstLeaves`/`Concat`/`CPred`),
@@ -345,7 +507,9 @@ def translate_type_constraint(tc: et.TypeConstraint) -> Tuple[Dict[str, Any], bo
     rec = tc.get_def()
     pred_rv = rec.get_value("predicate")
     if pred_rv is not None and isinstance(pred_rv.get_value(), et.DefInit):
-        compiled_tc, is_exact = _compile_pred_ast(pred_rv.get_value().get_def())
+        compiled_tc, is_exact = _compile_pred_ast(
+            pred_rv.get_value().get_def(), 0, cpp_type_map, extra_core, fresh_ctr
+        )
         if compiled_tc.get("kind") != "any":
             return compiled_tc, is_exact
 
@@ -486,7 +650,10 @@ def _parse_implicit_terminator(trait_name: str) -> Optional[str]:
     return m.group(1).strip() if m else None
 
 
-def operator_to_essence_schema(rec: et.Record) -> Dict[str, Any]:
+def operator_to_essence_schema(
+    rec: et.Record,
+    cpp_type_map: Optional[Dict[str, Tuple[str, str]]] = None,
+) -> Dict[str, Any]:
     """Translate any MLIR TableGen `Op` Record into an Essence `OpSchema` JSON dict."""
     op = et.Operator(rec)
     full_name = op.get_operation_name()
@@ -497,6 +664,7 @@ def operator_to_essence_schema(rec: et.Record) -> Dict[str, Any]:
 
     core: List[Dict[str, Any]] = []
     opaques: List[Dict[str, Any]] = []
+    fresh_ctr: List[int] = [0]
 
     # 1. Operands & Results
     operands: List[Dict[str, Any]] = []
@@ -520,7 +688,7 @@ def operator_to_essence_schema(rec: et.Record) -> Dict[str, Any]:
         })
         slot_range_var[sname] = rvar
         all_range_vars.append(rvar)
-        tc, is_exact = translate_type_constraint(o.constraint)
+        tc, is_exact = translate_type_constraint(o.constraint, cpp_type_map, core, fresh_ctr)
         if evar is not None:
             slot_elem_var[sname] = evar
             all_term_vars.append(evar)
@@ -562,7 +730,7 @@ def operator_to_essence_schema(rec: et.Record) -> Dict[str, Any]:
         })
         slot_range_var[sname] = rvar
         all_range_vars.append(rvar)
-        tc, is_exact = translate_type_constraint(r.constraint)
+        tc, is_exact = translate_type_constraint(r.constraint, cpp_type_map, core, fresh_ctr)
         if evar is not None:
             slot_elem_var[sname] = evar
             all_term_vars.append(evar)
@@ -650,6 +818,17 @@ def operator_to_essence_schema(rec: et.Record) -> Dict[str, Any]:
         "commutative": False,
         "idempotent": False,
         "constantLike": False,
+    }
+    interfaces = {
+        "isDestinationStyle": False,
+        "isBufferizable": False,
+        "isViewLike": False,
+        "isOffsetSizeStride": False,
+        "isLoopLike": False,
+        "isBranchOp": False,
+        "isInferShapedType": False,
+        "isValueBounds": False,
+        "isDataLayout": False,
     }
 
     has_only_graph_region = False
@@ -760,6 +939,28 @@ def operator_to_essence_schema(rec: et.Record) -> Dict[str, Any]:
                                     ]),
                                 })
                                 continue
+                            if "ComplexType" in xform:
+                                core.append({
+                                    "kind": "termSat",
+                                    "var": lhs_var,
+                                    "constraint": tc_param("builtin", "complex", [tc_var(rhs_var)]),
+                                })
+                                continue
+                if tr.is_sub_class_of("AllElementTypesMatch"):
+                    vals = _get_str_list(tr, "values")
+                    evars = [slot_elem_var[v] for v in vals if v in slot_elem_var]
+                    if len(evars) == len(vals) and len(evars) >= 2:
+                        _emit_same_elem_type(evars, f"pred_{pred_idx}")
+                        continue
+                # Generic `all of {v1, v2, ...} have same element type` summary pattern
+                summ = _get_str(tr, "summary")
+                m_elem = re.match(r"^all of \{([^}]+)\} have same element type$", summ.strip())
+                if m_elem:
+                    vals = [v.strip() for v in m_elem.group(1).split(",")]
+                    evars = [slot_elem_var[v] for v in vals if v in slot_elem_var]
+                    if len(evars) == len(vals) and len(evars) >= 2:
+                        _emit_same_elem_type(evars, f"pred_{pred_idx}")
+                        continue
                 # Unparsed PredOpTrait -> explicit argument-bound OpaquePred!
                 opaques.append({
                     "id": f"ods.pred:{full_name}#{pred_idx}:{_get_str(tr, 'summary')[:48]}",
@@ -812,8 +1013,24 @@ def operator_to_essence_schema(rec: et.Record) -> Dict[str, Any]:
                 has_cond_spec = True
             elif tname == "ViewLikeOpInterface::Trait":
                 has_view_like = True
+                interfaces["isViewLike"] = True
             elif tname == "DestinationStyleOpInterface::Trait":
                 has_dps_iface = True
+                interfaces["isDestinationStyle"] = True
+            elif tname == "BufferizableOpInterface::Trait":
+                interfaces["isBufferizable"] = True
+            elif tname == "OffsetSizeAndStrideOpInterface::Trait":
+                interfaces["isOffsetSizeStride"] = True
+            elif tname == "LoopLikeOpInterface::Trait":
+                interfaces["isLoopLike"] = True
+            elif tname == "BranchOpInterface::Trait":
+                interfaces["isBranchOp"] = True
+            elif tname in ("InferShapedTypeOpInterface::Trait", "ReifyRankedShapedTypeOpInterface::Trait"):
+                interfaces["isInferShapedType"] = True
+            elif tname == "ValueBoundsOpInterface::Trait":
+                interfaces["isValueBounds"] = True
+            elif tname == "DataLayoutOpInterface::Trait":
+                interfaces["isDataLayout"] = True
             elif tname == "AttrSizedOperandSegments":
                 segment["attrSizedOperandSegments"] = True
             elif tname == "AttrSizedResultSegments":
@@ -962,7 +1179,7 @@ def operator_to_essence_schema(rec: et.Record) -> Dict[str, Any]:
         "speculatability": spec,
     }
 
-    # 6. Explicit Soundness Boundary for C++ verifiers (never silently drop!)
+    # 6. Explicit Soundness Boundary for C++ verifiers & OpInterface C++ verifiers (never silently drop!)
     if _get_bit(rec, "hasVerifier"):
         opaques.append({
             "id": f"ods.cpp_verifier:{full_name}",
@@ -977,6 +1194,25 @@ def operator_to_essence_schema(rec: et.Record) -> Dict[str, Any]:
             "intDeps": [],
             "rangeDeps": list(all_range_vars),
         })
+    _MODELED_IFACE_VERIFIERS = {
+        "Symbol", "SymbolTable", "IsolatedFromAbove", "InferTypeOpInterface",
+        "ConditionallySpeculatable", "MemoryEffectOpInterface",
+        "RegionBranchOpInterface", "RegionBranchTerminatorOpInterface",
+    }
+    seen_iface_verifiers = set()
+    for raw_tr in _get_def_list(rec, "traits"):
+        for tr in _flatten_traits(raw_tr):
+            if tr.is_sub_class_of("OpInterfaceTrait"):
+                vcode = _get_str(tr, "verify").strip()
+                tname = tr.get_name()
+                if vcode and tname not in _MODELED_IFACE_VERIFIERS and tname not in seen_iface_verifiers:
+                    seen_iface_verifiers.add(tname)
+                    opaques.append({
+                        "id": f"ods.interface_verifier:{full_name}:{tname}",
+                        "termDeps": list(all_term_vars),
+                        "intDeps": [],
+                        "rangeDeps": list(all_range_vars),
+                    })
 
     return {
         "dialect": dialect,
@@ -994,6 +1230,7 @@ def operator_to_essence_schema(rec: et.Record) -> Dict[str, Any]:
             "effect": effect_mech,
             "segment": segment,
             "algebraic": algebraic,
+            "interfaces": interfaces,
         },
     }
 
@@ -1017,13 +1254,35 @@ def load_dialect_schemas(td_path: str, include_dirs: Optional[List[str]] = None)
     incs = include_dirs if include_dirs is not None else [default_mlir_include_dir()]
     rk = et.RecordKeeper()
     rk.parse_td(td_path, incs)
+    # Build generic C++ TypeDef class -> (dialect, mnemonic) map from all TypeDefs in scope.
+    cpp_type_map: Dict[str, Tuple[str, str]] = {}
+    for tdef in rk.get_all_derived_definitions("TypeDef"):
+        mn = _get_str(tdef, "mnemonic")
+        cls = _get_str(tdef, "cppClassName")
+        drv = tdef.get_value("dialect")
+        if mn and cls and drv is not None and isinstance(drv.get_value(), et.DefInit):
+            drec = drv.get_value().get_def()
+            dname = _get_str(drec, "name")
+            cpp_ns = _get_str(drec, "cppNamespace").strip(":")
+            ns = cpp_ns.split("::")[-1] if cpp_ns else dname
+            if dname:
+                cpp_type_map[f"{ns}::{cls}"] = (dname, mn)
+                cpp_type_map[f"{dname}::{cls}"] = (dname, mn)
+    # Mark all TypeInterfaces so open interfaces (e.g. BufferLikeType, TensorLikeType)
+    # are never miscompiled as closed concrete dialect types!
+    for tiface in rk.get_all_derived_definitions("TypeInterface"):
+        cls = _get_str(tiface, "cppClassName") or tiface.get_name()
+        cpp_ns = _get_str(tiface, "cppNamespace").strip(":")
+        ns = cpp_ns.split("::")[-1] if cpp_ns else ""
+        if cls and ns:
+            cpp_type_map[f"!iface:{ns}::{cls}"] = ("", "")
     recs = list(et.get_requested_op_definitions(rk))
     cpp_map: Dict[str, str] = {}
     dialect_cpp_map: Dict[Tuple[str, str], str] = {}
     schemas: Dict[str, Dict[str, Any]] = {}
     for rec in recs:
         op = et.Operator(rec)
-        schema = operator_to_essence_schema(rec)
+        schema = operator_to_essence_schema(rec, cpp_type_map)
         full = f"{schema['dialect']}.{schema['name']}" if schema["dialect"] else schema["name"]
         schemas[full] = schema
         cpp_cls = op.get_cpp_class_name()
@@ -1064,8 +1323,16 @@ def load_dialect_schemas(td_path: str, include_dirs: Optional[List[str]] = None)
     return schemas
 
 
+HIGH_LEVEL_UPSTREAM_DIALECTS: Tuple[str, ...] = (
+    "builtin", "arith", "tensor", "scf", "memref", "func", "cf", "affine",
+    "linalg", "vector", "math", "complex", "index", "tosa", "bufferization",
+    "shape", "quant", "sparse_tensor", "ub", "ml_program", "async",
+    "pdl", "transform", "irdl", "shard",
+)
+
+
 def load_upstream_dialects(dialects: Iterable[str] = ("builtin", "arith", "tensor", "scf", "memref", "func")) -> Dict[str, Dict[str, Any]]:
-    """Load real upstream LLVM MLIR `.td` dialects via `eudsl-tblgen`."""
+    """Load real upstream LLVM MLIR `.td` dialects via `eudsl-tblgen` (builtin & high/mid-level above LLVM)."""
     inc = default_mlir_include_dir()
     td_map = {
         "builtin": [f"{inc}/mlir/IR/BuiltinOps.td"],
@@ -1081,13 +1348,32 @@ def load_upstream_dialects(dialects: Iterable[str] = ("builtin", "arith", "tenso
             f"{inc}/mlir/Dialect/Linalg/IR/LinalgStructuredOps.td",
         ],
         "vector": [f"{inc}/mlir/Dialect/Vector/IR/VectorOps.td"],
+        "math": [f"{inc}/mlir/Dialect/Math/IR/MathOps.td"],
+        "complex": [f"{inc}/mlir/Dialect/Complex/IR/ComplexOps.td"],
+        "index": [f"{inc}/mlir/Dialect/Index/IR/IndexOps.td"],
+        "tosa": [f"{inc}/mlir/Dialect/Tosa/IR/TosaOps.td"],
+        "bufferization": [f"{inc}/mlir/Dialect/Bufferization/IR/BufferizationOps.td"],
+        "shape": [f"{inc}/mlir/Dialect/Shape/IR/ShapeOps.td"],
+        "quant": [f"{inc}/mlir/Dialect/Quant/IR/QuantOps.td"],
+        "sparse_tensor": [f"{inc}/mlir/Dialect/SparseTensor/IR/SparseTensorOps.td"],
+        "ub": [f"{inc}/mlir/Dialect/UB/IR/UBOps.td"],
+        "ml_program": [f"{inc}/mlir/Dialect/MLProgram/IR/MLProgramOps.td"],
+        "async": [f"{inc}/mlir/Dialect/Async/IR/AsyncOps.td"],
+        "pdl": [f"{inc}/mlir/Dialect/PDL/IR/PDLOps.td"],
+        "transform": [f"{inc}/mlir/Dialect/Transform/IR/TransformOps.td"],
+        "irdl": [f"{inc}/mlir/Dialect/IRDL/IR/IRDLOps.td"],
+        "shard": [f"{inc}/mlir/Dialect/Shard/IR/ShardOps.td"],
     }
     all_schemas: Dict[str, Dict[str, Any]] = {}
     for d in dialects:
-        if d not in td_map:
-            raise ValueError(f"Unknown dialect shortcut {d!r}; pass explicit .td path to load_dialect_schemas")
-        for td_path in td_map[d]:
-            all_schemas.update(load_dialect_schemas(td_path, [inc]))
+        if d in td_map:
+            for td_path in td_map[d]:
+                all_schemas.update(load_dialect_schemas(td_path, [inc]))
+        elif os.path.isfile(d):
+            # Zero-code arbitrary `.td` file ingestion!
+            all_schemas.update(load_dialect_schemas(d, [inc, str(Path(d).resolve().parent)]))
+        else:
+            raise ValueError(f"Unknown dialect shortcut or missing .td file: {d!r}")
     return all_schemas
 
 
@@ -1146,6 +1432,109 @@ class EssenceKernel:
                 "srcIdx": src_idx,
                 "dstSchema": dst_schema,
                 "dstIdx": dst_idx,
+            },
+        )
+
+    def check_rewrite(
+        self,
+        lhs_composite: Dict[str, Any],
+        rhs_composite: Dict[str, Any],
+        name: str = "rewrite",
+    ) -> Dict[str, Any]:
+        """Query Lean 4 `checkGraphRewrite` for a `Graph₁ ⟹ Graph₂` rewrite rule."""
+        return self._call(
+            ["check-rewrite"],
+            {"name": name, "lhs": lhs_composite, "rhs": rhs_composite},
+        )
+
+    def check_morphism(
+        self,
+        lhs_composite: Dict[str, Any],
+        rhs_composite: Dict[str, Any],
+        operand_arities: List[int],
+        result_arities: List[int],
+        name: str = "morphism",
+    ) -> Dict[str, Any]:
+        """Query Lean 4 `checkGraphMorphism` for a general `Graph₁ ⟹_τ Graph₂` morphism."""
+        return self._call(
+            ["check-morphism"],
+            {
+                "name": name,
+                "lhs": lhs_composite,
+                "rhs": rhs_composite,
+                "boundary": {
+                    "operandArities": operand_arities,
+                    "resultArities": result_arities,
+                },
+            },
+        )
+
+    def apply_rewrite(
+        self,
+        host: Dict[str, Any],
+        lhs: Dict[str, Any],
+        rhs: Dict[str, Any],
+        *,
+        block_idx: int,
+        start_idx: int,
+        end_idx: int,
+        operand_vals: List[str],
+        result_vals: List[str],
+        name: str = "rewrite",
+    ) -> Dict[str, Any]:
+        """Execute pure Lean 4 `applyGraphRewrite` (certify + hygienic splice + global WF)."""
+        return self._call(
+            ["apply-rewrite"],
+            {
+                "name": name,
+                "host": host,
+                "lhs": lhs,
+                "rhs": rhs,
+                "blockIdx": block_idx,
+                "startIdx": start_idx,
+                "endIdx": end_idx,
+                "operandVals": operand_vals,
+                "resultVals": result_vals,
+            },
+        )
+
+    def greedy_rewrite(
+        self,
+        host: Dict[str, Any],
+        rules: List[Dict[str, Any]],
+        *,
+        enable_dce: bool = True,
+        max_steps: int = 16,
+    ) -> Dict[str, Any]:
+        """Execute pure Lean 4 `runGreedyRewrites` (certify + nested pattern match + DCE + WF)."""
+        return self._call(
+            ["greedy-rewrite"],
+            {
+                "host": host,
+                "rules": rules,
+                "enableDCE": enable_dce,
+                "maxSteps": max_steps,
+            },
+        )
+
+    def dialect_convert(
+        self,
+        host: Dict[str, Any],
+        target: Dict[str, Any],
+        morphisms: List[Dict[str, Any]],
+        cast_schema: Dict[str, Any],
+        *,
+        max_steps: int = 16,
+    ) -> Dict[str, Any]:
+        """Execute pure Lean 4 `runDialectConversion` (certify + 1:1/1:N convert + cast cancel + legality)."""
+        return self._call(
+            ["dialect-convert"],
+            {
+                "host": host,
+                "target": target,
+                "morphisms": morphisms,
+                "castSchema": cast_schema,
+                "maxSteps": max_steps,
             },
         )
 

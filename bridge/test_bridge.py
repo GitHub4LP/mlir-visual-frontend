@@ -461,6 +461,44 @@ class TestOdsToEssenceBridge(unittest.TestCase):
         self.assertEqual(eff_div["speculatability"], "conditional")
         self.assertFalse(eff_div["isPure"])
 
+    def test_07_all_25_high_level_upstream_dialects_and_direct_td_loading(self) -> None:
+        """All 25 high/mid-level upstream MLIR dialects (strictly above LLVM) decode
+        losslessly into Lean 4 Essence, and direct `.td` path loading works with zero code changes."""
+        from ods_to_essence import HIGH_LEVEL_UPSTREAM_DIALECTS, default_mlir_include_dir
+
+        schemas25 = load_upstream_dialects(HIGH_LEVEL_UPSTREAM_DIALECTS)
+        self.assertGreaterEqual(len(schemas25), 650)
+        summary = self.kernel.inspect_schemas(list(schemas25.values()))
+        self.assertEqual(summary["totalSchemas"], len(schemas25))
+        self.assertGreaterEqual(summary["pure"], 350)
+        self.assertGreaterEqual(summary["sameOperandsAndResultType"], 90)
+        self.assertGreaterEqual(summary["symbolTables"], 3)
+
+        # Spot-check newly ingested high-level dialects
+        for op_name in (
+            "math.fma",
+            "complex.add",
+            "index.add",
+            "tosa.matmul",
+            "bufferization.to_tensor",
+            "shape.shape_of",
+            "quant.qcast",
+            "sparse_tensor.values",
+            "ub.poison",
+            "ml_program.global",
+            "async.execute",
+            "pdl.pattern",
+            "transform.sequence",
+            "irdl.dialect",
+            "shard.grid",
+        ):
+            self.assertIn(op_name, schemas25, f"Missing expected op {op_name}")
+
+        # Direct arbitrary `.td` file path loading (zero shortcut registration needed)
+        inc = default_mlir_include_dir()
+        direct = load_upstream_dialects([f"{inc}/mlir/Dialect/Math/IR/MathOps.td"])
+        self.assertIn("math.fma", direct)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

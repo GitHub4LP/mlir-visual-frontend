@@ -36,6 +36,7 @@ from mlir_ir_bridge import (
     parse_mlir_module,
 )
 from ods_to_essence import (
+    HIGH_LEVEL_UPSTREAM_DIALECTS,
     EssenceKernel,
     load_upstream_dialects,
     tc_eq_const,
@@ -752,6 +753,204 @@ class TestMlirCppDifferentialOracle(unittest.TestCase):
             len(self.schemas["linalg.generic"]["formula"]["opaques"]) > 0,
             "linalg.generic MUST carry an explicit OpaquePred for its C++ verifier",
         )
+
+    def test_05_all_15_additional_high_level_dialects_real_mlir_oracle(self) -> None:
+        """All 15 additional high/mid-level upstream dialects (bringing total
+        differential coverage to all 25 dialects strictly above LLVM) MUST pass
+        MLIR C++ verify() AND Lean 4 Essence (`wellFormed=True`, `unsat=False`)."""
+        all_25_schemas = load_upstream_dialects(HIGH_LEVEL_UPSTREAM_DIALECTS)
+
+        func_corpus: List[Tuple[str, str]] = [
+            (
+                "math",
+                "module { func.func @f(%x: f32) -> f32 { %y = math.sin %x : f32\n %z = math.absf %y : f32\n return %z : f32 } }",
+            ),
+            (
+                "complex",
+                "module { func.func @f(%a: f32, %b: f32) -> f32 { %c = complex.create %a, %b : complex<f32>\n %r = complex.re %c : complex<f32>\n return %r : f32 } }",
+            ),
+            (
+                "index",
+                "module { func.func @f(%a: index, %b: index) -> index { %c = index.add %a, %b\n return %c : index } }",
+            ),
+            (
+                "tosa",
+                "module { func.func @f(%a: tensor<4xf32>, %b: tensor<4xf32>) -> tensor<4xf32> { %c = tosa.add %a, %b : (tensor<4xf32>, tensor<4xf32>) -> tensor<4xf32>\n return %c : tensor<4xf32> } }",
+            ),
+            (
+                "bufferization",
+                "module { func.func @f(%t: tensor<4xf32>) -> memref<4xf32> { %m = bufferization.to_buffer %t : tensor<4xf32> to memref<4xf32>\n return %m : memref<4xf32> } }",
+            ),
+            (
+                "shape",
+                "module { func.func @f(%a: !shape.size, %b: !shape.size) -> !shape.size { %c = shape.add %a, %b : !shape.size, !shape.size -> !shape.size\n return %c : !shape.size } }",
+            ),
+            (
+                "quant",
+                "module { func.func @f(%x: tensor<4xf32>) -> tensor<4x!quant.uniform<i8:f32, 0.5>> { %q = quant.qcast %x : tensor<4xf32> to tensor<4x!quant.uniform<i8:f32, 0.5>>\n return %q : tensor<4x!quant.uniform<i8:f32, 0.5>> } }",
+            ),
+            (
+                "sparse_tensor",
+                "#CSR = #sparse_tensor.encoding<{ map = (d0, d1) -> (d0 : dense, d1 : compressed) }>\nmodule { func.func @f(%t: tensor<4x4xf32, #CSR>) -> index { %n = sparse_tensor.number_of_entries %t : tensor<4x4xf32, #CSR>\n return %n : index } }",
+            ),
+            (
+                "ub",
+                "module { func.func @f() -> i32 { %p = ub.poison : i32\n return %p : i32 } }",
+            ),
+            (
+                "ml_program",
+                "module { func.func @f(%t: !ml_program.token) -> !ml_program.token { %t2 = ml_program.token\n return %t2 : !ml_program.token } }",
+            ),
+            (
+                "async",
+                "module { func.func @f(%t: !async.token) { async.await %t : !async.token\n return } }",
+            ),
+        ]
+        for label, mlir_text in func_corpus:
+            with self.subTest(dialect=label):
+                ok_cpp, err = mlir_cpp_verifies(mlir_text)
+                self.assertTrue(ok_cpp, f"MLIR C++ rejected {label}: {err}")
+                comp_poly, _ = parse_mlir_func(mlir_text, all_25_schemas, preserve_concrete_types=False)
+                res_poly = self.kernel.derive(comp_poly)
+                self.assertTrue(res_poly["wellFormed"], f"Lean 4 WF rejected {label}: {res_poly}")
+                self.assertFalse(res_poly["unsat"], f"Lean 4 unsat on valid {label}: {res_poly}")
+                comp_pin, _ = parse_mlir_func(mlir_text, all_25_schemas, preserve_concrete_types=True)
+                res_pin = self.kernel.derive(comp_pin)
+                self.assertTrue(res_pin["wellFormed"], f"Lean 4 pinned WF rejected {label}: {res_pin}")
+                self.assertFalse(res_pin["unsat"], f"Lean 4 pinned unsat on valid {label}: {res_pin}")
+
+        mod_corpus: List[Tuple[str, str]] = [
+            (
+                "pdl",
+                'module { pdl.pattern : benefit(1) { %r = pdl.operation "arith.addi"\n pdl.rewrite %r { pdl.erase %r } } }',
+            ),
+            (
+                "transform",
+                "module attributes {transform.with_named_sequence} { transform.named_sequence @__transform_main(%arg0: !transform.any_op) { transform.yield } }",
+            ),
+            (
+                "irdl",
+                "module { irdl.dialect @my_d { irdl.operation @my_op { %0 = irdl.any\n irdl.operands(x: %0)\n irdl.results(y: %0) } } }",
+            ),
+            (
+                "shard",
+                "module { shard.grid @grid0(shape = 2x4) }",
+            ),
+        ]
+        for label, mlir_text in mod_corpus:
+            with self.subTest(dialect=label):
+                ok_cpp, err = mlir_cpp_verifies(mlir_text)
+                self.assertTrue(ok_cpp, f"MLIR C++ rejected {label}: {err}")
+                comp, _ = parse_mlir_module(mlir_text, all_25_schemas)
+                res = self.kernel.derive(comp)
+                self.assertTrue(res["wellFormed"], f"Lean 4 module WF rejected {label}: {res}")
+                self.assertFalse(res["unsat"], f"Lean 4 module unsat on valid {label}: {res}")
+
+    def test_06_core_interfaces_wf_positive_and_negative_e2e(self) -> None:
+        """End-to-end verification that the 4 core mid/high-level MLIR interfaces
+        (DestinationStyle, LoopLike, Branch, OffsetSizeAndStride) are extracted
+        from real LLVM `.td` and actively enforced by Lean 4 `diagnoseCompositeWF`."""
+        # 1. Verify ODS extraction of interface flags from real upstream `.td`
+        self.assertTrue(self.schemas["linalg.generic"]["mechanisms"]["interfaces"]["isDestinationStyle"])
+        self.assertTrue(self.schemas["scf.for"]["mechanisms"]["interfaces"]["isLoopLike"])
+        self.assertTrue(self.schemas["cf.cond_br"]["mechanisms"]["interfaces"]["isBranchOp"])
+        self.assertTrue(self.schemas["memref.subview"]["mechanisms"]["interfaces"]["isOffsetSizeStride"])
+        self.assertTrue(self.schemas["memref.subview"]["mechanisms"]["interfaces"]["isViewLike"])
+
+        # 2. Negative DPS: linalg.generic with 2 results but only 1 outs operand
+        comp_dps, _ = parse_mlir_func(
+            """
+            #id = affine_map<(d0) -> (d0)>
+            module {
+              func.func @f(%in: tensor<8xf32>, %out_init: tensor<8xf32>) -> tensor<8xf32> {
+                %out = linalg.generic {
+                  indexing_maps = [#id, #id],
+                  iterator_types = ["parallel"]
+                } ins(%in : tensor<8xf32>) outs(%out_init : tensor<8xf32>) {
+                ^bb0(%a: f32, %b: f32):
+                  %s = arith.addf %a, %b : f32
+                  linalg.yield %s : f32
+                } -> tensor<8xf32>
+                return %out : tensor<8xf32>
+              }
+            }
+            """,
+            self.schemas,
+        )
+        wf_ok = self.kernel.diagnose_wf(comp_dps)
+        self.assertTrue(wf_ok["wellFormed"])
+        bad_dps = copy.deepcopy(comp_dps)
+        bad_dps["body"]["blocks"][0]["nodes"][0]["resultVals"][0].append("%extra_res")
+        wf_bad_dps = self.kernel.diagnose_wf(bad_dps)
+        self.assertFalse(wf_bad_dps["wellFormed"])
+        self.assertTrue(any(d["law"] == "Interface" for d in wf_bad_dps["diagnostics"]), wf_bad_dps)
+
+        # 3. Negative LoopLike: scf.for with empty body region (0 blocks)
+        comp_loop, _ = parse_mlir_func(
+            """
+            module {
+              func.func @f(%n: index) {
+                %c0 = arith.constant 0 : index
+                %c1 = arith.constant 1 : index
+                scf.for %iv = %c0 to %n step %c1 {
+                }
+                return
+              }
+            }
+            """,
+            self.schemas,
+        )
+        self.assertTrue(self.kernel.diagnose_wf(comp_loop)["wellFormed"])
+        bad_loop = copy.deepcopy(comp_loop)
+        for node in bad_loop["body"]["blocks"][0]["nodes"]:
+            if node["schema"]["name"] == "for":
+                node["regions"][0]["blocks"] = []
+        wf_bad_loop = self.kernel.diagnose_wf(bad_loop)
+        self.assertFalse(wf_bad_loop["wellFormed"])
+        self.assertTrue(any(d["law"] == "Interface" for d in wf_bad_loop["diagnostics"]), wf_bad_loop)
+
+        # 4. Negative Branch: cf.br with 0 successors
+        comp_br, _ = parse_mlir_func(
+            """
+            module {
+              func.func @f(%x: i32) -> i32 {
+                cf.br ^bb1(%x : i32)
+              ^bb1(%y: i32):
+                return %y : i32
+              }
+            }
+            """,
+            self.schemas,
+        )
+        self.assertTrue(self.kernel.diagnose_wf(comp_br)["wellFormed"])
+        bad_br = copy.deepcopy(comp_br)
+        bad_br["body"]["blocks"][0]["nodes"][0]["successors"] = []
+        wf_bad_br = self.kernel.diagnose_wf(bad_br)
+        self.assertFalse(wf_bad_br["wellFormed"])
+        self.assertTrue(any(d["law"] == "Interface" for d in wf_bad_br["diagnostics"]), wf_bad_br)
+
+        # 5. Negative OffsetSizeAndStride: memref.subview with mismatched static_offsets/sizes/strides
+        comp_oss, _ = parse_mlir_func(
+            """
+            module {
+              func.func @f(%buf: memref<8xf32>) -> memref<4xf32> {
+                %sv = memref.subview %buf[0] [4] [1] : memref<8xf32> to memref<4xf32>
+                return %sv : memref<4xf32>
+              }
+            }
+            """,
+            self.schemas,
+        )
+        self.assertTrue(self.kernel.diagnose_wf(comp_oss)["wellFormed"])
+        bad_oss = copy.deepcopy(comp_oss)
+        bad_oss["body"]["blocks"][0]["nodes"][0]["propTerms"] = [
+            {"name": "static_offsets", "term": {"kind": "list", "elems": [{"kind": "atom", "atom": {"kind": "int", "value": 0}}]}},
+            {"name": "static_sizes", "term": {"kind": "list", "elems": [{"kind": "atom", "atom": {"kind": "int", "value": 4}}, {"kind": "atom", "atom": {"kind": "int", "value": 4}}]}},
+            {"name": "static_strides", "term": {"kind": "list", "elems": [{"kind": "atom", "atom": {"kind": "int", "value": 1}}]}},
+        ]
+        wf_bad_oss = self.kernel.diagnose_wf(bad_oss)
+        self.assertFalse(wf_bad_oss["wellFormed"])
+        self.assertTrue(any(d["law"] == "Interface" for d in wf_bad_oss["diagnostics"]), wf_bad_oss)
 
 
 if __name__ == "__main__":

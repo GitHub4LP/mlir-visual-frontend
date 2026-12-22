@@ -22,7 +22,7 @@ from ods_to_essence import (
 class TestCompositeLibrary(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.schemas = load_upstream_dialects(("builtin", "arith", "memref", "scf", "func"))
+        cls.schemas = load_upstream_dialects(("builtin", "arith", "memref", "scf", "func", "cf"))
         cls.kernel = EssenceKernel()
 
     def test_01_multilevel_composite_inline_and_mlir_cpp_verify(self) -> None:
@@ -174,6 +174,101 @@ class TestCompositeLibrary(unittest.TestCase):
             lib.define_from_mlir(div_mlir, dialect="custom", claimed_schema=false_pure)
         dims = {v["dimension"] for v in ctx.exception.details}
         self.assertIn("speculatability", dims)
+
+    def test_03_multiblock_cfg_composite_inline_and_mlir_cpp_verify(self) -> None:
+        """Define a multi-block CFG composite op (`cf.cond_br`), call it from a host function,
+        inline it into multi-block native CFG, and verify with real LLVM MLIR C++ `Operation.verify()`."""
+        lib = CompositeLibrary(self.schemas, self.kernel)
+        cfg_mlir = """
+        module {
+          func.func @select_cfg(%c: i1, %a: i32, %b: i32) -> i32 {
+            cf.cond_br %c, ^bb1(%a : i32), ^bb2(%b : i32)
+          ^bb1(%x: i32):
+            %r1 = arith.addi %x, %x : i32
+            return %r1 : i32
+          ^bb2(%y: i32):
+            return %y : i32
+          }
+        }
+        """
+        sel_od = lib.define_from_mlir(cfg_mlir, dialect="custom")
+        self.assertTrue(sel_od.derived_report["wellFormed"])
+        self.assertFalse(sel_od.derived_report["unsat"])
+        self.assertEqual(len(sel_od.impl["body"]["blocks"]), 3)
+
+        # Build a host function calling `custom.select_cfg` followed by `arith.addi`
+        host_comp = {
+            "dialect": "custom",
+            "name": "host_uses_cfg",
+            "boundary": {
+                "operands": [
+                    {"slot": {"name": "c", "variadicity": "single", "rangeVar": "r_c", "elemVar": "op_c"}, "vals": ["%c"]},
+                    {"slot": {"name": "a", "variadicity": "single", "rangeVar": "r_a", "elemVar": "op_a"}, "vals": ["%a"]},
+                    {"slot": {"name": "b", "variadicity": "single", "rangeVar": "r_b", "elemVar": "op_b"}, "vals": ["%b"]},
+                ],
+                "results": [
+                    {"slot": {"name": "out", "variadicity": "single", "rangeVar": "r_out", "elemVar": "res_out"}, "vals": ["%out"]},
+                ],
+                "properties": [],
+                "regions": [],
+                "successors": [],
+                "isSymbolTable": False,
+                "regionKind": "ssaCFG",
+            },
+            "body": {
+                "id": "entry_reg",
+                "kind": "ssaCFG",
+                "blocks": [{
+                    "id": "bb0",
+                    "args": ["%c", "%a", "%b"],
+                    "nodes": [
+                        {
+                            "id": "call_sel",
+                            "schema": sel_od.schema,
+                            "operandVals": [["%c"], ["%a"], ["%b"]],
+                            "resultVals": [["%mid"]],
+                            "propTerms": [],
+                            "regions": [],
+                            "successors": [],
+                        },
+                        {
+                            "id": "post_add",
+                            "schema": self.schemas["arith.addi"],
+                            "operandVals": [["%mid"], ["%b"]],
+                            "resultVals": [["%out"]],
+                            "propTerms": [],
+                            "regions": [],
+                            "successors": [],
+                        },
+                        {
+                            "id": "ret",
+                            "schema": self.schemas["func.return"],
+                            "operandVals": [["%out"]],
+                            "resultVals": [],
+                            "propTerms": [],
+                            "regions": [],
+                            "successors": [],
+                        },
+                    ],
+                }],
+            },
+        }
+        vtypes = {
+            "%c": term_int(1),
+            "%a": term_int(32),
+            "%b": term_int(32),
+            "%mid": term_int(32),
+            "%out": term_int(32),
+        }
+        inlined, updated_types = lib.inline_to_native(host_comp, vtypes)
+        # Host block split into entry + 3 callee blocks + continuation block = 5 blocks!
+        self.assertEqual(len(inlined["body"]["blocks"]), 5)
+        self.assertTrue(self.kernel.check_wf(inlined))
+
+        mlir_asm = lib.emit_native_mlir(host_comp, vtypes)
+        with ir.Context():
+            mod = ir.Module.parse(mlir_asm)
+            self.assertTrue(mod.operation.verify(), f"Multi-block inlined MLIR failed verify:\n{mlir_asm}")
 
 
 if __name__ == "__main__":

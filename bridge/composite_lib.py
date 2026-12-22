@@ -188,7 +188,9 @@ class CompositeLibrary:
         def inline_region(reg: Dict[str, Any]) -> Dict[str, Any]:
             out_blocks = []
             for blk in reg["blocks"]:
-                new_nodes: List[Dict[str, Any]] = []
+                cur_id = blk["id"]
+                cur_args = list(blk["args"])
+                cur_nodes: List[Dict[str, Any]] = []
                 for nd in blk["nodes"]:
                     sc = nd["schema"]
                     full = f"{sc['dialect']}.{sc['name']}" if sc["dialect"] else sc["name"]
@@ -196,49 +198,108 @@ class CompositeLibrary:
                     if od is not None and od.impl is not None:
                         # Recursively inline the callee's implementation first!
                         callee_inlined, _ = self.inline_to_native(od.impl)
-                        if len(callee_inlined["body"]["blocks"]) != 1:
-                            raise CompositeError(
-                                f"Inlining multi-block composite '{full}' into a single block is not supported yet"
-                            )
                         pfx = fresh_prefix()
                         vmap: Dict[str, str] = {}
-                        # Bind callee boundary operands -> call-site operand SSA values
-                        for b_op, call_vals in zip(
-                            callee_inlined["boundary"]["operands"], nd["operandVals"]
-                        ):
-                            for inner_v, outer_v in zip(b_op["vals"], call_vals):
-                                vmap[inner_v] = outer_v
-                        # Bind callee boundary results -> call-site result SSA values
-                        for b_res, call_vals in zip(
-                            callee_inlined["boundary"]["results"], nd["resultVals"]
-                        ):
-                            for inner_v, outer_v in zip(b_res["vals"], call_vals):
-                                vmap[inner_v] = outer_v
-                        remapped = remap_region(callee_inlined["body"], vmap, pfx)
-                        # Propagate concrete types for internal values from call-site operand types
-                        # when SameOperandsAndResultType or uniform scalar types apply.
                         sample_ty = None
                         for grp in nd["operandVals"]:
                             for ov in grp:
                                 if ov in vtypes:
                                     sample_ty = vtypes[ov]
                                     break
-                        for inner_nd in remapped["blocks"][0]["nodes"]:
-                            if inner_nd["schema"]["mechanisms"]["placement"].get("returnLike"):
-                                continue
-                            if sample_ty is not None:
-                                for grp in inner_nd["resultVals"]:
-                                    for rv in grp:
-                                        vtypes.setdefault(rv, sample_ty)
-                            new_nodes.append(inner_nd)
+
+                        if len(callee_inlined["body"]["blocks"]) == 1:
+                            # Single-block callee: splice directly into current block
+                            for b_op, call_vals in zip(
+                                callee_inlined["boundary"]["operands"], nd["operandVals"]
+                            ):
+                                for inner_v, outer_v in zip(b_op["vals"], call_vals):
+                                    vmap[inner_v] = outer_v
+                            for b_res, call_vals in zip(
+                                callee_inlined["boundary"]["results"], nd["resultVals"]
+                            ):
+                                for inner_v, outer_v in zip(b_res["vals"], call_vals):
+                                    vmap[inner_v] = outer_v
+                            remapped = remap_region(callee_inlined["body"], vmap, pfx)
+                            for inner_nd in remapped["blocks"][0]["nodes"]:
+                                if inner_nd["schema"]["mechanisms"]["placement"].get("returnLike"):
+                                    continue
+                                if sample_ty is not None:
+                                    for grp in inner_nd["resultVals"]:
+                                        for rv in grp:
+                                            vtypes.setdefault(rv, sample_ty)
+                                cur_nodes.append(inner_nd)
+                        else:
+                            # Multi-block CFG callee: split host block into
+                            # [current block -> cf.br ^callee_entry] + [callee CFG blocks -> cf.br ^cont] + [^cont(res)]
+                            if "cf.br" not in self.ops:
+                                raise CompositeError("Multi-block CFG inlining requires 'cf.br' schema")
+                            cf_br_schema = self.ops["cf.br"].schema
+                            for b_op, call_vals in zip(
+                                callee_inlined["boundary"]["operands"], nd["operandVals"]
+                            ):
+                                for inner_v, outer_v in zip(b_op["vals"], call_vals):
+                                    vmap[inner_v] = outer_v
+                            remapped = remap_region(callee_inlined["body"], vmap, pfx)
+                            entry_blk = remapped["blocks"][0]
+                            entry_blk["args"] = []  # entry args substituted directly via vmap
+                            cont_id = f"{pfx}_cont"
+                            call_res_flat = [v for grp in nd["resultVals"] for v in grp]
+                            # Terminate current host block with `cf.br ^callee_entry`
+                            cur_nodes.append({
+                                "id": f"{pfx}_enter",
+                                "schema": cf_br_schema,
+                                "operandVals": [[]],
+                                "resultVals": [],
+                                "propTerms": [],
+                                "regions": [],
+                                "successors": [{"blockId": entry_blk["id"], "args": []}],
+                            })
+                            out_blocks.append({
+                                "id": cur_id,
+                                "args": cur_args,
+                                "nodes": cur_nodes,
+                            })
+                            # Rewrite every `returnLike` in callee blocks into `cf.br ^cont(ret_vals)`
+                            for cblk in remapped["blocks"]:
+                                rewritten_nodes = []
+                                for cnd in cblk["nodes"]:
+                                    if cnd["schema"]["mechanisms"]["placement"].get("returnLike"):
+                                        ret_vals = [v for grp in cnd["operandVals"] for v in grp]
+                                        rewritten_nodes.append({
+                                            "id": f"{cnd['id']}_br",
+                                            "schema": cf_br_schema,
+                                            "operandVals": [ret_vals],
+                                            "resultVals": [],
+                                            "propTerms": [],
+                                            "regions": [],
+                                            "successors": [{"blockId": cont_id, "args": ret_vals}],
+                                        })
+                                    else:
+                                        if sample_ty is not None:
+                                            for grp in cnd["resultVals"]:
+                                                for rv in grp:
+                                                    vtypes.setdefault(rv, sample_ty)
+                                        rewritten_nodes.append(cnd)
+                                for ba in cblk["args"]:
+                                    if sample_ty is not None:
+                                        vtypes.setdefault(ba, sample_ty)
+                                out_blocks.append({
+                                    "id": cblk["id"],
+                                    "args": cblk["args"],
+                                    "nodes": rewritten_nodes,
+                                })
+                            # Start continuation block carrying the call-site result values as block args
+                            cur_id = cont_id
+                            cur_args = call_res_flat
+                            cur_nodes = []
                     else:
                         nd_copy = copy.deepcopy(nd)
                         nd_copy["regions"] = [inline_region(r) for r in nd.get("regions", [])]
-                        new_nodes.append(nd_copy)
+                        cur_nodes.append(nd_copy)
                 out_blocks.append({
-                    "id": blk["id"],
-                    "args": list(blk["args"]),
-                    "nodes": new_nodes,
+                    "id": cur_id,
+                    "args": cur_args,
+                    "nodes": cur_nodes,
                 })
             return {"id": reg["id"], "kind": reg["kind"], "blocks": out_blocks}
 
@@ -254,3 +315,47 @@ class CompositeLibrary:
         """Inline all nested composite ops and emit verifiable native MLIR generic assembly."""
         inlined, updated_types = self.inline_to_native(comp, val_types)
         return composite_to_mlir_generic(inlined, updated_types)
+
+    def apply_certified_rewrite(
+        self,
+        host: Dict[str, Any],
+        *,
+        lhs: Dict[str, Any],
+        rhs: Dict[str, Any],
+        block_idx: int,
+        start_idx: int,
+        end_idx: int,
+        operand_vals: List[str],
+        result_vals: List[str],
+        val_types: Optional[Dict[str, Dict[str, Any]]] = None,
+        name: str = "rewrite",
+    ) -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]]]:
+        """Delegate certified in-context subgraph rewriting directly to pure Lean 4 `applyGraphRewrite`."""
+        rep = self.kernel.apply_rewrite(
+            host,
+            lhs,
+            rhs,
+            block_idx=block_idx,
+            start_idx=start_idx,
+            end_idx=end_idx,
+            operand_vals=operand_vals,
+            result_vals=result_vals,
+            name=name,
+        )
+        if not rep["applied"] or rep["rewrittenHost"] is None:
+            details = rep["rewriteReport"]["refinement"]["violations"]
+            if not details and rep.get("wfReport"):
+                details = rep["wfReport"]["diagnostics"]
+            raise CompositeError(
+                rep.get("error") or f"Graph rewrite '{name}' rejected by Lean 4 kernel",
+                details=details,
+            )
+        new_host = rep["rewrittenHost"]
+        vtypes = copy.deepcopy(val_types) if val_types is not None else {}
+        sample_ty = next((vtypes[v] for v in operand_vals if v in vtypes), None)
+        if sample_ty is not None:
+            for nd in new_host["body"]["blocks"][block_idx]["nodes"]:
+                for grp in nd["resultVals"]:
+                    for rv in grp:
+                        vtypes.setdefault(rv, sample_ty)
+        return new_host, vtypes

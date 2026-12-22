@@ -3,6 +3,7 @@ import Essence.Term
 import Essence.IR
 import Essence.Unify
 import Essence.Query
+import Essence.Morphism
 
 /-!
 # MLIR Essence Metamodel — JSON Wire Codec (`Essence.Json`)
@@ -701,6 +702,31 @@ instance : FromJson AlgebraicMech where
         idempotent                := ← getOpt j "idempotent" false
         constantLike              := ← getOpt j "constantLike" false }
 
+instance : ToJson InterfaceMech where
+  toJson m := mkObj
+    [ ("isDestinationStyle", toJson m.isDestinationStyle)
+    , ("isBufferizable", toJson m.isBufferizable)
+    , ("isViewLike", toJson m.isViewLike)
+    , ("isOffsetSizeStride", toJson m.isOffsetSizeStride)
+    , ("isLoopLike", toJson m.isLoopLike)
+    , ("isBranchOp", toJson m.isBranchOp)
+    , ("isInferShapedType", toJson m.isInferShapedType)
+    , ("isValueBounds", toJson m.isValueBounds)
+    , ("isDataLayout", toJson m.isDataLayout) ]
+
+instance : FromJson InterfaceMech where
+  fromJson? j := do
+    return
+      { isDestinationStyle := ← getOpt j "isDestinationStyle" false
+        isBufferizable     := ← getOpt j "isBufferizable" false
+        isViewLike         := ← getOpt j "isViewLike" false
+        isOffsetSizeStride := ← getOpt j "isOffsetSizeStride" false
+        isLoopLike         := ← getOpt j "isLoopLike" false
+        isBranchOp         := ← getOpt j "isBranchOp" false
+        isInferShapedType  := ← getOpt j "isInferShapedType" false
+        isValueBounds      := ← getOpt j "isValueBounds" false
+        isDataLayout       := ← getOpt j "isDataLayout" false }
+
 instance : ToJson Mechanisms where
   toJson m := mkObj
     [ ("placement", toJson m.placement)
@@ -708,17 +734,19 @@ instance : ToJson Mechanisms where
     , ("symbol", toJson m.symbol)
     , ("effect", toJson m.effect)
     , ("segment", toJson m.segment)
-    , ("algebraic", toJson m.algebraic) ]
+    , ("algebraic", toJson m.algebraic)
+    , ("interfaces", toJson m.interfaces) ]
 
 instance : FromJson Mechanisms where
   fromJson? j := do
     return
-      { placement := ← getOpt j "placement" {}
-        flow      := ← getOpt j "flow" {}
-        symbol    := ← getOpt j "symbol" {}
-        effect    := ← getOpt j "effect" {}
-        segment   := ← getOpt j "segment" {}
-        algebraic := ← getOpt j "algebraic" {} }
+      { placement  := ← getOpt j "placement" {}
+        flow       := ← getOpt j "flow" {}
+        symbol     := ← getOpt j "symbol" {}
+        effect     := ← getOpt j "effect" {}
+        segment    := ← getOpt j "segment" {}
+        algebraic  := ← getOpt j "algebraic" {}
+        interfaces := ← getOpt j "interfaces" {} }
 
 -- ============================================================================
 -- 4. OpSchema, Nested IR, CompositeDef, DerivedComposite
@@ -957,5 +985,85 @@ instance : ToJson ConnectabilityReport where
     [ ("connectable", toJson c.connectable)
     , ("mergedDomain", toJson c.mergedDomain)
     , ("hasOpaques", toJson c.hasOpaques) ]
+
+instance : ToJson GraphRewriteReport where
+  toJson r := mkObj
+    [ ("valid", toJson r.valid)
+    , ("lhsWF", toJson r.lhsWF)
+    , ("rhsWF", toJson r.rhsWF)
+    , ("lhsUnsat", toJson r.lhsUnsat)
+    , ("rhsUnsat", toJson r.rhsUnsat)
+    , ("refinement", toJson r.refinement) ]
+
+instance : FromJson BoundaryMorphism where
+  fromJson? j := do
+    let opArities ← j.getObjValAs? (List Nat) "operandArities"
+    let resArities ← j.getObjValAs? (List Nat) "resultArities"
+    return { operandArities := opArities, resultArities := resArities }
+
+instance : ToJson GraphMorphismReport where
+  toJson r := mkObj
+    [ ("valid", toJson r.valid)
+    , ("isIdentity", toJson r.isIdentity)
+    , ("lhsWF", toJson r.lhsWF)
+    , ("rhsWF", toJson r.rhsWF)
+    , ("lhsUnsat", toJson r.lhsUnsat)
+    , ("rhsUnsat", toJson r.rhsUnsat)
+    , ("violations", toJson r.violations) ]
+
+instance : ToJson ApplyRewriteReport where
+  toJson r := mkObj
+    [ ("applied", toJson r.applied)
+    , ("rewrittenHost", optJson r.rewrittenHost)
+    , ("rewriteReport", toJson r.rewriteReport)
+    , ("wfReport", optJson r.wfReport)
+    , ("error", optJson r.error?) ]
+
+instance : FromJson GraphRewrite where
+  fromJson? j := do
+    let name := (j.getObjValAs? String "name").toOption.getD "rewrite"
+    let lhs ← j.getObjValAs? CompositeDef "lhs"
+    let rhs ← j.getObjValAs? CompositeDef "rhs"
+    let rounds := (j.getObjValAs? Nat "rounds").toOption.getD 8
+    return { name := name, lhs := lhs, rhs := rhs, rounds := rounds }
+
+instance : FromJson GraphMorphism where
+  fromJson? j := do
+    let name := (j.getObjValAs? String "name").toOption.getD "morphism"
+    let lhs ← j.getObjValAs? CompositeDef "lhs"
+    let rhs ← j.getObjValAs? CompositeDef "rhs"
+    let boundary ← j.getObjValAs? BoundaryMorphism "boundary"
+    let rounds := (j.getObjValAs? Nat "rounds").toOption.getD 8
+    return { name := name, lhs := lhs, rhs := rhs, boundary := boundary, rounds := rounds }
+
+instance : FromJson ConversionTargetSpec where
+  fromJson? j := do
+    return
+      { legalDialects   := ← getOpt j "legalDialects" []
+        illegalDialects := ← getOpt j "illegalDialects" []
+        legalOps        := ← getOpt j "legalOps" []
+        illegalOps      := ← getOpt j "illegalOps" [] }
+
+instance : ToJson GreedyRewriteReport where
+  toJson r := mkObj
+    [ ("converged", toJson r.converged)
+    , ("stepsApplied", toJson r.stepsApplied)
+    , ("appliedRules", toJson r.appliedRules)
+    , ("rejectedRules", toJson r.rejectedRules)
+    , ("host", toJson r.host)
+    , ("wfReport", toJson r.wfReport) ]
+
+instance : ToJson DialectConversionReport where
+  toJson r := mkObj
+    [ ("converted", toJson r.converted)
+    , ("fullyLegal", toJson r.fullyLegal)
+    , ("castFree", toJson r.castFree)
+    , ("stepsApplied", toJson r.stepsApplied)
+    , ("castsCancelled", toJson r.castsCancelled)
+    , ("appliedMorphisms", toJson r.appliedMorphisms)
+    , ("rejectedMorphisms", toJson r.rejectedMorphisms)
+    , ("remainingIllegalOps", toJson r.remainingIllegalOps)
+    , ("host", toJson r.host)
+    , ("wfReport", toJson r.wfReport) ]
 
 end Essence.JsonCodec

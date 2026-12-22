@@ -153,6 +153,117 @@ def runConnectable (rounds : Nat := 8) : IO UInt32 := do
           IO.println (toJson rep).compress
           return 0
 
+def runCheckRewrite (rounds : Nat := 8) : IO UInt32 := do
+  let raw ← readAllStdin
+  match Json.parse raw with
+  | .error e =>
+      IO.eprintln s!"JSON parse error: {e}"
+      return 1
+  | .ok j =>
+      let res : Except String GraphRewriteReport := do
+        let name := (j.getObjValAs? String "name").toOption.getD "rewrite"
+        let lhs ← j.getObjValAs? CompositeDef "lhs"
+        let rhs ← j.getObjValAs? CompositeDef "rhs"
+        return checkGraphRewrite { name := name, lhs := lhs, rhs := rhs, rounds := rounds }
+      match res with
+      | .error e =>
+          IO.eprintln s!"check-rewrite request decode error: {e}"
+          return 1
+      | .ok rep =>
+          IO.println (toJson rep).compress
+          return 0
+
+def runCheckMorphism (rounds : Nat := 8) : IO UInt32 := do
+  let raw ← readAllStdin
+  match Json.parse raw with
+  | .error e =>
+      IO.eprintln s!"JSON parse error: {e}"
+      return 1
+  | .ok j =>
+      let res : Except String GraphMorphismReport := do
+        let name := (j.getObjValAs? String "name").toOption.getD "morphism"
+        let lhs ← j.getObjValAs? CompositeDef "lhs"
+        let rhs ← j.getObjValAs? CompositeDef "rhs"
+        let boundary ← j.getObjValAs? BoundaryMorphism "boundary"
+        return checkGraphMorphism { name := name, lhs := lhs, rhs := rhs, boundary := boundary, rounds := rounds }
+      match res with
+      | .error e =>
+          IO.eprintln s!"check-morphism request decode error: {e}"
+          return 1
+      | .ok rep =>
+          IO.println (toJson rep).compress
+          return 0
+
+def runApplyRewrite (rounds : Nat := 8) : IO UInt32 := do
+  let raw ← readAllStdin
+  match Json.parse raw with
+  | .error e =>
+      IO.eprintln s!"JSON parse error: {e}"
+      return 1
+  | .ok j =>
+      let res : Except String ApplyRewriteReport := do
+        let name := (j.getObjValAs? String "name").toOption.getD "rewrite"
+        let host ← j.getObjValAs? CompositeDef "host"
+        let lhs ← j.getObjValAs? CompositeDef "lhs"
+        let rhs ← j.getObjValAs? CompositeDef "rhs"
+        let blockIdx ← j.getObjValAs? Nat "blockIdx"
+        let startIdx ← j.getObjValAs? Nat "startIdx"
+        let endIdx ← j.getObjValAs? Nat "endIdx"
+        let opVals ← j.getObjValAs? (List String) "operandVals"
+        let resVals ← j.getObjValAs? (List String) "resultVals"
+        return applyGraphRewrite host { name := name, lhs := lhs, rhs := rhs, rounds := rounds }
+          blockIdx startIdx endIdx opVals resVals
+      match res with
+      | .error e =>
+          IO.eprintln s!"apply-rewrite request decode error: {e}"
+          return 1
+      | .ok rep =>
+          IO.println (toJson rep).compress
+          return 0
+
+def runGreedyRewriteCLI : IO UInt32 := do
+  let raw ← readAllStdin
+  match Json.parse raw with
+  | .error e =>
+      IO.eprintln s!"JSON parse error: {e}"
+      return 1
+  | .ok j =>
+      let res : Except String GreedyRewriteReport := do
+        let host ← j.getObjValAs? CompositeDef "host"
+        let rules ← j.getObjValAs? (List GraphRewrite) "rules"
+        let enableDCE := (j.getObjValAs? Bool "enableDCE").toOption.getD true
+        let maxSteps := (j.getObjValAs? Nat "maxSteps").toOption.getD 16
+        return runGreedyRewrites host rules enableDCE maxSteps
+      match res with
+      | .error e =>
+          IO.eprintln s!"greedy-rewrite request decode error: {e}"
+          return 1
+      | .ok rep =>
+          IO.println (toJson rep).compress
+          return 0
+
+def runDialectConvertCLI : IO UInt32 := do
+  let raw ← readAllStdin
+  match Json.parse raw with
+  | .error e =>
+      IO.eprintln s!"JSON parse error: {e}"
+      return 1
+  | .ok j =>
+      let res : Except String DialectConversionReport := do
+        let host ← j.getObjValAs? CompositeDef "host"
+        let targetSpec ← j.getObjValAs? ConversionTargetSpec "target"
+        let morphisms ← j.getObjValAs? (List GraphMorphism) "morphisms"
+        let castSchema ← j.getObjValAs? OpSchema "castSchema"
+        let maxSteps := (j.getObjValAs? Nat "maxSteps").toOption.getD 16
+        return runDialectConversion host targetSpec morphisms castSchema maxSteps
+      match res with
+      | .error e =>
+          IO.eprintln s!"dialect-convert request decode error: {e}"
+          return 1
+      | .ok rep =>
+          IO.println (toJson rep).compress
+          return 0
+
 def main (args : List String) : IO UInt32 := do
   match args with
   | [] | ["selftest"] => runSelftest
@@ -167,6 +278,11 @@ def main (args : List String) : IO UInt32 := do
   | ["inspect-schemas"] => runInspectSchemas
   | ["refine"] => runRefine
   | ["connectable"] => runConnectable 8
+  | ["check-rewrite"] => runCheckRewrite 8
+  | ["check-morphism"] => runCheckMorphism 8
+  | ["apply-rewrite"] => runApplyRewrite 8
+  | ["greedy-rewrite"] => runGreedyRewriteCLI
+  | ["dialect-convert"] => runDialectConvertCLI
   | _ =>
-      IO.eprintln "Usage: essence_cli [selftest | derive [--rounds N] | check-wf | inspect-schemas | refine | connectable]"
+      IO.eprintln "Usage: essence_cli [selftest | derive [--rounds N] | check-wf | inspect-schemas | refine | connectable | check-rewrite | check-morphism | apply-rewrite | greedy-rewrite | dialect-convert]"
       return 2

@@ -311,14 +311,30 @@ structure AlgebraicMech where
   constantLike              : Bool := false
   deriving DecidableEq, Repr
 
-/-- Unified 6-family mechanism bundle (replaces C++ Traits + Interfaces). -/
+/-- Family 7: Core Mid/High-Level MLIR OpInterface Metadata
+    (`DestinationStyle`, `Bufferizable`, `ViewLike`, `OffsetSizeAndStride`,
+     `LoopLike`, `Branch`, `InferShapedType`, `ValueBounds`, `DataLayout`). -/
+structure InterfaceMech where
+  isDestinationStyle   : Bool := false
+  isBufferizable       : Bool := false
+  isViewLike           : Bool := false
+  isOffsetSizeStride   : Bool := false
+  isLoopLike           : Bool := false
+  isBranchOp           : Bool := false
+  isInferShapedType    : Bool := false
+  isValueBounds        : Bool := false
+  isDataLayout         : Bool := false
+  deriving DecidableEq, Repr
+
+/-- Unified 7-family mechanism bundle (replaces C++ Traits + Interfaces). -/
 structure Mechanisms where
-  placement : PlacementMech := {}
-  flow      : FlowMech      := {}
-  symbol    : SymbolMech    := {}
-  effect    : EffectMech    := {}
-  segment   : SegmentMech   := {}
-  algebraic : AlgebraicMech := {}
+  placement  : PlacementMech := {}
+  flow       : FlowMech      := {}
+  symbol     : SymbolMech    := {}
+  effect     : EffectMech    := {}
+  segment    : SegmentMech   := {}
+  algebraic  : AlgebraicMech := {}
+  interfaces : InterfaceMech := {}
   deriving Repr
 
 def Mechanisms.isPure (m : Mechanisms) : Bool := m.effect.isPure
@@ -1506,9 +1522,88 @@ private def diagRegionsL1 (inScope : List ValueId) : List IRRegion → List WFDi
 termination_by rs => sizeOf rs
 end
 
+private def checkIndexingMapsDimConsistent (n : IRNode) : Bool :=
+  match n.propTerms.find? (fun kv => kv.1 == "indexing_maps") with
+  | some (_, some (.list ms)) =>
+      let affineMaps := ms.filterMap fun t => match t with | .affine m => some m | _ => none
+      match affineMaps with
+      | [] => true
+      | m0 :: rest => rest.all (fun m => m.numDims == m0.numDims)
+  | _ => true
+
+/-- Executable structural verification of the 4 core mid/high-level MLIR OpInterface
+    contracts (`DestinationStyle`, `LoopLike`, `Branch`, `OffsetSizeAndStride`). -/
+private def checkNodeInterfacesWF (bid : BlockId) (n : IRNode) : List WFDiagnostic :=
+  let ifaces := n.schema.mechanisms.interfaces
+  let fn := n.schema.fullName
+  let totalOps := n.operandVals.foldl (fun a g => a + g.length) 0
+  let totalRes := n.resultVals.foldl (fun a g => a + g.length) 0
+  let dpsDiags :=
+    if !ifaces.isDestinationStyle then []
+    else
+      let outsIdx? :=
+        (n.schema.operands.zipIdx).find? (fun (s, _) =>
+          s.name == "outputs" || s.name == "outs" || s.name == "inits" || s.name == "init")
+      let ok :=
+        match outsIdx? with
+        | some (_, idx) =>
+            let outsCount := (n.operandVals[idx]?.getD []).length
+            totalRes == 0 || totalRes == outsCount
+        | none => totalOps >= totalRes
+      wfGuard ok "Interface" (some n.id) (some bid)
+        s!"DestinationStyleOp '{fn}' violates DPS contract (results={totalRes}, operands={totalOps})"
+  let loopDiags :=
+    if !ifaces.isLoopLike then []
+    else
+      let ok := !n.regions.isEmpty && n.regions.any (fun r => !r.blocks.isEmpty)
+      wfGuard ok "Interface" (some n.id) (some bid)
+        s!"LoopLikeOp '{fn}' must have a non-empty body region with at least one block"
+  let branchDiags :=
+    if !ifaces.isBranchOp then []
+    else
+      let ok := n.schema.mechanisms.placement.isTerminator && !n.successors.isEmpty
+      wfGuard ok "Interface" (some n.id) (some bid)
+        s!"BranchOp '{fn}' must be a terminator with at least one successor block"
+  let ossDiags :=
+    if !ifaces.isOffsetSizeStride then []
+    else
+      let getListLen (k : String) : Option Nat :=
+        match n.propTerms.find? (fun kv => kv.1 == k) with
+        | some (_, some (.list xs)) => some xs.length
+        | _ => none
+      let listsOk :=
+        match getListLen "static_offsets", getListLen "static_sizes", getListLen "static_strides" with
+        | some a, some b, some c => a == b && b == c
+        | _, _, _ => true
+      let ok := totalOps >= 1 && listsOk
+      wfGuard ok "Interface" (some n.id) (some bid)
+        s!"OffsetSizeAndStrideOp '{fn}' has mismatched static_offsets/sizes/strides or missing source operand"
+  dpsDiags ++ loopDiags ++ branchDiags ++ ossDiags
+
+private def checkCallSiteInSymTable (symTab? : Option IRRegion) (n : IRNode) : Bool :=
+  match symTab? with
+  | none => true
+  | some symReg =>
+      n.schema.mechanisms.symbol.symbolUses.all fun u =>
+        match resolveNodeSymUsePath? n u with
+        | none => true
+        | some path =>
+            match lookupSymbolPath symReg path true with
+            | none => true
+            | some entry =>
+                match entry.fnSig? with
+                | some (.ctor "builtin" "fn" [.list ins, .list outs])
+                | some (.ctor "builtin" "function" [.ctor "builtin" "tuple" ins, .ctor "builtin" "tuple" outs]) =>
+                    let actualIns := n.operandVals.foldl (fun a g => a + g.length) 0
+                    let actualOuts := n.resultVals.foldl (fun a g => a + g.length) 0
+                    actualIns == ins.length && actualOuts == outs.length
+                | _ => true
+
 mutual
 private def diagRegionStruct (parent? : Option OpName) (ancestors : List OpName)
-    (noTermAllowed : Bool) (isSymTab : Bool) (r : IRRegion) : List WFDiagnostic :=
+    (noTermAllowed : Bool) (isSymTab : Bool) (symTab? : Option IRRegion) (r : IRRegion) :
+    List WFDiagnostic :=
+  let activeSymTab := if isSymTab then some r else symTab?
   let l5 :=
     if isSymTab then
       wfGuard (checkSymbolTableUnique_L5 r) "L5" none none
@@ -1539,18 +1634,19 @@ private def diagRegionStruct (parent? : Option OpName) (ancestors : List OpName)
                   "L4" (some last.id) (some b.id)
                   s!"terminator '{last.schema.fullName}' has invalid successor target or mismatched block-arg count"
           acc ++ midDiags ++ endDiags) []
-  l5 ++ l4 ++ diagBlocksStruct parent? ancestors r.blocks
+  l5 ++ l4 ++ diagBlocksStruct parent? ancestors activeSymTab r.blocks
 termination_by sizeOf r
 
-private def diagBlocksStruct (parent? : Option OpName) (ancestors : List OpName) :
-    List IRBlock → List WFDiagnostic
+private def diagBlocksStruct (parent? : Option OpName) (ancestors : List OpName)
+    (symTab? : Option IRRegion) : List IRBlock → List WFDiagnostic
   | [] => []
   | ⟨bid, _, nodes⟩ :: bs =>
-      diagNodesStruct parent? ancestors bid nodes ++ diagBlocksStruct parent? ancestors bs
+      diagNodesStruct parent? ancestors symTab? bid nodes ++
+      diagBlocksStruct parent? ancestors symTab? bs
 termination_by bs => sizeOf bs
 
-private def diagNodesStruct (parent? : Option OpName) (ancestors : List OpName) (bid : BlockId) :
-    List IRNode → List WFDiagnostic
+private def diagNodesStruct (parent? : Option OpName) (ancestors : List OpName)
+    (symTab? : Option IRRegion) (bid : BlockId) : List IRNode → List WFDiagnostic
   | [] => []
   | n :: ns =>
       have := n.sizeOf_regions_lt
@@ -1563,19 +1659,34 @@ private def diagNodesStruct (parent? : Option OpName) (ancestors : List OpName) 
           s!"op '{fn}' violates operand/result slot arity or SameVariadicSize" ++
         wfGuard (checkNodeRegionSlots_L3 n) "L3" (some n.id) (some bid)
           s!"op '{fn}' violates region count or SingleBlock constraint"
+      let flowOk :=
+        n.schema.mechanisms.flow.regionBranches.all (fun e =>
+          (match e.src with | .parent => true | .regionTerm idx _ => idx < n.regions.length) &&
+          (match e.dst with | .parentExit => true | .regionEntry idx => idx < n.regions.length)) &&
+        n.schema.mechanisms.flow.invocationBounds.all InvocationBounds.isValid
+      let flowDiags :=
+        wfGuard flowOk "L4" (some n.id) (some bid)
+          s!"op '{fn}' has out-of-bounds RegionBranch edge or invalid InvocationBounds"
+      let callDiags :=
+        wfGuard (checkCallSiteInSymTable symTab? n) "L5" (some n.id) (some bid)
+          s!"call site '{fn}' operand/result arity mismatches callee function signature in SymbolTable"
+      let affineDiags :=
+        wfGuard (checkIndexingMapsDimConsistent n) "L7" (some n.id) (some bid)
+          s!"op '{fn}' has indexing_maps with inconsistent iteration-space numDims"
+      let ifaceDiags := checkNodeInterfacesWF bid n
       let childNoTerm := n.schema.mechanisms.placement.noTerminator
       let childSymTab := n.schema.mechanisms.symbol.isSymbolTable
-      pDiags ++ segDiags ++
-      diagRegionsStruct (some fn) (fn :: ancestors) childNoTerm childSymTab n.regions ++
-      diagNodesStruct parent? ancestors bid ns
+      pDiags ++ segDiags ++ flowDiags ++ callDiags ++ affineDiags ++ ifaceDiags ++
+      diagRegionsStruct (some fn) (fn :: ancestors) childNoTerm childSymTab symTab? n.regions ++
+      diagNodesStruct parent? ancestors symTab? bid ns
 termination_by ns => sizeOf ns
 
 private def diagRegionsStruct (parent? : Option OpName) (ancestors : List OpName)
-    (noTerm : Bool) (isSymTab : Bool) : List IRRegion → List WFDiagnostic
+    (noTerm : Bool) (isSymTab : Bool) (symTab? : Option IRRegion) : List IRRegion → List WFDiagnostic
   | [] => []
   | r :: rs =>
-      diagRegionStruct parent? ancestors (noTerm || r.kind == .graphRegion) isSymTab r ++
-      diagRegionsStruct parent? ancestors noTerm isSymTab rs
+      diagRegionStruct parent? ancestors (noTerm || r.kind == .graphRegion) isSymTab symTab? r ++
+      diagRegionsStruct parent? ancestors noTerm isSymTab symTab? rs
 termination_by rs => sizeOf rs
 end
 
@@ -1600,7 +1711,7 @@ def diagnoseCompositeWF (c : CompositeDef) : WFReport :=
   let diags :=
     diagRegionL1 boundInputs c.body ++
     diagRegionStruct c.boundary.enclosingOp? initAnc
-      (c.boundary.regionKind == .graphRegion) c.boundary.isSymbolTable c.body
+      (c.boundary.regionKind == .graphRegion) c.boundary.isSymbolTable none c.body
   { wellFormed := checkCompositeWF c && diags.isEmpty
     diagnostics := diags }
 
