@@ -1,0 +1,283 @@
+"""End-to-end tests for the bidirectional `mlir.ir <-> Essence` bridge.
+
+Feeds real `.mlir` assembly text through `mlir.ir.Module.parse` -> `mlir_ir_bridge`
+-> proved Lean 4 `essence_cli derive` -> MLIR generic assembly round-trip.
+"""
+
+from __future__ import annotations
+
+import unittest
+from typing import Dict, List
+
+import mlir.ir as ir
+
+from mlir_ir_bridge import (
+    composite_to_mlir_generic,
+    parse_mlir_func,
+    parse_mlir_module,
+)
+from ods_to_essence import EssenceKernel, load_upstream_dialects
+
+
+def _has_eq(eqs: List[Dict[str, str]], a: str, b: str) -> bool:
+    """Check whether `a` and `b` are in the same equivalence class induced by `interPortEqs`."""
+    if a == b:
+        return True
+    adj: Dict[str, List[str]] = {}
+    for e in eqs:
+        adj.setdefault(e["lhs"], []).append(e["rhs"])
+        adj.setdefault(e["rhs"], []).append(e["lhs"])
+    seen = {a}
+    stack = [a]
+    while stack:
+        cur = stack.pop()
+        for nxt in adj.get(cur, ()):
+            if nxt == b:
+                return True
+            if nxt not in seen:
+                seen.add(nxt)
+                stack.append(nxt)
+    return False
+
+
+class TestMlirIrBridge(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.schemas = load_upstream_dialects(
+            ("builtin", "arith", "tensor", "scf", "memref", "func", "cf", "affine")
+        )
+        cls.kernel = EssenceKernel()
+
+    def test_01_real_mlir_arith_polymorphic_and_roundtrip(self) -> None:
+        """Real .mlir function -> polymorphic principal signature + Pure/SameType + MLIR roundtrip."""
+        src = """
+module {
+  func.func @saxpy_int(%a: i32, %b: i32, %c: i32) -> i32 {
+    %0 = arith.muli %a, %b : i32
+    %1 = arith.addi %0, %c : i32
+    return %1 : i32
+  }
+}
+"""
+        comp, val_types = parse_mlir_func(src, self.schemas, "saxpy_int")
+        res = self.kernel.derive(comp)
+        self.assertFalse(res["unsat"])
+        self.assertTrue(res["wellFormed"])
+        eqs = res["interPortEqs"]
+        self.assertTrue(_has_eq(eqs, "ext:arg0", "ext:arg1"))
+        self.assertTrue(_has_eq(eqs, "ext:arg0", "ext:arg2"))
+        self.assertTrue(_has_eq(eqs, "ext:arg0", "ext:res0"))
+        mech = res["schema"]["mechanisms"]
+        self.assertTrue(mech["effect"]["isPure"])
+        self.assertTrue(mech["placement"]["isolatedFromAbove"])
+        self.assertTrue(mech["algebraic"]["sameOperandsAndResultType"])
+        self.assertEqual(mech["algebraic"]["inferableResultSlots"], [0])
+
+        # Round-trip back to MLIR generic assembly and re-parse with mlir.ir
+        emitted = composite_to_mlir_generic(comp, val_types)
+        with ir.Context() as ctx:
+            ctx.allow_unregistered_dialects = True
+            reparsed = ir.Module.parse(emitted)
+            self.assertIn("arith.muli", str(reparsed))
+            self.assertIn("arith.addi", str(reparsed))
+
+    def test_02_real_mlir_multiblock_cfg_branch_args(self) -> None:
+        """Real multi-block CFG (.mlir with cf.cond_br / cf.br block arguments)
+        verifies L1 dominance + L4 terminators + cross-block type unification in Lean 4."""
+        src = """
+module {
+  func.func @cfg_select(%c: i1, %a: i32, %b: i32) -> i32 {
+    cf.cond_br %c, ^bb1(%a : i32), ^bb2(%b : i32)
+  ^bb1(%x: i32):
+    %t = arith.addi %x, %a : i32
+    cf.br ^bb3(%t : i32)
+  ^bb2(%y: i32):
+    cf.br ^bb3(%y : i32)
+  ^bb3(%z: i32):
+    return %z : i32
+  }
+}
+"""
+        comp, val_types = parse_mlir_func(src, self.schemas, "cfg_select")
+        res = self.kernel.derive(comp)
+        self.assertFalse(res["unsat"])
+        self.assertTrue(res["wellFormed"])
+        eqs = res["interPortEqs"]
+        # Across cf.cond_br -> ^bb1/^bb2 -> ^bb3, arg1 (%a), arg2 (%b), and res0 (%z) unify!
+        self.assertTrue(_has_eq(eqs, "ext:arg1", "ext:res0"))
+        self.assertTrue(_has_eq(eqs, "ext:arg2", "ext:res0"))
+        # Condition arg0 is pinned to i1 by cf.cond_br's ODS TypeConstraint!
+        doms = {p["slotName"]: p["domain"] for p in res["portDomains"]}
+        self.assertEqual(doms["arg0"]["kind"], "eqConst")
+        self.assertEqual(doms["arg0"]["term"]["name"], "int")
+        self.assertEqual(doms["arg0"]["term"]["params"][0]["atom"]["value"], 1)
+
+        # Round-trip CFG back to MLIR generic assembly and re-parse
+        emitted = composite_to_mlir_generic(comp, val_types)
+        with ir.Context() as ctx:
+            ctx.allow_unregistered_dialects = True
+            reparsed = ir.Module.parse(emitted)
+            self.assertIn("cf.cond_br", str(reparsed))
+
+    def test_03_real_mlir_scf_if_local_alloc_and_subview_escape(self) -> None:
+        """Real .mlir scf.if with local memref.alloc -> NoMemoryEffect;
+        real .mlir memref.subview escape -> Alloc conserved."""
+        src_local = """
+module {
+  func.func @local_scratch(%v: f32) -> f32 {
+    %buf = memref.alloc() : memref<f32>
+    memref.store %v, %buf[] : memref<f32>
+    %out = memref.load %buf[] : memref<f32>
+    return %out : f32
+  }
+}
+"""
+        comp_loc, _ = parse_mlir_func(src_local, self.schemas, "local_scratch")
+        res_loc = self.kernel.derive(comp_loc)
+        self.assertFalse(res_loc["unsat"])
+        self.assertTrue(res_loc["wellFormed"])
+        self.assertEqual(len(res_loc["localAllocs"]), 1)
+        self.assertEqual(
+            res_loc["schema"]["mechanisms"]["effect"]["effects"],
+            {"kind": "known", "effects": []},
+        )
+        self.assertTrue(_has_eq(res_loc["interPortEqs"], "ext:arg0", "ext:res0"))
+
+        src_esc = """
+module {
+  func.func @escape_view() -> memref<2xf32, strided<[1], offset: 1>> {
+    %buf = memref.alloc() : memref<4xf32>
+    %view = memref.subview %buf[1] [2] [1] : memref<4xf32> to memref<2xf32, strided<[1], offset: 1>>
+    return %view : memref<2xf32, strided<[1], offset: 1>>
+  }
+}
+"""
+        comp_esc, _ = parse_mlir_func(src_esc, self.schemas, "escape_view")
+        res_esc = self.kernel.derive(comp_esc)
+        self.assertFalse(res_esc["unsat"])
+        self.assertTrue(res_esc["wellFormed"])
+        self.assertEqual(len(res_esc["localAllocs"]), 1)
+        self.assertIn(res_esc["localAllocs"][0], res_esc["escapingVals"])
+        effs = res_esc["schema"]["mechanisms"]["effect"]["effects"]
+        self.assertEqual(effs["kind"], "known")
+        self.assertTrue(any(e["kind"] == "alloc" for e in effs["effects"]))
+
+    def test_04_real_mlir_module_symbol_table_resolution(self) -> None:
+        """Real .mlir module with private @helper + caller resolves @helper cleanly in Lean 4."""
+        src = """
+module {
+  func.func private @helper(%x: i32) -> i32 {
+    return %x : i32
+  }
+  func.func @main(%a: i32) -> i32 {
+    %r = func.call @helper(%a) : (i32) -> i32
+    return %r : i32
+  }
+}
+"""
+        # Open single-function view bubbles unresolved @helper
+        comp_main, _ = parse_mlir_func(src, self.schemas, "main")
+        res_main = self.kernel.derive(comp_main)
+        self.assertFalse(res_main["unsat"])
+        self.assertTrue(
+            any(u["symName"] == ["helper"] for u in res_main["schema"]["mechanisms"]["symbol"]["symbolUses"])
+        )
+
+        # Closed module SymbolTable view resolves @helper completely
+        comp_mod, _ = parse_mlir_module(src, self.schemas)
+        res_mod = self.kernel.derive(comp_mod)
+        self.assertFalse(res_mod["unsat"])
+        self.assertTrue(res_mod["wellFormed"])
+        self.assertEqual(res_mod["schema"]["mechanisms"]["symbol"]["symbolUses"], [])
+
+    def test_05_real_mlir_affine_attr_and_concrete_pin_check(self) -> None:
+        """Real .mlir with AffineMapAttr & preserve_concrete_types=True checks concrete instantiation."""
+        src = """
+#map = affine_map<(d0)[s0] -> (d0 + s0)>
+module {
+  func.func @aff_apply(%i: index, %s: index) -> index {
+    %r = affine.apply #map(%i)[%s]
+    return %r : index
+  }
+}
+"""
+        comp, _ = parse_mlir_func(src, self.schemas, "aff_apply", preserve_concrete_types=True)
+        # Verify the AffineMap property was faithfully lowered to Essence `Term.affine`
+        aff_node = comp["body"]["blocks"][0]["nodes"][0]
+        map_props = [p["term"] for p in aff_node["propTerms"] if p["name"] == "map"]
+        self.assertEqual(len(map_props), 1)
+        self.assertEqual(map_props[0]["kind"], "affine")
+        self.assertEqual(map_props[0]["map"]["numDims"], 1)
+        self.assertEqual(map_props[0]["map"]["numSyms"], 1)
+
+        res = self.kernel.derive(comp)
+        self.assertFalse(res["unsat"])
+        self.assertTrue(res["wellFormed"])
+
+    def test_06_stress_test_10_dialects_and_linalg_dps_soundness(self) -> None:
+        """Stress-test all 10 upstream dialects (263 ops):
+        - Lossless ingestion into Lean 4;
+        - linalg.generic conservatively retains `effects = unknown` + DPS aliasing edge;
+        - affine.for with local memref.alloc + affine.store/load eliminates local effects."""
+        all10 = load_upstream_dialects(
+            ("builtin", "arith", "tensor", "scf", "memref", "func", "cf", "affine", "linalg", "vector")
+        )
+        summary = self.kernel.inspect_schemas(list(all10.values()))
+        self.assertGreaterEqual(summary["totalSchemas"], 250)
+
+        # linalg.generic has C++ MemoryEffectOpInterface without NoMemoryEffect -> must stay unknown!
+        lg = all10["linalg.generic"]
+        self.assertEqual(lg["mechanisms"]["effect"]["effects"], {"kind": "unknown"})
+        self.assertIn({"resultSlot": 0, "operandSlot": 1}, lg["mechanisms"]["effect"]["aliasing"])
+
+        # Real .mlir with linalg.generic on memrefs -> NOT falsely Pure / NoMemoryEffect!
+        src_linalg = """
+#id = affine_map<(d0) -> (d0)>
+module {
+  func.func @linalg_inc(%in: memref<4xf32>, %out: memref<4xf32>) {
+    linalg.generic {
+      indexing_maps = [#id, #id],
+      iterator_types = ["parallel"]
+    } ins(%in : memref<4xf32>) outs(%out : memref<4xf32>) {
+    ^bb0(%a: f32, %b: f32):
+      %s = arith.addf %a, %b : f32
+      linalg.yield %s : f32
+    }
+    return
+  }
+}
+"""
+        comp_lg, _ = parse_mlir_func(src_linalg, all10, "linalg_inc")
+        res_lg = self.kernel.derive(comp_lg)
+        self.assertFalse(res_lg["unsat"])
+        self.assertTrue(res_lg["wellFormed"])
+        self.assertEqual(res_lg["schema"]["mechanisms"]["effect"]["effects"], {"kind": "unknown"})
+        self.assertFalse(res_lg["schema"]["mechanisms"]["effect"]["isPure"])
+
+        # Real .mlir with affine.for over local memref.alloc -> local effects eliminated!
+        src_affine = """
+module {
+  func.func @affine_local_buf(%v: f32) -> f32 {
+    %buf = memref.alloc() : memref<4xf32>
+    affine.for %i = 0 to 4 {
+      affine.store %v, %buf[%i] : memref<4xf32>
+    }
+    %c0 = arith.constant 0 : index
+    %out = affine.load %buf[%c0] : memref<4xf32>
+    return %out : f32
+  }
+}
+"""
+        comp_aff, _ = parse_mlir_func(src_affine, all10, "affine_local_buf")
+        res_aff = self.kernel.derive(comp_aff)
+        self.assertFalse(res_aff["unsat"])
+        self.assertTrue(res_aff["wellFormed"])
+        self.assertEqual(len(res_aff["localAllocs"]), 1)
+        self.assertEqual(
+            res_aff["schema"]["mechanisms"]["effect"]["effects"],
+            {"kind": "known", "effects": []},
+        )
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

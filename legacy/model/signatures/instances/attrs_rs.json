@@ -1,1 +1,0 @@
-{"tensor.collapse_shape": {"reassociation": "[[0, 1], [2], [3, 4, 5]]"}, "tensor.expand_shape": {"reassociation": "[[0, 1], [2], [3, 4, 5]]", "static_output_shape": "array<i64: -9223372036854775808, 4, 7, 1, 3, 1>"}}

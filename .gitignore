@@ -1,8 +1,6 @@
 __pycache__/
 *.pyc
-inventory/
-tools/
-corpus/
+.venv/
+essence/.lake/
+essence/lake-manifest.json
 logs/
-formal/.lake/
-formal/lake-manifest.json

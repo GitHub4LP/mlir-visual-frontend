@@ -1,54 +1,45 @@
-# mlir-visual-frontend
+# mlir-visual-frontend — MLIR Essence Metamodel
 
-Unified 6-dimensional MLIR metamodel (`model/meta`) enhanced with Lean 4 formal modeling mechanisms (`formal/MetaModel.lean` + `model/meta/lean_model.py`) — modeling MLIR's design, cross-dimensional interactions, and isomorphic composite operations (`Op = <Schema, Impl>`), verified differentially against real MLIR ODS and the native MLIR Verifier.
+A formally verified **MLIR Essence Metamodel** whose single source of truth is a pure **Lean 4** kernel (`essence/`, zero external dependencies, 0 `sorryAx`), paired with a thin declarative **`eudsl-tblgen` → Essence** bridge (`bridge/`) that ingests real upstream LLVM MLIR `.td` dialects directly without duplicating any modeling or solving logic in Python.
 
-> **Scope Boundary**: This project stops strictly at **MLIR builtin/upstream dialects and above** (`arith`, `tensor`, `memref`, `scf`, `func`, `vector`, `linalg`, `affine`, plus user/AI-defined composite ops). It does **not** perform LLVM lowering, JIT codegen, or compiler optimization pass verification.
+> **Scope Boundary**: Stops strictly at **MLIR builtin/upstream dialects and above** (`builtin`, `arith`, `tensor`, `scf`, `memref`, `func`, `cf`, `affine`, `linalg`, `vector`, plus arbitrary user/AI-defined composite ops). It does **not** implement UI/HCI, LLVM lowering, JIT codegen, or compiler-pass execution verification.
 
-## Architecture (`spec/unified-metamodel.md`)
+## Core Design Principles (`spec/mlir-essence-v1.md`)
 
-Every operation — whether a native MLIR op imported from ODS or a custom composite op derived from a graph — shares the exact same 6-dimensional `Schema`:
+1. **Single Authoritative Lean 4 Kernel (No "Two Skins")**: All constraint canonicalization, principal-signature derivation, structural well-formedness checking (`L1–L8`), and 6-family mechanism synthesis live once in pure Lean 4 (`essence/Essence/`).
+2. **Prove Universal Metatheorems Once (No Op-by-Op Verification)**: Instead of verifying operations one by one against ad-hoc test suites, four universal metatheorems are machine-checked once over all dialects, operations, and arbitrarily nested composite graphs.
+3. **Unified Open Compile-Time Terms (`Term`)**: Builtin and dialect Types, Attributes, Properties, AffineMaps, and IntegerSets share one open parameterized representation `Term.ctor dialect name params`, eliminating hardcoded dialect enumerations.
+4. **Six Orthogonal Mechanism Families**: MLIR's C++ Traits and Interfaces collapse into 6 clean compositional families — **Placement**, **Flow**, **Symbol**, **Effect / Escape / Speculatability**, **Segment**, and **Algebraic / Inference** — plus an explicit argument-bound **`OpaquePred`** 3-valued soundness boundary (`accept` / `reject` / `unknown`) for arbitrary C++ dialect verifiers.
+5. **Exact Native/Composite Isomorphism (`OpDef = ⟨OpSchema, Option CompositeDef⟩`)**: Every derived composite operation produces the exact same `OpSchema` type as a native MLIR op imported from ODS, enabling arbitrary multi-level nesting (`builtin.module` → composite ops → native ops).
 
-1. **Ports & Types**: `One / Opt / Var` port groups, segment sizes, rank-unbounded `TypeTerm`/`Shape`, type/shape/layout constraints.
-2. **Attrs**: Strict separation of semantic **Properties** (with value domains & cross-dimensional participation) vs discardable **Metadata** (ignored by derivation).
-3. **Regions & Structure**: `SSACFG` vs `Graph` regions, unified `RegionFlow`, multi-block CFG `BranchOpInterface` type flow, captures, `IsolatedFromAbove`, `AutomaticAllocationScope`.
-4. **Symbols**: `Definer / Table / User` roles, `free_syms` propagation, and `Attr <-> Symbol -> Type` signature coupling.
-5. **Effects & Semantics**: Port-targeted `MemoryEffects`, recursive region effect bubbling, sound non-escaping local allocation/read/write elimination (`Pure` / `Speculatable`).
-6. **Traits & Interfaces**: `Derived` (automatically inferred for composite ops), `Parametric` (`CastOpInterface`, `RegionBranchOpInterface`, `DestinationStyleOpInterface`, `OffsetSizeAndStrideOpInterface`, `IndexingMapOpInterface`, `SymbolUserOpInterface`), and explicit `Opaque` boundaries for unmodeled C++ verifiers.
+## Machine-Checked Universal Metatheorems (`essence/Essence/MetaTheory.lean` & `Query.lean`)
 
-## Lean 4 Modeling Mechanisms
+All **23 `#print axioms`** checks depend solely on standard Lean axioms `[propext, Classical.choice, Quot.sound]` (zero `sorryAx`, zero custom axioms):
 
-Lean 4 participates directly at the **MLIR modeling & design layer** (not compiler pass verification), assisting both humans and AI:
+1. **Theorem 1 — Composite/Inline Semantic Equivalence**: For every composite op, environment, and local opaque oracle, the derived signature agrees identically (`accepts`, `rejects`, and `unknown`) with the exact inlined body graph (`composite_inline_accepts_equiv`, `composite_inline_rejects_equiv`, `composite_inline_unknown_equiv`).
+2. **Theorem 2 — Principal-Signature Soundness & Maximality**: Unsatisfiability (`principal_unsat_sound`), port-domain projections, inter-port equalities, transitive integer orders/bounds, and exact residual constraint retention are both sound and maximally precise (`principal_signature_maximal`).
+3. **Theorem 3 — 6-Family Mechanism Synthesis Soundness**: Soundness/characterization of `IsolatedFromAbove` (`synth_isolatedFromAbove_iff`), multi-level `SymbolTable` scoping & nested private visibility isolation (`synth_symbol_scoping_sound`, `lookupSymbolPath_nested_private_hidden`), resource-scoped effect & aliasing escape conservation (`synth_effects_escaping_preserved`), local allocation elimination (`synth_effects_all_local_noMemEffect`), `Pure = NoMemoryEffect ∧ AlwaysSpeculatable` (`synth_pure_iff`), `SameOperandsAndResultType`, and functional determinacy of `InferTypeOpInterface` (`synth_inferableResultSlots_functional`).
+4. **Theorem 4 — Deep Recursive Structural Laws & Diagnostics**: `diagnoseCompositeWF` / `checkCompositeWF` recursively enforces L1 (dominance & isolation), Placement (`HasParent` & `HasAncestor`), L3 (segment arity, `SameVariadic*Size`, `SingleBlock`), L4 (terminators, no mid-block terminators, successor block-arg counts, `RegionBranchTerminator`), and L5 (recursive `SymbolTable` uniqueness), with structured per-node/per-block diagnostics (`wellformedness_implies_L1_L3_L4_L5`, `diagnoseCompositeWF_sound`, `derived_node_preserves_L3`).
+5. **Theorem 5 — Certified Refinement & Port Connectability (`Essence/Query.lean`)**: Sound `TermConstraint` subsumption (`termCSubsumes_sound`), 6-family + cross-port relational schema refinement (`coreImpliesTermEq_sound`, `checkSchemaRefinement_pure_sound`, `checkSchemaRefinement_iso_sound`, `checkSchemaRefinement_crossPortEq_sound`), and zero-false-rejection single/variadic port connectability (`checkPortConnectable_unsat_sound`, `checkPortConnectable_single_to_range_unsat_sound`).
 
-1. **Formal 6-Dim MetaModel Kernel (`formal/MetaModel.lean`, 0 `sorry`, 0 external deps)**:
-   - Formal MLIR type/shape universe (`MlirTy`, `Shape`, `Dim`, `ContainerKind`, `ScalarTy`) and full declarative `Constraint` algebra (`eq`, `kindIn`, `elemKindIn`, `bitwidthCmp`, `widthOrder`, `signless`, `rankEq`, `rankCmp`, `shapeEq`, `shapeCompat`, `isStatic`, `permute`, `broadcastTail`, `rankReduce`, `reshapeGroup`, `numelEq`).
-   - Machine-checked metamodel laws: substitution, nesting = inlining, attribute domain narrowing, `RegionFlow` equality transitivity, local effect elimination (`all_local_is_pure`), `pure_no_ub_speculatable`, `same_operands_implies_inferType`, private symbol isolation, shape/width algebra theorems, and 6-dim `SchemaRefines` preorder + 3-valued verdict soundness.
-2. **Schema Refinement Checking with Counterexamples (`check_schema_refinement`)**:
-   - Machine-checks $\Phi_{\text{user}} \models \Phi_{\text{comp}}$ (`MetaModel.SchemaRefines`, 0 `sorryAx`) across all 6 dimensions when a human or AI writes a custom `Schema` for a composite graph.
-   - On failure, pinpoints the exact failing dimension(s) and synthesizes a concrete MLIR type counterexample (e.g., `ui32` when `Signless` is forgotten, `f32` when float is accidentally allowed, or effect/capture/symbol/opaque violations).
-3. **Proof-Carrying Derived Trait Witnessing (`certify_composite_traits`)**:
-   - Produces Lean 4 `Prop` witnesses (`WitnessPure`, `WitnessSpeculatable`, `WitnessIsolatedFromAbove`, `WitnessSameOperandsAndResultType`, `WitnessInferType`, 0 `sorryAx`) certifying traits derived for composite operations.
-4. **Symbolic Type/Shape/Width Obligation Discharge (`verify_modeling_obligation`)**:
-   - Discharges universally quantified modeling obligations over `MetaModel.MlirTy` (e.g., `WidthOrder` transitivity, `ShapeEq ⊨ ShapeCompat`, `Permute ⊨ RankEq`, `RankReduce` rank bounds).
+## Repository Layout
 
-## Directory Layout
-
-- `spec/unified-metamodel.md`: Core 6-dimensional metamodel specification.
-- `formal/MetaModel.lean`: Pure Lean 4 formal 6-dim MLIR metamodel kernel (0 `sorry`).
-- `model/meta/`:
-  - `types.py`, `constraints.py`, `schema.py`: 6-dim IR & constraint primitives.
-  - `simplify.py`: Algebraic simplification, ground evaluation (`Permute`, `BroadcastTail`, `Concat`, `RankReduce`, `ReshapeGroup`, `NumelEq`, `SliceShape`, `IndexingMap`, `LayoutCompat`), domain intersection, variable elimination.
-  - `dominance.py`, `affine_model.py`, `dialect_registry.py`: Core MLIR IR mechanisms — SSA dominance & multi-block CFG verification, `AffineMap`/`IntegerSet` algebra, and `DialectRegistry` (`OpInterface`/`TypeInterface`).
-  - `derive.py`, `check.py`, `symbols.py`: 6-dim composite op derivation, uniform 3-valued instance checking (`accept` / `reject` / `unknown`), nested `SymbolTable` & visibility rules.
-  - `edit.py`: Total frontend edit algebra (`insert_node`, `delete_node`, `rewire`, `disconnect`, `fill_hole`, `set_prop`, `set_op`), first-class typed holes (`edit.hole`), hole completion (`hole_candidates`), and Merkle-fingerprinted `IncrementalWorkspace` (L21 early-cutoff).
-  - `lean_model.py`: Live Python ↔ Lean 4 `MetaModel` engine (`check_schema_refinement`, `certify_composite_traits`, `certify_region_dominance`, `certify_affine_composition`, unified `certify_composite_op`, `audit_dialect_trust_boundary`, `VerdictLedger`, `ObligationRecord`).
-  - `interfaces.py`, `ods_adapter.py`: Real MLIR ODS JSON importer & declarative cross-dialect interface rules (`Cast`, `DestinationStyle`, `OffsetSizeAndStride`, `RegionBranch`, `LoopLike`, `Branch`, `IndexingMap`, `SymbolUser`) with 0 `ods.*` opaques.
-  - `ir_bridge.py`, `corpus_audit.py`: Bidirectional `ModuleIR`/`FuncDef`/`GraphImpl` ↔ MLIR generic assembly bridge, node-level `Location` diagnostic attribution (`verify_module_ir`), native MLIR Verifier differential auditing, and batch corpus mutation auditing.
-  - `query.py`: Isomorphic design query API (`port_summary`, `connectable`, `suggest_ops`, `ai_spec`) for humans & AI.
-  - `smt.py`: Optional quantifier-free Z3 bridge.
-  - `test_meta.py`: Unit, MLIR ODS differential, bidirectional IR round-trip, edit algebra, and Lean 4 modeling verification test suite.
-- `model/odsjson.py`: TableGen JSON loader.
-- `scripts/check_all.sh`: Verification entrypoint.
-- `legacy/`: Archived earlier prototypes (`legacy/model/`, `legacy/dev/`) and archived compiler-pass verification experiments (`legacy/verified_passes/`).
+- [`spec/mlir-essence-v1.md`](spec/mlir-essence-v1.md) — Complete MLIR Essence v1 formal specification.
+- [`essence/`](essence/) — Pure Lean 4 kernel & CLI (zero external dependencies):
+  - `Essence/Term.lean` — Unified `Term`, 3-sort constraints (`TermVar`/`IntVar`/`RangeVar`), `OpaquePred`, 3-valued denotational semantics.
+  - `Essence/IR.lean` — 6 Mechanism families, nested `IRNode`/`IRBlock`/`IRRegion`, `OpDef`, L1–L8 laws.
+  - `Essence/Unify.lean` — Certified canonicalizer (`meetTermC`, `simplifyTC`, difference-logic closure, exact residual elimination), `deriveComposite`, 6-family mechanism synthesis.
+  - `Essence/MetaTheory.lean` — Universal Metatheorems 1–4 and 16 `#print axioms` guards.
+  - `Essence/Query.lean` — Formally sound cross-port schema refinement (`checkSchemaRefinement`) and single/variadic port connectability (`checkPortConnectable`) with 7 `#print axioms` guards.
+  - `Essence/Examples.lean` — 8 executable cross-mechanism walkthroughs (`arith`, `tensor`, `scf`, `memref`, `func`, `builtin.module`).
+  - `Essence/Json.lean` — Thin `Lean.Data.Json` wire codec (kept strictly outside the proof kernel).
+  - `Essence/Main.lean` — `essence_cli` (`selftest | derive [--rounds N] | check-wf | inspect-schemas | refine | connectable`).
+- [`bridge/`](bridge/) — Thin declarative `eudsl-tblgen` + `mlir.ir` ↔ Essence JSON bridge (zero solver logic):
+  - `ods_to_essence.py` — Structural TableGen `Pred` AST compiler translating 10 upstream LLVM MLIR `.td` dialects (263 real ops) generically by ODS mechanism, plus `EssenceKernel` CLI wrapper.
+  - `mlir_ir_bridge.py` — Bidirectional real MLIR IR (`mlir.ir`) ↔ Essence JSON translator (`.mlir` → `CompositeDef` → Lean 4 `derive` → MLIR generic assembly round-trip).
+  - `composite_lib.py` — Thin `CompositeLibrary` (`OpDef` registry, refinement-checked registration, cross-level connectability, hygienic recursive inlining to verifiable native MLIR).
+  - `test_bridge.py`, `test_ir_bridge.py`, `test_query.py`, `test_mlir_oracle.py`, `test_composite_lib.py` — Full integration suite including bidirectional differential oracle against real LLVM MLIR C++ `Operation.verify()`.
+- [`scripts/check_all.sh`](scripts/check_all.sh) — End-to-end verification script.
 
 ## Quick Verification
 
@@ -56,8 +47,10 @@ Lean 4 participates directly at the **MLIR modeling & design layer** (not compil
 bash scripts/check_all.sh
 ```
 
-Batch corpus audit against upstream MLIR `.mlir` files (with mutation differential checks):
+Or run the Lean 4 kernel directly:
 
 ```bash
-PYTHONPATH=model python3 -m meta.corpus_audit --mutate path/to/ops.mlir ...
+cd essence && lake build && lake exe essence_cli selftest
 ```
+
+*(Earlier prototype snapshots, including the prior Python `model/meta` + `formal/` sidecar architecture, are preserved in git history up to commit `fa45b3c`.)*

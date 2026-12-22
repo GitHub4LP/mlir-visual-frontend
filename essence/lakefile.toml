@@ -1,0 +1,10 @@
+name = "essence"
+version = "0.1.0"
+defaultTargets = ["Essence", "essence_cli"]
+
+[[lean_lib]]
+name = "Essence"
+
+[[lean_exe]]
+name = "essence_cli"
+root = "Essence.Main"

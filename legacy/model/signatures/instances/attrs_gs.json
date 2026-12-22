@@ -1,1 +1,0 @@
-{"tensor.gather": {"gather_dims": "array<i64: 1, 3>"}, "tensor.scatter": {"scatter_dims": "array<i64: 0, 2>", "unique": "unit"}}

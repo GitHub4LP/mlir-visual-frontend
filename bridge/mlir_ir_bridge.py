@@ -1,0 +1,761 @@
+"""Thin bidirectional MLIR IR (`mlir.ir`) <-> MLIR Essence JSON bridge.
+
+Architecture invariant:
+  - ZERO constraint solving, ZERO type/effect/symbol/trait inference in Python.
+  - Translates real parsed MLIR IR (`mlir.ir.Module`, `Operation`, `Region`,
+    `Block`, `Type`, `Attribute`, `AffineMap`) directly into Essence JSON
+    (`CompositeDef`, `IRRegion`, `Term`) so the proved Lean 4 kernel
+    (`essence_cli`) performs all principal-signature derivation, 6-family
+    mechanism synthesis, and L1–L8 well-formedness checking.
+  - Also supports emitting Essence `CompositeDef` back to MLIR generic assembly.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any, Dict, List, Optional, Tuple
+
+import mlir.ir as ir
+
+from ods_to_essence import (
+    tc_eq_const,
+    term_atom,
+    term_ctor,
+    term_float,
+    term_index,
+    term_int,
+)
+
+# ---------------------------------------------------------------------------
+# 1. MLIR AffineExpr / AffineMap / IntegerSet -> Essence IntExpr / Term
+# ---------------------------------------------------------------------------
+
+def affine_expr_to_int_expr(expr: Any) -> Dict[str, Any]:
+    """Translate an MLIR `AffineExpr` into an Essence `IntExpr` JSON dict."""
+    if isinstance(expr, ir.AffineConstantExpr):
+        return {"kind": "const", "value": int(expr.value)}
+    if isinstance(expr, ir.AffineDimExpr):
+        return {"kind": "var", "var": f"d{expr.position}"}
+    if isinstance(expr, ir.AffineSymbolExpr):
+        return {"kind": "var", "var": f"s{expr.position}"}
+    if isinstance(expr, ir.AffineAddExpr):
+        return {
+            "kind": "add",
+            "lhs": affine_expr_to_int_expr(expr.lhs),
+            "rhs": affine_expr_to_int_expr(expr.rhs),
+        }
+    if isinstance(expr, ir.AffineMulExpr):
+        return {
+            "kind": "mul",
+            "lhs": affine_expr_to_int_expr(expr.lhs),
+            "rhs": affine_expr_to_int_expr(expr.rhs),
+        }
+    if isinstance(expr, ir.AffineFloorDivExpr):
+        rhs = expr.rhs
+        div = int(rhs.value) if isinstance(rhs, ir.AffineConstantExpr) else 1
+        return {
+            "kind": "floorDiv",
+            "lhs": affine_expr_to_int_expr(expr.lhs),
+            "divisor": max(div, 0),
+        }
+    if isinstance(expr, ir.AffineCeilDivExpr):
+        rhs = expr.rhs
+        div = int(rhs.value) if isinstance(rhs, ir.AffineConstantExpr) else 1
+        return {
+            "kind": "ceilDiv",
+            "lhs": affine_expr_to_int_expr(expr.lhs),
+            "divisor": max(div, 0),
+        }
+    if isinstance(expr, ir.AffineModExpr):
+        rhs = expr.rhs
+        div = int(rhs.value) if isinstance(rhs, ir.AffineConstantExpr) else 1
+        return {
+            "kind": "mod",
+            "lhs": affine_expr_to_int_expr(expr.lhs),
+            "divisor": max(div, 0),
+        }
+    return {"kind": "const", "value": 0}
+
+
+def affine_map_to_term(amap: ir.AffineMap) -> Dict[str, Any]:
+    return {
+        "kind": "affine",
+        "map": {
+            "numDims": int(amap.n_dims),
+            "numSyms": int(amap.n_symbols),
+            "results": [affine_expr_to_int_expr(e) for e in amap.results],
+        },
+    }
+
+
+def integer_set_to_term(iset: ir.IntegerSet) -> Dict[str, Any]:
+    conds = []
+    for i, c in enumerate(iset.constraints):
+        is_eq = bool(iset.is_eq(i)) if hasattr(iset, "is_eq") else False
+        conds.append({"isEq": is_eq, "expr": affine_expr_to_int_expr(c)})
+    return {
+        "kind": "intSet",
+        "set": {
+            "numDims": int(iset.n_dims),
+            "numSyms": int(iset.n_symbols),
+            "conds": conds,
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
+# 2. MLIR Type & Attribute -> Essence Term
+# ---------------------------------------------------------------------------
+
+def _dim_to_term(d: int) -> Dict[str, Any]:
+    if ir.ShapedType.is_dynamic_size(d):
+        return term_atom("dynDim")
+    return term_atom("int", value=int(d))
+
+
+def mlir_type_to_term(ty: ir.Type) -> Dict[str, Any]:
+    """Translate any MLIR `ir.Type` into an Essence open `Term` JSON dict."""
+    if isinstance(ty, ir.IntegerType):
+        sign = "signed" if ty.is_signed else ("unsigned" if ty.is_unsigned else "signless")
+        return term_int(int(ty.width), sign)
+    if isinstance(ty, ir.IndexType):
+        return term_index()
+    if isinstance(ty, ir.NoneType):
+        return term_ctor("builtin", "none", [])
+    if isinstance(ty, ir.FloatType):
+        raw = str(ty)
+        return term_float(raw, int(ty.width))
+    if isinstance(ty, ir.ComplexType):
+        return term_ctor("builtin", "complex", [mlir_type_to_term(ty.element_type)])
+    if isinstance(ty, ir.RankedTensorType):
+        shape = term_ctor("builtin", "shape", [{"kind": "list", "elems": [_dim_to_term(d) for d in ty.shape]}])
+        enc = mlir_attr_to_term(ty.encoding) if ty.encoding is not None else term_atom("unit")
+        return term_ctor("builtin", "tensor", [shape, mlir_type_to_term(ty.element_type), enc])
+    if isinstance(ty, ir.UnrankedTensorType):
+        shape = term_ctor("builtin", "unranked", [])
+        return term_ctor("builtin", "tensor", [shape, mlir_type_to_term(ty.element_type), term_atom("unit")])
+    if isinstance(ty, ir.MemRefType):
+        shape = term_ctor("builtin", "shape", [{"kind": "list", "elems": [_dim_to_term(d) for d in ty.shape]}])
+        layout = mlir_attr_to_term(ty.layout) if ty.layout is not None else term_atom("unit")
+        space = mlir_attr_to_term(ty.memory_space) if ty.memory_space is not None else term_atom("int", value=0)
+        return term_ctor("builtin", "memref", [shape, mlir_type_to_term(ty.element_type), layout, space])
+    if isinstance(ty, ir.UnrankedMemRefType):
+        shape = term_ctor("builtin", "unranked", [])
+        space = mlir_attr_to_term(ty.memory_space) if ty.memory_space is not None else term_atom("int", value=0)
+        return term_ctor("builtin", "memref", [shape, mlir_type_to_term(ty.element_type), term_atom("unit"), space])
+    if isinstance(ty, ir.VectorType):
+        fixed = [_dim_to_term(d) for d in ty.shape]
+        scalable = [term_atom("bool", value=bool(s)) for s in ty.scalable_dims]
+        return term_ctor(
+            "builtin",
+            "vector",
+            [
+                {"kind": "list", "elems": fixed},
+                {"kind": "list", "elems": scalable},
+                mlir_type_to_term(ty.element_type),
+            ],
+        )
+    if isinstance(ty, ir.FunctionType):
+        return term_ctor(
+            "builtin",
+            "fn",
+            [
+                {"kind": "list", "elems": [mlir_type_to_term(t) for t in ty.inputs]},
+                {"kind": "list", "elems": [mlir_type_to_term(t) for t in ty.results]},
+            ],
+        )
+    if isinstance(ty, ir.TupleType):
+        return term_ctor(
+            "builtin",
+            "tuple",
+            [{"kind": "list", "elems": [mlir_type_to_term(ty.get_type(i)) for i in range(ty.num_types)]}],
+        )
+    # Open dialect type fallback: `!dialect.name<...>`
+    raw = str(ty)
+    m = re.match(r"^!([A-Za-z0-9_]+)\.([A-Za-z0-9_]+)", raw)
+    if m:
+        return term_ctor(m.group(1), m.group(2), [term_atom("str", value=raw)])
+    return term_ctor("dialect", "type", [term_atom("str", value=raw)])
+
+
+def mlir_attr_to_term(attr: ir.Attribute) -> Dict[str, Any]:
+    """Translate any MLIR `ir.Attribute` into an Essence `Term` JSON dict."""
+    if isinstance(attr, ir.UnitAttr):
+        return term_atom("unit")
+    if isinstance(attr, ir.BoolAttr):
+        return term_atom("bool", value=bool(attr.value))
+    if isinstance(attr, ir.IntegerAttr):
+        return term_atom("int", value=int(attr.value))
+    if isinstance(attr, ir.StringAttr):
+        return term_atom("str", value=str(attr.value))
+    if isinstance(attr, ir.FlatSymbolRefAttr):
+        return term_atom("symRef", path=[str(attr.value)])
+    if isinstance(attr, ir.SymbolRefAttr):
+        return term_atom("symRef", path=[str(s) for s in attr.value])
+    if isinstance(attr, ir.TypeAttr):
+        return mlir_type_to_term(attr.value)
+    if isinstance(attr, ir.AffineMapAttr):
+        return affine_map_to_term(attr.value)
+    if isinstance(attr, ir.IntegerSetAttr):
+        raw = str(attr)
+        try:
+            # Parse inner `affine_set<...>` if exposed via IntegerSet.parse
+            inner = raw.strip()
+            if inner.startswith("affine_set<"):
+                return integer_set_to_term(ir.IntegerSet.parse(inner))
+        except Exception:
+            pass
+        return term_ctor("builtin", "intSetAttr", [term_atom("str", value=raw)])
+    if isinstance(attr, ir.DenseI64ArrayAttr) or isinstance(attr, ir.DenseI32ArrayAttr):
+        return {"kind": "list", "elems": [term_atom("int", value=int(x)) for x in attr]}
+    if isinstance(attr, ir.ArrayAttr):
+        return {"kind": "list", "elems": [mlir_attr_to_term(a) for a in attr]}
+    if isinstance(attr, ir.DictAttr):
+        return {
+            "kind": "dict",
+            "entries": [{"key": k, "value": mlir_attr_to_term(attr[k])} for k in attr],
+        }
+    return term_ctor("attr", type(attr).__name__, [term_atom("str", value=str(attr))])
+
+
+def term_to_mlir_type_str(term: Dict[str, Any]) -> str:
+    """Render an Essence `Term` representing a builtin MLIR Type back to MLIR assembly."""
+    if term.get("kind") != "ctor":
+        return "index"
+    d, n, ps = term.get("dialect", ""), term.get("name", ""), term.get("params", [])
+    if d == "builtin":
+        if n == "index":
+            return "index"
+        if n == "none":
+            return "none"
+        if n == "int" and len(ps) == 2:
+            w = ps[0]["atom"]["value"]
+            sign = ps[1]["atom"]["value"]
+            pfx = {"signless": "i", "signed": "si", "unsigned": "ui"}.get(sign, "i")
+            return f"{pfx}{w}"
+        if n == "float" and len(ps) == 2:
+            return str(ps[0]["atom"]["value"])
+        if n == "complex" and len(ps) == 1:
+            return f"complex<{term_to_mlir_type_str(ps[0])}>"
+        if n in ("tensor", "memref") and len(ps) >= 2:
+            shp, elem = ps[0], term_to_mlir_type_str(ps[1])
+            if shp.get("name") == "unranked":
+                return f"{n}<*x{elem}>"
+            dims = []
+            for de in shp.get("params", [{}])[0].get("elems", []):
+                a = de.get("atom", {})
+                dims.append("?" if a.get("kind") == "dynDim" else str(a.get("value", "?")))
+            dim_str = "x".join(dims) + ("x" if dims else "")
+            return f"{n}<{dim_str}{elem}>"
+        if n == "vector" and len(ps) == 3:
+            fixed = ps[0].get("elems", [])
+            scalable = ps[1].get("elems", [])
+            elem = term_to_mlir_type_str(ps[2])
+            dims = []
+            for idx, de in enumerate(fixed):
+                v = str(de.get("atom", {}).get("value", 1))
+                is_sc = idx < len(scalable) and bool(scalable[idx].get("atom", {}).get("value", False))
+                dims.append(f"[{v}]" if is_sc else v)
+            return f"vector<{'x'.join(dims)}x{elem}>"
+        if n == "fn" and len(ps) == 2:
+            ins = ", ".join(term_to_mlir_type_str(t) for t in ps[0].get("elems", []))
+            outs = ", ".join(term_to_mlir_type_str(t) for t in ps[1].get("elems", []))
+            return f"({ins}) -> ({outs})"
+        if n == "tuple" and len(ps) == 1:
+            els = ", ".join(term_to_mlir_type_str(t) for t in ps[0].get("elems", []))
+            return f"tuple<{els}>"
+    if ps and ps[0].get("kind") == "atom" and ps[0]["atom"].get("kind") == "str":
+        return str(ps[0]["atom"]["value"])
+    return f"!{d}.{n}"
+
+
+# ---------------------------------------------------------------------------
+# 3. MLIR Operation / Region / Function / Module -> Essence JSON
+# ---------------------------------------------------------------------------
+
+def _fallback_schema(op_name: str, n_operands: int, n_results: int, n_regions: int, n_succs: int) -> Dict[str, Any]:
+    """Conservative Essence OpSchema for an unregistered/unloaded op (never drops soundness)."""
+    dialect, name = op_name.split(".", 1) if "." in op_name else ("", op_name)
+    operands = [
+        {"name": f"arg{i}", "variadicity": "single", "rangeVar": f"in_r:arg{i}", "elemVar": f"in:arg{i}"}
+        for i in range(n_operands)
+    ]
+    results = [
+        {"name": f"res{i}", "variadicity": "single", "rangeVar": f"out_r:res{i}", "elemVar": f"out:res{i}"}
+        for i in range(n_results)
+    ]
+    regions = [
+        {
+            "name": f"reg{i}",
+            "variadicity": "single",
+            "kind": "ssaCFG",
+            "singleBlock": False,
+            "implicitTerminator": None,
+            "entryArgRange": f"reg_entry:reg{i}",
+            "yieldedRange": f"reg_yield:reg{i}",
+        }
+        for i in range(n_regions)
+    ]
+    successors = [
+        {"name": f"succ{i}", "variadicity": "single", "argRange": f"succ:succ{i}"}
+        for i in range(n_succs)
+    ]
+    return {
+        "dialect": dialect,
+        "name": name,
+        "operands": operands,
+        "results": results,
+        "properties": [],
+        "regions": regions,
+        "successors": successors,
+        "formula": {
+            "core": [],
+            "opaques": [{
+                "id": f"unregistered:{op_name}",
+                "termDeps": [o["elemVar"] for o in operands] + [r["elemVar"] for r in results],
+                "intDeps": [],
+                "rangeDeps": [],
+            }],
+        },
+        "mechanisms": {
+            "placement": {"isTerminator": n_succs > 0},
+            "flow": {},
+            "symbol": {},
+            "effect": {"effects": {"kind": "unknown"}, "speculatability": "never"},
+            "segment": {},
+            "algebraic": {},
+        },
+    }
+
+
+def _split_values_by_slots(
+    flat_vals: List[str],
+    slots: List[Dict[str, Any]],
+    seg_sizes: Optional[List[int]] = None,
+) -> List[List[str]]:
+    """Split a flat MLIR operand/result list into per-PortSlot lists."""
+    if not slots:
+        return []
+    if seg_sizes is not None and len(seg_sizes) == len(slots):
+        out: List[List[str]] = []
+        pos = 0
+        for sz in seg_sizes:
+            out.append(flat_vals[pos : pos + sz])
+            pos += sz
+        return out
+
+    # Infer without segment sizes: at most one variadic/optional slot absorbs the remainder
+    fixed_count = sum(1 for s in slots if s["variadicity"] == "single")
+    var_indices = [i for i, s in enumerate(slots) if s["variadicity"] != "single"]
+    if not var_indices:
+        return [[flat_vals[i]] if i < len(flat_vals) else [] for i in range(len(slots))]
+
+    rem = max(len(flat_vals) - fixed_count, 0)
+    out = []
+    pos = 0
+    for i, s in enumerate(slots):
+        if s["variadicity"] == "single":
+            out.append([flat_vals[pos]] if pos < len(flat_vals) else [])
+            pos += 1
+        elif i == var_indices[0]:
+            take = min(rem, 1) if (s["variadicity"] == "optional" and len(var_indices) > 1) else rem
+            if len(var_indices) > 1 and s["variadicity"] == "variadic":
+                take = rem // len(var_indices)
+            out.append(flat_vals[pos : pos + take])
+            pos += take
+            rem -= take
+        else:
+            take = min(rem, 1) if s["variadicity"] == "optional" else rem
+            out.append(flat_vals[pos : pos + take])
+            pos += take
+            rem -= take
+    return out
+
+
+class _IRLowerer:
+    def __init__(self, schemas: Dict[str, Dict[str, Any]]) -> None:
+        self.schemas = schemas
+        self.val_map: Dict[Any, str] = {}
+        self.val_types: Dict[str, Dict[str, Any]] = {}
+        self.val_counter = 0
+        self.node_counter = 0
+        self.region_counter = 0
+
+    def val_id(self, v: ir.Value) -> str:
+        if v not in self.val_map:
+            vid = f"%v{self.val_counter}"
+            self.val_counter += 1
+            self.val_map[v] = vid
+            self.val_types[vid] = mlir_type_to_term(v.type)
+        return self.val_map[v]
+
+    def lower_region(self, reg: ir.Region, kind: str = "ssaCFG") -> Dict[str, Any]:
+        rid = f"r{self.region_counter}"
+        self.region_counter += 1
+        block_ids: Dict[ir.Block, str] = {}
+        blocks_list = list(reg.blocks)
+        for bi, blk in enumerate(blocks_list):
+            block_ids[blk] = f"{rid}_bb{bi}"
+
+        out_blocks: List[Dict[str, Any]] = []
+        for blk in blocks_list:
+            arg_ids = [self.val_id(a) for a in blk.arguments]
+            nodes = [self.lower_op(op, block_ids) for op in blk.operations]
+            out_blocks.append({
+                "id": block_ids[blk],
+                "args": arg_ids,
+                "nodes": nodes,
+            })
+        return {"id": rid, "kind": kind, "blocks": out_blocks}
+
+    def lower_op(self, op_view: Any, block_ids: Dict[ir.Block, str]) -> Dict[str, Any]:
+        op = op_view.operation
+        op_name = op.name
+        nid = f"n{self.node_counter}"
+        self.node_counter += 1
+
+        schema = self.schemas.get(op_name)
+        if schema is None:
+            schema = _fallback_schema(
+                op_name,
+                len(op.operands),
+                len(op.results),
+                len(op.regions),
+                len(op.successors),
+            )
+
+        # Segment sizes attributes (if present)
+        opnd_segs: Optional[List[int]] = None
+        res_segs: Optional[List[int]] = None
+        if "operandSegmentSizes" in op.attributes:
+            seg_attr = op.attributes["operandSegmentSizes"]
+            opnd_segs = [int(x) for x in seg_attr]
+        if "resultSegmentSizes" in op.attributes:
+            seg_attr = op.attributes["resultSegmentSizes"]
+            res_segs = [int(x) for x in seg_attr]
+
+        flat_opnds = [self.val_id(v) for v in op.operands]
+        flat_res = [self.val_id(v) for v in op.results]
+        operand_vals = _split_values_by_slots(flat_opnds, schema["operands"], opnd_segs)
+        result_vals = _split_values_by_slots(flat_res, schema["results"], res_segs)
+
+        # Separate semantic properties vs discardable attrs (L2)
+        prop_names = {p["name"] for p in schema["properties"]}
+        prop_terms: List[Dict[str, Any]] = []
+        discardable: List[Dict[str, Any]] = []
+        for k in op.attributes:
+            if k in ("operandSegmentSizes", "resultSegmentSizes"):
+                continue
+            t = mlir_attr_to_term(op.attributes[k])
+            if k in prop_names:
+                prop_terms.append({"name": k, "term": t})
+            else:
+                discardable.append({"name": k, "term": t})
+
+        # Regions
+        out_regs: List[Dict[str, Any]] = []
+        for ri, reg in enumerate(op.regions):
+            rkind = schema["regions"][ri]["kind"] if ri < len(schema["regions"]) else "ssaCFG"
+            out_regs.append(self.lower_region(reg, kind=rkind))
+
+        # Successors with branch arguments
+        out_succs: List[Dict[str, Any]] = []
+        succ_list = list(op.successors)
+        if succ_list:
+            # Map successor operands: for cf.br -> slot 0; for cf.cond_br -> slots 1, 2;
+            # generally trailing variadic operand slots correspond to successors.
+            n_succ = len(succ_list)
+            succ_arg_slots = operand_vals[-n_succ:] if len(operand_vals) >= n_succ else [[] for _ in succ_list]
+            for si, sb in enumerate(succ_list):
+                bid = block_ids.get(sb, f"ext_bb{si}")
+                out_succs.append({"blockId": bid, "args": succ_arg_slots[si]})
+
+        return {
+            "id": nid,
+            "schema": schema,
+            "operandVals": operand_vals,
+            "resultVals": result_vals,
+            "propTerms": prop_terms,
+            "regions": out_regs,
+            "successors": out_succs,
+            "discardableAttrs": discardable,
+        }
+
+
+def mlir_func_to_composite(
+    func_op: Any,
+    schemas: Dict[str, Dict[str, Any]],
+    *,
+    dialect: str = "user",
+    preserve_concrete_types: bool = False,
+) -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]]]:
+    """Translate a real `func.func` Operation into an Essence `CompositeDef` JSON dict.
+
+    - `preserve_concrete_types=False` (default): strips concrete function signature types
+      so Lean 4 `deriveComposite` derives the most general polymorphic principal signature
+      and 6-family mechanisms solely from the body operations.
+    - `preserve_concrete_types=True`: attaches concrete argument/result types as boundary
+      `eqConst` constraints to verify that the concrete instantiation satisfies the body.
+
+    Returns `(composite_def, val_types)` where `val_types` maps `%vN` to its concrete Term.
+    """
+    op = func_op.operation
+    sym_name = str(op.attributes["sym_name"].value) if "sym_name" in op.attributes else "anon"
+    lowerer = _IRLowerer(schemas)
+    body_reg = lowerer.lower_region(op.regions[0], kind="ssaCFG")
+
+    entry_args = body_reg["blocks"][0]["args"] if body_reg["blocks"] else []
+    # Find returned values from the first `ReturnLike` terminator in the function
+    ret_vals: List[str] = []
+    for blk in body_reg["blocks"]:
+        if blk["nodes"]:
+            last = blk["nodes"][-1]
+            if last["schema"]["mechanisms"]["placement"].get("returnLike"):
+                ret_vals = [v for grp in last["operandVals"] for v in grp]
+                break
+
+    bound_ops = []
+    for i, vid in enumerate(entry_args):
+        bound_ops.append({
+            "slot": {
+                "name": f"arg{i}",
+                "variadicity": "single",
+                "rangeVar": f"ext_r:arg{i}",
+                "elemVar": f"ext:arg{i}",
+            },
+            "vals": [vid],
+        })
+    bound_res = []
+    for i, vid in enumerate(ret_vals):
+        bound_res.append({
+            "slot": {
+                "name": f"res{i}",
+                "variadicity": "single",
+                "rangeVar": f"ext_r:res{i}",
+                "elemVar": f"ext:res{i}",
+            },
+            "vals": [vid],
+        })
+
+    if preserve_concrete_types:
+        # Attach concrete types via a virtual zero-effect type-pinning node at entry
+        pin_core = []
+        pin_opnds = []
+        pin_vals = []
+        for idx, vid in enumerate(entry_args + ret_vals):
+            if vid in lowerer.val_types:
+                ev = f"pin:{idx}"
+                pin_opnds.append({
+                    "name": f"p{idx}",
+                    "variadicity": "single",
+                    "rangeVar": f"pin_r:{idx}",
+                    "elemVar": ev,
+                })
+                pin_vals.append([vid])
+                pin_core.append({
+                    "kind": "termSat",
+                    "var": ev,
+                    "constraint": tc_eq_const(lowerer.val_types[vid]),
+                })
+        if pin_core and body_reg["blocks"]:
+            pin_node = {
+                "id": "n_concrete_pins",
+                "schema": {
+                    "dialect": "essence",
+                    "name": "type_pin",
+                    "operands": pin_opnds,
+                    "results": [],
+                    "properties": [],
+                    "regions": [],
+                    "successors": [],
+                    "formula": {"core": pin_core, "opaques": []},
+                    "mechanisms": {
+                        "placement": {},
+                        "flow": {},
+                        "symbol": {},
+                        "effect": {"effects": {"kind": "known", "effects": []}, "speculatability": "always"},
+                        "segment": {},
+                        "algebraic": {},
+                    },
+                },
+                "operandVals": pin_vals,
+                "resultVals": [],
+                "propTerms": [],
+                "regions": [],
+                "successors": [],
+                "discardableAttrs": [],
+            }
+            # Insert right before the terminator of the block that defines all return values
+            target_blk = body_reg["blocks"][-1]
+            if target_blk["nodes"]:
+                target_blk["nodes"].insert(-1, pin_node)
+            else:
+                target_blk["nodes"].append(pin_node)
+
+    comp = {
+        "dialect": dialect,
+        "name": sym_name,
+        "boundary": {
+            "operands": bound_ops,
+            "results": bound_res,
+            "isSymbolTable": False,
+            "regionKind": "ssaCFG",
+        },
+        "body": body_reg,
+    }
+    return comp, lowerer.val_types
+
+
+def mlir_module_to_composite(
+    module_op: Any,
+    schemas: Dict[str, Dict[str, Any]],
+    *,
+    name: str = "module_comp",
+) -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]]]:
+    """Translate an entire `builtin.module` into an Essence `SymbolTable` `CompositeDef`."""
+    op = module_op.operation
+    lowerer = _IRLowerer(schemas)
+    body_reg = lowerer.lower_region(op.regions[0], kind="graphRegion")
+    comp = {
+        "dialect": "user",
+        "name": name,
+        "boundary": {
+            "operands": [],
+            "results": [],
+            "isSymbolTable": True,
+            "regionKind": "graphRegion",
+        },
+        "body": body_reg,
+    }
+    return comp, lowerer.val_types
+
+
+def parse_mlir_func(
+    mlir_src: str,
+    schemas: Dict[str, Dict[str, Any]],
+    func_name: Optional[str] = None,
+    *,
+    preserve_concrete_types: bool = False,
+) -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]]]:
+    """Parse MLIR assembly text and convert the selected `func.func` to an Essence `CompositeDef`."""
+    with ir.Context() as ctx:
+        ctx.allow_unregistered_dialects = True
+        mod = ir.Module.parse(mlir_src)
+        for op in mod.body.operations:
+            if op.operation.name == "func.func":
+                sname = str(op.operation.attributes["sym_name"].value)
+                if func_name is None or sname == func_name:
+                    return mlir_func_to_composite(
+                        op, schemas, preserve_concrete_types=preserve_concrete_types
+                    )
+        raise ValueError(f"func.func {func_name!r} not found in MLIR module")
+
+
+def parse_mlir_module(
+    mlir_src: str,
+    schemas: Dict[str, Dict[str, Any]],
+    *,
+    name: str = "module_comp",
+) -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]]]:
+    """Parse MLIR assembly text and convert the top-level `builtin.module` to an Essence `CompositeDef`."""
+    with ir.Context() as ctx:
+        ctx.allow_unregistered_dialects = True
+        mod = ir.Module.parse(mlir_src)
+        return mlir_module_to_composite(mod, schemas, name=name)
+
+
+# ---------------------------------------------------------------------------
+# 4. Essence CompositeDef -> MLIR Generic Assembly (round-trip emission)
+# ---------------------------------------------------------------------------
+
+def _fmt_term_attr(term: Dict[str, Any]) -> str:
+    k = term.get("kind")
+    if k == "atom":
+        a = term["atom"]
+        ak = a["kind"]
+        if ak == "unit":
+            return "unit"
+        if ak == "bool":
+            return "true" if a["value"] else "false"
+        if ak == "int":
+            return f"{a['value']} : i64"
+        if ak == "str":
+            return f"\"{a['value']}\""
+        if ak == "symRef":
+            return "::".join(f"@{p}" for p in a["path"])
+    if k == "list":
+        els = ", ".join(_fmt_term_attr(e) for e in term.get("elems", []))
+        return f"[{els}]"
+    if k == "ctor":
+        if term.get("dialect") == "builtin":
+            return term_to_mlir_type_str(term)
+        ps = term.get("params", [])
+        if ps and ps[0].get("kind") == "atom" and ps[0]["atom"].get("kind") == "str":
+            return str(ps[0]["atom"]["value"])
+    return "\"<essence_term>\""
+
+
+def composite_to_mlir_generic(
+    comp: Dict[str, Any],
+    val_types: Dict[str, Dict[str, Any]],
+) -> str:
+    """Emit a single-region Essence `CompositeDef` as valid MLIR generic assembly."""
+    def vtype(vid: str) -> str:
+        return term_to_mlir_type_str(val_types.get(vid, term_index()))
+
+    def emit_region(reg: Dict[str, Any], indent: str) -> List[str]:
+        lines = []
+        for bi, blk in enumerate(reg["blocks"]):
+            arg_str = ", ".join(f"{a}: {vtype(a)}" for a in blk["args"])
+            if bi > 0 or blk["args"]:
+                lines.append(f"{indent}^{blk['id']}({arg_str}):")
+            for node in blk["nodes"]:
+                sc = node["schema"]
+                full_op = f"{sc['dialect']}.{sc['name']}" if sc["dialect"] else sc["name"]
+                if full_op == "essence.type_pin":
+                    continue
+                opnds = [v for grp in node["operandVals"] for v in grp]
+                res = [v for grp in node["resultVals"] for v in grp]
+                lhs = (f"{', '.join(res)} = " if res else "")
+                opnd_str = ", ".join(opnds)
+                in_tys = ", ".join(vtype(v) for v in opnds)
+                out_tys = ", ".join(vtype(v) for v in res)
+
+                succ_str = ""
+                if node.get("successors"):
+                    succ_str = "[" + ", ".join(f"^{s['blockId']}" for s in node["successors"]) + "]"
+
+                attr_parts = []
+                for p in node.get("propTerms", []):
+                    if p.get("term") is not None:
+                        attr_parts.append(f"{p['name']} = {_fmt_term_attr(p['term'])}")
+                for a in node.get("discardableAttrs", []):
+                    attr_parts.append(f"{a['name']} = {_fmt_term_attr(a['term'])}")
+                if sc["mechanisms"]["segment"].get("attrSizedOperandSegments"):
+                    seg = ", ".join(str(len(grp)) for grp in node["operandVals"])
+                    attr_parts.append(f"operandSegmentSizes = array<i32: {seg}>")
+                attr_str = f" {{{', '.join(attr_parts)}}}" if attr_parts else ""
+
+                if node.get("regions"):
+                    lines.append(f'{indent}{lhs}"{full_op}"({opnd_str}){succ_str} ({{')
+                    for ri, subreg in enumerate(node["regions"]):
+                        if ri > 0:
+                            lines.append(f"{indent}}}, {{")
+                        lines.extend(emit_region(subreg, indent + "  "))
+                    lines.append(f"{indent}}}){attr_str} : ({in_tys}) -> ({out_tys})")
+                else:
+                    lines.append(f'{indent}{lhs}"{full_op}"({opnd_str}){succ_str}{attr_str} : ({in_tys}) -> ({out_tys})')
+        return lines
+
+    in_tys = ", ".join(vtype(o["vals"][0]) for o in comp["boundary"]["operands"] if o["vals"])
+    out_tys = ", ".join(vtype(r["vals"][0]) for r in comp["boundary"]["results"] if r["vals"])
+    fn_ty = f"({in_tys}) -> ({out_tys})"
+    body_lines = emit_region(comp["body"], "    ")
+    lines = [
+        "module {",
+        f'  "func.func"() ({{',
+        *body_lines,
+        f'  }}) {{function_type = {fn_ty}, sym_name = "{comp["name"]}"}} : () -> ()',
+        "}",
+    ]
+    return "\n".join(lines) + "\n"

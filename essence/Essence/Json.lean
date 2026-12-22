@@ -1,0 +1,961 @@
+import Lean.Data.Json
+import Essence.Term
+import Essence.IR
+import Essence.Unify
+import Essence.Query
+
+/-!
+# MLIR Essence Metamodel — JSON Wire Codec (`Essence.Json`)
+
+Thin JSON serialization/deserialization layer for `essence_cli` (built on Lean 4's
+built-in `Lean.Data.Json`, zero external dependencies).
+
+Not imported by `Essence.Term`, `Essence.IR`, `Essence.Unify`, or `Essence.MetaTheory`,
+keeping the formal proof kernel 100% pure core Lean.
+-/
+
+namespace Essence.JsonCodec
+
+open Lean (Json ToJson FromJson toJson fromJson?)
+open Essence
+
+private def getOpt [FromJson α] (j : Json) (field : String) (default : α) : Except String α :=
+  match j.getObjVal? field with
+  | .error _ => .ok default
+  | .ok Json.null => .ok default
+  | .ok v => fromJson? v
+
+private def getOptOption [FromJson α] (j : Json) (field : String) : Except String (Option α) :=
+  match j.getObjVal? field with
+  | .error _ => .ok none
+  | .ok Json.null => .ok none
+  | .ok v => (fromJson? v).map some
+
+private def parseArrayWith (f : Json → Except String α) (j : Json) : Except String (List α) := do
+  let arr ← j.getArr?
+  let mut out : List α := []
+  for el in arr do
+    out := (← f el) :: out
+  return out.reverse
+
+private def getOptListWith (f : Json → Except String α) (j : Json) (field : String) :
+    Except String (List α) :=
+  match j.getObjVal? field with
+  | .error _ => .ok []
+  | .ok Json.null => .ok []
+  | .ok v => parseArrayWith f v
+
+private def getListFieldWith (f : Json → Except String α) (j : Json) (field : String) :
+    Except String (List α) := do
+  let v ← j.getObjVal? field
+  parseArrayWith f v
+
+private def mkObj (fields : List (String × Json)) : Json :=
+  Json.mkObj fields
+
+private def optJson [ToJson α] : Option α → Json
+  | none => Json.null
+  | some a => toJson a
+
+-- ============================================================================
+-- 1. Atom, IntExpr, AffineMapTerm, IntegerSetTerm, Term
+-- ============================================================================
+
+instance : ToJson Atom where
+  toJson
+    | .unit        => mkObj [("kind", "unit")]
+    | .bool b      => mkObj [("kind", "bool"), ("value", toJson b)]
+    | .int v       => mkObj [("kind", "int"), ("value", toJson v)]
+    | .str s       => mkObj [("kind", "str"), ("value", toJson s)]
+    | .symRef path => mkObj [("kind", "symRef"), ("path", toJson path)]
+    | .dynDim      => mkObj [("kind", "dynDim")]
+
+instance : FromJson Atom where
+  fromJson? j := do
+    let k ← j.getObjValAs? String "kind"
+    match k with
+    | "unit"   => return .unit
+    | "bool"   => return .bool (← j.getObjValAs? Bool "value")
+    | "int"    => return .int (← j.getObjValAs? Int "value")
+    | "str"    => return .str (← j.getObjValAs? String "value")
+    | "symRef" => return .symRef (← j.getObjValAs? (List String) "path")
+    | "dynDim" => return .dynDim
+    | other    => throw s!"Unknown Atom kind: {other}"
+
+partial def intExprToJson : IntExpr → Json
+  | .const k      => mkObj [("kind", "const"), ("value", toJson k)]
+  | .var v        => mkObj [("kind", "var"), ("var", toJson v)]
+  | .add a b      => mkObj [("kind", "add"), ("lhs", intExprToJson a), ("rhs", intExprToJson b)]
+  | .sub a b      => mkObj [("kind", "sub"), ("lhs", intExprToJson a), ("rhs", intExprToJson b)]
+  | .mul a b      => mkObj [("kind", "mul"), ("lhs", intExprToJson a), ("rhs", intExprToJson b)]
+  | .floorDiv a d => mkObj [("kind", "floorDiv"), ("lhs", intExprToJson a), ("divisor", toJson d)]
+  | .ceilDiv a d  => mkObj [("kind", "ceilDiv"), ("lhs", intExprToJson a), ("divisor", toJson d)]
+  | .mod a d      => mkObj [("kind", "mod"), ("lhs", intExprToJson a), ("divisor", toJson d)]
+
+partial def intExprFromJson (j : Json) : Except String IntExpr := do
+  let k ← j.getObjValAs? String "kind"
+  match k with
+  | "const"    => return .const (← j.getObjValAs? Int "value")
+  | "var"      => return .var (← j.getObjValAs? String "var")
+  | "add"      => return .add (← intExprFromJson (← j.getObjVal? "lhs")) (← intExprFromJson (← j.getObjVal? "rhs"))
+  | "sub"      => return .sub (← intExprFromJson (← j.getObjVal? "lhs")) (← intExprFromJson (← j.getObjVal? "rhs"))
+  | "mul"      => return .mul (← intExprFromJson (← j.getObjVal? "lhs")) (← intExprFromJson (← j.getObjVal? "rhs"))
+  | "floorDiv" => return .floorDiv (← intExprFromJson (← j.getObjVal? "lhs")) (← j.getObjValAs? Nat "divisor")
+  | "ceilDiv"  => return .ceilDiv (← intExprFromJson (← j.getObjVal? "lhs")) (← j.getObjValAs? Nat "divisor")
+  | "mod"      => return .mod (← intExprFromJson (← j.getObjVal? "lhs")) (← j.getObjValAs? Nat "divisor")
+  | other      => throw s!"Unknown IntExpr kind: {other}"
+
+instance : ToJson IntExpr where toJson := intExprToJson
+instance : FromJson IntExpr where fromJson? := intExprFromJson
+
+instance : ToJson AffineMapTerm where
+  toJson m := mkObj
+    [ ("numDims", toJson m.numDims)
+    , ("numSyms", toJson m.numSyms)
+    , ("results", toJson m.results) ]
+
+instance : FromJson AffineMapTerm where
+  fromJson? j := do
+    return
+      { numDims := ← j.getObjValAs? Nat "numDims"
+        numSyms := ← j.getObjValAs? Nat "numSyms"
+        results := ← getOpt j "results" [] }
+
+instance : ToJson IntegerSetTerm where
+  toJson s := mkObj
+    [ ("numDims", toJson s.numDims)
+    , ("numSyms", toJson s.numSyms)
+    , ("conds", Json.arr (s.conds.toArray.map fun (isEq, e) =>
+        mkObj [("isEq", toJson isEq), ("expr", toJson e)])) ]
+
+instance : FromJson IntegerSetTerm where
+  fromJson? j := do
+    let conds ← getOptListWith (fun cj => do
+      let isEq ← cj.getObjValAs? Bool "isEq"
+      let expr ← cj.getObjValAs? IntExpr "expr"
+      return (isEq, expr)) j "conds"
+    return
+      { numDims := ← j.getObjValAs? Nat "numDims"
+        numSyms := ← j.getObjValAs? Nat "numSyms"
+        conds   := conds }
+
+partial def termToJson : Term → Json
+  | .atom a         => mkObj [("kind", "atom"), ("atom", toJson a)]
+  | .ctor d n ps    => mkObj [("kind", "ctor"), ("dialect", toJson d), ("name", toJson n),
+                              ("params", Json.arr (ps.toArray.map termToJson))]
+  | .list es        => mkObj [("kind", "list"), ("elems", Json.arr (es.toArray.map termToJson))]
+  | .dict kvs       => mkObj [("kind", "dict"), ("entries", Json.arr (kvs.toArray.map fun (k, v) =>
+                              mkObj [("key", toJson k), ("value", termToJson v)]))]
+  | .affine m       => mkObj [("kind", "affine"), ("map", toJson m)]
+  | .intSet s       => mkObj [("kind", "intSet"), ("set", toJson s)]
+
+partial def termFromJson (j : Json) : Except String Term := do
+  let k ← j.getObjValAs? String "kind"
+  match k with
+  | "atom"   => return .atom (← j.getObjValAs? Atom "atom")
+  | "ctor"   =>
+      let d ← j.getObjValAs? String "dialect"
+      let n ← j.getObjValAs? String "name"
+      let ps ← getOptListWith termFromJson j "params"
+      return .ctor d n ps
+  | "list"   => return .list (← getOptListWith termFromJson j "elems")
+  | "dict"   =>
+      let kvs ← getOptListWith (fun ej => do
+        let k ← ej.getObjValAs? String "key"
+        let v ← termFromJson (← ej.getObjVal? "value")
+        return (k, v)) j "entries"
+      return .dict kvs
+  | "affine" => return .affine (← j.getObjValAs? AffineMapTerm "map")
+  | "intSet" => return .intSet (← j.getObjValAs? IntegerSetTerm "set")
+  | other    => throw s!"Unknown Term kind: {other}"
+
+instance : ToJson Term where toJson := termToJson
+instance : FromJson Term where fromJson? := termFromJson
+
+-- ============================================================================
+-- 2. Constraints, OpaquePred, Formula
+-- ============================================================================
+
+instance : ToJson IntCmp where
+  toJson
+    | .eq => "eq"
+    | .ne => "ne"
+    | .lt => "lt"
+    | .le => "le"
+
+instance : FromJson IntCmp where
+  fromJson? j := do
+    match ← j.getStr? with
+    | "eq" => return .eq
+    | "ne" => return .ne
+    | "lt" => return .lt
+    | "le" => return .le
+    | other => throw s!"Unknown IntCmp: {other}"
+
+partial def termConstraintToJson : TermConstraint → Json
+  | .any              => mkObj [("kind", "any")]
+  | .eqConst t        => mkObj [("kind", "eqConst"), ("term", toJson t)]
+  | .base d n         => mkObj [("kind", "base"), ("dialect", toJson d), ("name", toJson n)]
+  | .param d n ps     => mkObj [("kind", "param"), ("dialect", toJson d), ("name", toJson n),
+                                ("params", Json.arr (ps.toArray.map termConstraintToJson))]
+  | .listOf e len?    => mkObj [("kind", "listOf"), ("elem", termConstraintToJson e), ("len", optJson len?)]
+  | .intVal e         => mkObj [("kind", "intVal"), ("expr", toJson e)]
+  | .var v inner      => mkObj [("kind", "var"), ("var", toJson v), ("inner", termConstraintToJson inner)]
+  | .allOf cs         => mkObj [("kind", "allOf"), ("constraints", Json.arr (cs.toArray.map termConstraintToJson))]
+  | .anyOf cs         => mkObj [("kind", "anyOf"), ("constraints", Json.arr (cs.toArray.map termConstraintToJson))]
+
+partial def termConstraintFromJson (j : Json) : Except String TermConstraint := do
+  let k ← j.getObjValAs? String "kind"
+  match k with
+  | "any"     => return .any
+  | "eqConst" => return .eqConst (← j.getObjValAs? Term "term")
+  | "base"    => return .base (← j.getObjValAs? String "dialect") (← j.getObjValAs? String "name")
+  | "param"   =>
+      let d ← j.getObjValAs? String "dialect"
+      let n ← j.getObjValAs? String "name"
+      let ps ← getOptListWith termConstraintFromJson j "params"
+      return .param d n ps
+  | "listOf"  =>
+      let e ← termConstraintFromJson (← j.getObjVal? "elem")
+      let len? ← getOptOption j "len"
+      return .listOf e len?
+  | "intVal"  => return .intVal (← j.getObjValAs? IntExpr "expr")
+  | "var"     =>
+      let v ← j.getObjValAs? String "var"
+      let inner ← match j.getObjVal? "inner" with
+        | .error _ => .ok TermConstraint.any
+        | .ok Json.null => .ok TermConstraint.any
+        | .ok iv => termConstraintFromJson iv
+      return .var v inner
+  | "allOf"   => return .allOf (← getOptListWith termConstraintFromJson j "constraints")
+  | "anyOf"   => return .anyOf (← getOptListWith termConstraintFromJson j "constraints")
+  | other     => throw s!"Unknown TermConstraint kind: {other}"
+
+instance : ToJson TermConstraint where toJson := termConstraintToJson
+instance : FromJson TermConstraint where fromJson? := termConstraintFromJson
+
+partial def rangeConstraintToJson : RangeConstraint → Json
+  | .anyRange          => mkObj [("kind", "anyRange")]
+  | .single c          => mkObj [("kind", "single"), ("constraint", toJson c)]
+  | .rangeOf c         => mkObj [("kind", "rangeOf"), ("constraint", toJson c)]
+  | .rangeLen inner le => mkObj [("kind", "rangeLen"), ("inner", rangeConstraintToJson inner), ("len", toJson le)]
+  | .rangeVar r inner  => mkObj [("kind", "rangeVar"), ("var", toJson r), ("inner", rangeConstraintToJson inner)]
+  | .concat parts      => mkObj [("kind", "concat"), ("parts", Json.arr (parts.toArray.map rangeConstraintToJson))]
+
+partial def rangeConstraintFromJson (j : Json) : Except String RangeConstraint := do
+  let k ← j.getObjValAs? String "kind"
+  match k with
+  | "anyRange" => return .anyRange
+  | "single"   => return .single (← j.getObjValAs? TermConstraint "constraint")
+  | "rangeOf"  => return .rangeOf (← j.getObjValAs? TermConstraint "constraint")
+  | "rangeLen" =>
+      let inner ← rangeConstraintFromJson (← j.getObjVal? "inner")
+      let le ← j.getObjValAs? IntExpr "len"
+      return .rangeLen inner le
+  | "rangeVar" =>
+      let r ← j.getObjValAs? String "var"
+      let inner ← match j.getObjVal? "inner" with
+        | .error _ => .ok RangeConstraint.anyRange
+        | .ok Json.null => .ok RangeConstraint.anyRange
+        | .ok iv => rangeConstraintFromJson iv
+      return .rangeVar r inner
+  | "concat"   => return .concat (← getOptListWith rangeConstraintFromJson j "parts")
+  | other      => throw s!"Unknown RangeConstraint kind: {other}"
+
+instance : ToJson RangeConstraint where toJson := rangeConstraintToJson
+instance : FromJson RangeConstraint where fromJson? := rangeConstraintFromJson
+
+instance : ToJson Constraint where
+  toJson
+    | .termSat v c       => mkObj [("kind", "termSat"), ("var", toJson v), ("constraint", toJson c)]
+    | .termEq v₁ v₂      => mkObj [("kind", "termEq"), ("lhs", toJson v₁), ("rhs", toJson v₂)]
+    | .compatShp v₁ v₂   => mkObj [("kind", "compatShp"), ("lhs", toJson v₁), ("rhs", toJson v₂)]
+    | .rangeSat r c      => mkObj [("kind", "rangeSat"), ("var", toJson r), ("constraint", toJson c)]
+    | .rangeEq r₁ r₂     => mkObj [("kind", "rangeEq"), ("lhs", toJson r₁), ("rhs", toJson r₂)]
+    | .rangeAt r idx v   => mkObj [("kind", "rangeAt"), ("range", toJson r), ("index", toJson idx), ("var", toJson v)]
+    | .rangeLenEq r len  => mkObj [("kind", "rangeLenEq"), ("range", toJson r), ("len", toJson len)]
+    | .intRel cmp a b    => mkObj [("kind", "intRel"), ("cmp", toJson cmp), ("lhs", toJson a), ("rhs", toJson b)]
+    | .dimSum r ax out   => mkObj [("kind", "dimSum"), ("range", toJson r), ("axis", toJson ax), ("out", toJson out)]
+
+instance : FromJson Constraint where
+  fromJson? j := do
+    let k ← j.getObjValAs? String "kind"
+    match k with
+    | "termSat"    => return .termSat (← j.getObjValAs? String "var") (← j.getObjValAs? TermConstraint "constraint")
+    | "termEq"     => return .termEq (← j.getObjValAs? String "lhs") (← j.getObjValAs? String "rhs")
+    | "compatShp"  => return .compatShp (← j.getObjValAs? String "lhs") (← j.getObjValAs? String "rhs")
+    | "rangeSat"   => return .rangeSat (← j.getObjValAs? String "var") (← j.getObjValAs? RangeConstraint "constraint")
+    | "rangeEq"    => return .rangeEq (← j.getObjValAs? String "lhs") (← j.getObjValAs? String "rhs")
+    | "rangeAt"    => return .rangeAt (← j.getObjValAs? String "range") (← j.getObjValAs? IntExpr "index") (← j.getObjValAs? String "var")
+    | "rangeLenEq" => return .rangeLenEq (← j.getObjValAs? String "range") (← j.getObjValAs? IntExpr "len")
+    | "intRel"     => return .intRel (← j.getObjValAs? IntCmp "cmp") (← j.getObjValAs? IntExpr "lhs") (← j.getObjValAs? IntExpr "rhs")
+    | "dimSum"     => return .dimSum (← j.getObjValAs? String "range") (← j.getObjValAs? IntExpr "axis") (← j.getObjValAs? IntExpr "out")
+    | other        => throw s!"Unknown Constraint kind: {other}"
+
+instance : ToJson OpaquePred where
+  toJson p := mkObj
+    [ ("id", toJson p.id)
+    , ("termDeps", toJson p.termDeps)
+    , ("intDeps", toJson p.intDeps)
+    , ("rangeDeps", toJson p.rangeDeps) ]
+
+instance : FromJson OpaquePred where
+  fromJson? j := do
+    return
+      { id        := ← j.getObjValAs? String "id"
+        termDeps  := ← getOpt j "termDeps" []
+        intDeps   := ← getOpt j "intDeps" []
+        rangeDeps := ← getOpt j "rangeDeps" [] }
+
+instance : ToJson Formula where
+  toJson f := mkObj
+    [ ("core", toJson f.core)
+    , ("opaques", toJson f.opaques) ]
+
+instance : FromJson Formula where
+  fromJson? j := do
+    return
+      { core    := ← getOpt j "core" []
+        opaques := ← getOpt j "opaques" [] }
+
+-- ============================================================================
+-- 3. Slots & 6 Mechanism Families
+-- ============================================================================
+
+instance : ToJson RegionKind where
+  toJson
+    | .ssaCFG      => "ssaCFG"
+    | .graphRegion => "graphRegion"
+
+instance : FromJson RegionKind where
+  fromJson? j := do
+    match ← j.getStr? with
+    | "ssaCFG"      => return .ssaCFG
+    | "graphRegion" => return .graphRegion
+    | other         => throw s!"Unknown RegionKind: {other}"
+
+instance : ToJson PortVariadicity where
+  toJson
+    | .single   => "single"
+    | .optional => "optional"
+    | .variadic => "variadic"
+
+instance : FromJson PortVariadicity where
+  fromJson? j := do
+    match ← j.getStr? with
+    | "single"   => return .single
+    | "optional" => return .optional
+    | "variadic" => return .variadic
+    | other      => throw s!"Unknown PortVariadicity: {other}"
+
+instance : ToJson PortSlot where
+  toJson s := mkObj
+    [ ("name", toJson s.name)
+    , ("variadicity", toJson s.variadicity)
+    , ("rangeVar", toJson s.rangeVar)
+    , ("elemVar", optJson s.elemVar?) ]
+
+instance : FromJson PortSlot where
+  fromJson? j := do
+    return
+      { name        := ← j.getObjValAs? String "name"
+        variadicity := ← getOpt j "variadicity" PortVariadicity.single
+        rangeVar    := ← j.getObjValAs? String "rangeVar"
+        elemVar?    := ← getOptOption j "elemVar" }
+
+instance : ToJson PropertySlot where
+  toJson s := mkObj
+    [ ("name", toJson s.name)
+    , ("required", toJson s.required)
+    , ("defaultVal", optJson s.defaultVal)
+    , ("termVar", toJson s.termVar) ]
+
+instance : FromJson PropertySlot where
+  fromJson? j := do
+    return
+      { name       := ← j.getObjValAs? String "name"
+        required   := ← getOpt j "required" true
+        defaultVal := ← getOptOption j "defaultVal"
+        termVar    := ← j.getObjValAs? String "termVar" }
+
+instance : ToJson RegionSlot where
+  toJson s := mkObj
+    [ ("name", toJson s.name)
+    , ("variadicity", toJson s.variadicity)
+    , ("kind", toJson s.kind)
+    , ("singleBlock", toJson s.singleBlock)
+    , ("implicitTerminator", optJson s.implicitTerminator)
+    , ("entryArgRange", toJson s.entryArgRange)
+    , ("yieldedRange", toJson s.yieldedRange) ]
+
+instance : FromJson RegionSlot where
+  fromJson? j := do
+    return
+      { name               := ← j.getObjValAs? String "name"
+        variadicity        := ← getOpt j "variadicity" PortVariadicity.single
+        kind               := ← getOpt j "kind" RegionKind.ssaCFG
+        singleBlock        := ← getOpt j "singleBlock" false
+        implicitTerminator := ← getOptOption j "implicitTerminator"
+        entryArgRange      := ← j.getObjValAs? String "entryArgRange"
+        yieldedRange       := ← j.getObjValAs? String "yieldedRange" }
+
+instance : ToJson SuccessorSlot where
+  toJson s := mkObj
+    [ ("name", toJson s.name)
+    , ("variadicity", toJson s.variadicity)
+    , ("argRange", toJson s.argRange) ]
+
+instance : FromJson SuccessorSlot where
+  fromJson? j := do
+    return
+      { name        := ← j.getObjValAs? String "name"
+        variadicity := ← getOpt j "variadicity" PortVariadicity.single
+        argRange    := ← j.getObjValAs? String "argRange" }
+
+instance : ToJson PlacementMech where
+  toJson m := mkObj
+    [ ("hasParent", optJson m.hasParent)
+    , ("hasAncestor", optJson m.hasAncestor)
+    , ("isTerminator", toJson m.isTerminator)
+    , ("returnLike", toJson m.returnLike)
+    , ("noTerminator", toJson m.noTerminator)
+    , ("isolatedFromAbove", toJson m.isolatedFromAbove) ]
+
+instance : FromJson PlacementMech where
+  fromJson? j := do
+    return
+      { hasParent         := ← getOptOption j "hasParent"
+        hasAncestor       := ← getOptOption j "hasAncestor"
+        isTerminator      := ← getOpt j "isTerminator" false
+        returnLike        := ← getOpt j "returnLike" false
+        noTerminator      := ← getOpt j "noTerminator" false
+        isolatedFromAbove := ← getOpt j "isolatedFromAbove" false }
+
+instance : ToJson RegionBranchPoint where
+  toJson
+    | .parent             => mkObj [("kind", "parent")]
+    | .regionTerm idx op? => mkObj [("kind", "regionTerm"), ("regionIdx", toJson idx), ("termOp", optJson op?)]
+
+instance : FromJson RegionBranchPoint where
+  fromJson? j := do
+    match ← j.getObjValAs? String "kind" with
+    | "parent"     => return .parent
+    | "regionTerm" => return .regionTerm (← j.getObjValAs? Nat "regionIdx") (← getOptOption j "termOp")
+    | other        => throw s!"Unknown RegionBranchPoint: {other}"
+
+instance : ToJson RegionBranchTarget where
+  toJson
+    | .regionEntry idx => mkObj [("kind", "regionEntry"), ("regionIdx", toJson idx)]
+    | .parentExit      => mkObj [("kind", "parentExit")]
+
+instance : FromJson RegionBranchTarget where
+  fromJson? j := do
+    match ← j.getObjValAs? String "kind" with
+    | "regionEntry" => return .regionEntry (← j.getObjValAs? Nat "regionIdx")
+    | "parentExit"  => return .parentExit
+    | other         => throw s!"Unknown RegionBranchTarget: {other}"
+
+instance : ToJson CompatMode where
+  toJson
+    | .exact       => "exact"
+    | .compatShape => "compatShape"
+
+instance : FromJson CompatMode where
+  fromJson? j := do
+    match ← j.getStr? with
+    | "exact"       => return .exact
+    | "compatShape" => return .compatShape
+    | other         => throw s!"Unknown CompatMode: {other}"
+
+instance : ToJson RegionBranchEdge where
+  toJson e := mkObj
+    [ ("src", toJson e.src)
+    , ("dst", toJson e.dst)
+    , ("srcRangeVar", toJson e.srcRangeVar)
+    , ("dstRangeVar", toJson e.dstRangeVar)
+    , ("compatMode", toJson e.compatMode) ]
+
+instance : FromJson RegionBranchEdge where
+  fromJson? j := do
+    return
+      { src         := ← j.getObjValAs? RegionBranchPoint "src"
+        dst         := ← j.getObjValAs? RegionBranchTarget "dst"
+        srcRangeVar := ← j.getObjValAs? String "srcRangeVar"
+        dstRangeVar := ← j.getObjValAs? String "dstRangeVar"
+        compatMode  := ← getOpt j "compatMode" CompatMode.exact }
+
+instance : ToJson InvocationBounds where
+  toJson b := mkObj [("lower", toJson b.lower), ("upper", optJson b.upper)]
+
+instance : FromJson InvocationBounds where
+  fromJson? j := do
+    return
+      { lower := ← getOpt j "lower" 0
+        upper := ← getOptOption j "upper" }
+
+instance : ToJson FlowMech where
+  toJson m := mkObj
+    [ ("isRegionBranchTerminator", toJson m.isRegionBranchTerminator)
+    , ("regionBranches", toJson m.regionBranches)
+    , ("invocationBounds", toJson m.invocationBounds) ]
+
+instance : FromJson FlowMech where
+  fromJson? j := do
+    return
+      { isRegionBranchTerminator := ← getOpt j "isRegionBranchTerminator" false
+        regionBranches           := ← getOpt j "regionBranches" []
+        invocationBounds         := ← getOpt j "invocationBounds" [] }
+
+instance : ToJson Visibility where
+  toJson
+    | .pub    => "pub"
+    | .priv   => "priv"
+    | .nested => "nested"
+
+instance : FromJson Visibility where
+  fromJson? j := do
+    match ← j.getStr? with
+    | "pub"    => return .pub
+    | "priv"   => return .priv
+    | "nested" => return .nested
+    | other    => throw s!"Unknown Visibility: {other}"
+
+instance : ToJson SymbolUseSpec where
+  toJson s := mkObj
+    [ ("propVar", toJson s.propVar)
+    , ("symName", optJson s.symName?)
+    , ("sigVar", optJson s.sigVar?)
+    , ("expectedOp", optJson s.expectedOp?)
+    , ("expectedSig", optJson s.expectedSig) ]
+
+instance : FromJson SymbolUseSpec where
+  fromJson? j := do
+    return
+      { propVar     := ← j.getObjValAs? String "propVar"
+        symName?    := ← getOptOption j "symName"
+        sigVar?     := ← getOptOption j "sigVar"
+        expectedOp? := ← getOptOption j "expectedOp"
+        expectedSig := ← getOptOption j "expectedSig" }
+
+instance : ToJson CallableSpec where
+  toJson c := mkObj
+    [ ("regionIdx", toJson c.regionIdx)
+    , ("fnTypePropVar", optJson c.fnTypePropVar?) ]
+
+instance : FromJson CallableSpec where
+  fromJson? j := do
+    return
+      { regionIdx      := ← getOpt j "regionIdx" 0
+        fnTypePropVar? := ← getOptOption j "fnTypePropVar" }
+
+instance : ToJson SymbolMech where
+  toJson m := mkObj
+    [ ("isSymbolTable", toJson m.isSymbolTable)
+    , ("symbolDef", optJson m.symbolDef?)
+    , ("symbolNameVar", optJson m.symbolNameVar)
+    , ("symbolUses", toJson m.symbolUses)
+    , ("callable", optJson m.callable?) ]
+
+instance : FromJson SymbolMech where
+  fromJson? j := do
+    return
+      { isSymbolTable := ← getOpt j "isSymbolTable" false
+        symbolDef?    := ← getOptOption j "symbolDef"
+        symbolNameVar := ← getOptOption j "symbolNameVar"
+        symbolUses    := ← getOpt j "symbolUses" []
+        callable?     := ← getOptOption j "callable" }
+
+instance : ToJson EffectKind where
+  toJson
+    | .read  => "read"
+    | .write => "write"
+    | .alloc => "alloc"
+    | .free  => "free"
+
+instance : FromJson EffectKind where
+  fromJson? j := do
+    match ← j.getStr? with
+    | "read"  => return .read
+    | "write" => return .write
+    | "alloc" => return .alloc
+    | "free"  => return .free
+    | other   => throw s!"Unknown EffectKind: {other}"
+
+instance : ToJson EffectTarget where
+  toJson
+    | .operandSlot idx => mkObj [("kind", "operandSlot"), ("index", toJson idx)]
+    | .resultSlot idx  => mkObj [("kind", "resultSlot"), ("index", toJson idx)]
+    | .val v           => mkObj [("kind", "val"), ("value", toJson v)]
+    | .symRef path     => mkObj [("kind", "symRef"), ("path", toJson path)]
+    | .global          => mkObj [("kind", "global")]
+
+instance : FromJson EffectTarget where
+  fromJson? j := do
+    match ← j.getObjValAs? String "kind" with
+    | "operandSlot" => return .operandSlot (← j.getObjValAs? Nat "index")
+    | "resultSlot"  => return .resultSlot (← j.getObjValAs? Nat "index")
+    | "val"         => return .val (← j.getObjValAs? String "value")
+    | "symRef"      => return .symRef (← j.getObjValAs? (List String) "path")
+    | "global"      => return .global
+    | other         => throw s!"Unknown EffectTarget: {other}"
+
+instance : ToJson EffectInstance where
+  toJson e := mkObj
+    [ ("kind", toJson e.kind)
+    , ("resource", toJson e.resource)
+    , ("target", toJson e.target) ]
+
+instance : FromJson EffectInstance where
+  fromJson? j := do
+    return
+      { kind     := ← j.getObjValAs? EffectKind "kind"
+        resource := ← getOpt j "resource" "DefaultResource"
+        target   := ← getOpt j "target" EffectTarget.global }
+
+instance : ToJson EffectSet where
+  toJson
+    | .known es => mkObj [("kind", "known"), ("effects", toJson es)]
+    | .unknown  => mkObj [("kind", "unknown")]
+
+instance : FromJson EffectSet where
+  fromJson? j := do
+    match ← j.getObjValAs? String "kind" with
+    | "known"   => return .known (← getOpt j "effects" [])
+    | "unknown" => return .unknown
+    | other     => throw s!"Unknown EffectSet: {other}"
+
+instance : ToJson Speculatability where
+  toJson
+    | .always      => "always"
+    | .conditional => "conditional"
+    | .recursive   => "recursive"
+    | .never       => "never"
+
+instance : FromJson Speculatability where
+  fromJson? j := do
+    match ← j.getStr? with
+    | "always"      => return .always
+    | "conditional" => return .conditional
+    | "recursive"   => return .recursive
+    | "never"       => return .never
+    | other         => throw s!"Unknown Speculatability: {other}"
+
+instance : ToJson AliasingEdge where
+  toJson e := mkObj [("resultSlot", toJson e.resultSlot), ("operandSlot", toJson e.operandSlot)]
+
+instance : FromJson AliasingEdge where
+  fromJson? j := do
+    return
+      { resultSlot  := ← j.getObjValAs? Nat "resultSlot"
+        operandSlot := ← j.getObjValAs? Nat "operandSlot" }
+
+instance : ToJson EffectMech where
+  toJson m := mkObj
+    [ ("effects", toJson m.effects)
+    , ("recursiveMemoryEffects", toJson m.recursiveMemoryEffects)
+    , ("aliasing", toJson m.aliasing)
+    , ("speculatability", toJson m.speculatability)
+    , ("isPure", toJson m.isPure) ]
+
+instance : FromJson EffectMech where
+  fromJson? j := do
+    return
+      { effects                := ← getOpt j "effects" EffectSet.unknown
+        recursiveMemoryEffects := ← getOpt j "recursiveMemoryEffects" false
+        aliasing               := ← getOpt j "aliasing" []
+        speculatability        := ← getOpt j "speculatability" Speculatability.never }
+
+instance : ToJson SegmentMech where
+  toJson m := mkObj
+    [ ("attrSizedOperandSegments", toJson m.attrSizedOperandSegments)
+    , ("attrSizedResultSegments", toJson m.attrSizedResultSegments)
+    , ("attrSizedRegionSegments", toJson m.attrSizedRegionSegments)
+    , ("attrSizedSuccessorSegments", toJson m.attrSizedSuccessorSegments)
+    , ("sameVariadicOperandSize", toJson m.sameVariadicOperandSize)
+    , ("sameVariadicResultSize", toJson m.sameVariadicResultSize) ]
+
+instance : FromJson SegmentMech where
+  fromJson? j := do
+    return
+      { attrSizedOperandSegments   := ← getOpt j "attrSizedOperandSegments" false
+        attrSizedResultSegments    := ← getOpt j "attrSizedResultSegments" false
+        attrSizedRegionSegments    := ← getOpt j "attrSizedRegionSegments" false
+        attrSizedSuccessorSegments := ← getOpt j "attrSizedSuccessorSegments" false
+        sameVariadicOperandSize    := ← getOpt j "sameVariadicOperandSize" false
+        sameVariadicResultSize     := ← getOpt j "sameVariadicResultSize" false }
+
+instance : ToJson AlgebraicMech where
+  toJson m := mkObj
+    [ ("sameOperandsAndResultType", toJson m.sameOperandsAndResultType)
+    , ("inferableResultSlots", toJson m.inferableResultSlots)
+    , ("commutative", toJson m.commutative)
+    , ("idempotent", toJson m.idempotent)
+    , ("constantLike", toJson m.constantLike) ]
+
+instance : FromJson AlgebraicMech where
+  fromJson? j := do
+    return
+      { sameOperandsAndResultType := ← getOpt j "sameOperandsAndResultType" false
+        inferableResultSlots      := ← getOpt j "inferableResultSlots" []
+        commutative               := ← getOpt j "commutative" false
+        idempotent                := ← getOpt j "idempotent" false
+        constantLike              := ← getOpt j "constantLike" false }
+
+instance : ToJson Mechanisms where
+  toJson m := mkObj
+    [ ("placement", toJson m.placement)
+    , ("flow", toJson m.flow)
+    , ("symbol", toJson m.symbol)
+    , ("effect", toJson m.effect)
+    , ("segment", toJson m.segment)
+    , ("algebraic", toJson m.algebraic) ]
+
+instance : FromJson Mechanisms where
+  fromJson? j := do
+    return
+      { placement := ← getOpt j "placement" {}
+        flow      := ← getOpt j "flow" {}
+        symbol    := ← getOpt j "symbol" {}
+        effect    := ← getOpt j "effect" {}
+        segment   := ← getOpt j "segment" {}
+        algebraic := ← getOpt j "algebraic" {} }
+
+-- ============================================================================
+-- 4. OpSchema, Nested IR, CompositeDef, DerivedComposite
+-- ============================================================================
+
+instance : ToJson OpSchema where
+  toJson s := mkObj
+    [ ("dialect", toJson s.dialect)
+    , ("name", toJson s.name)
+    , ("operands", toJson s.operands)
+    , ("results", toJson s.results)
+    , ("properties", toJson s.properties)
+    , ("regions", toJson s.regions)
+    , ("successors", toJson s.successors)
+    , ("formula", toJson s.formula)
+    , ("mechanisms", toJson s.mechanisms) ]
+
+instance : FromJson OpSchema where
+  fromJson? j := do
+    return
+      { dialect    := ← j.getObjValAs? String "dialect"
+        name       := ← j.getObjValAs? String "name"
+        operands   := ← getOpt j "operands" []
+        results    := ← getOpt j "results" []
+        properties := ← getOpt j "properties" []
+        regions    := ← getOpt j "regions" []
+        successors := ← getOpt j "successors" []
+        formula    := ← getOpt j "formula" Formula.empty
+        mechanisms := ← getOpt j "mechanisms" {} }
+
+mutual
+partial def irNodeToJson (n : IRNode) : Json :=
+  mkObj
+    [ ("id", toJson n.id)
+    , ("schema", toJson n.schema)
+    , ("operandVals", toJson n.operandVals)
+    , ("resultVals", toJson n.resultVals)
+    , ("propTerms", Json.arr (n.propTerms.toArray.map fun (k, v?) =>
+        mkObj [("name", toJson k), ("term", optJson v?)]))
+    , ("regions", Json.arr (n.regions.toArray.map irRegionToJson))
+    , ("successors", Json.arr (n.successors.toArray.map fun (bid, args) =>
+        mkObj [("blockId", toJson bid), ("args", toJson args)]))
+    , ("discardableAttrs", Json.arr (n.discardableAttrs.toArray.map fun (k, v) =>
+        mkObj [("name", toJson k), ("term", toJson v)])) ]
+
+partial def irBlockToJson (b : IRBlock) : Json :=
+  mkObj
+    [ ("id", toJson b.id)
+    , ("args", toJson b.args)
+    , ("nodes", Json.arr (b.nodes.toArray.map irNodeToJson)) ]
+
+partial def irRegionToJson (r : IRRegion) : Json :=
+  mkObj
+    [ ("id", toJson r.id)
+    , ("kind", toJson r.kind)
+    , ("blocks", Json.arr (r.blocks.toArray.map irBlockToJson)) ]
+end
+
+mutual
+partial def irNodeFromJson (j : Json) : Except String IRNode := do
+  let propTerms ← getOptListWith (fun pj => do
+    let name ← pj.getObjValAs? String "name"
+    let term? ← getOptOption pj "term"
+    return (name, term?)) j "propTerms"
+  let regions ← getOptListWith irRegionFromJson j "regions"
+  let successors ← getOptListWith (fun sj => do
+    let bid ← sj.getObjValAs? String "blockId"
+    let args ← getOpt sj "args" []
+    return (bid, args)) j "successors"
+  let discardableAttrs ← getOptListWith (fun aj => do
+    let name ← aj.getObjValAs? String "name"
+    let term ← aj.getObjValAs? Term "term"
+    return (name, term)) j "discardableAttrs"
+  return
+    { id               := ← j.getObjValAs? String "id"
+      schema           := ← j.getObjValAs? OpSchema "schema"
+      operandVals      := ← getOpt j "operandVals" []
+      resultVals       := ← getOpt j "resultVals" []
+      propTerms        := propTerms
+      regions          := regions
+      successors       := successors
+      discardableAttrs := discardableAttrs }
+
+partial def irBlockFromJson (j : Json) : Except String IRBlock := do
+  let nodes ← getOptListWith irNodeFromJson j "nodes"
+  return
+    { id    := ← j.getObjValAs? String "id"
+      args  := ← getOpt j "args" []
+      nodes := nodes }
+
+partial def irRegionFromJson (j : Json) : Except String IRRegion := do
+  let blocks ← getOptListWith irBlockFromJson j "blocks"
+  return
+    { id     := ← j.getObjValAs? String "id"
+      kind   := ← getOpt j "kind" RegionKind.ssaCFG
+      blocks := blocks }
+end
+
+instance : ToJson IRNode where toJson := irNodeToJson
+instance : FromJson IRNode where fromJson? := irNodeFromJson
+instance : ToJson IRBlock where toJson := irBlockToJson
+instance : FromJson IRBlock where fromJson? := irBlockFromJson
+instance : ToJson IRRegion where toJson := irRegionToJson
+instance : FromJson IRRegion where fromJson? := irRegionFromJson
+
+instance : ToJson CompositeBoundary where
+  toJson b := mkObj
+    [ ("operands", Json.arr (b.operands.toArray.map fun (s, vs) =>
+        mkObj [("slot", toJson s), ("vals", toJson vs)]))
+    , ("results", Json.arr (b.results.toArray.map fun (s, vs) =>
+        mkObj [("slot", toJson s), ("vals", toJson vs)]))
+    , ("properties", Json.arr (b.properties.toArray.map fun (s, bind?) =>
+        mkObj [("slot", toJson s),
+               ("binding", match bind? with
+                 | none => Json.null
+                 | some (nid, pname) => mkObj [("nodeId", toJson nid), ("propName", toJson pname)])]))
+    , ("regions", Json.arr (b.regions.toArray.map fun (s, rid?) =>
+        mkObj [("slot", toJson s), ("regionId", optJson rid?)]))
+    , ("successors", toJson b.successors)
+    , ("isSymbolTable", toJson b.isSymbolTable)
+    , ("symbolDef", match b.symbolDef? with
+        | none => Json.null
+        | some (vis, nm) => mkObj [("visibility", toJson vis), ("name", toJson nm)])
+    , ("regionKind", toJson b.regionKind)
+    , ("enclosingOp", optJson b.enclosingOp?) ]
+
+instance : FromJson CompositeBoundary where
+  fromJson? j := do
+    let operands ← getOptListWith (fun oj => do
+      let slot ← oj.getObjValAs? PortSlot "slot"
+      let vals ← getOpt oj "vals" []
+      return (slot, vals)) j "operands"
+    let results ← getOptListWith (fun rj => do
+      let slot ← rj.getObjValAs? PortSlot "slot"
+      let vals ← getOpt rj "vals" []
+      return (slot, vals)) j "results"
+    let properties ← getOptListWith (fun pj => do
+      let slot ← pj.getObjValAs? PropertySlot "slot"
+      let binding ← match pj.getObjVal? "binding" with
+        | .error _ | .ok Json.null => pure none
+        | .ok bj =>
+            let nid ← bj.getObjValAs? String "nodeId"
+            let pname ← bj.getObjValAs? String "propName"
+            pure (some (nid, pname))
+      return (slot, binding)) j "properties"
+    let regions ← getOptListWith (fun gj => do
+      let slot ← gj.getObjValAs? RegionSlot "slot"
+      let rid? ← getOptOption gj "regionId"
+      return (slot, rid?)) j "regions"
+    let symbolDef? ← match j.getObjVal? "symbolDef" with
+      | .error _ | .ok Json.null => pure none
+      | .ok sj =>
+          let vis ← sj.getObjValAs? Visibility "visibility"
+          let nm ← sj.getObjValAs? String "name"
+          pure (some (vis, nm))
+    return
+      { operands      := operands
+        results       := results
+        properties    := properties
+        regions       := regions
+        successors    := ← getOpt j "successors" []
+        isSymbolTable := ← getOpt j "isSymbolTable" false
+        symbolDef?    := symbolDef?
+        regionKind    := ← getOpt j "regionKind" RegionKind.ssaCFG
+        enclosingOp?  := ← getOptOption j "enclosingOp" }
+
+instance : ToJson CompositeDef where
+  toJson c := mkObj
+    [ ("dialect", toJson c.dialect)
+    , ("name", toJson c.name)
+    , ("boundary", toJson c.boundary)
+    , ("body", toJson c.body) ]
+
+instance : FromJson CompositeDef where
+  fromJson? j := do
+    return
+      { dialect  := ← j.getObjValAs? String "dialect"
+        name     := ← j.getObjValAs? String "name"
+        boundary := ← j.getObjValAs? CompositeBoundary "boundary"
+        body     := ← j.getObjValAs? IRRegion "body" }
+
+instance : ToJson PortProjection where
+  toJson p := mkObj
+    [ ("slotName", toJson p.slotName)
+    , ("varId", toJson p.varId)
+    , ("domain", toJson p.domain) ]
+
+instance : ToJson InterPortEq where
+  toJson e := mkObj [("lhs", toJson e.lhs), ("rhs", toJson e.rhs)]
+
+instance : ToJson IntBoundProjection where
+  toJson b := mkObj
+    [ ("varId", toJson b.varId)
+    , ("lower", optJson b.lower?)
+    , ("upper", optJson b.upper?) ]
+
+instance : ToJson IntOrderProjection where
+  toJson o := mkObj
+    [ ("lhs", toJson o.lhs)
+    , ("rhs", toJson o.rhs)
+    , ("strict", toJson o.strict) ]
+
+instance : ToJson WFDiagnostic where
+  toJson d := mkObj
+    [ ("law", toJson d.law)
+    , ("nodeId", optJson d.nodeId)
+    , ("blockId", optJson d.blockId)
+    , ("message", toJson d.message) ]
+
+instance : ToJson WFReport where
+  toJson r := mkObj
+    [ ("wellFormed", toJson r.wellFormed)
+    , ("diagnostics", toJson r.diagnostics) ]
+
+instance : ToJson DerivedComposite where
+  toJson d := mkObj
+    [ ("schema", toJson d.schema)
+    , ("unsat", toJson d.unsat)
+    , ("wellFormed", toJson d.wellFormed)
+    , ("wfDiagnostics", toJson d.wfDiagnostics)
+    , ("portDomains", toJson d.portDomains)
+    , ("interPortEqs", toJson d.interPortEqs)
+    , ("intBounds", toJson d.intBounds)
+    , ("intOrders", toJson d.intOrders)
+    , ("localAllocs", toJson d.localAllocs)
+    , ("escapingVals", toJson d.escapingVals) ]
+
+instance : ToJson RefinementViolation where
+  toJson v := mkObj [("dimension", toJson v.dimension), ("message", toJson v.message)]
+
+instance : ToJson RefinementReport where
+  toJson r := mkObj [("refines", toJson r.refines), ("violations", toJson r.violations)]
+
+instance : ToJson ConnectabilityReport where
+  toJson c := mkObj
+    [ ("connectable", toJson c.connectable)
+    , ("mergedDomain", toJson c.mergedDomain)
+    , ("hasOpaques", toJson c.hasOpaques) ]
+
+end Essence.JsonCodec
