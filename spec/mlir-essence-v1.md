@@ -381,12 +381,22 @@ essence/
 ├── Essence/
 │   ├── Term.lean        -- §1-§2: Atom, IntExpr, AffineMapTerm, Term, 3-sort Constraints, exact & 3-valued semantics
 │   ├── IR.lean          -- §3: Port/Property/Region/Successor slots, 7 Mechanism families, IR graph, WF (L1-L8)
-│   ├── Unify.lean       -- §4: Principal-signature canonical unifier, Int/Dim closure, 7-family mechanism synthesizer
+│   ├── Unify/           -- Modularized certified principal-signature canonicalizer:
+│   │   ├── Meet.lean    -- Boundary ExtEquiv, simplifyTC, certified lattice meetTermC
+│   │   ├── Propagate.lean -- implicationsOfTermC, unpackCore, mergeTermSats, propagateDerived
+│   │   ├── DiffLogic.lean -- IntVar difference-logic closure, contradiction check, exact elimination
+│   │   └── Canonical.lean -- Contextual refineCoreWithDoms, canonicalize, projections, deriveComposite
+│   ├── Unify.lean       -- Thin umbrella re-export
 │   ├── MetaTheory.lean  -- §5: Universal metatheorems 1-4 (0 sorryAx, 19 #print axioms guards)
 │   ├── Query.lean       -- Certified schema refinement (IntVar/TermVar witnesses) & port connectability (10 #print axioms)
 │   ├── Interface.lean   -- Open ShapedTypeInterface, InterfaceRegistry, DLTI, Callable/LoopLike/DPS/Bufferizable (16 #print axioms)
 │   ├── Affine.lean      -- L7 AffineMap & IntegerSet evaluation, composition, rank consistency (5 #print axioms)
-│   ├── Morphism.lean    -- Unified Graph <-> Graph algebra, PropTransform, greedy rewrite/DCE, 1:1/1:N dialect conversion (35 #print axioms)
+│   ├── Morphism/        -- Modularized Graph <-> Graph algebra & executable engines (35 #print axioms):
+│   │   ├── Core.lean    -- PropTransform, GraphRewrite, TypeConverter, GraphMorphism algebra
+│   │   ├── Rewrite.lean -- Hygienic remapping, nested-region/DAG matcher, runGreedyRewrites + DCE
+│   │   ├── Legality.lean-- SSA value-domain inference, DynamicallyLegal, cast cancellation, splicing
+│   │   └── Convert.lean -- 1:1/1:N function/module/scf/cf conversion & transactional runDialectConversion
+│   ├── Morphism.lean    -- Thin umbrella re-export + 35 #print axioms guards
 │   ├── Examples.lean    -- 8 executable cross-mechanism walkthroughs
 │   ├── Json.lean        -- Thin Lean.Data.Json wire codec (outside the proof kernel)
 │   └── Main.lean        -- Native CLI (`essence_cli`) for thin importers & external callers

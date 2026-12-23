@@ -1,0 +1,1251 @@
+import Essence.Morphism.Legality
+
+/-!
+# MLIR Essence — Executable Dialect & Signature Conversion Driver (`Morphism/Convert.lean`)
+
+Universal `1:1` and `1:N` type unpacking across function boundaries (`convertCompositeBoundary`),
+module-level `Callable`/`Call` co-conversion (`convertModuleCallables`), structured region ops
+(`scf.for`/`scf.if`/`scf.yield`), and multi-block CFG branches (`cf.br`/`cf.cond_br`), plus
+the transactional atomic `runDialectConversion` executable driver and its soundness theorems.
+-/
+
+namespace Essence
+
+/-- Helper: expand a single boundary slot `(s, [v])` into `N` single slots when `v` is
+    unpacked `1:N` into `vsNew`, or keep `(s, [v])` unchanged if `N == 1`. -/
+private def expandBoundarySlot (s : PortSlot) (vsNew : List ValueId) : List (PortSlot × List ValueId) :=
+  match vsNew with
+  | [v1] => [(s, [v1])]
+  | _ =>
+      (vsNew.zipIdx).map fun (vn, k) =>
+        ({ s with
+           name := s!"{s.name}_{k}"
+           rangeVar := s!"{s.rangeVar}_{k}"
+           elemVar? := s.elemVar?.map (fun ev => s!"{ev}_{k}") }, [vn])
+
+/-- Rewrite a grouped value list (`operandVals` or `resultVals`) supporting both `1:1` and `1:N`
+    type expansion via `matchTypeConversionMany` (e.g. `func.return` variadic operands). -/
+def convertValGroupsManyByRules (typeRules : List TypeConversionRule)
+    (valDom : ValueId → TermConstraint) (castSchema : OpSchema)
+    (pfx tag : String) (isInput : Bool) (groups : List (List ValueId)) :
+    List (List ValueId) × List IRNode × List (ValueId × ValueId) × List (ValueId × List ValueId) :=
+  let rec go (idx : Nat) :
+      List (List ValueId) →
+      List (List ValueId) × List IRNode × List (ValueId × ValueId) × List (ValueId × List ValueId)
+    | [] => ([], [], [], [])
+    | grp :: grps =>
+        let (newGrp, grpCasts, grpConv, grpRepl, nextIdx) :=
+          grp.foldl (fun (accVs, accCs, accCv, accR, k) v =>
+            let vd := valDom v
+            match matchTypeConversionMany typeRules vd with
+            | some tgtDoms =>
+                let vsNew :=
+                  if tgtDoms.length == 1 then [s!"%{pfx}_{tag}_{k}"]
+                  else (List.range tgtDoms.length).map (fun j => s!"%{pfx}_{tag}_{k}_{j}")
+                let castNode :=
+                  if isInput then
+                    mkCastNode castSchema s!"{pfx}_{tag}_cast_{k}" [v] vsNew [vd] tgtDoms
+                  else
+                    mkCastNode castSchema s!"{pfx}_{tag}_cast_{k}" vsNew [v] tgtDoms [vd]
+                let cvPairs := vsNew.map (fun vn => (vn, v))
+                (accVs ++ vsNew, accCs ++ [castNode], accCv ++ cvPairs, accR ++ [(v, vsNew)], k + 1)
+            | none => (accVs ++ [v], accCs, accCv, accR, k + 1)) ([], [], [], [], idx)
+        let (restGrps, restCs, restCv, restR) := go nextIdx grps
+        (newGrp :: restGrps, grpCasts ++ restCs, grpConv ++ restCv, grpRepl ++ restR)
+  go 0 groups
+
+/-- **Universal Function / Composite Boundary Signature Conversion** (`convertCompositeBoundary`):
+    Converts entry block arguments (`b0.args` + `boundary.operands`) and `ReturnLike` terminator
+    operands (`boundary.results`) matching `typeRules` — supporting both `1:1` (`tensor ↦ memref`)
+    and `1:N` (`complex<f32> ↦ (f32, f32)`) type unpacking — materializing domain-specialized
+    entry (`N:1`) and exit (`1:N`) casts so downstream `castCancelLoop` eliminates all casts
+    once body ops convert. -/
+def convertCompositeBoundary (typeRules : List TypeConversionRule)
+    (valDom : ValueId → TermConstraint) (castSchema : OpSchema) (c : CompositeDef) :
+    CompositeDef × List (ValueId × ValueId) :=
+  if typeRules.isEmpty then (c, [])
+  else
+    match c.body.blocks with
+    | [] => (c, [])
+    | b0 :: restBlks =>
+        -- 1. Convert entry block args & boundary.operands (supports 1:1 and 1:N)
+        let (newArgs, inCasts, argRepl, inConv) :=
+          (b0.args.zipIdx).foldl (fun (accA, accC, accR, accCv) (v, i) =>
+            let vd := valDom v
+            match matchTypeConversionMany typeRules vd with
+            | some tgtDoms =>
+                let vsNew :=
+                  if tgtDoms.length == 1 then [s!"%sig_arg_{i}"]
+                  else (List.range tgtDoms.length).map (fun j => s!"%sig_arg_{i}_{j}")
+                let cNode := mkCastNode castSchema s!"sig_in_cast_{i}" vsNew [v] tgtDoms [vd]
+                let cvPairs := vsNew.map (fun vn => (vn, v))
+                (accA ++ vsNew, accC ++ [cNode], accR ++ [(v, vsNew)], accCv ++ cvPairs)
+            | none => (accA ++ [v], accC, accR, accCv)) ([], [], [], [])
+        let newBoundOps :=
+          c.boundary.operands.foldl (fun acc (s, vs) =>
+            match vs with
+            | [v] =>
+                match argRepl.find? (fun kv => kv.1 == v) with
+                | some (_, vsNew) => acc ++ expandBoundarySlot s vsNew
+                | none => acc ++ [(s, [v])]
+            | _ =>
+                let vs' := vs.foldl (fun a v =>
+                  match argRepl.find? (fun kv => kv.1 == v) with
+                  | some (_, vsNew) => a ++ vsNew
+                  | none => a ++ [v]) []
+                acc ++ [(s, vs')]) []
+        let b0' : IRBlock := { b0 with args := newArgs, nodes := inCasts ++ b0.nodes }
+        let blksAfterIn := b0' :: restBlks
+
+        -- 2. Convert ReturnLike terminators across top-level blocks & update boundary.results
+        let (blksAfterOut, outConv, firstRepl?) :=
+          (blksAfterIn.zipIdx).foldl (fun (accB, accCv, firstR) (blk, bi) =>
+            match blk.nodes.reverse with
+            | [] => (accB ++ [blk], accCv, firstR)
+            | last :: revInit =>
+                if last.schema.mechanisms.placement.returnLike then
+                  let tag := if bi == 0 then "sig_res" else s!"sig_res_{bi}"
+                  let (newOpVals, outCasts, rCv, rRepl) :=
+                    convertValGroupsManyByRules typeRules valDom castSchema tag "v" true last.operandVals
+                  let newLast := { last with operandVals := newOpVals }
+                  let newBlk := { blk with nodes := revInit.reverse ++ outCasts ++ [newLast] }
+                  let nextFirst := match firstR with | some _ => firstR | none => some rRepl
+                  (accB ++ [newBlk], accCv ++ rCv, nextFirst)
+                else
+                  (accB ++ [blk], accCv, firstR)) ([], [], none)
+
+        let newBoundRes :=
+          match firstRepl? with
+          | none => c.boundary.results
+          | some retRepl =>
+              c.boundary.results.foldl (fun acc (s, vs) =>
+                match vs with
+                | [v] =>
+                    match retRepl.find? (fun kv => kv.1 == v) with
+                    | some (_, vsNew) => acc ++ expandBoundarySlot s vsNew
+                    | none => acc ++ [(s, [v])]
+                | _ =>
+                    let vs' := vs.foldl (fun a v =>
+                      match retRepl.find? (fun kv => kv.1 == v) with
+                      | some (_, vsNew) => a ++ vsNew
+                      | none => a ++ [v]) []
+                    acc ++ [(s, vs')]) []
+
+        let convAll := inConv ++ outConv
+        if convAll.isEmpty then (c, [])
+        else
+          let newComp : CompositeDef :=
+            { c with
+              boundary := { c.boundary with operands := newBoundOps, results := newBoundRes }
+              body     := { c.body with blocks := blksAfterOut } }
+          (newComp, convAll)
+
+/-- **Universal Structural Region-Op Signature Conversion** (`convertRegionOpSignature`):
+    Converts ANY dynamically illegal structured region-bearing op (`RegionBranchOpInterface` /
+    `LoopLikeOpInterface` such as `scf.for` with `iter_args`, `scf.if`, `scf.while`, `affine.for`)
+    with ARBITRARY nested body ops — supporting both `1:1` (`tensor ↦ memref`) and `1:N`
+    (`complex<f32> ↦ (f32, f32)`) type unpacking:
+    - Converts matching operands (inserts pre-casts `src -> tgt₁, …, tgtₙ`);
+    - Converts matching results (inserts post-casts `tgt₁, …, tgtₙ -> src`);
+    - Converts matching nested region block arguments (prepends `tgt₁, …, tgtₙ -> src` casts);
+    - Converts matching `RegionBranchTerminator` (`scf.yield`) operands (inserts `src -> tgt₁, …, tgtₙ` casts). -/
+def convertRegionOpSignature (typeRules : List TypeConversionRule)
+    (valDom : ValueId → TermConstraint) (castSchema : OpSchema) (pfx : String) (n : IRNode) :
+    Option (List IRNode × List (ValueId × ValueId)) :=
+  if n.regions.isEmpty ||
+     (n.schema.mechanisms.flow.regionBranches.isEmpty && !n.schema.mechanisms.interfaces.isLoopLike) then
+    none
+  else
+    let (newOpVals, preCasts, inConv, _) :=
+      convertValGroupsManyByRules typeRules valDom castSchema pfx "rin" true n.operandVals
+    let (newResVals, postCasts, outConv, _) :=
+      convertValGroupsManyByRules typeRules valDom castSchema pfx "rout" false n.resultVals
+    let (newRegs, regConv) :=
+      (n.regions.zipIdx).foldl (fun (accR, accCv) (reg, ri) =>
+        let (newBlks, blksCv) :=
+          (reg.blocks.zipIdx).foldl (fun (accB, accBCv) (blk, bi) =>
+            -- Block args (supports 1:1 and 1:N unpacking)
+            let (newArgs, baCasts, baCv) :=
+              (blk.args.zipIdx).foldl (fun (aA, aC, aCv) (a, ai) =>
+                let ad := valDom a
+                match matchTypeConversionMany typeRules ad with
+                | some tgtDoms =>
+                    let vsNew :=
+                      if tgtDoms.length == 1 then [s!"%{pfx}_rba_{ri}_{bi}_{ai}"]
+                      else (List.range tgtDoms.length).map (fun j => s!"%{pfx}_rba_{ri}_{bi}_{ai}_{j}")
+                    let cNode := mkCastNode castSchema s!"{pfx}_rba_cast_{ri}_{bi}_{ai}" vsNew [a] tgtDoms [ad]
+                    let cvPairs := vsNew.map (fun vn => (vn, a))
+                    (aA ++ vsNew, aC ++ [cNode], aCv ++ cvPairs)
+                | none => (aA ++ [a], aC, aCv)) ([], [], [])
+            -- RegionBranchTerminator (e.g. scf.yield; supports 1:1 and 1:N unpacking)
+            let (bodyNodes, yCv) :=
+              match blk.nodes.reverse with
+              | [] => (baCasts, [])
+              | last :: revInit =>
+                  if last.schema.mechanisms.flow.isRegionBranchTerminator then
+                    let (newYOps, yCasts, yConv, _) :=
+                      convertValGroupsManyByRules typeRules valDom castSchema s!"{pfx}_r{ri}_b{bi}" "ry" true last.operandVals
+                    let newLast := { last with operandVals := newYOps }
+                    (baCasts ++ revInit.reverse ++ yCasts ++ [newLast], yConv)
+                  else
+                    (baCasts ++ blk.nodes, [])
+            (accB ++ [{ blk with args := newArgs, nodes := bodyNodes }], accBCv ++ baCv ++ yCv)) ([], [])
+        (accR ++ [{ reg with blocks := newBlks }], accCv ++ blksCv)) ([], [])
+    let allConv := inConv ++ outConv ++ regConv
+    if allConv.isEmpty then none
+    else
+      let newN : IRNode := { n with operandVals := newOpVals, resultVals := newResVals, regions := newRegs }
+      some (preCasts ++ [newN] ++ postCasts, allConv)
+
+mutual
+/-- Top-down structural conversion of one dynamically illegal region-bearing op (`scf.for`, `scf.if`, ...). -/
+private def convertRegionOpOnceInRegion (tgt : ConversionTarget) (typeRules : List TypeConversionRule)
+    (valDom : ValueId → TermConstraint) (castSchema : OpSchema) (stepTag : String) (r : IRRegion) :
+    Option (IRRegion × List (ValueId × ValueId)) :=
+  match convertRegionOpOnceInBlocks tgt typeRules valDom castSchema stepTag r.blocks [] with
+  | some (newBlks, cv) => some ({ r with blocks := newBlks }, cv)
+  | none => none
+termination_by sizeOf r
+
+private def convertRegionOpOnceInBlocks (tgt : ConversionTarget) (typeRules : List TypeConversionRule)
+    (valDom : ValueId → TermConstraint) (castSchema : OpSchema) (stepTag : String) :
+    List IRBlock → List IRBlock → Option (List IRBlock × List (ValueId × ValueId))
+  | [], _ => none
+  | b :: bs, prev =>
+      have := b.sizeOf_nodes_lt
+      match convertRegionOpOnceInNodes tgt typeRules valDom castSchema stepTag b.nodes [] with
+      | some (newNodes, cv) => some (prev ++ ({ b with nodes := newNodes } :: bs), cv)
+      | none => convertRegionOpOnceInBlocks tgt typeRules valDom castSchema stepTag bs (prev ++ [b])
+termination_by bs => sizeOf bs
+
+private def convertRegionOpOnceInNodes (tgt : ConversionTarget) (typeRules : List TypeConversionRule)
+    (valDom : ValueId → TermConstraint) (castSchema : OpSchema) (stepTag : String) :
+    List IRNode → List IRNode → Option (List IRNode × List (ValueId × ValueId))
+  | [], _ => none
+  | n :: ns, prev =>
+      have := n.sizeOf_regions_lt
+      let trySelf :=
+        if !tgt.isNodeLegal n then
+          convertRegionOpSignature typeRules valDom castSchema (stepTag ++ "_rsig") n
+        else none
+      match trySelf with
+      | some (replNodes, cv) => some (prev ++ replNodes ++ ns, cv)
+      | none =>
+          match convertRegionOpOnceInRegions tgt typeRules valDom castSchema stepTag n.regions [] with
+          | some (newRegs, cv) => some (prev ++ ({ n with regions := newRegs } :: ns), cv)
+          | none => convertRegionOpOnceInNodes tgt typeRules valDom castSchema stepTag ns (prev ++ [n])
+termination_by ns => sizeOf ns
+
+private def convertRegionOpOnceInRegions (tgt : ConversionTarget) (typeRules : List TypeConversionRule)
+    (valDom : ValueId → TermConstraint) (castSchema : OpSchema) (stepTag : String) :
+    List IRRegion → List IRRegion → Option (List IRRegion × List (ValueId × ValueId))
+  | [], _ => none
+  | r :: rs, prev =>
+      match convertRegionOpOnceInRegion tgt typeRules valDom castSchema stepTag r with
+      | some (newR, cv) => some (prev ++ (newR :: rs), cv)
+      | none => convertRegionOpOnceInRegions tgt typeRules valDom castSchema stepTag rs (prev ++ [r])
+termination_by rs => sizeOf rs
+end
+
+/-- Helper: replace an element at index `idx` in a list. -/
+private def setAtIdx (xs : List α) (idx : Nat) (v : α) : List α :=
+  (xs.zipIdx).map (fun (x, i) => if i == idx then v else x)
+
+/-- Helper: convert one block (if it is the target block `tbi`) and rewrite its terminator
+    if it branches to `tgtBid`, supporting both `1:1` and `1:N` unpacking. -/
+private def convertOneCfgBlockStep (valDom : ValueId → TermConstraint) (castSchema : OpSchema)
+    (pfx : String) (tbi : Nat) (tgtBid : BlockId) (convArgs : List (Nat × List TermConstraint))
+    (blk : IRBlock) (bi : Nat) : IRBlock × List (ValueId × ValueId) :=
+  -- 1. If this is the target block, convert its block args (1:1 or 1:N) and prepend casts
+  let (blk1, baCv) :=
+    if bi == tbi then
+      let (newArgs, baCasts, cv) :=
+        (blk.args.zipIdx).foldl (fun (aA, aC, aCv) (a, ai) =>
+          match convArgs.find? (fun p => p.1 == ai) with
+          | some (_, tgtDoms) =>
+              let vsNew :=
+                if tgtDoms.length == 1 then [s!"%{pfx}_cba_{bi}_{ai}"]
+                else (List.range tgtDoms.length).map (fun j => s!"%{pfx}_cba_{bi}_{ai}_{j}")
+              let cNode := mkCastNode castSchema s!"{pfx}_cba_cast_{bi}_{ai}" vsNew [a] tgtDoms [valDom a]
+              let cvPairs := vsNew.map (fun vn => (vn, a))
+              (aA ++ vsNew, aC ++ [cNode], aCv ++ cvPairs)
+          | none => (aA ++ [a], aC, aCv)) ([], [], [])
+      ({ blk with args := newArgs, nodes := baCasts ++ blk.nodes }, cv)
+    else (blk, [])
+  -- 2. Rewrite predecessor terminator successors targeting `tgtBid` (1:1 or 1:N)
+  let (blk2, predCv) :=
+    match blk1.nodes.reverse with
+    | [] => (blk1, [])
+    | termOp :: revInit =>
+        if termOp.successors.any (fun s => s.1 == tgtBid) then
+          let nSucc := termOp.successors.length
+          let opPrefixLen := termOp.operandVals.length - nSucc
+          let (newSuccs, newOpVals, preCasts, sCv) :=
+            (termOp.successors.zipIdx).foldl (fun (aS, aOps, aCs, aCv) ((dstId, sArgs), si) =>
+              if dstId != tgtBid then
+                (aS ++ [(dstId, sArgs)], aOps, aCs, aCv)
+              else
+                let (newSArgs, castsHere, cvHere) :=
+                  (sArgs.zipIdx).foldl (fun (bA, bC, bCv) (sv, ai) =>
+                    match convArgs.find? (fun p => p.1 == ai) with
+                    | some (_, tgtDoms) =>
+                        let svsNew :=
+                          if tgtDoms.length == 1 then [s!"%{pfx}_csu_{bi}_{si}_{ai}"]
+                          else (List.range tgtDoms.length).map (fun j => s!"%{pfx}_csu_{bi}_{si}_{ai}_{j}")
+                        let cNode := mkCastNode castSchema s!"{pfx}_csu_cast_{bi}_{si}_{ai}" [sv] svsNew [valDom sv] tgtDoms
+                        let cvPairs := svsNew.map (fun vn => (vn, sv))
+                        (bA ++ svsNew, bC ++ [cNode], bCv ++ cvPairs)
+                    | none => (bA ++ [sv], bC, bCv)) ([], [], [])
+                let aOps' :=
+                  if opPrefixLen + si < aOps.length then
+                    setAtIdx aOps (opPrefixLen + si) newSArgs
+                  else aOps
+                (aS ++ [(dstId, newSArgs)], aOps', aCs ++ castsHere, aCv ++ cvHere))
+              ([], termOp.operandVals, [], [])
+          let newTerm := { termOp with operandVals := newOpVals, successors := newSuccs }
+          ({ blk1 with nodes := revInit.reverse ++ preCasts ++ [newTerm] }, sCv)
+        else (blk1, [])
+  (blk2, baCv ++ predCv)
+
+/-- Convert one non-entry CFG block's arguments matching `typeRules` in `r.blocks`
+    — supporting both `1:1` and `1:N` type unpacking — and insert matching `src -> tgt₁, …, tgtₙ`
+    casts on every predecessor `BranchOpInterface` terminator (`cf.br`, `cf.cond_br`, etc.)
+    targeting that block. -/
+def convertOneCfgBlockInList (typeRules : List TypeConversionRule)
+    (valDom : ValueId → TermConstraint) (castSchema : OpSchema) (pfx : String)
+    (blks : List IRBlock) : Option (List IRBlock × List (ValueId × ValueId)) :=
+  match blks with
+  | [] | [_] => none
+  | _entry :: rest =>
+      let targetBlk? : Option (Nat × IRBlock × List (Nat × List TermConstraint)) :=
+        (rest.zipIdx).findSome? fun (b, idx0) =>
+          let bi := idx0 + 1
+          let convArgs :=
+            (b.args.zipIdx).filterMap fun (a, ai) =>
+              (matchTypeConversionMany typeRules (valDom a)).map (fun tds => (ai, tds))
+          if convArgs.isEmpty then none else some (bi, b, convArgs)
+      match targetBlk? with
+      | none => none
+      | some (tbi, tblk, convArgs) =>
+          let tgtBid := tblk.id
+          let (newBlks, allConv) :=
+            (blks.zipIdx).foldl (fun (accB, accCv) (blk, bi) =>
+              let (blk2, cv) := convertOneCfgBlockStep valDom castSchema pfx tbi tgtBid convArgs blk bi
+              (accB ++ [blk2], accCv ++ cv)) ([], [])
+          some (newBlks, allConv)
+
+mutual
+/-- Recursively convert one non-entry CFG block's arguments (`cf.br`/`cf.cond_br`) in a region. -/
+private def convertCfgOnceInRegion (typeRules : List TypeConversionRule)
+    (valDom : ValueId → TermConstraint) (castSchema : OpSchema) (stepTag : String) (r : IRRegion) :
+    Option (IRRegion × List (ValueId × ValueId)) :=
+  match convertOneCfgBlockInList typeRules valDom castSchema (stepTag ++ "_cfg") r.blocks with
+  | some (newBlks, cv) => some ({ r with blocks := newBlks }, cv)
+  | none =>
+      match convertCfgOnceInBlocks typeRules valDom castSchema stepTag r.blocks [] with
+      | some (newBlks, cv) => some ({ r with blocks := newBlks }, cv)
+      | none => none
+termination_by sizeOf r
+
+private def convertCfgOnceInBlocks (typeRules : List TypeConversionRule)
+    (valDom : ValueId → TermConstraint) (castSchema : OpSchema) (stepTag : String) :
+    List IRBlock → List IRBlock → Option (List IRBlock × List (ValueId × ValueId))
+  | [], _ => none
+  | b :: bs, prev =>
+      have := b.sizeOf_nodes_lt
+      match convertCfgOnceInNodes typeRules valDom castSchema stepTag b.nodes [] with
+      | some (newNodes, cv) => some (prev ++ ({ b with nodes := newNodes } :: bs), cv)
+      | none => convertCfgOnceInBlocks typeRules valDom castSchema stepTag bs (prev ++ [b])
+termination_by bs => sizeOf bs
+
+private def convertCfgOnceInNodes (typeRules : List TypeConversionRule)
+    (valDom : ValueId → TermConstraint) (castSchema : OpSchema) (stepTag : String) :
+    List IRNode → List IRNode → Option (List IRNode × List (ValueId × ValueId))
+  | [], _ => none
+  | n :: ns, prev =>
+      have := n.sizeOf_regions_lt
+      match convertCfgOnceInRegions typeRules valDom castSchema stepTag n.regions [] with
+      | some (newRegs, cv) => some (prev ++ ({ n with regions := newRegs } :: ns), cv)
+      | none => convertCfgOnceInNodes typeRules valDom castSchema stepTag ns (prev ++ [n])
+termination_by ns => sizeOf ns
+
+private def convertCfgOnceInRegions (typeRules : List TypeConversionRule)
+    (valDom : ValueId → TermConstraint) (castSchema : OpSchema) (stepTag : String) :
+    List IRRegion → List IRRegion → Option (List IRRegion × List (ValueId × ValueId))
+  | [], _ => none
+  | r :: rs, prev =>
+      match convertCfgOnceInRegion typeRules valDom castSchema stepTag r with
+      | some (newR, cv) => some (prev ++ (newR :: rs), cv)
+      | none => convertCfgOnceInRegions typeRules valDom castSchema stepTag rs (prev ++ [r])
+termination_by rs => sizeOf rs
+end
+
+/-- Structured report returned by the Lean 4 Executable Dialect Conversion Driver. -/
+structure DialectConversionReport where
+  converted           : Bool
+  fullyLegal          : Bool
+  castFree            : Bool
+  rolledBack          : Bool                    := false
+  stepsApplied        : Nat
+  castsCancelled      : Nat
+  appliedMorphisms    : List String
+  rejectedMorphisms   : List String
+  remainingIllegalOps : List OpName
+  convertedValues     : List (ValueId × ValueId) := []
+  host                : CompositeDef
+  wfReport            : WFReport
+  deriving Repr
+
+/-- Compute the active `(ConversionTarget, valDom)` for `cur`, invoking `inferHostValueDomains`
+    whenever `targetSpec.dynamicRules` or `targetSpec.typeConversions` is non-empty. -/
+def targetForHost (targetSpec : ConversionTargetSpec) (cur : CompositeDef) :
+    ConversionTarget × (ValueId → TermConstraint) :=
+  if targetSpec.dynamicRules.isEmpty && targetSpec.typeConversions.isEmpty then
+    (targetSpec.toConversionTarget, fun _ => .any)
+  else
+    let valDom := inferHostValueDomains cur 8
+    (targetSpec.toConversionTargetWithDoms valDom, valDom)
+
+private def dialectConvStepOnce (targetSpec : ConversionTargetSpec)
+    (certified : List CertifiedMorphism) (castSchema : OpSchema) (step : Nat)
+    (cur : CompositeDef) : Option (String × IRRegion × List (ValueId × ValueId)) :=
+  let (tgt, valDom) := targetForHost targetSpec cur
+  let boundaryRes := cur.boundary.results.foldl (fun acc (_, vs) => acc ++ vs) []
+  let stepTag := s!"c{step}"
+  match convertOnceInRegion tgt valDom certified castSchema stepTag boundaryRes cur.body with
+  | some (mname, newBody) => some (mname, newBody, [])
+  | none =>
+      if targetSpec.typeConversions.isEmpty then none
+      else
+        match convertRegionOpOnceInRegion tgt targetSpec.typeConversions valDom castSchema stepTag cur.body with
+        | some (newBody, cv) => some ("structural:region_sig", newBody, cv)
+        | none =>
+            match convertCfgOnceInRegion targetSpec.typeConversions valDom castSchema stepTag cur.body with
+            | some (newBody, cv) => some ("structural:cfg_block_args", newBody, cv)
+            | none => none
+
+private def dialectConvLoop (targetSpec : ConversionTargetSpec) (certified : List CertifiedMorphism)
+    (castSchema : OpSchema) :
+    Nat → Nat → CompositeDef → WFReport → List String → List (ValueId × ValueId) →
+    CompositeDef × WFReport × Nat × List String × List (ValueId × ValueId)
+  | 0, step, cur, curWF, applied, convVals => (cur, curWF, step, applied, convVals)
+  | fuel' + 1, step, cur, curWF, applied, convVals =>
+      match dialectConvStepOnce targetSpec certified castSchema step cur with
+      | none => (cur, curWF, step, applied, convVals)
+      | some (mname, newBody, newCv) =>
+          let cand : CompositeDef := { cur with body := newBody }
+          let candWF := diagnoseCompositeWF cand
+          if candWF.wellFormed then
+            dialectConvLoop targetSpec certified castSchema fuel' (step + 1) cand candWF
+              (applied ++ [mname]) (convVals ++ newCv)
+          else
+            (cur, curWF, step, applied, convVals)
+
+private def castCancelLoop :
+    Nat → Nat → CompositeDef → WFReport → CompositeDef × WFReport × Nat
+  | 0, cancelled, cur, curWF => (cur, curWF, cancelled)
+  | fuel' + 1, cancelled, cur, curWF =>
+      let boundaryRes := cur.boundary.results.foldl (fun acc (_, vs) => acc ++ vs) []
+      match cancelOneCastPairInRegion boundaryRes cur.body with
+      | none => (cur, curWF, cancelled)
+      | some (newBody, subst) =>
+          let cand : CompositeDef :=
+            { cur with
+              boundary := substBoundaryResults subst cur.boundary
+              body     := newBody }
+          let candWF := diagnoseCompositeWF cand
+          if candWF.wellFormed then
+            castCancelLoop fuel' (cancelled + 1) cand candWF
+          else
+            (cur, curWF, cancelled)
+
+private theorem dialectConvLoop_wf_eq (targetSpec : ConversionTargetSpec)
+    (certified : List CertifiedMorphism) (castSchema : OpSchema)
+    (fuel step : Nat) (cur : CompositeDef) (curWF : WFReport)
+    (applied : List String) (convVals : List (ValueId × ValueId))
+    (heq : curWF = diagnoseCompositeWF cur) :
+    let r := dialectConvLoop targetSpec certified castSchema fuel step cur curWF applied convVals
+    r.2.1 = diagnoseCompositeWF r.1 := by
+  induction fuel generalizing step cur curWF applied convVals with
+  | zero => exact heq
+  | succ f' ih =>
+      unfold dialectConvLoop
+      dsimp only
+      cases dialectConvStepOnce targetSpec certified castSchema step cur with
+      | none => exact heq
+      | some hit =>
+          rcases hit with ⟨mname, newBody, newCv⟩
+          dsimp only
+          split
+          · exact ih (step + 1) { cur with body := newBody } (diagnoseCompositeWF { cur with body := newBody })
+              (applied ++ [mname]) (convVals ++ newCv) rfl
+          · exact heq
+
+private theorem dialectConvLoop_wf_preserved (targetSpec : ConversionTargetSpec)
+    (certified : List CertifiedMorphism) (castSchema : OpSchema)
+    (fuel step : Nat) (cur : CompositeDef) (curWF : WFReport)
+    (applied : List String) (convVals : List (ValueId × ValueId))
+    (hwf : checkCompositeWF cur = true) :
+    checkCompositeWF (dialectConvLoop targetSpec certified castSchema fuel step cur curWF applied convVals).1 = true := by
+  induction fuel generalizing step cur curWF applied convVals with
+  | zero => exact hwf
+  | succ f' ih =>
+      unfold dialectConvLoop
+      dsimp only
+      cases dialectConvStepOnce targetSpec certified castSchema step cur with
+      | none => exact hwf
+      | some hit =>
+          rcases hit with ⟨mname, newBody, newCv⟩
+          dsimp only
+          split
+          · rename_i hcand
+            exact ih (step + 1) { cur with body := newBody } (diagnoseCompositeWF { cur with body := newBody })
+              (applied ++ [mname]) (convVals ++ newCv) (diagnoseCompositeWF_sound _ hcand).1
+          · exact hwf
+
+private theorem castCancelLoop_wf_eq
+    (fuel cancelled : Nat) (cur : CompositeDef) (curWF : WFReport)
+    (heq : curWF = diagnoseCompositeWF cur) :
+    let r := castCancelLoop fuel cancelled cur curWF
+    r.2.1 = diagnoseCompositeWF r.1 := by
+  induction fuel generalizing cancelled cur curWF with
+  | zero => exact heq
+  | succ f' ih =>
+      unfold castCancelLoop
+      dsimp only
+      cases cancelOneCastPairInRegion (cur.boundary.results.foldl (fun acc (_, vs) => acc ++ vs) []) cur.body with
+      | none => exact heq
+      | some hit =>
+          rcases hit with ⟨newBody, subst⟩
+          dsimp only
+          split
+          · exact ih (cancelled + 1)
+              { cur with boundary := substBoundaryResults subst cur.boundary, body := newBody }
+              (diagnoseCompositeWF { cur with boundary := substBoundaryResults subst cur.boundary, body := newBody })
+              rfl
+          · exact heq
+
+private theorem castCancelLoop_wf_preserved
+    (fuel cancelled : Nat) (cur : CompositeDef) (curWF : WFReport)
+    (hwf : checkCompositeWF cur = true) :
+    checkCompositeWF (castCancelLoop fuel cancelled cur curWF).1 = true := by
+  induction fuel generalizing cancelled cur curWF with
+  | zero => exact hwf
+  | succ f' ih =>
+      unfold castCancelLoop
+      dsimp only
+      cases cancelOneCastPairInRegion (cur.boundary.results.foldl (fun acc (_, vs) => acc ++ vs) []) cur.body with
+      | none => exact hwf
+      | some hit =>
+          rcases hit with ⟨newBody, subst⟩
+          dsimp only
+          split
+          · rename_i hcand
+            exact ih (cancelled + 1)
+              { cur with boundary := substBoundaryResults subst cur.boundary, body := newBody }
+              (diagnoseCompositeWF { cur with boundary := substBoundaryResults subst cur.boundary, body := newBody })
+              (diagnoseCompositeWF_sound _ hcand).1
+          · exact hwf
+
+private def certifyMorphisms (morphisms : List GraphMorphism) : List CertifiedMorphism :=
+  morphisms.filterMap fun gm =>
+    if (checkGraphMorphism gm).valid then
+      let dL := deriveComposite gm.lhs gm.rounds
+      let dR := deriveComposite gm.rhs gm.rounds
+      some { gm        := gm
+             lhsOpDom  := flatSlotDomains dL.schema.formula.core dL.schema.operands
+             lhsResDom := flatSlotDomains dL.schema.formula.core dL.schema.results
+             rhsOpDom  := flatSlotDomains dR.schema.formula.core dR.schema.operands
+             rhsResDom := flatSlotDomains dR.schema.formula.core dR.schema.results }
+    else none
+
+/-- Compute `(slotIdx, srcDom, tgtDom)` entries for every position in `doms` matching `typeRules`. -/
+def computeConvertedSigMap (typeRules : List TypeConversionRule) (doms : List TermConstraint) :
+    List (Nat × TermConstraint × TermConstraint) :=
+  (doms.zipIdx).filterMap fun (d, i) =>
+    (matchTypeConversion typeRules d).map (fun tgt => (i, d, tgt))
+
+/-- Rewrite flat positions in grouped value lists (`operandVals` or `resultVals`) according to
+    an index map `(flatIdx, srcDom, tgtDom)`, preserving every slot group's exact arity while
+    materializing domain-specialized casts (`src -> tgt` if `isInput`, `tgt -> src` otherwise). -/
+def rewriteValGroupsByIndexMap (convMap : List (Nat × TermConstraint × TermConstraint))
+    (valDom : ValueId → TermConstraint) (castSchema : OpSchema)
+    (pfx tag : String) (isInput : Bool) (groups : List (List ValueId)) :
+    List (List ValueId) × List IRNode × List (ValueId × ValueId) :=
+  let rec go (idx : Nat) :
+      List (List ValueId) → List (List ValueId) × List IRNode × List (ValueId × ValueId)
+    | [] => ([], [], [])
+    | grp :: grps =>
+        let (newGrp, grpCasts, grpConv, nextIdx) :=
+          grp.foldl (fun (accVs, accCs, accCv, k) v =>
+            match convMap.find? (fun e => e.1 == k) with
+            | some (_, srcDom, tgtDom) =>
+                let vd := pickDom (valDom v) srcDom
+                let vNew := s!"%{pfx}_{tag}_{k}"
+                let cNode :=
+                  if isInput then
+                    mkCastNode castSchema s!"{pfx}_{tag}_cast_{k}" [v] [vNew] [vd] [tgtDom]
+                  else
+                    mkCastNode castSchema s!"{pfx}_{tag}_cast_{k}" [vNew] [v] [tgtDom] [vd]
+                (accVs ++ [vNew], accCs ++ [cNode], accCv ++ [(vNew, v)], k + 1)
+            | none => (accVs ++ [v], accCs, accCv, k + 1)) ([], [], [], idx)
+        let (restGrps, restCs, restCv) := go nextIdx grps
+        (newGrp :: restGrps, grpCasts ++ restCs, grpConv ++ restCv)
+  go 0 groups
+
+private theorem rewriteValGroup_foldl_len
+    (convMap : List (Nat × TermConstraint × TermConstraint))
+    (valDom : ValueId → TermConstraint) (castSchema : OpSchema)
+    (pfx tag : String) (isInput : Bool) :
+    ∀ (grp : List ValueId) (accVs : List ValueId) (accCs : List IRNode)
+      (accCv : List (ValueId × ValueId)) (idx : Nat),
+      (grp.foldl (fun (st : List ValueId × List IRNode × List (ValueId × ValueId) × Nat) v =>
+        let (aV, aC, aCv, k) := st
+        match convMap.find? (fun e => e.1 == k) with
+        | some (_, srcDom, tgtDom) =>
+            let vd := pickDom (valDom v) srcDom
+            let vNew := s!"%{pfx}_{tag}_{k}"
+            let cNode :=
+              if isInput then
+                mkCastNode castSchema s!"{pfx}_{tag}_cast_{k}" [v] [vNew] [vd] [tgtDom]
+              else
+                mkCastNode castSchema s!"{pfx}_{tag}_cast_{k}" [vNew] [v] [tgtDom] [vd]
+            (aV ++ [vNew], aC ++ [cNode], aCv ++ [(vNew, v)], k + 1)
+        | none => (aV ++ [v], aC, aCv, k + 1)) (accVs, accCs, accCv, idx)).1.length =
+      accVs.length + grp.length
+  | [], accVs, _, _, _ => by simp
+  | v :: vs, accVs, accCs, accCv, idx => by
+      simp only [List.foldl_cons]
+      cases hfind : convMap.find? (fun e => e.1 == idx) with
+      | none =>
+          dsimp only
+          rw [rewriteValGroup_foldl_len convMap valDom castSchema pfx tag isInput vs]
+          simp [List.length_append]
+          omega
+      | some e =>
+          rcases e with ⟨_, srcDom, tgtDom⟩
+          dsimp only
+          rw [rewriteValGroup_foldl_len convMap valDom castSchema pfx tag isInput vs]
+          simp [List.length_append]
+          omega
+
+/-- **Theorem 20 (`convertModuleCallables` Co-Conversion Soundness & Arity Preservation)**:
+    1. Every entry `(idx, srcDom, tgtDom) ∈ computeConvertedSigMap typeRules doms` satisfies
+       `idx < doms.length`, `doms[idx]? = some srcDom`, and `∃ r ∈ typeRules` with
+       `r.targetDomain = tgtDom` whose `sourceDomain` semantically subsumes `srcDom`;
+    2. `rewriteValGroupsByIndexMap` preserves EVERY operand/result segment group's exact arity
+       (`(res.1).map List.length = groups.map List.length`), ensuring L5 call-site arity coherence. -/
+theorem convertModuleCallables_sound (typeRules : List TypeConversionRule)
+    (doms : List TermConstraint) :
+    (∀ idx srcDom tgtDom,
+      (idx, srcDom, tgtDom) ∈ computeConvertedSigMap typeRules doms →
+      idx < doms.length ∧ doms[idx]? = some srcDom ∧
+      ∃ r ∈ typeRules, r.targetDomain = tgtDom ∧
+        ∀ ρ t, satTermC ρ t srcDom → satTermC ρ t r.sourceDomain) ∧
+    (∀ convMap valDom castSchema pfx tag isInput groups,
+      (rewriteValGroupsByIndexMap convMap valDom castSchema pfx tag isInput groups).1.map List.length =
+      groups.map List.length) := by
+  constructor
+  · intro idx srcDom tgtDom hmem
+    unfold computeConvertedSigMap at hmem
+    rw [List.mem_filterMap] at hmem
+    rcases hmem with ⟨⟨d, i⟩, hzip, hmap⟩
+    dsimp only at hmap
+    cases hm : matchTypeConversion typeRules d with
+    | none => rw [hm] at hmap; cases hmap
+    | some td =>
+        rw [hm] at hmap
+        simp only [Option.map_some, Option.some.injEq, Prod.mk.injEq] at hmap
+        rcases hmap with ⟨rfl, rfl, rfl⟩
+        have hlt : i < doms.length := by
+          have := List.mem_zipIdx hzip
+          omega
+        have hget : doms[i]? = some d := by
+          have hpair := List.mem_zipIdx hzip
+          rw [List.getElem?_eq_getElem hlt]
+          congr 1
+          simpa using hpair.2.2.symm
+        exact ⟨hlt, hget, matchTypeConversion_sound typeRules d td hm⟩
+  · intro convMap valDom castSchema pfx tag isInput groups
+    unfold rewriteValGroupsByIndexMap
+    suffices ∀ (idx : Nat) (gs : List (List ValueId)),
+        (rewriteValGroupsByIndexMap.go convMap valDom castSchema pfx tag isInput idx gs).1.map List.length =
+        gs.map List.length from this 0 groups
+    intro idx gs
+    induction gs generalizing idx with
+    | nil => rfl
+    | cons grp grps ih =>
+        simp only [rewriteValGroupsByIndexMap.go, List.map_cons, List.cons.injEq]
+        refine ⟨?_, ih _⟩
+        have hlen := rewriteValGroup_foldl_len convMap valDom castSchema pfx tag isInput grp [] [] [] idx
+        simpa using hlen
+
+/-- Compute `(slotIdx, srcDom, tgtDoms)` entries for every position in `doms` matching
+    `typeRules` (supporting both `1:1` and `1:N` type unpacking). -/
+def computeConvertedSigMapMany (typeRules : List TypeConversionRule) (doms : List TermConstraint) :
+    List (Nat × TermConstraint × List TermConstraint) :=
+  (doms.zipIdx).filterMap fun (d, i) =>
+    (matchTypeConversionMany typeRules d).map (fun tgts => (i, d, tgts))
+
+/-- Rewrite flat positions in grouped value lists (`operandVals` or `resultVals`) according to
+    a `1:N` index map `(flatIdx, srcDom, tgtDoms)`, preserving the exact number of slot groups
+    while expanding each matched `1:N` value into `N` fresh values via a single `1:N` (or `N:1`)
+    domain-specialized `builtin.unrealized_conversion_cast`. -/
+def rewriteValGroupsManyByIndexMap (convMap : List (Nat × TermConstraint × List TermConstraint))
+    (valDom : ValueId → TermConstraint) (castSchema : OpSchema)
+    (pfx tag : String) (isInput : Bool) (groups : List (List ValueId)) :
+    List (List ValueId) × List IRNode × List (ValueId × ValueId) :=
+  let rec go (idx : Nat) :
+      List (List ValueId) → List (List ValueId) × List IRNode × List (ValueId × ValueId)
+    | [] => ([], [], [])
+    | grp :: grps =>
+        let (newGrp, grpCasts, grpConv, nextIdx) :=
+          grp.foldl (fun (accVs, accCs, accCv, k) v =>
+            match convMap.find? (fun e => e.1 == k) with
+            | some (_, srcDom, tgtDoms) =>
+                let vd := pickDom (valDom v) srcDom
+                let vsNew :=
+                  if tgtDoms.length == 1 then [s!"%{pfx}_{tag}_{k}"]
+                  else (List.range tgtDoms.length).map (fun j => s!"%{pfx}_{tag}_{k}_{j}")
+                let cNode :=
+                  if isInput then
+                    mkCastNode castSchema s!"{pfx}_{tag}_cast_{k}" [v] vsNew [vd] tgtDoms
+                  else
+                    mkCastNode castSchema s!"{pfx}_{tag}_cast_{k}" vsNew [v] tgtDoms [vd]
+                let cvPairs := vsNew.map (fun vn => (vn, v))
+                (accVs ++ vsNew, accCs ++ [cNode], accCv ++ cvPairs, k + 1)
+            | none => (accVs ++ [v], accCs, accCv, k + 1)) ([], [], [], idx)
+        let (restGrps, restCs, restCv) := go nextIdx grps
+        (newGrp :: restGrps, grpCasts ++ restCs, grpConv ++ restCv)
+  go 0 groups
+
+/-- **Theorem 22 (`1:N` Module Callable & Call-Site Co-Conversion Soundness)**:
+    1. Every entry `(idx, srcDom, tgtDoms) ∈ computeConvertedSigMapMany typeRules doms`
+       has `idx < doms.length`, `doms[idx]? = some srcDom`, `tgtDoms ≠ []`, and `∃ r ∈ typeRules`
+       with `r.effectiveTargets = tgtDoms` whose `sourceDomain` semantically subsumes `srcDom`;
+    2. `rewriteValGroupsManyByIndexMap` preserves the exact number of operand/result slot groups
+       (`(res.1).length = groups.length`), ensuring L3 segment-count coherence under arbitrary `1:N`
+       type unpacking. -/
+theorem convertModuleCallablesMany_sound (typeRules : List TypeConversionRule)
+    (doms : List TermConstraint) :
+    (∀ idx srcDom tgtDoms,
+      (idx, srcDom, tgtDoms) ∈ computeConvertedSigMapMany typeRules doms →
+      idx < doms.length ∧ doms[idx]? = some srcDom ∧ tgtDoms ≠ [] ∧
+      ∃ r ∈ typeRules, r.effectiveTargets = tgtDoms ∧
+        ∀ ρ t, satTermC ρ t srcDom → satTermC ρ t r.sourceDomain) ∧
+    (∀ convMap valDom castSchema pfx tag isInput groups,
+      (rewriteValGroupsManyByIndexMap convMap valDom castSchema pfx tag isInput groups).1.length =
+      groups.length) := by
+  constructor
+  · intro idx srcDom tgtDoms hmem
+    unfold computeConvertedSigMapMany at hmem
+    rw [List.mem_filterMap] at hmem
+    rcases hmem with ⟨⟨d, i⟩, hzip, hmap⟩
+    dsimp only at hmap
+    cases hm : matchTypeConversionMany typeRules d with
+    | none => rw [hm] at hmap; cases hmap
+    | some tds =>
+        rw [hm] at hmap
+        simp only [Option.map_some, Option.some.injEq, Prod.mk.injEq] at hmap
+        rcases hmap with ⟨rfl, rfl, rfl⟩
+        have hlt : i < doms.length := by
+          have := List.mem_zipIdx hzip
+          omega
+        have hget : doms[i]? = some d := by
+          have hpair := List.mem_zipIdx hzip
+          rw [List.getElem?_eq_getElem hlt]
+          congr 1
+          simpa using hpair.2.2.symm
+        obtain ⟨hne, hrule⟩ := matchTypeConversionMany_sound typeRules d tds hm
+        exact ⟨hlt, hget, hne, hrule⟩
+  · intro convMap valDom castSchema pfx tag isInput groups
+    unfold rewriteValGroupsManyByIndexMap
+    suffices ∀ (idx : Nat) (gs : List (List ValueId)),
+        (rewriteValGroupsManyByIndexMap.go convMap valDom castSchema pfx tag isInput idx gs).1.length =
+        gs.length from this 0 groups
+    intro idx gs
+    induction gs generalizing idx with
+    | nil => rfl
+    | cons grp grps ih =>
+        simp only [rewriteValGroupsManyByIndexMap.go, List.length_cons]
+        rw [ih]
+
+private def valDomWithFallback (valDom : ValueId → TermConstraint) (v : ValueId)
+    (sigFallback? : Option Term) : TermConstraint :=
+  let vd := valDom v
+  if vd != .any then vd
+  else match sigFallback? with
+    | some t => .eqConst t
+    | none   => .any
+
+private abbrev ModuleSigEntry :=
+  String × List (Nat × TermConstraint × List TermConstraint) × List (Nat × TermConstraint × List TermConstraint)
+
+private def expandSigTypes (convMap : List (Nat × TermConstraint × List TermConstraint))
+    (origTys : List Term) : List Term :=
+  (origTys.zipIdx).foldl (fun acc (t, i) =>
+    match convMap.find? (fun e => e.1 == i) with
+    | some (_, _, tgtDoms) =>
+        acc ++ tgtDoms.map (fun td =>
+          match td with
+          | .eqConst tc => tc
+          | .base d nm => .ctor d nm []
+          | .param d nm _ => .ctor d nm []
+          | _ => t)
+    | none => acc ++ [t]) []
+
+private def updateCallableFnTypeProp (n : IRNode) (fnSig? : Option FunctionSig)
+    (inMap outMap : List (Nat × TermConstraint × List TermConstraint)) : IRNode :=
+  match fnSig? with
+  | none => n
+  | some sig =>
+      let newIns  := expandSigTypes inMap sig.inputs
+      let newOuts := expandSigTypes outMap sig.outputs
+      setNodeProp n "function_type" (.ctor "builtin" "fn" [.list newIns, .list newOuts])
+
+private def convertCallableNode (typeRules : List TypeConversionRule)
+    (valDom : ValueId → TermConstraint) (castSchema : OpSchema)
+    (fnIdx : Nat) (n : IRNode) :
+    IRNode × Option ModuleSigEntry × List (ValueId × ValueId) :=
+  match n.schema.mechanisms.symbol.callable?, n.schema.mechanisms.symbol.symbolDef? with
+  | some cal, some _ =>
+      let symName? : Option String :=
+        match getNodeProp n "sym_name" with
+        | some (.atom (.str s)) => some s
+        | _ => none
+      let fnSig? : Option FunctionSig :=
+        (getNodeProp n "function_type").bind decodeFunctionSig?
+      match n.regions[cal.regionIdx]? with
+      | some r =>
+          match r.blocks with
+          | [] =>
+              -- External bodyless declaration (e.g. `func.func private @ext(...)`): record converted sig
+              match symName?, fnSig? with
+              | some sname, some sig =>
+                  let inMap  := computeConvertedSigMapMany typeRules (sig.inputs.map .eqConst)
+                  let outMap := computeConvertedSigMapMany typeRules (sig.outputs.map .eqConst)
+                  if inMap.isEmpty && outMap.isEmpty then (n, none, [])
+                  else (updateCallableFnTypeProp n fnSig? inMap outMap, some (sname, inMap, outMap), [])
+              | _, _ => (n, none, [])
+          | b0 :: restBlks =>
+              let inDoms := (b0.args.zipIdx).map fun (v, i) =>
+                valDomWithFallback valDom v (fnSig?.bind fun s => s.inputs[i]?)
+              let inMap := computeConvertedSigMapMany typeRules inDoms
+              let (newArgs, inCasts, inCv) :=
+                (b0.args.zipIdx).foldl (fun (aA, aC, aCv) (v, i) =>
+                  match inMap.find? (fun e => e.1 == i) with
+                  | some (_, srcDom, tgtDoms) =>
+                      let vsNew :=
+                        if tgtDoms.length == 1 then [s!"%mod_fn{fnIdx}_arg_{i}"]
+                        else (List.range tgtDoms.length).map (fun j => s!"%mod_fn{fnIdx}_arg_{i}_{j}")
+                      let cNode := mkCastNode castSchema s!"mod_fn{fnIdx}_incast_{i}" vsNew [v] tgtDoms [srcDom]
+                      let cvPairs := vsNew.map (fun vn => (vn, v))
+                      (aA ++ vsNew, aC ++ [cNode], aCv ++ cvPairs)
+                  | none => (aA ++ [v], aC, aCv)) ([], [], [])
+              let b0' : IRBlock := { b0 with args := newArgs, nodes := inCasts ++ b0.nodes }
+              let blksAfterIn := b0' :: restBlks
+              let firstRetFlat : List ValueId :=
+                (blksAfterIn.findSome? fun blk =>
+                  match blk.nodes.reverse with
+                  | last :: _ =>
+                      if last.schema.mechanisms.placement.returnLike then
+                        some (last.operandVals.foldl (fun a g => a ++ g) [])
+                      else none
+                  | [] => none).getD []
+              let outDoms := (firstRetFlat.zipIdx).map fun (v, j) =>
+                valDomWithFallback valDom v (fnSig?.bind fun s => s.outputs[j]?)
+              let outMap := computeConvertedSigMapMany typeRules outDoms
+              if inMap.isEmpty && outMap.isEmpty then (n, none, [])
+              else
+                let (blksAfterOut, outCv) :=
+                  (blksAfterIn.zipIdx).foldl (fun (accB, accCv) (blk, bi) =>
+                    match blk.nodes.reverse with
+                    | [] => (accB ++ [blk], accCv)
+                    | last :: revInit =>
+                        if last.schema.mechanisms.placement.returnLike then
+                          let (newOps, outCasts, rCv) :=
+                            rewriteValGroupsManyByIndexMap outMap valDom castSchema
+                              s!"mod_fn{fnIdx}_r{bi}" "ret" true last.operandVals
+                          let newLast := { last with operandVals := newOps }
+                          (accB ++ [{ blk with nodes := revInit.reverse ++ outCasts ++ [newLast] }], accCv ++ rCv)
+                        else
+                          (accB ++ [blk], accCv)) ([], [])
+                let newReg : IRRegion := { r with blocks := blksAfterOut }
+                let newN0 : IRNode := { n with regions := setAtIdx n.regions cal.regionIdx newReg }
+                let newN : IRNode := updateCallableFnTypeProp newN0 fnSig? inMap outMap
+                let sigEntry := symName?.map fun sname => (sname, inMap, outMap)
+                (newN, sigEntry, inCv ++ outCv)
+      | none => (n, none, [])
+  | _, _ => (n, none, [])
+
+private def lookupNodeCalleeSig (sigMap : List ModuleSigEntry) (n : IRNode) : Option ModuleSigEntry :=
+  n.schema.mechanisms.symbol.symbolUses.findSome? fun u =>
+    match getNodeProp n u.propVar with
+    | some (.atom (.symRef [calleeName])) => sigMap.find? (fun e => e.1 == calleeName)
+    | _ => none
+
+mutual
+private def rewriteCallSitesInRegion (sigMap : List ModuleSigEntry)
+    (valDom : ValueId → TermConstraint) (castSchema : OpSchema) (pfx : String)
+    (r : IRRegion) : IRRegion × List (ValueId × ValueId) :=
+  let (newBlks, cv) := rewriteCallSitesInBlocks sigMap valDom castSchema pfx 0 r.blocks
+  ({ r with blocks := newBlks }, cv)
+termination_by sizeOf r
+
+private def rewriteCallSitesInBlocks (sigMap : List ModuleSigEntry)
+    (valDom : ValueId → TermConstraint) (castSchema : OpSchema) (pfx : String) (bi : Nat) :
+    List IRBlock → List IRBlock × List (ValueId × ValueId)
+  | [] => ([], [])
+  | b :: bs =>
+      have := b.sizeOf_nodes_lt
+      let (newNodes, cv1) := rewriteCallSitesInNodes sigMap valDom castSchema s!"{pfx}_b{bi}" 0 b.nodes
+      let (restBlks, cv2) := rewriteCallSitesInBlocks sigMap valDom castSchema pfx (bi + 1) bs
+      ({ b with nodes := newNodes } :: restBlks, cv1 ++ cv2)
+termination_by bs => sizeOf bs
+
+private def rewriteCallSitesInNodes (sigMap : List ModuleSigEntry)
+    (valDom : ValueId → TermConstraint) (castSchema : OpSchema) (pfx : String) (ni : Nat) :
+    List IRNode → List IRNode × List (ValueId × ValueId)
+  | [] => ([], [])
+  | n :: ns =>
+      have := n.sizeOf_regions_lt
+      let (newRegs, rCv) := rewriteCallSitesInRegions sigMap valDom castSchema s!"{pfx}_n{ni}" 0 n.regions
+      let n1 : IRNode := { n with regions := newRegs }
+      let (emitted, callCv) :=
+        match lookupNodeCalleeSig sigMap n1 with
+        | some (_, inMap, outMap) =>
+            let cPfx := s!"{pfx}_c{ni}"
+            let (newOps, preCasts, opCv) :=
+              rewriteValGroupsManyByIndexMap inMap valDom castSchema cPfx "arg" true n1.operandVals
+            let (newRes, postCasts, resCv) :=
+              rewriteValGroupsManyByIndexMap outMap valDom castSchema cPfx "res" false n1.resultVals
+            let n2 : IRNode := { n1 with operandVals := newOps, resultVals := newRes }
+            (preCasts ++ [n2] ++ postCasts, opCv ++ resCv)
+        | none => ([n1], [])
+      let (restNodes, restCv) := rewriteCallSitesInNodes sigMap valDom castSchema pfx (ni + 1) ns
+      (emitted ++ restNodes, rCv ++ callCv ++ restCv)
+termination_by ns => sizeOf ns
+
+private def rewriteCallSitesInRegions (sigMap : List ModuleSigEntry)
+    (valDom : ValueId → TermConstraint) (castSchema : OpSchema) (pfx : String) (ri : Nat) :
+    List IRRegion → List IRRegion × List (ValueId × ValueId)
+  | [] => ([], [])
+  | r :: rs =>
+      let (newR, cv1) := rewriteCallSitesInRegion sigMap valDom castSchema s!"{pfx}_r{ri}" r
+      let (restRs, cv2) := rewriteCallSitesInRegions sigMap valDom castSchema pfx (ri + 1) rs
+      (newR :: restRs, cv1 ++ cv2)
+termination_by rs => sizeOf rs
+end
+
+/-- **Module-Level Cross-Function Signature & Call-Site Co-Conversion** (`convertModuleCallables`):
+    For a `SymbolTable` module (`builtin.module`), converts all `Callable` definitions
+    (`func.func` entry args & `ReturnLike` returns) matching `typeRules` AND synchronously
+    rewrites every call site (`func.call` referencing any converted symbol in the module),
+    inserting matching domain-specialized casts so `castCancelLoop` eliminates all casts
+    across caller/callee boundaries! -/
+def convertModuleCallables (typeRules : List TypeConversionRule)
+    (valDom : ValueId → TermConstraint) (castSchema : OpSchema) (c : CompositeDef) :
+    CompositeDef × List (ValueId × ValueId) :=
+  if typeRules.isEmpty || !c.boundary.isSymbolTable then (c, [])
+  else
+    let (blksAfterFns, sigMap, fnCv) :=
+      (c.body.blocks.zipIdx).foldl (fun (accB, accSigs, accCv) (blk, bi) =>
+        let (newNodes, bSigs, bCv) :=
+          (blk.nodes.zipIdx).foldl (fun (aN, aS, aC) (nd, ni) =>
+            let (nd', sig?, cv) := convertCallableNode typeRules valDom castSchema (bi * 1024 + ni) nd
+            let aS' := match sig? with | some s => aS ++ [s] | none => aS
+            (aN ++ [nd'], aS', aC ++ cv)) ([], [], [])
+        (accB ++ [{ blk with nodes := newNodes }], accSigs ++ bSigs, accCv ++ bCv)) ([], [], [])
+    if sigMap.isEmpty then (c, [])
+    else
+      let regAfterFns : IRRegion := { c.body with blocks := blksAfterFns }
+      let (finalBody, callCv) := rewriteCallSitesInRegion sigMap valDom castSchema "mod" regAfterFns
+      ({ c with body := finalBody }, fnCv ++ callCv)
+
+private def runBoundaryOrModuleSig (host : CompositeDef) (targetSpec : ConversionTargetSpec)
+    (initValDom : ValueId → TermConstraint) (castSchema : OpSchema) :
+    CompositeDef × List (ValueId × ValueId) × String :=
+  if host.boundary.isSymbolTable then
+    let r := convertModuleCallables targetSpec.typeConversions initValDom castSchema host
+    (r.1, r.2, "structural:module_sig")
+  else
+    let r := convertCompositeBoundary targetSpec.typeConversions initValDom castSchema host
+    (r.1, r.2, "structural:func_sig")
+
+private def initConversionState (host : CompositeDef) (targetSpec : ConversionTargetSpec)
+    (castSchema : OpSchema) (initWF : WFReport) :
+    CompositeDef × WFReport × List String × List (ValueId × ValueId) :=
+  if targetSpec.convertSignature && !targetSpec.typeConversions.isEmpty then
+    let initValDom := (targetForHost targetSpec host).2
+    let sigRes := runBoundaryOrModuleSig host targetSpec initValDom castSchema
+    if sigRes.2.1.isEmpty then (host, initWF, [], [])
+    else
+      let sigWF := diagnoseCompositeWF sigRes.1
+      if sigWF.wellFormed then (sigRes.1, sigWF, [sigRes.2.2], sigRes.2.1)
+      else (host, initWF, [], [])
+  else (host, initWF, [], [])
+
+private theorem initConversionState_wf_eq (host : CompositeDef) (targetSpec : ConversionTargetSpec)
+    (castSchema : OpSchema) (initWF : WFReport) (heq : initWF = diagnoseCompositeWF host) :
+    let s := initConversionState host targetSpec castSchema initWF
+    s.2.1 = diagnoseCompositeWF s.1 := by
+  unfold initConversionState
+  split
+  · dsimp only; split
+    · exact heq
+    · split
+      · rfl
+      · exact heq
+  · exact heq
+
+private theorem initConversionState_wf_preserved (host : CompositeDef) (targetSpec : ConversionTargetSpec)
+    (castSchema : OpSchema) (initWF : WFReport) (hwf : checkCompositeWF host = true) :
+    checkCompositeWF (initConversionState host targetSpec castSchema initWF).1 = true := by
+  unfold initConversionState
+  split
+  · dsimp only; split
+    · exact hwf
+    · split
+      · rename_i hsig; exact (diagnoseCompositeWF_sound _ hsig).1
+      · exact hwf
+  · exact hwf
+
+/-- **Pure Lean 4 Executable Dialect & Type Conversion Driver (`runDialectConversion`)**:
+    1. Pre-certifies all `GraphMorphism` patterns via `checkGraphMorphism`;
+    2. Optionally performs universal function/composite boundary signature conversion
+       (`convertSignature = true` + `typeConversions`);
+    3. Iteratively infers SSA value domains (for `DynamicallyLegal` rules & `typeConversions`)
+       and converts illegal ops via certified `GraphMorphism`s, universal structural region-op
+       signature conversion (`scf.for`/`scf.if`/`scf.while`), and multi-block CFG block-arg
+       conversion (`cf.br`/`cf.cond_br`), materializing domain-specialized casts;
+    4. Iteratively cancels inverse `builtin.unrealized_conversion_cast` pairs (same-block,
+       fan-out, and cross-region) while synchronizing `boundary.results`;
+    5. Re-verifies global deep WF (`diagnoseCompositeWF`) and full target legality, with
+       optional atomic rollback (`atomic = true`) preserving the original `host` on failure. -/
+def runDialectConversion (host : CompositeDef) (targetSpec : ConversionTargetSpec)
+    (morphisms : List GraphMorphism) (castSchema : OpSchema)
+    (maxSteps : Nat := 16) : DialectConversionReport :=
+  let certified := certifyMorphisms morphisms
+  let rejected  := (morphisms.filter (fun gm => !(checkGraphMorphism gm).valid)).map (·.name)
+  let initWF    := diagnoseCompositeWF host
+  if !initWF.wellFormed then
+    let initTgt := (targetForHost targetSpec host).1
+    { converted := false, fullyLegal := initTgt.isRegionFullyLegal host.body,
+      castFree := countUnrealizedCastsRegion host.body == 0,
+      rolledBack := targetSpec.atomic,
+      stepsApplied := 0, castsCancelled := 0, appliedMorphisms := [],
+      rejectedMorphisms := rejected,
+      remainingIllegalOps := collectIllegalOpsRegion initTgt host.body,
+      convertedValues := [],
+      host := host, wfReport := initWF }
+  else
+    let startSt := initConversionState host targetSpec castSchema initWF
+    let convRes := dialectConvLoop targetSpec certified castSchema maxSteps 0
+      startSt.1 startSt.2.1 startSt.2.2.1 startSt.2.2.2
+    let cancelRes := castCancelLoop maxSteps 0 convRes.1 convRes.2.1
+    let finalHost := cancelRes.1
+    let finalWF   := cancelRes.2.1
+    let finalTgt  := (targetForHost targetSpec finalHost).1
+    let legal := finalTgt.isRegionFullyLegal finalHost.body
+    let cfree := countUnrealizedCastsRegion finalHost.body == 0
+    let rem   := collectIllegalOpsRegion finalTgt finalHost.body
+    let ok    := finalWF.wellFormed && legal
+    if targetSpec.atomic && !ok then
+      { converted           := false
+        fullyLegal          := legal
+        castFree            := cfree
+        rolledBack          := true
+        stepsApplied        := convRes.2.2.1
+        castsCancelled      := cancelRes.2.2
+        appliedMorphisms    := convRes.2.2.2.1
+        rejectedMorphisms   := rejected
+        remainingIllegalOps := rem
+        convertedValues     := []
+        host                := host
+        wfReport            := initWF }
+    else
+      { converted           := ok
+        fullyLegal          := legal
+        castFree            := cfree
+        rolledBack          := false
+        stepsApplied        := convRes.2.2.1
+        castsCancelled      := cancelRes.2.2
+        appliedMorphisms    := convRes.2.2.2.1
+        rejectedMorphisms   := rejected
+        remainingIllegalOps := rem
+        convertedValues     := convRes.2.2.2.2
+        host                := finalHost
+        wfReport            := finalWF }
+
+/-- **Theorem 11 (`runDialectConversion` Global Soundness — Static, Dynamic, Structural, Partial & Full)**:
+    Whenever `runDialectConversion` reports `converted = true`, the resulting IR:
+    1. Satisfies ALL deep recursive structural laws (`checkCompositeWF rep.host = true`);
+    2. Is 100% legal under the target dialect specification (including all `DynamicallyLegal`
+       value-domain predicates and `partialConv`/`fullConv` closed-world mode!). -/
+theorem runDialectConversion_sound (host : CompositeDef) (targetSpec : ConversionTargetSpec)
+    (morphisms : List GraphMorphism) (castSchema : OpSchema) (maxSteps : Nat)
+    (hok : (runDialectConversion host targetSpec morphisms castSchema maxSteps).converted = true) :
+    let rep := runDialectConversion host targetSpec morphisms castSchema maxSteps
+    checkCompositeWF rep.host = true ∧
+    (targetForHost targetSpec rep.host).1.isRegionFullyLegal rep.host.body = true := by
+  dsimp only
+  unfold runDialectConversion at hok ⊢
+  dsimp only at hok ⊢
+  split at hok
+  · simp at hok
+  · rename_i hinit
+    split
+    · exact absurd ‹_› hinit
+    · let s := initConversionState host targetSpec castSchema (diagnoseCompositeWF host)
+      have h0 : s.2.1 = diagnoseCompositeWF s.1 :=
+        initConversionState_wf_eq host targetSpec castSchema (diagnoseCompositeWF host) rfl
+      let c := dialectConvLoop targetSpec (certifyMorphisms morphisms) castSchema
+        maxSteps 0 s.1 s.2.1 s.2.2.1 s.2.2.2
+      have h1 : c.2.1 = diagnoseCompositeWF c.1 :=
+        dialectConvLoop_wf_eq targetSpec (certifyMorphisms morphisms) castSchema
+          maxSteps 0 s.1 s.2.1 s.2.2.1 s.2.2.2 h0
+      have h2 := castCancelLoop_wf_eq maxSteps 0 c.1 c.2.1 h1
+      split at hok
+      · simp at hok
+      · rename_i hnoRb
+        split
+        · exact absurd ‹_› hnoRb
+        · simp only [Bool.and_eq_true] at hok
+          rcases hok with ⟨hwfB, hleg⟩
+          change (castCancelLoop maxSteps 0 c.1 c.2.1).2.1.wellFormed = true at hwfB
+          rw [h2] at hwfB
+          exact ⟨(diagnoseCompositeWF_sound _ hwfB).1, hleg⟩
+
+/-- **Theorem 17 (`runDialectConversion` Transactional Atomicity Soundness)**:
+    Whenever `targetSpec.atomic = true`, `runDialectConversion` is strictly all-or-nothing:
+    EITHER conversion succeeds completely (`converted = true ∧ rolledBack = false`, deeply WF
+    and 100% target-legal), OR it rolls back cleanly (`converted = false ∧ rolledBack = true ∧
+    rep.host = host`), guaranteeing zero partial mutation of `host`! -/
+theorem runDialectConversion_transactional_sound (host : CompositeDef)
+    (targetSpec : ConversionTargetSpec) (morphisms : List GraphMorphism)
+    (castSchema : OpSchema) (maxSteps : Nat)
+    (hatomic : targetSpec.atomic = true) :
+    let rep := runDialectConversion host targetSpec morphisms castSchema maxSteps
+    (rep.converted = true ∧ rep.rolledBack = false ∧
+      checkCompositeWF rep.host = true ∧
+      (targetForHost targetSpec rep.host).1.isRegionFullyLegal rep.host.body = true) ∨
+    (rep.converted = false ∧ rep.rolledBack = true ∧ rep.host = host) := by
+  dsimp only
+  unfold runDialectConversion
+  dsimp only
+  split
+  · exact Or.inr ⟨rfl, hatomic, rfl⟩
+  · let s := initConversionState host targetSpec castSchema (diagnoseCompositeWF host)
+    have h0 : s.2.1 = diagnoseCompositeWF s.1 :=
+      initConversionState_wf_eq host targetSpec castSchema (diagnoseCompositeWF host) rfl
+    let c := dialectConvLoop targetSpec (certifyMorphisms morphisms) castSchema
+      maxSteps 0 s.1 s.2.1 s.2.2.1 s.2.2.2
+    have h1 : c.2.1 = diagnoseCompositeWF c.1 :=
+      dialectConvLoop_wf_eq targetSpec (certifyMorphisms morphisms) castSchema
+        maxSteps 0 s.1 s.2.1 s.2.2.1 s.2.2.2 h0
+    have h2 := castCancelLoop_wf_eq maxSteps 0 c.1 c.2.1 h1
+    split
+    · exact Or.inr ⟨rfl, rfl, rfl⟩
+    · rename_i hnoRb
+      have hok : (castCancelLoop maxSteps 0 c.1 c.2.1).2.1.wellFormed = true ∧
+          (targetForHost targetSpec (castCancelLoop maxSteps 0 c.1 c.2.1).1).1.isRegionFullyLegal
+            (castCancelLoop maxSteps 0 c.1 c.2.1).1.body = true := by
+        cases hwfB : (castCancelLoop maxSteps 0 c.1 c.2.1).2.1.wellFormed <;>
+        cases hleg : (targetForHost targetSpec (castCancelLoop maxSteps 0 c.1 c.2.1).1).1.isRegionFullyLegal
+          (castCancelLoop maxSteps 0 c.1 c.2.1).1.body <;>
+        simp_all [c, s]
+      refine Or.inl ⟨?_, rfl, ?_, hok.2⟩
+      · simp [c, s, hok.1, hok.2]
+      · have hwf' := hok.1
+        rw [h2] at hwf'
+        exact (diagnoseCompositeWF_sound _ hwf').1
+
+/-- **Theorem 18 (`runDialectConversion` Unconditional WF Preservation)**:
+    For ANY well-formed host IR (`checkCompositeWF host = true`), regardless of whether
+    conversion succeeds, partially converts, or rolls back, the returned `rep.host` ALWAYS
+    satisfies global deep structural well-formedness (`checkCompositeWF rep.host = true`). -/
+theorem runDialectConversion_wf_preserved (host : CompositeDef)
+    (targetSpec : ConversionTargetSpec) (morphisms : List GraphMorphism)
+    (castSchema : OpSchema) (maxSteps : Nat)
+    (hwf : checkCompositeWF host = true) :
+    checkCompositeWF (runDialectConversion host targetSpec morphisms castSchema maxSteps).host = true := by
+  unfold runDialectConversion
+  dsimp only
+  split
+  · exact hwf
+  · let s := initConversionState host targetSpec castSchema (diagnoseCompositeWF host)
+    have h0 : checkCompositeWF s.1 = true :=
+      initConversionState_wf_preserved host targetSpec castSchema (diagnoseCompositeWF host) hwf
+    let c := dialectConvLoop targetSpec (certifyMorphisms morphisms) castSchema
+      maxSteps 0 s.1 s.2.1 s.2.2.1 s.2.2.2
+    have h1 : checkCompositeWF c.1 = true :=
+      dialectConvLoop_wf_preserved targetSpec (certifyMorphisms morphisms) castSchema
+        maxSteps 0 s.1 s.2.1 s.2.2.1 s.2.2.2 h0
+    split
+    · exact hwf
+    · exact castCancelLoop_wf_preserved maxSteps 0 c.1 c.2.1 h1
+
+private theorem foldl_cfg_step_len
+    (step : IRBlock → Nat → IRBlock × List (ValueId × ValueId)) :
+    ∀ (xs : List (IRBlock × Nat)) (accB : List IRBlock) (accCv : List (ValueId × ValueId)),
+      (xs.foldl (fun (aB, aCv) (blk, bi) =>
+        let (blk2, cv) := step blk bi
+        (aB ++ [blk2], aCv ++ cv)) (accB, accCv)).1.length =
+      accB.length + xs.length
+  | [], accB, _ => by simp
+  | (blk, bi) :: xs, accB, accCv => by
+      simp only [List.foldl_cons]
+      rw [foldl_cfg_step_len step xs]
+      simp
+      omega
+
+/-- **Theorem 23 (`convertValGroupsManyByRules` Segment-Group Preservation)**:
+    `1:1` and `1:N` type unpacking in `convertValGroupsManyByRules` (used by `convertCompositeBoundary`,
+    `convertRegionOpSignature` for `scf.for`/`scf.if`/`scf.yield`, and `func.return`) ALWAYS
+    preserves the exact number of operand/result segment groups (`groups.length`). -/
+theorem convertValGroupsManyByRules_groups_len (typeRules : List TypeConversionRule)
+    (valDom : ValueId → TermConstraint) (castSchema : OpSchema)
+    (pfx tag : String) (isInput : Bool) (groups : List (List ValueId)) :
+    (convertValGroupsManyByRules typeRules valDom castSchema pfx tag isInput groups).1.length =
+    groups.length := by
+  unfold convertValGroupsManyByRules
+  suffices ∀ (idx : Nat) (gs : List (List ValueId)),
+      (convertValGroupsManyByRules.go typeRules valDom castSchema pfx tag isInput idx gs).1.length =
+      gs.length from this 0 groups
+  intro idx gs
+  induction gs generalizing idx with
+  | nil => simp [convertValGroupsManyByRules.go]
+  | cons g grps ih =>
+      simp only [convertValGroupsManyByRules.go, List.length_cons]
+      exact congrArg Nat.succ (ih _)
+
+/-- **Theorem 24 (`convertOneCfgBlockInList` `1:1`/`1:N` CFG Block-Count Preservation)**:
+    Whenever `convertOneCfgBlockInList` unpacks a non-entry CFG block's arguments (`1:1` or `1:N`)
+    and rewrites all predecessor `BranchOpInterface` terminators (`cf.br`/`cf.cond_br`), the
+    resulting CFG block list preserves the exact block count (`newBlks.length = blks.length`). -/
+theorem convertOneCfgBlockInList_preserves_blocks_len (typeRules : List TypeConversionRule)
+    (valDom : ValueId → TermConstraint) (castSchema : OpSchema) (pfx : String)
+    (blks newBlks : List IRBlock) (conv : List (ValueId × ValueId))
+    (h : convertOneCfgBlockInList typeRules valDom castSchema pfx blks = some (newBlks, conv)) :
+    newBlks.length = blks.length := by
+  cases blks with
+  | nil => simp [convertOneCfgBlockInList] at h
+  | cons b0 rest =>
+      cases rest with
+      | nil => simp [convertOneCfgBlockInList] at h
+      | cons b1 rest' =>
+          unfold convertOneCfgBlockInList at h
+          dsimp only at h
+          split at h
+          · simp at h
+          · rename_i tbi tblk convArgs _
+            injection h with hpair
+            have hblks : newBlks = (Prod.mk newBlks conv).1 := rfl
+            rw [← hpair] at hblks
+            rw [hblks]
+            have hlen := foldl_cfg_step_len
+              (convertOneCfgBlockStep valDom castSchema pfx tbi tblk.id convArgs)
+              ((b0 :: b1 :: rest').zipIdx) [] []
+            simpa [List.length_zipIdx] using hlen
+
+end Essence

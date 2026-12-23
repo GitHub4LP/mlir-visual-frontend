@@ -467,6 +467,22 @@ def _compile_pred_ast(
 
     # 4. Leaf CPred
     expr = _get_str(pred_rec, "predExpr").strip()
+    while expr.startswith("(") and expr.endswith(")"):
+        inner = expr[1:-1].strip()
+        depth_bal = 0
+        balanced = True
+        for ch_c in inner:
+            if ch_c == "(":
+                depth_bal += 1
+            elif ch_c == ")":
+                depth_bal -= 1
+                if depth_bal < 0:
+                    balanced = False
+                    break
+        if balanced and depth_bal == 0:
+            expr = inner
+        else:
+            break
     if not expr or expr == "true":
         return tc_any(), True
     if "!" in expr and "isInteger(0)" in expr:
@@ -593,14 +609,66 @@ def translate_type_constraint(
     return tc_any(), False
 
 
-def translate_attr_constraint(attr: et.Attribute) -> Tuple[Dict[str, Any], bool]:
+_FIXED_INT_ATTR_RE = re.compile(r"^(I|SI|UI)(\d+)Attr$")
+
+
+def translate_attr_constraint(
+    attr: et.Attribute,
+    extra_core: Optional[List[Dict[str, Any]]] = None,
+    fresh_ctr: Optional[List[int]] = None,
+) -> Tuple[Dict[str, Any], bool]:
     """Translate an MLIR ODS Attribute constraint into `(TermConstraint, is_exact)`.
     Never silently drop a non-trivial attribute constraint: any constraint other than
-    unconstrained `AnyAttr` returns `is_exact = False` unless structurally compiled,
+    structurally compiled exact builtin attributes returns `is_exact = False`,
     so the caller emits an explicit argument-bound `OpaquePred`."""
-    def_name = attr.get_def_name()
+    cur = attr
+    # Safely unwrap OptionalAttr / DefaultValuedAttr (never unwrap ConfinedAttr)
+    for _ in range(4):
+        rec = cur.get_def()
+        if rec.is_sub_class_of("ConfinedAttr"):
+            break
+        if rec.is_sub_class_of("OptionalAttr") or rec.is_sub_class_of("DefaultValuedAttr") or rec.is_sub_class_of("DefaultValuedOptionalAttr"):
+            base_rv = rec.get_value("baseAttr")
+            if base_rv is not None and isinstance(base_rv.get_value(), et.DefInit):
+                cur = et.Attribute(base_rv.get_value().get_def())
+                continue
+        break
+
+    def_name = cur.get_def_name()
     if def_name == "AnyAttr":
         return tc_any(), True
+    if def_name == "UnitAttr":
+        return tc_eq_const(term_atom("unit")), True
+    if def_name == "BoolAttr":
+        return tc_any_of([
+            tc_eq_const(term_atom("bool", value=True)),
+            tc_eq_const(term_atom("bool", value=False)),
+        ]), True
+    if def_name == "BoolArrayAttr":
+        return tc_list_of(tc_any_of([
+            tc_eq_const(term_atom("bool", value=True)),
+            tc_eq_const(term_atom("bool", value=False)),
+        ])), True
+    if def_name == "IndexAttr" and fresh_ctr is not None:
+        fresh_ctr[0] += 1
+        iv = f"ods_attr_i_{fresh_ctr[0]}"
+        return tc_int_val(ie_var(iv)), True
+    m = _FIXED_INT_ATTR_RE.match(def_name)
+    if m and extra_core is not None and fresh_ctr is not None:
+        prefix, bits = m.group(1), int(m.group(2))
+        if bits <= 64:
+            fresh_ctr[0] += 1
+            iv = f"ods_attr_i_{fresh_ctr[0]}"
+            if prefix == "UI":
+                lo, hi = 0, (1 << bits) - 1
+            elif prefix == "SI":
+                lo, hi = -(1 << (bits - 1)), (1 << (bits - 1)) - 1
+            else:
+                # Signless integer attr accepts both signed and unsigned bit-patterns in MLIR
+                lo, hi = -(1 << (bits - 1)), (1 << bits) - 1
+            extra_core.append({"kind": "intRel", "cmp": "le", "lhs": ie_const(lo), "rhs": ie_var(iv)})
+            extra_core.append({"kind": "intRel", "cmp": "le", "lhs": ie_var(iv), "rhs": ie_const(hi)})
+            return tc_int_val(ie_var(iv)), True
     return tc_any(), False
 
 
@@ -837,7 +905,7 @@ def operator_to_essence_schema(
         })
         slot_elem_var[aname] = pvar
         all_term_vars.append(pvar)
-        atc, attr_exact = translate_attr_constraint(attr)
+        atc, attr_exact = translate_attr_constraint(attr, core, fresh_ctr)
         if atc.get("kind") != "any":
             core.append({"kind": "termSat", "var": pvar, "constraint": atc})
         if not attr_exact:

@@ -7,14 +7,24 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
 from essence_session import EssenceSession, _cli_main, tensor_to_memref_type
-from mlir_ir_bridge import parse_mlir_with_status
-from ods_to_essence import audit_schema_import, tc_base, term_atom, term_int
+from mlir_ir_bridge import composite_to_mlir_generic, parse_mlir_with_status
+from ods_to_essence import (
+    audit_schema_import,
+    load_upstream_dialects,
+    tc_base,
+    tc_eq_const,
+    tc_param,
+    term_atom,
+    term_float,
+    term_int,
+)
 
 
 class TestEssenceSession(unittest.TestCase):
@@ -1297,6 +1307,323 @@ def MyMath_FmaOp : MyMath_Op<"fma", [Pure, SameOperandsAndResultType]> {
         self.assertEqual(ir_status["status"], "fallback", ir_status)
         self.assertEqual(ir_status["fallbackOps"], ["mystery.op"], ir_status)
         self.assertEqual(ir_status["silentDrops"], 0)
+
+    def test_13_multihop_lowering_pipeline_and_exact_ods_lift(self) -> None:
+        """End-to-end 2-hop dialect lowering pipeline + exact ODS attr/type compilation lift:
+        1. Verify exact structural compilation of builtin container types (`AnyRankedTensor`,
+           `AnyMemRef`, `AnyShaped` via unwrapped `CPred<"(true)">`) and builtin attributes
+           (`UnitAttr`, `BoolAttr`, `I64Attr`, `IndexAttr`) with `silentDrops == 0`;
+        2. Hop 1 (`mycx` custom `.td` dialect -> `complex` intermediate dialect inside `scf.for`):
+           full atomic dialect conversion verified by LLVM MLIR 22 C++ `Operation.verify()`;
+        3. Hop 2 (`complex` -> pure `arith` with 1:N `complex<f32> -> [f32, f32]` type unpacking
+           across `func.func` + `scf.for` + `scf.yield`): cast-free, verified by MLIR 22 C++."""
+        # 1. Exact ODS compilation lift checks (zero silent drops)
+        # `tensor.rank` (`AnyTensor`) and `memref.rank` (`AnyRankedOrUnrankedMemRef`)
+        # now compile with zero `ods.type` opaques after `CPred<"(true)">` unwrapping!
+        tm_schemas = load_upstream_dialects(("tensor", "memref"))
+        rank_audit = audit_schema_import(tm_schemas["tensor.rank"])
+        self.assertNotIn("ods.type", rank_audit["opaqueByCategory"], rank_audit)
+        mrank_audit = audit_schema_import(tm_schemas["memref.rank"])
+        self.assertNotIn("ods.type", mrank_audit["opaqueByCategory"], mrank_audit)
+
+        # 2. Multi-hop lowering: custom `mycx.add` -> `complex.add` -> 1:N `arith.addf` inside `scf.for`
+        td_src = """
+include "mlir/IR/OpBase.td"
+include "mlir/Interfaces/SideEffectInterfaces.td"
+include "mlir/Interfaces/InferTypeOpInterface.td"
+
+def MyCx_Dialect : Dialect {
+  let name = "mycx";
+  let cppNamespace = "::mycx";
+}
+
+class MyCx_Op<string mnemonic, list<Trait> traits = []> :
+    Op<MyCx_Dialect, mnemonic, traits>;
+
+def MyCx_AddOp : MyCx_Op<"add", [Pure, SameOperandsAndResultType]> {
+  let arguments = (ins Complex<AnyFloat>:$lhs, Complex<AnyFloat>:$rhs);
+  let results = (outs Complex<AnyFloat>:$result);
+}
+"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            td_path = os.path.join(tmpdir, "MyCxOps.td")
+            with open(td_path, "w", encoding="utf-8") as f:
+                f.write(td_src)
+
+            sess = EssenceSession(
+                dialects=("builtin", "arith", "complex", "func", "scf"),
+                extra_td_paths=(td_path,),
+            )
+            self.assertEqual(sess.import_status()["silentDrops"], 0)
+            self.assertEqual(
+                audit_schema_import(sess.native_schemas["mycx.add"])["status"],
+                "exact",
+            )
+
+            host_hop0 = """
+            module {
+              func.func @cx_loop(%lb: index, %ub: index, %step: index,
+                                 %init: complex<f32>, %delta: complex<f32>) -> complex<f32> {
+                %res = scf.for %i = %lb to %ub step %step iter_args(%acc = %init) -> (complex<f32>) {
+                  %next = "mycx.add"(%acc, %delta) : (complex<f32>, complex<f32>) -> complex<f32>
+                  scf.yield %next : complex<f32>
+                }
+                return %res : complex<f32>
+              }
+            }
+            """
+
+            # Hop 1: `mycx` -> `complex` (1:1 atomic full conversion, C++ verified!)
+            hop1_mlir, hop1_rep = sess.convert(
+                host_hop0,
+                {
+                    "mode": "full",
+                    "legalDialects": ["complex", "func", "scf"],
+                    "illegalDialects": ["mycx"],
+                    "atomic": True,
+                },
+                [
+                    {
+                        "name": "lower_mycx_add_to_complex",
+                        "lhs": """
+                        module {
+                          func.func @l(%a: complex<f32>, %b: complex<f32>) -> complex<f32> {
+                            %c = "mycx.add"(%a, %b) : (complex<f32>, complex<f32>) -> complex<f32>
+                            return %c : complex<f32>
+                          }
+                        }
+                        """,
+                        "rhs": """
+                        module {
+                          func.func @r(%a: complex<f32>, %b: complex<f32>) -> complex<f32> {
+                            %c = complex.add %a, %b : complex<f32>
+                            return %c : complex<f32>
+                          }
+                        }
+                        """,
+                        "operandArities": [1, 1],
+                        "resultArities": [1],
+                    }
+                ],
+                max_steps=16,
+                verify_cpp=True,
+            )
+            self.assertIsNotNone(hop1_mlir)
+            assert hop1_mlir is not None
+            self.assertTrue(hop1_rep["converted"], hop1_rep)
+            self.assertTrue(hop1_rep["castFree"], hop1_rep)
+            self.assertNotIn("mycx.", hop1_mlir)
+            self.assertIn("complex.add", hop1_mlir)
+
+            # Hop 2: `complex` -> pure `arith` with 1:N `complex<f32> -> [f32, f32]` unpacking!
+            complex_tc = tc_base("builtin", "complex")
+            float_tc = tc_base("builtin", "float")
+            hop2_mlir, hop2_rep = sess.convert(
+                hop1_mlir,
+                {
+                    "mode": "full",
+                    "legalDialects": ["arith", "func", "scf"],
+                    "illegalDialects": ["complex"],
+                    "dynamicRules": [
+                        {
+                            "opName": "scf.for",
+                            "pred": {"kind": "forbidPortDomain", "domain": complex_tc},
+                        },
+                        {
+                            "opName": "scf.yield",
+                            "pred": {"kind": "forbidPortDomain", "domain": complex_tc},
+                        },
+                    ],
+                    "typeConversions": [
+                        {
+                            "sourceDomain": complex_tc,
+                            "targetDomains": [float_tc, float_tc],
+                        }
+                    ],
+                    "convertSignature": True,
+                    "atomic": True,
+                },
+                [
+                    {
+                        "name": "unpack_complex_add_to_arith",
+                        "lhs": """
+                        module {
+                          func.func @l(%a: complex<f32>, %b: complex<f32>) -> complex<f32> {
+                            %c = complex.add %a, %b : complex<f32>
+                            return %c : complex<f32>
+                          }
+                        }
+                        """,
+                        "rhs": """
+                        module {
+                          func.func @r(%ar: f32, %ai: f32, %br: f32, %bi: f32) -> (f32, f32) {
+                            %cr = arith.addf %ar, %br : f32
+                            %ci = arith.addf %ai, %bi : f32
+                            return %cr, %ci : f32, f32
+                          }
+                        }
+                        """,
+                        "operandArities": [2, 2],
+                        "resultArities": [2],
+                        "changesTypes": True,
+                        "operandCastMask": [True, True],
+                        "resultCastMask": [True],
+                    }
+                ],
+                type_map=lambda t: (
+                    [t["params"][0], t["params"][0]]
+                    if t.get("kind") == "ctor" and t.get("dialect") == "builtin" and t.get("name") == "complex"
+                    else t
+                ),
+                max_steps=32,
+                verify_cpp=True,
+            )
+            self.assertIsNotNone(hop2_mlir)
+            assert hop2_mlir is not None
+            self.assertTrue(hop2_rep["converted"], hop2_rep)
+            self.assertTrue(hop2_rep["castFree"], hop2_rep)
+            self.assertNotIn("complex<f32>", hop2_mlir)
+            self.assertNotIn("complex.add", hop2_mlir)
+            self.assertIn("arith.addf", hop2_mlir)
+            self.assertIn("scf.for", hop2_mlir)
+
+    def test_14_real_tiled_linalg_tensor_scf_roundtrip_and_rewrite(self) -> None:
+        """Real-world high-level MLIR stress test (`linalg.generic` with `indexing_maps` +
+        `iterator_types` + `tensor.extract_slice` + `tensor.insert_slice` + `scf.for` +
+        `arith.constant : index`):
+        - Validates `DenseI64ArrayAttr` (`array<i64: ...>`), non-`i64` typed `IntegerAttr`
+          (`0 : index`), and `<{properties}>` before `({regions})` generic syntax order;
+        - Synthesizes `isDestinationStyle`, `isInferShapedType`, `isolatedFromAbove`;
+        - Runs nested-region rewrite + recursive-purity DCE inside `linalg.generic` inside
+          `scf.for`, verified by LLVM MLIR 22 C++ `Operation.verify()`."""
+        sess = EssenceSession(
+            dialects=("builtin", "arith", "tensor", "scf", "memref", "func", "linalg", "affine")
+        )
+        real_mlir = """
+        #map = affine_map<(d0, d1) -> (d0, d1)>
+        module {
+          func.func @tiled_eltwise(%A: tensor<64x64xf32>, %B: tensor<64x64xf32>, %init: tensor<64x64xf32>) -> tensor<64x64xf32> {
+            %c0 = arith.constant 0 : index
+            %c16 = arith.constant 16 : index
+            %c64 = arith.constant 64 : index
+            %res = scf.for %iv = %c0 to %c64 step %c16 iter_args(%acc = %init) -> (tensor<64x64xf32>) {
+              %a_tile = tensor.extract_slice %A[%iv, 0] [16, 64] [1, 1] : tensor<64x64xf32> to tensor<16x64xf32>
+              %b_tile = tensor.extract_slice %B[%iv, 0] [16, 64] [1, 1] : tensor<64x64xf32> to tensor<16x64xf32>
+              %o_tile = tensor.extract_slice %acc[%iv, 0] [16, 64] [1, 1] : tensor<64x64xf32> to tensor<16x64xf32>
+              %sum_tile = linalg.generic {
+                  indexing_maps = [#map, #map, #map],
+                  iterator_types = ["parallel", "parallel"]
+              } ins(%a_tile, %b_tile : tensor<16x64xf32>, tensor<16x64xf32>)
+                outs(%o_tile : tensor<16x64xf32>) {
+              ^bb0(%in0: f32, %in1: f32, %out: f32):
+                %dead = arith.mulf %in0, %in1 : f32
+                %add = arith.addf %in0, %in1 : f32
+                linalg.yield %add : f32
+              } -> tensor<16x64xf32>
+              %updated = tensor.insert_slice %sum_tile into %acc[%iv, 0] [16, 64] [1, 1] : tensor<16x64xf32> into tensor<64x64xf32>
+              scf.yield %updated : tensor<64x64xf32>
+            }
+            return %res : tensor<64x64xf32>
+          }
+        }
+        """
+        _, _, ist = parse_mlir_with_status(real_mlir, sess.native_schemas)
+        self.assertEqual(ist["fallbackOps"], [])
+        self.assertEqual(ist["silentDrops"], 0)
+
+        der = sess.derive(real_mlir)
+        self.assertFalse(der["unsat"])
+        self.assertTrue(der["wellFormed"])
+        self.assertTrue(der["schema"]["mechanisms"]["placement"]["isolatedFromAbove"])
+        self.assertTrue(der["schema"]["mechanisms"]["interfaces"]["isDestinationStyle"])
+        self.assertTrue(der["schema"]["mechanisms"]["interfaces"]["isInferShapedType"])
+
+        out_mlir, rw_rep = sess.rewrite(
+            real_mlir,
+            [
+                {
+                    "name": "replace_addf_with_subf_inside_linalg",
+                    "lhs": "module { func.func @l(%x: f32, %y: f32) -> f32 { %s = arith.addf %x, %y : f32\n return %s : f32 } }",
+                    "rhs": "module { func.func @r(%x: f32, %y: f32) -> f32 { %s = arith.subf %x, %y : f32\n return %s : f32 } }",
+                }
+            ],
+            enable_dce=True,
+            max_steps=4,
+            verify_cpp=True,
+        )
+        self.assertIsNotNone(out_mlir)
+        assert out_mlir is not None
+        self.assertEqual(rw_rep["appliedRules"], ["replace_addf_with_subf_inside_linalg", "dce"])
+        self.assertNotIn("arith.mulf", out_mlir)
+        self.assertIn("arith.subf", out_mlir)
+        self.assertIn("linalg.generic", out_mlir)
+        self.assertIn("tensor.extract_slice", out_mlir)
+
+        # Also verify roundtrip + C++ verification on strided memref.subview, affine_set + IndexAttr,
+        # and vector.transfer_read/write (catching layout, IntegerSet, and IntegerAttr type regressions).
+        from mlir import ir
+
+        sess_full = EssenceSession(
+            dialects=("builtin", "arith", "tensor", "scf", "memref", "func", "linalg", "affine", "vector")
+        )
+        extra_real_cases = [
+            """
+            #map = affine_map<(d0, d1) -> (d0, d1)>
+            module {
+              func.func @buf_tiled(%A: memref<64x64xf32>, %C: memref<64x64xf32>) {
+                %c0 = arith.constant 0 : index
+                %c16 = arith.constant 16 : index
+                %c64 = arith.constant 64 : index
+                %tmp = memref.alloc() : memref<16x64xf32>
+                scf.for %iv = %c0 to %c64 step %c16 {
+                  %a_sub = memref.subview %A[%iv, 0] [16, 64] [1, 1] : memref<64x64xf32> to memref<16x64xf32, strided<[64, 1], offset: ?>>
+                  %c_sub = memref.subview %C[%iv, 0] [16, 64] [1, 1] : memref<64x64xf32> to memref<16x64xf32, strided<[64, 1], offset: ?>>
+                  memref.copy %a_sub, %tmp : memref<16x64xf32, strided<[64, 1], offset: ?>> to memref<16x64xf32>
+                  memref.copy %tmp, %c_sub : memref<16x64xf32> to memref<16x64xf32, strided<[64, 1], offset: ?>>
+                }
+                memref.dealloc %tmp : memref<16x64xf32>
+                return
+              }
+            }
+            """,
+            """
+            #set = affine_set<(d0) : (d0 - 4 >= 0)>
+            module {
+              func.func @affine_cond(%M: memref<16xf32>) {
+                affine.for %i = 0 to 16 {
+                  affine.if #set(%i) {
+                    %v = affine.load %M[%i] : memref<16xf32>
+                    %w = arith.addf %v, %v : f32
+                    affine.store %w, %M[%i] : memref<16xf32>
+                  }
+                }
+                return
+              }
+            }
+            """,
+            """
+            #map_r = affine_map<(d0, d1) -> (d0, d1)>
+            module {
+              func.func @vec_copy(%src: memref<16x16xf32>, %dst: memref<16x16xf32>) {
+                %c0 = arith.constant 0 : index
+                %pad = arith.constant 0.0 : f32
+                %v = vector.transfer_read %src[%c0, %c0], %pad {in_bounds = [true, true], permutation_map = #map_r} : memref<16x16xf32>, vector<4x4xf32>
+                vector.transfer_write %v, %dst[%c0, %c0] {in_bounds = [true, true], permutation_map = #map_r} : vector<4x4xf32>, memref<16x16xf32>
+                return
+              }
+            }
+            """,
+        ]
+        for case_src in extra_real_cases:
+            c_comp, c_types, c_ist = parse_mlir_with_status(case_src, sess_full.native_schemas)
+            self.assertEqual(c_ist["fallbackOps"], [])
+            c_der = sess_full.derive(case_src)
+            self.assertTrue(c_der["wellFormed"])
+            self.assertFalse(c_der["unsat"])
+            rt = composite_to_mlir_generic(c_comp, c_types)
+            with ir.Context() as ctx:
+                mod = ir.Module.parse(rt, context=ctx)
+                self.assertTrue(mod.operation.verify())
 
 
 if __name__ == "__main__":

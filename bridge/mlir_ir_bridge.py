@@ -228,8 +228,24 @@ def mlir_attr_to_term(attr: ir.Attribute) -> Dict[str, Any]:
         except Exception:
             pass
         return term_ctor("builtin", "intSetAttr", [term_atom("str", value=raw)])
-    if isinstance(attr, ir.DenseI64ArrayAttr) or isinstance(attr, ir.DenseI32ArrayAttr):
-        return {"kind": "list", "elems": [term_atom("int", value=int(x)) for x in attr]}
+    if isinstance(attr, ir.DenseI64ArrayAttr):
+        return term_ctor(
+            "builtin",
+            "denseI64Array",
+            [{"kind": "list", "elems": [term_atom("int", value=int(x)) for x in attr]}],
+        )
+    if isinstance(attr, ir.DenseI32ArrayAttr):
+        return term_ctor(
+            "builtin",
+            "denseI32Array",
+            [{"kind": "list", "elems": [term_atom("int", value=int(x)) for x in attr]}],
+        )
+    if isinstance(attr, ir.DenseBoolArrayAttr):
+        return term_ctor(
+            "builtin",
+            "denseBoolArray",
+            [{"kind": "list", "elems": [term_atom("bool", value=bool(x)) for x in attr]}],
+        )
     if isinstance(attr, ir.ArrayAttr):
         return {"kind": "list", "elems": [mlir_attr_to_term(a) for a in attr]}
     if isinstance(attr, ir.DictAttr):
@@ -262,13 +278,41 @@ def term_to_mlir_type_str(term: Dict[str, Any]) -> str:
         if n in ("tensor", "memref") and len(ps) >= 2:
             shp, elem = ps[0], term_to_mlir_type_str(ps[1])
             if shp.get("name") == "unranked":
-                return f"{n}<*x{elem}>"
+                extra = ""
+                if n == "memref" and len(ps) >= 4:
+                    sp = ps[3]
+                    if not (sp.get("kind") == "atom" and sp["atom"].get("kind") == "int" and sp["atom"].get("value") == 0):
+                        extra = f", {_fmt_term_attr(sp)}"
+                return f"{n}<*x{elem}{extra}>"
             dims = []
             for de in shp.get("params", [{}])[0].get("elems", []):
                 a = de.get("atom", {})
                 dims.append("?" if a.get("kind") == "dynDim" else str(a.get("value", "?")))
             dim_str = "x".join(dims) + ("x" if dims else "")
-            return f"{n}<{dim_str}{elem}>"
+            extras: List[str] = []
+            if n == "memref" and len(ps) >= 3:
+                lay = ps[2]
+                is_default_lay = (
+                    (lay.get("kind") == "atom" and lay["atom"].get("kind") == "unit")
+                    or (
+                        lay.get("kind") == "affine"
+                        and lay.get("map", {}).get("numSyms", 0) == 0
+                        and lay.get("map", {}).get("results")
+                        == [{"kind": "dim", "index": i} for i in range(lay.get("map", {}).get("numDims", 0))]
+                    )
+                )
+                if not is_default_lay:
+                    extras.append(_fmt_term_attr(lay))
+                if len(ps) >= 4:
+                    sp = ps[3]
+                    if not (sp.get("kind") == "atom" and sp["atom"].get("kind") == "int" and sp["atom"].get("value") == 0):
+                        extras.append(_fmt_term_attr(sp))
+            elif n == "tensor" and len(ps) >= 3:
+                enc = ps[2]
+                if not (enc.get("kind") == "atom" and enc["atom"].get("kind") == "unit"):
+                    extras.append(_fmt_term_attr(enc))
+            extra_str = (", " + ", ".join(extras)) if extras else ""
+            return f"{n}<{dim_str}{elem}{extra_str}>"
         if n == "vector" and len(ps) == 3:
             fixed = ps[0].get("elems", [])
             scalable = ps[1].get("elems", [])
@@ -491,7 +535,10 @@ class _IRLowerer:
         for k in op.attributes:
             if k in ("operandSegmentSizes", "resultSegmentSizes"):
                 continue
-            t = mlir_attr_to_term(op.attributes[k])
+            raw_attr = op.attributes[k]
+            if isinstance(raw_attr, ir.IntegerAttr) and str(raw_attr.type) != "i64":
+                self.val_types[f"__attr_type__:{nid}:{k}"] = str(raw_attr.type)  # type: ignore[assignment]
+            t = mlir_attr_to_term(raw_attr)
             if k in prop_names:
                 prop_terms.append({"name": k, "term": t})
             else:
@@ -830,8 +877,35 @@ def _fmt_term_attr(term: Dict[str, Any]) -> str:
         syms = f"[{', '.join(f's{j}' for j in range(ns))}]" if ns > 0 else ""
         res = ", ".join(_fmt_int_expr(e) for e in m.get("results", []))
         return f"affine_map<({dims}){syms} -> ({res})>"
+    if k == "intSet":
+        s = term.get("set", {})
+        nd = int(s.get("numDims", 0))
+        ns = int(s.get("numSyms", 0))
+        dims = ", ".join(f"d{i}" for i in range(nd))
+        syms = f"[{', '.join(f's{j}' for j in range(ns))}]" if ns > 0 else ""
+        cs = []
+        for c in s.get("constraints", []):
+            op_s = "==" if c.get("isEq") else ">="
+            cs.append(f"{_fmt_int_expr(c['expr'])} {op_s} 0")
+        return f"affine_set<({dims}){syms} : ({', '.join(cs)})>"
     if k == "ctor":
         if term.get("dialect") == "builtin":
+            cname = term.get("name", "")
+            ps = term.get("params", [])
+            if cname == "typedIntAttr" and len(ps) == 2:
+                iv = ps[0].get("atom", {}).get("value", 0)
+                ty = term_to_mlir_type_str(ps[1])
+                return f"{iv} : {ty}"
+            if cname in ("denseI64Array", "denseI32Array", "denseBoolArray") and len(ps) == 1:
+                ety = {"denseI64Array": "i64", "denseI32Array": "i32", "denseBoolArray": "i1"}[cname]
+                elems = ps[0].get("elems", [])
+                if not elems:
+                    return f"array<{ety}>"
+                if cname == "denseBoolArray":
+                    vals = ", ".join("true" if e.get("atom", {}).get("value") else "false" for e in elems)
+                else:
+                    vals = ", ".join(str(e.get("atom", {}).get("value", 0)) for e in elems)
+                return f"array<{ety}: {vals}>"
             return term_to_mlir_type_str(term)
         ps = term.get("params", [])
         if ps and ps[0].get("kind") == "atom" and ps[0]["atom"].get("kind") == "str":
@@ -893,8 +967,23 @@ def composite_to_mlir_generic(
 
                 for p in node.get("propTerms", []):
                     if p.get("term") is not None:
+                        aty = val_types.get(f"__attr_type__:{node['id']}:{p['name']}")
                         if p["name"] == "function_type" and live_fn_ty is not None:
                             prop_parts.append(f"function_type = {live_fn_ty}")
+                        elif (
+                            isinstance(aty, str)
+                            and p["term"].get("kind") == "atom"
+                            and p["term"]["atom"].get("kind") == "int"
+                        ):
+                            prop_parts.append(f"{p['name']} = {p['term']['atom']['value']} : {aty}")
+                        elif (
+                            full_op == "arith.constant"
+                            and p["name"] == "value"
+                            and p["term"].get("kind") == "atom"
+                            and p["term"]["atom"].get("kind") == "int"
+                            and out_tys
+                        ):
+                            prop_parts.append(f"value = {p['term']['atom']['value']} : {out_tys}")
                         else:
                             prop_parts.append(f"{p['name']} = {_fmt_term_attr(p['term'])}")
                 for a in node.get("discardableAttrs", []):
@@ -911,20 +1000,20 @@ def composite_to_mlir_generic(
                 if has_seg_prop:
                     prop_str = f" <{{{', '.join(prop_parts)}}}>" if prop_parts else ""
                     disc_str = f" {{{', '.join(attr_parts)}}}" if attr_parts else ""
-                    attr_str = prop_str + disc_str
                 else:
+                    prop_str = ""
                     combined = prop_parts + attr_parts
-                    attr_str = f" {{{', '.join(combined)}}}" if combined else ""
+                    disc_str = f" {{{', '.join(combined)}}}" if combined else ""
 
                 if node.get("regions"):
-                    lines.append(f'{indent}{lhs}"{full_op}"({opnd_str}){succ_str} ({{')
+                    lines.append(f'{indent}{lhs}"{full_op}"({opnd_str}){succ_str}{prop_str} ({{')
                     for ri, subreg in enumerate(node["regions"]):
                         if ri > 0:
                             lines.append(f"{indent}}}, {{")
                         lines.extend(emit_region(subreg, indent + "  "))
-                    lines.append(f"{indent}}}){attr_str} : ({in_tys}) -> ({out_tys})")
+                    lines.append(f"{indent}}}){disc_str} : ({in_tys}) -> ({out_tys})")
                 else:
-                    lines.append(f'{indent}{lhs}"{full_op}"({opnd_str}){succ_str}{attr_str} : ({in_tys}) -> ({out_tys})')
+                    lines.append(f'{indent}{lhs}"{full_op}"({opnd_str}){succ_str}{prop_str}{disc_str} : ({in_tys}) -> ({out_tys})')
         return lines
 
     if comp["boundary"].get("isSymbolTable"):
