@@ -467,11 +467,12 @@ class TestOdsToEssenceBridge(unittest.TestCase):
         from ods_to_essence import HIGH_LEVEL_UPSTREAM_DIALECTS, default_mlir_include_dir
 
         schemas25 = load_upstream_dialects(HIGH_LEVEL_UPSTREAM_DIALECTS)
-        self.assertGreaterEqual(len(schemas25), 650)
+        # LLVM 22 wheels omit build-generated Linalg yamlgen ops (~596 ops); LLVM 21 ships ~687 ops
+        self.assertGreaterEqual(len(schemas25), 550)
         summary = self.kernel.inspect_schemas(list(schemas25.values()))
         self.assertEqual(summary["totalSchemas"], len(schemas25))
-        self.assertGreaterEqual(summary["pure"], 350)
-        self.assertGreaterEqual(summary["sameOperandsAndResultType"], 90)
+        self.assertGreaterEqual(summary["pure"], 300)
+        self.assertGreaterEqual(summary["sameOperandsAndResultType"], 80)
         self.assertGreaterEqual(summary["symbolTables"], 3)
 
         # Spot-check newly ingested high-level dialects

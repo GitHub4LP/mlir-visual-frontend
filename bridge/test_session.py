@@ -12,8 +12,9 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
-from essence_session import EssenceSession, _cli_main
-from ods_to_essence import term_int
+from essence_session import EssenceSession, _cli_main, tensor_to_memref_type
+from mlir_ir_bridge import parse_mlir_with_status
+from ods_to_essence import audit_schema_import, tc_base, term_atom, term_int
 
 
 class TestEssenceSession(unittest.TestCase):
@@ -256,6 +257,1046 @@ class TestEssenceSession(unittest.TestCase):
             self.assertEqual(rc_wf, 0)
             wf_json = json.loads(buf_wf.getvalue())
             self.assertTrue(wf_json["wellFormed"])
+
+    def test_05_session_nested_region_rewrite_and_expanded_ods_checks(self) -> None:
+        """`EssenceSession.rewrite` simplifies nested-region `scf.if` (verified by MLIR C++),
+        and expanded generic ODS compilation catches shape/element/container mismatches across
+        `arith.cmpi`, `vector`, and `tosa`."""
+        lhs_if = """
+        module {
+          func.func @lhs(%c: i1, %a: i32, %b: i32) -> i32 {
+            %r = scf.if %c -> (i32) {
+              %p = arith.addi %a, %b : i32
+              scf.yield %p : i32
+            } else {
+              %q = arith.addi %a, %b : i32
+              scf.yield %q : i32
+            }
+            return %r : i32
+          }
+        }
+        """
+        rhs_flat = """
+        module {
+          func.func @rhs(%c: i1, %a: i32, %b: i32) -> i32 {
+            %r = arith.addi %a, %b : i32
+            return %r : i32
+          }
+        }
+        """
+        host_if = """
+        module {
+          func.func @host(%c: i1, %x: i32, %y: i32) -> i32 {
+            %r = scf.if %c -> (i32) {
+              %p = arith.addi %x, %y : i32
+              scf.yield %p : i32
+            } else {
+              %q = arith.addi %x, %y : i32
+              scf.yield %q : i32
+            }
+            return %r : i32
+          }
+        }
+        """
+        out_mlir, rep = self.session.rewrite(
+            host_if,
+            [("fold_if", lhs_if, rhs_flat)],
+            enable_dce=False,
+            verify_cpp=True,
+        )
+        self.assertTrue(rep["converged"], rep)
+        self.assertIn("fold_if", rep["appliedRules"])
+        self.assertNotIn("scf.if", out_mlir)
+        self.assertIn("arith.addi", out_mlir)
+
+        # Expanded ODS precision checks across vector, tosa, and arith.cmpi getI1SameShape
+        sess_ext = EssenceSession(dialects=("builtin", "arith", "memref", "vector", "tosa", "func"))
+        # (a) TOSA op rejects non-tensor input (memref.alloc -> tosa.add) as unsat!
+        self.assertFalse(sess_ext.can_connect("memref.alloc", 0, "tosa.add", 0)["connectable"])
+        # (b) vector.broadcast element-type coupling (`getElementTypeOrSelf`):
+        #     valid f32 -> vector<4xf32> is sat, while mismatched f32 -> vector<4xi32> is caught as unsat by Lean 4!
+        valid_vec_src = """
+        module {
+          func.func @ok_bcast(%x: f32) -> vector<4xf32> {
+            %v = vector.broadcast %x : f32 to vector<4xf32>
+            return %v : vector<4xf32>
+          }
+        }
+        """
+        ok_vec_rep = sess_ext.derive(valid_vec_src, preserve_concrete_types=True)
+        self.assertFalse(ok_vec_rep["unsat"], ok_vec_rep)
+        from mlir_ir_bridge import parse_mlir_func, mlir_type_to_term
+        from mlir import ir
+        def _override_ret_pin(comp: dict, new_ty_term: dict) -> None:
+            for n in comp["body"]["blocks"][0]["nodes"]:
+                if n["id"] == "n_concrete_pins":
+                    n["schema"]["formula"]["core"][-1]["constraint"] = {
+                        "kind": "eqConst",
+                        "term": new_ty_term,
+                    }
+
+        bad_vec_comp, _ = parse_mlir_func(valid_vec_src, sess_ext.native_schemas, preserve_concrete_types=True)
+        with ir.Context():
+            bad_vec_ty = mlir_type_to_term(ir.Type.parse("vector<4xi32>"))
+        _override_ret_pin(bad_vec_comp, bad_vec_ty)
+        bad_vec_rep = sess_ext.kernel.derive(bad_vec_comp)
+        self.assertTrue(bad_vec_rep["unsat"], bad_vec_rep)
+
+        # (c) arith.cmpi `getI1SameShape`: valid tensor<4xi32> -> tensor<4xi1> is sat,
+        #     while mismatched tensor<4xi32> -> tensor<8xi1> is caught as unsat by Lean 4!
+        valid_cmp_src = """
+        module {
+          func.func @ok_cmp(%a: tensor<4xi32>, %b: tensor<4xi32>) -> tensor<4xi1> {
+            %c = arith.cmpi eq, %a, %b : tensor<4xi32>
+            return %c : tensor<4xi1>
+          }
+        }
+        """
+        ok_cmp_rep = sess_ext.derive(valid_cmp_src, preserve_concrete_types=True)
+        self.assertFalse(ok_cmp_rep["unsat"], ok_cmp_rep)
+        bad_cmp_comp, _ = parse_mlir_func(valid_cmp_src, sess_ext.native_schemas, preserve_concrete_types=True)
+        with ir.Context():
+            bad_cmp_ty = mlir_type_to_term(ir.Type.parse("tensor<8xi1>"))
+        _override_ret_pin(bad_cmp_comp, bad_cmp_ty)
+        bad_cmp_rep = sess_ext.kernel.derive(bad_cmp_comp)
+        self.assertTrue(bad_cmp_rep["unsat"], bad_cmp_rep)
+
+    def test_06_session_tensor_to_memref_and_expanded_ods_preds(self) -> None:
+        """Exercises `EssenceSession.convert` rich dict morphisms (full `tensor -> memref`
+        bufferization with `DynamicallyLegal` `scf.if` + partial cast-preserving conversion,
+        both verified by real LLVM MLIR C++ `Operation.verify()`), plus expanded generic
+        ODS `PredOpTrait` precision across `arith.extsi`, `vector.contract`, and `linalg.softmax`."""
+        sess_buf = EssenceSession(
+            dialects=("builtin", "arith", "tensor", "memref", "scf", "func", "vector", "linalg")
+        )
+
+        # (a) Full tensor -> memref bufferization via `EssenceSession.convert`
+        host_buf = """
+        module {
+          func.func @buf_session(%cond: i1, %a: i32, %b: i32, %idx: index) -> (i32, f32) {
+            %s = arith.addi %a, %b : i32
+            %k = scf.if %cond -> (i32) {
+              scf.yield %s : i32
+            } else {
+              scf.yield %b : i32
+            }
+            %t0 = tensor.empty() : tensor<4xf32>
+            %t1 = tensor.empty() : tensor<4xf32>
+            %t_sel = scf.if %cond -> (tensor<4xf32>) {
+              scf.yield %t0 : tensor<4xf32>
+            } else {
+              scf.yield %t1 : tensor<4xf32>
+            }
+            %v = tensor.extract %t_sel[%idx] : tensor<4xf32>
+            return %k, %v : i32, f32
+          }
+        }
+        """
+        morphs = [
+            {
+                "name": "empty_to_alloc",
+                "lhs": """
+                module {
+                  func.func @lhs() -> tensor<4xf32> {
+                    %t = tensor.empty() : tensor<4xf32>
+                    return %t : tensor<4xf32>
+                  }
+                }
+                """,
+                "rhs": """
+                module {
+                  func.func @rhs() -> memref<4xf32> {
+                    %m = memref.alloc() : memref<4xf32>
+                    return %m : memref<4xf32>
+                  }
+                }
+                """,
+                "operandArities": [],
+                "resultArities": [1],
+                "changesTypes": True,
+                "resultCastMask": [True],
+                "targetResDomains": [tc_base("builtin", "memref")],
+                "allowedAddedEffects": ["alloc"],
+                "allowWeakerSpec": True,
+            },
+            {
+                "name": "if_tensor_to_memref",
+                "lhs": """
+                module {
+                  func.func @lhs(%c: i1, %x: tensor<4xf32>, %y: tensor<4xf32>) -> tensor<4xf32> {
+                    %r = scf.if %c -> (tensor<4xf32>) {
+                      scf.yield %x : tensor<4xf32>
+                    } else {
+                      scf.yield %y : tensor<4xf32>
+                    }
+                    return %r : tensor<4xf32>
+                  }
+                }
+                """,
+                "rhs": """
+                module {
+                  func.func @rhs(%c: i1, %x: memref<4xf32>, %y: memref<4xf32>) -> memref<4xf32> {
+                    %r = scf.if %c -> (memref<4xf32>) {
+                      scf.yield %x : memref<4xf32>
+                    } else {
+                      scf.yield %y : memref<4xf32>
+                    }
+                    return %r : memref<4xf32>
+                  }
+                }
+                """,
+                "operandArities": [1, 1, 1],
+                "resultArities": [1],
+                "changesTypes": True,
+                "operandCastMask": [False, True, True],
+                "resultCastMask": [True],
+            },
+            {
+                "name": "extract_to_load",
+                "lhs": """
+                module {
+                  func.func @lhs(%t: tensor<4xf32>, %i: index) -> f32 {
+                    %v = tensor.extract %t[%i] : tensor<4xf32>
+                    return %v : f32
+                  }
+                }
+                """,
+                "rhs": """
+                module {
+                  func.func @rhs(%m: memref<4xf32>, %i: index) -> f32 {
+                    %v = memref.load %m[%i] : memref<4xf32>
+                    return %v : f32
+                  }
+                }
+                """,
+                "operandArities": [1, 1],
+                "resultArities": [1],
+                "changesTypes": True,
+                "operandCastMask": [True, False],
+                "resultCastMask": [False],
+                "targetOpDomains": [tc_base("builtin", "memref"), tc_base("builtin", "index")],
+                "allowedAddedEffects": ["read"],
+                "allowWeakerSpec": True,
+            },
+        ]
+        target_full = {
+            "mode": "full",
+            "legalDialects": ["arith", "memref", "func"],
+            "illegalDialects": ["tensor"],
+            "dynamicRules": [
+                {
+                    "dialect": "scf",
+                    "pred": {
+                        "kind": "forbidPortDomain",
+                        "domain": tc_base("builtin", "tensor"),
+                    },
+                }
+            ],
+        }
+        full_mlir, full_rep = sess_buf.convert(host_buf, target_full, morphs, verify_cpp=True)
+        self.assertIsNotNone(full_mlir)
+        self.assertTrue(full_rep["converted"], full_rep)
+        self.assertTrue(full_rep["fullyLegal"], full_rep)
+        self.assertTrue(full_rep["castFree"], full_rep)
+        self.assertNotIn("tensor.", full_mlir)
+        self.assertNotIn("unrealized_conversion_cast", full_mlir)
+        self.assertIn("memref.alloc", full_mlir)
+        self.assertIn("memref.load", full_mlir)
+
+        # (b) Partial conversion via `EssenceSession.convert` (preserves boundary cast & passes C++ verify)
+        host_partial = """
+        module {
+          func.func @part_session(%t: tensor<4xf32>, %i: index) -> f32 {
+            %v = tensor.extract %t[%i] : tensor<4xf32>
+            return %v : f32
+          }
+        }
+        """
+        part_mlir, part_rep = sess_buf.convert(
+            host_partial,
+            {"mode": "partial", "legalDialects": ["memref", "func"], "illegalDialects": ["tensor"]},
+            [morphs[2]],
+            verify_cpp=True,
+        )
+        self.assertIsNotNone(part_mlir)
+        self.assertTrue(part_rep["converted"], part_rep)
+        self.assertFalse(part_rep["castFree"], part_rep)
+        self.assertIn("builtin.unrealized_conversion_cast", part_mlir)
+        self.assertIn("memref.load", part_mlir)
+
+        # (c) Expanded generic ODS `PredOpTrait` precision checks
+        from mlir import ir
+        from mlir_ir_bridge import mlir_type_to_term, parse_mlir_func
+
+        def _override_pin(comp: dict, idx: int, new_ty_term: dict) -> None:
+            for n in comp["body"]["blocks"][0]["nodes"]:
+                if n["id"] == "n_concrete_pins":
+                    n["schema"]["formula"]["core"][idx]["constraint"] = {
+                        "kind": "eqConst",
+                        "term": new_ty_term,
+                    }
+
+        # (c1) `arith.extsi` (`SameInputOutputTensorDims`):
+        #      tensor<4xi16> -> tensor<4xi32> and tensor<?xi16> -> tensor<?xi32> are SAT,
+        #      while tensor<4xi16> -> tensor<?xi32> MUST be rejected as UNSAT!
+        extsi_static = """
+        module {
+          func.func @ok_extsi(%x: tensor<4xi16>) -> tensor<4xi32> {
+            %y = arith.extsi %x : tensor<4xi16> to tensor<4xi32>
+            return %y : tensor<4xi32>
+          }
+        }
+        """
+        extsi_dyn = """
+        module {
+          func.func @ok_extsi_dyn(%x: tensor<?xi16>) -> tensor<?xi32> {
+            %y = arith.extsi %x : tensor<?xi16> to tensor<?xi32>
+            return %y : tensor<?xi32>
+          }
+        }
+        """
+        self.assertFalse(sess_buf.derive(extsi_static, preserve_concrete_types=True)["unsat"])
+        self.assertFalse(sess_buf.derive(extsi_dyn, preserve_concrete_types=True)["unsat"])
+        bad_extsi_comp, _ = parse_mlir_func(
+            extsi_static, sess_buf.native_schemas, preserve_concrete_types=True
+        )
+        with ir.Context():
+            bad_extsi_ty = mlir_type_to_term(ir.Type.parse("tensor<?xi32>"))
+        _override_pin(bad_extsi_comp, -1, bad_extsi_ty)
+        bad_extsi_rep = sess_buf.kernel.derive(bad_extsi_comp)
+        self.assertTrue(bad_extsi_rep["unsat"], bad_extsi_rep)
+
+        # (c2) `vector.contract` (`SubstLeaves` + `And`):
+        #      mismatched `rhs` element type (`vector<4xi32>` vs `vector<4xf32>`) -> UNSAT!
+        ok_contract_src = """
+        #map0 = affine_map<(d0) -> (d0)>
+        #map1 = affine_map<(d0) -> ()>
+        module {
+          func.func @ok_contract(%lhs: vector<4xf32>, %rhs: vector<4xf32>, %acc: f32) -> f32 {
+            %r = vector.contract {
+              indexing_maps = [#map0, #map0, #map1],
+              iterator_types = ["reduction"]
+            } %lhs, %rhs, %acc : vector<4xf32>, vector<4xf32> into f32
+            return %r : f32
+          }
+        }
+        """
+        self.assertFalse(sess_buf.derive(ok_contract_src, preserve_concrete_types=True)["unsat"])
+        bad_contract_comp, _ = parse_mlir_func(
+            ok_contract_src, sess_buf.native_schemas, preserve_concrete_types=True
+        )
+        with ir.Context():
+            bad_rhs_ty = mlir_type_to_term(ir.Type.parse("vector<4xi32>"))
+        _override_pin(bad_contract_comp, 1, bad_rhs_ty)
+        bad_contract_rep = sess_buf.kernel.derive(bad_contract_comp)
+        self.assertTrue(bad_contract_rep["unsat"], bad_contract_rep)
+
+        # (c3) `linalg.softmax` (`SubstLeaves` + `And`):
+        #      mismatched output element type (`tensor<4xf16>` vs `tensor<4xf32>`) -> UNSAT!
+        ok_softmax_src = """
+        module {
+          func.func @ok_softmax(%in: tensor<4xf32>, %out: tensor<4xf32>) -> tensor<4xf32> {
+            %r = linalg.softmax dimension(0) ins(%in : tensor<4xf32>) outs(%out : tensor<4xf32>) -> tensor<4xf32>
+            return %r : tensor<4xf32>
+          }
+        }
+        """
+        self.assertFalse(sess_buf.derive(ok_softmax_src, preserve_concrete_types=True)["unsat"])
+        bad_softmax_comp, _ = parse_mlir_func(
+            ok_softmax_src, sess_buf.native_schemas, preserve_concrete_types=True
+        )
+        with ir.Context():
+            bad_out_ty = mlir_type_to_term(ir.Type.parse("tensor<4xf16>"))
+        _override_pin(bad_softmax_comp, 1, bad_out_ty)
+        bad_softmax_rep = sess_buf.kernel.derive(bad_softmax_comp)
+        self.assertTrue(bad_softmax_rep["unsat"], bad_softmax_rep)
+
+    def test_07_session_signature_scf_for_cfg_and_atomic_rollback(self) -> None:
+        """Exercises `EssenceSession.convert(..., type_map=tensor_to_memref_type)` end-to-end
+        on (a) function signature + `scf.for` (`iter_args`) + nested `scf.if` bufferization,
+        (b) multi-block CFG `cf.cond_br` block-arg bufferization, and (c) `atomic=True` rollback,
+        with real LLVM MLIR C++ `Operation.verify()`."""
+        sess = EssenceSession(dialects=("builtin", "arith", "tensor", "memref", "scf", "func", "cf"))
+        leaf_morphs = [
+            {
+                "name": "empty_to_alloc",
+                "lhs": "module { func.func @lhs() -> tensor<4xf32> { %t = tensor.empty() : tensor<4xf32>\n return %t : tensor<4xf32> } }",
+                "rhs": "module { func.func @rhs() -> memref<4xf32> { %m = memref.alloc() : memref<4xf32>\n return %m : memref<4xf32> } }",
+                "operandArities": [],
+                "resultArities": [1],
+                "changesTypes": True,
+                "resultCastMask": [True],
+                "targetResDomains": [tc_base("builtin", "memref")],
+                "allowedAddedEffects": ["alloc"],
+                "allowWeakerSpec": True,
+            },
+            {
+                "name": "extract_to_load",
+                "lhs": "module { func.func @lhs(%t: tensor<4xf32>, %i: index) -> f32 { %v = tensor.extract %t[%i] : tensor<4xf32>\n return %v : f32 } }",
+                "rhs": "module { func.func @rhs(%m: memref<4xf32>, %i: index) -> f32 { %v = memref.load %m[%i] : memref<4xf32>\n return %v : f32 } }",
+                "operandArities": [1, 1],
+                "resultArities": [1],
+                "changesTypes": True,
+                "operandCastMask": [True, False],
+                "resultCastMask": [False],
+                "targetOpDomains": [tc_base("builtin", "memref"), tc_base("builtin", "index")],
+                "allowedAddedEffects": ["read"],
+                "allowWeakerSpec": True,
+            },
+        ]
+
+        # (a) Function signature + scf.for iter_args + nested scf.if
+        host_loop = """
+        module {
+          func.func @sess_loop(%lb: index, %ub: index, %step: index, %cond: i1,
+                               %t0: tensor<4xf32>, %acc0: f32) -> (tensor<4xf32>, f32) {
+            %rt, %rf = scf.for %iv = %lb to %ub step %step
+                iter_args(%ct = %t0, %cf = %acc0) -> (tensor<4xf32>, f32) {
+              %v = tensor.extract %ct[%iv] : tensor<4xf32>
+              %nf = arith.addf %cf, %v : f32
+              %nt = scf.if %cond -> (tensor<4xf32>) {
+                scf.yield %ct : tensor<4xf32>
+              } else {
+                %e = tensor.empty() : tensor<4xf32>
+                scf.yield %e : tensor<4xf32>
+              }
+              scf.yield %nt, %nf : tensor<4xf32>, f32
+            }
+            return %rt, %rf : tensor<4xf32>, f32
+          }
+        }
+        """
+        loop_mlir, loop_rep = sess.convert(
+            host_loop,
+            {
+                "mode": "full",
+                "legalDialects": ["arith", "memref", "func"],
+                "illegalDialects": ["tensor"],
+                "dynamicRules": [
+                    {"dialect": "scf", "pred": {"kind": "forbidPortDomain", "domain": tc_base("builtin", "tensor")}},
+                ],
+                "typeConversions": [
+                    {"sourceDomain": tc_base("builtin", "tensor"), "targetDomain": tc_base("builtin", "memref")},
+                ],
+                "convertSignature": True,
+                "atomic": True,
+            },
+            leaf_morphs,
+            max_steps=32,
+            type_map=tensor_to_memref_type,
+            verify_cpp=True,
+        )
+        self.assertIsNotNone(loop_mlir)
+        assert loop_mlir is not None
+        self.assertTrue(loop_rep["converted"], loop_rep)
+        self.assertTrue(loop_rep["castFree"], loop_rep)
+        self.assertFalse(loop_rep["rolledBack"], loop_rep)
+        self.assertNotIn("tensor", loop_mlir)
+        self.assertIn("function_type = (index, index, index, i1, memref<4xf32>, f32) -> (memref<4xf32>, f32)", loop_mlir)
+
+        # (b) Multi-block CFG block-arg conversion
+        host_cfg = """
+        module {
+          func.func @sess_cfg(%cond: i1, %idx: index) -> f32 {
+            %t0 = tensor.empty() : tensor<4xf32>
+            %t1 = tensor.empty() : tensor<4xf32>
+            cf.cond_br %cond, ^bb1(%t0 : tensor<4xf32>), ^bb1(%t1 : tensor<4xf32>)
+          ^bb1(%arg: tensor<4xf32>):
+            %v = tensor.extract %arg[%idx] : tensor<4xf32>
+            return %v : f32
+          }
+        }
+        """
+        cfg_mlir, cfg_rep = sess.convert(
+            host_cfg,
+            {
+                "mode": "full",
+                "legalDialects": ["memref", "func", "cf"],
+                "illegalDialects": ["tensor"],
+                "typeConversions": [
+                    {"sourceDomain": tc_base("builtin", "tensor"), "targetDomain": tc_base("builtin", "memref")},
+                ],
+                "atomic": True,
+            },
+            leaf_morphs,
+            max_steps=32,
+            type_map=tensor_to_memref_type,
+            verify_cpp=True,
+        )
+        self.assertIsNotNone(cfg_mlir)
+        assert cfg_mlir is not None
+        self.assertTrue(cfg_rep["converted"], cfg_rep)
+        self.assertTrue(cfg_rep["castFree"], cfg_rep)
+        self.assertNotIn("tensor", cfg_mlir)
+        self.assertIn("cf.cond_br", cfg_mlir)
+
+        # (c) Atomic rollback returns (None, rep) with rolledBack=True
+        host_rb = """
+        module {
+          func.func @sess_rb(%t: tensor<4xf32>, %idx: index) -> f32 {
+            %v = tensor.extract %t[%idx] : tensor<4xf32>
+            return %v : f32
+          }
+        }
+        """
+        rb_mlir, rb_rep = sess.convert(
+            host_rb,
+            {
+                "mode": "full",
+                "legalDialects": ["memref", "func"],
+                "illegalDialects": ["tensor"],
+                "convertSignature": False,
+                "atomic": True,
+            },
+            [leaf_morphs[1]],
+            type_map=tensor_to_memref_type,
+            verify_cpp=True,
+        )
+        self.assertIsNone(rb_mlir)
+        self.assertFalse(rb_rep["converted"], rb_rep)
+        self.assertTrue(rb_rep["rolledBack"], rb_rep)
+
+    def test_08_session_module_conversion_and_prop_transforms(self) -> None:
+        """End-to-end `EssenceSession.convert(..., is_module=True)` cross-function bufferization
+        (`@callee` + `@caller` + `func.call`) and `EssenceSession.rewrite` with `PropTransform`,
+        both verified by real LLVM MLIR C++ `Operation.verify()`."""
+        sess = EssenceSession(dialects=("builtin", "arith", "tensor", "memref", "func"))
+        mod_src = """
+        module {
+          func.func @callee(%t: tensor<4xf32>, %idx: index) -> (tensor<4xf32>, f32) {
+            %v = tensor.extract %t[%idx] : tensor<4xf32>
+            return %t, %v : tensor<4xf32>, f32
+          }
+          func.func @caller(%i: index) -> f32 {
+            %t0 = tensor.empty() : tensor<4xf32>
+            %t1, %v1 = func.call @callee(%t0, %i) : (tensor<4xf32>, index) -> (tensor<4xf32>, f32)
+            %v2 = tensor.extract %t1[%i] : tensor<4xf32>
+            %sum = arith.addf %v1, %v2 : f32
+            return %sum : f32
+          }
+        }
+        """
+        leaf_morphs = [
+            {
+                "name": "empty_to_alloc",
+                "lhs": "module { func.func @lhs() -> tensor<4xf32> { %t = tensor.empty() : tensor<4xf32>\n return %t : tensor<4xf32> } }",
+                "rhs": "module { func.func @rhs() -> memref<4xf32> { %m = memref.alloc() : memref<4xf32>\n return %m : memref<4xf32> } }",
+                "operandArities": [],
+                "resultArities": [1],
+                "changesTypes": True,
+                "resultCastMask": [True],
+                "targetResDomains": [tc_base("builtin", "memref")],
+                "allowedAddedEffects": ["alloc"],
+                "allowWeakerSpec": True,
+            },
+            {
+                "name": "extract_to_load",
+                "lhs": "module { func.func @lhs(%t: tensor<4xf32>, %i: index) -> f32 { %v = tensor.extract %t[%i] : tensor<4xf32>\n return %v : f32 } }",
+                "rhs": "module { func.func @rhs(%m: memref<4xf32>, %i: index) -> f32 { %v = memref.load %m[%i] : memref<4xf32>\n return %v : f32 } }",
+                "operandArities": [1, 1],
+                "resultArities": [1],
+                "changesTypes": True,
+                "operandCastMask": [True, False],
+                "resultCastMask": [False],
+                "targetOpDomains": [tc_base("builtin", "memref"), tc_base("builtin", "index")],
+                "allowedAddedEffects": ["read"],
+                "allowWeakerSpec": True,
+            },
+        ]
+        mod_mlir, mod_rep = sess.convert(
+            mod_src,
+            {
+                "mode": "full",
+                "legalDialects": ["arith", "memref", "func"],
+                "illegalDialects": ["tensor"],
+                "typeConversions": [
+                    {"sourceDomain": tc_base("builtin", "tensor"), "targetDomain": tc_base("builtin", "memref")},
+                ],
+                "convertSignature": True,
+                "atomic": True,
+            },
+            leaf_morphs,
+            is_module=True,
+            max_steps=32,
+            type_map=tensor_to_memref_type,
+            verify_cpp=True,
+        )
+        self.assertIsNotNone(mod_mlir)
+        assert mod_mlir is not None
+        self.assertTrue(mod_rep["converted"], mod_rep)
+        self.assertTrue(mod_rep["castFree"], mod_rep)
+        self.assertIn("structural:module_sig", mod_rep["appliedMorphisms"])
+        self.assertNotIn("tensor", mod_mlir)
+        self.assertIn("func.call", mod_mlir)
+        self.assertIn("function_type = (memref<4xf32>, index) -> (memref<4xf32>, f32)", mod_mlir)
+
+        # PropTransform via EssenceSession.rewrite
+        rw_mlir, rw_rep = sess.rewrite(
+            """
+            module {
+              func.func @f(%x: i32, %y: i32) -> i1 {
+                %c = arith.cmpi slt, %x, %y : i32
+                return %c : i1
+              }
+            }
+            """,
+            [
+                {
+                    "name": "flip_cmpi",
+                    "lhs": "module { func.func @l(%a: i32, %b: i32) -> i1 { %c = arith.cmpi slt, %a, %b : i32\n return %c : i1 } }",
+                    "rhs": "module { func.func @r(%a: i32, %b: i32) -> i1 { %c = arith.cmpi sgt, %b, %a : i32\n return %c : i1 } }",
+                    "propTransforms": [
+                        {
+                            "kind": "mapTable",
+                            "srcNodeIdx": 0,
+                            "srcProp": "predicate",
+                            "dstNodeIdx": 0,
+                            "dstProp": "predicate",
+                            "table": [
+                                {"from": term_atom("int", value=2), "to": term_atom("int", value=4)},
+                            ],
+                        }
+                    ],
+                }
+            ],
+            enable_dce=False,
+            verify_cpp=True,
+        )
+        self.assertEqual(rw_rep["appliedRules"], ["flip_cmpi"], rw_rep)
+        self.assertIn("predicate = 4 : i64", rw_mlir)
+
+    def test_09_session_affine_compose_and_1_to_n_complex_unpacking(self) -> None:
+        """End-to-end `EssenceSession.rewrite` with L7 `composeAffine` AND
+        `EssenceSession.convert(..., is_module=True)` with `1:N` `complex<f32> -> [f32, f32]`
+        type unpacking, both verified by LLVM MLIR C++ `Operation.verify()`."""
+        sess = EssenceSession(dialects=("builtin", "arith", "func", "affine", "complex"))
+
+        # (a) L7 AffineMap composition via EssenceSession.rewrite
+        fused_mlir, fused_rep = sess.rewrite(
+            """
+            module {
+              func.func @idx(%x: index) -> index {
+                %1 = affine.apply affine_map<(d0) -> (d0 * 4 + 2)>(%x)
+                %2 = affine.apply affine_map<(d0) -> (d0 + 6)>(%1)
+                return %2 : index
+              }
+            }
+            """,
+            [
+                {
+                    "name": "fuse_affine",
+                    "lhs": """
+                    module {
+                      func.func @l(%x: index) -> index {
+                        %1 = affine.apply affine_map<(d0) -> (d0)>(%x)
+                        %2 = affine.apply affine_map<(d0) -> (d0)>(%1)
+                        return %2 : index
+                      }
+                    }
+                    """,
+                    "rhs": """
+                    module {
+                      func.func @r(%x: index) -> index {
+                        %2 = affine.apply affine_map<(d0) -> (d0)>(%x)
+                        return %2 : index
+                      }
+                    }
+                    """,
+                    "propTransforms": [
+                        {
+                            "kind": "composeAffine",
+                            "outerNodeIdx": 1,
+                            "outerProp": "map",
+                            "innerNodeIdx": 0,
+                            "innerProp": "map",
+                            "dstNodeIdx": 0,
+                            "dstProp": "map",
+                        }
+                    ],
+                }
+            ],
+            enable_dce=False,
+            verify_cpp=True,
+        )
+        self.assertEqual(fused_rep["appliedRules"], ["fuse_affine"], fused_rep)
+        self.assertIn("affine.apply", fused_mlir)
+
+        # (b) 1:N complex<f32> -> [f32, f32] unpacking across module + func.call
+        def complex_to_f32_pair(t: dict):
+            if t.get("kind") == "ctor" and t.get("dialect") == "builtin" and t.get("name") == "complex":
+                elem = t["params"][0]
+                return [elem, elem]
+            return t
+
+        f32_tc = tc_base("builtin", "float")
+        mod_mlir, mod_rep = sess.convert(
+            """
+            module {
+              func.func @add_c(%a: complex<f32>, %b: complex<f32>) -> complex<f32> {
+                %s = complex.add %a, %b : complex<f32>
+                return %s : complex<f32>
+              }
+              func.func @main(%x: complex<f32>, %y: complex<f32>) -> complex<f32> {
+                %r = func.call @add_c(%x, %y) : (complex<f32>, complex<f32>) -> complex<f32>
+                return %r : complex<f32>
+              }
+            }
+            """,
+            {
+                "mode": "full",
+                "legalDialects": ["arith", "func"],
+                "illegalDialects": ["complex"],
+                "typeConversions": [
+                    {
+                        "sourceDomain": tc_base("builtin", "complex"),
+                        "targetDomains": [f32_tc, f32_tc],
+                    }
+                ],
+                "convertSignature": True,
+                "atomic": True,
+            },
+            [
+                {
+                    "name": "complex_add_to_arith",
+                    "lhs": "module { func.func @l(%a: complex<f32>, %b: complex<f32>) -> complex<f32> { %s = complex.add %a, %b : complex<f32>\n return %s : complex<f32> } }",
+                    "rhs": "module { func.func @r(%ar: f32, %ai: f32, %br: f32, %bi: f32) -> (f32, f32) { %sr = arith.addf %ar, %br : f32\n %si = arith.addf %ai, %bi : f32\n return %sr, %si : f32, f32 } }",
+                    "operandArities": [2, 2],
+                    "resultArities": [2],
+                    "changesTypes": True,
+                    "operandCastMask": [True, True],
+                    "resultCastMask": [True],
+                }
+            ],
+            is_module=True,
+            max_steps=32,
+            type_map=complex_to_f32_pair,
+            verify_cpp=True,
+        )
+        self.assertIsNotNone(mod_mlir)
+        assert mod_mlir is not None
+        self.assertTrue(mod_rep["converted"], mod_rep)
+        self.assertTrue(mod_rep["castFree"], mod_rep)
+        self.assertNotIn("complex.", mod_mlir)
+        self.assertNotIn("complex<", mod_mlir)
+        self.assertIn("function_type = (f32, f32, f32, f32) -> (f32, f32)", mod_mlir)
+
+    def test_10_1_to_n_control_flow_scf_and_cf_unpacking(self) -> None:
+        """End-to-end 1:N `complex<f32> -> [f32, f32]` type unpacking symmetrically across:
+        (a) nested `scf.for` (`iter_args`) + `scf.if` (`RegionBranchOpInterface` / `LoopLikeOpInterface`), and
+        (b) multi-block CFG `cf.cond_br` (`BranchOpInterface` with updated `operandSegmentSizes`),
+        both cast-free and verified by LLVM MLIR 22 C++ `Operation.verify()`."""
+        sess = EssenceSession(dialects=("builtin", "arith", "func", "scf", "cf", "complex"))
+
+        def complex_to_f32_pair(t: dict):
+            if t.get("kind") == "ctor" and t.get("dialect") == "builtin" and t.get("name") == "complex":
+                elem = t["params"][0]
+                return [elem, elem]
+            return t
+
+        f32_tc = tc_base("builtin", "float")
+        complex_add_morph = {
+            "name": "complex_add_to_arith",
+            "lhs": "module { func.func @l(%a: complex<f32>, %b: complex<f32>) -> complex<f32> { %s = complex.add %a, %b : complex<f32>\n return %s : complex<f32> } }",
+            "rhs": "module { func.func @r(%ar: f32, %ai: f32, %br: f32, %bi: f32) -> (f32, f32) { %sr = arith.addf %ar, %br : f32\n %si = arith.addf %ai, %bi : f32\n return %sr, %si : f32, f32 } }",
+            "operandArities": [2, 2],
+            "resultArities": [2],
+            "changesTypes": True,
+            "operandCastMask": [True, True],
+            "resultCastMask": [True],
+        }
+        complex_illegal_dyn = [
+            {
+                "opName": "scf.for",
+                "pred": {"kind": "forbidPortDomain", "domain": tc_base("builtin", "complex")},
+            },
+            {
+                "opName": "scf.if",
+                "pred": {"kind": "forbidPortDomain", "domain": tc_base("builtin", "complex")},
+            },
+        ]
+
+        # (a) 1:N unpacking through nested scf.for + scf.if
+        scf_mlir, scf_rep = sess.convert(
+            """
+            module {
+              func.func @loop_if(%lb: index, %ub: index, %step: index, %cond: i1,
+                                 %init: complex<f32>, %delta: complex<f32>) -> complex<f32> {
+                %res = scf.for %iv = %lb to %ub step %step iter_args(%acc = %init) -> (complex<f32>) {
+                  %next = scf.if %cond -> (complex<f32>) {
+                    %s = complex.add %acc, %delta : complex<f32>
+                    scf.yield %s : complex<f32>
+                  } else {
+                    scf.yield %acc : complex<f32>
+                  }
+                  scf.yield %next : complex<f32>
+                }
+                return %res : complex<f32>
+              }
+            }
+            """,
+            {
+                "mode": "full",
+                "legalDialects": ["arith", "func", "scf"],
+                "illegalDialects": ["complex"],
+                "dynamicRules": complex_illegal_dyn,
+                "typeConversions": [
+                    {
+                        "sourceDomain": tc_base("builtin", "complex"),
+                        "targetDomains": [f32_tc, f32_tc],
+                    }
+                ],
+                "convertSignature": True,
+                "atomic": True,
+            },
+            [complex_add_morph],
+            max_steps=32,
+            type_map=complex_to_f32_pair,
+            verify_cpp=True,
+        )
+        self.assertIsNotNone(scf_mlir)
+        assert scf_mlir is not None
+        self.assertTrue(scf_rep["converted"], scf_rep)
+        self.assertTrue(scf_rep["castFree"], scf_rep)
+        self.assertNotIn("complex.", scf_mlir)
+        self.assertNotIn("complex<", scf_mlir)
+        self.assertIn("scf.for", scf_mlir)
+        self.assertIn("scf.if", scf_mlir)
+
+        # (b) 1:N unpacking through multi-block CFG cf.cond_br
+        cfg_mlir, cfg_rep = sess.convert(
+            """
+            module {
+              func.func @cfg_select(%cond: i1, %a: complex<f32>, %b: complex<f32>) -> complex<f32> {
+                cf.cond_br %cond, ^bb1(%a : complex<f32>), ^bb1(%b : complex<f32>)
+              ^bb1(%x: complex<f32>):
+                %s = complex.add %x, %x : complex<f32>
+                return %s : complex<f32>
+              }
+            }
+            """,
+            {
+                "mode": "full",
+                "legalDialects": ["arith", "func", "cf"],
+                "illegalDialects": ["complex"],
+                "typeConversions": [
+                    {
+                        "sourceDomain": tc_base("builtin", "complex"),
+                        "targetDomains": [f32_tc, f32_tc],
+                    }
+                ],
+                "convertSignature": True,
+                "atomic": True,
+            },
+            [complex_add_morph],
+            max_steps=32,
+            type_map=complex_to_f32_pair,
+            verify_cpp=True,
+        )
+        self.assertIsNotNone(cfg_mlir)
+        assert cfg_mlir is not None
+        self.assertTrue(cfg_rep["converted"], cfg_rep)
+        self.assertTrue(cfg_rep["castFree"], cfg_rep)
+        self.assertNotIn("complex.", cfg_mlir)
+        self.assertNotIn("complex<", cfg_mlir)
+        self.assertIn("cf.cond_br", cfg_mlir)
+        self.assertIn("operandSegmentSizes = array<i32: 1, 2, 2>", cfg_mlir)
+
+    def test_11_custom_td_dialect_end_to_end_pilot(self) -> None:
+        """Full zero-code custom `.td` dialect pilot through `EssenceSession`:
+        1. Ingest a real custom TableGen dialect (`mymath`) via `extra_td_paths`;
+        2. Compose & derive `mymath.linear` (`Pure` + `SameOperandsAndResultType`, zero opaques);
+        3. Run Lean 4 nested-region greedy fusion (`mymath.mul` + `mymath.add` -> `mymath.fma`)
+           + recursive-purity DCE inside `scf.for`;
+        4. Lower `mymath.fma` completely to upstream `arith` (`mode="full"`, `atomic=True`)
+           and verify the final pure-upstream MLIR with strict LLVM MLIR 22 C++ `Operation.verify()`."""
+        custom_td = r"""
+include "mlir/IR/OpBase.td"
+include "mlir/Interfaces/InferTypeOpInterface.td"
+include "mlir/Interfaces/SideEffectInterfaces.td"
+
+def MyMath_Dialect : Dialect {
+  let name = "mymath";
+  let cppNamespace = "::mymath";
+}
+
+class MyMath_Op<string mnemonic, list<Trait> traits = []> :
+    Op<MyMath_Dialect, mnemonic, traits>;
+
+def MyMath_AddOp : MyMath_Op<"add", [Pure, SameOperandsAndResultType]> {
+  let arguments = (ins AnyFloat:$lhs, AnyFloat:$rhs);
+  let results = (outs AnyFloat:$result);
+}
+
+def MyMath_MulOp : MyMath_Op<"mul", [Pure, SameOperandsAndResultType]> {
+  let arguments = (ins AnyFloat:$lhs, AnyFloat:$rhs);
+  let results = (outs AnyFloat:$result);
+}
+
+def MyMath_FmaOp : MyMath_Op<"fma", [Pure, SameOperandsAndResultType]> {
+  let arguments = (ins AnyFloat:$a, AnyFloat:$b, AnyFloat:$c);
+  let results = (outs AnyFloat:$result);
+}
+"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            td_path = str(Path(tmpdir) / "MyMathOps.td")
+            Path(td_path).write_text(custom_td, encoding="utf-8")
+
+            # 1. Zero-code `.td` ingestion
+            sess = EssenceSession(
+                dialects=("builtin", "arith", "func", "scf"),
+                extra_td_paths=[td_path],
+            )
+            schemas = sess.library.schema_map()
+            for op_name in ("mymath.add", "mymath.mul", "mymath.fma"):
+                self.assertIn(op_name, schemas)
+                self.assertEqual(schemas[op_name]["formula"]["opaques"], [])
+
+            # 2. Compose & derive `mymath.linear`
+            linear_mlir = """
+            module {
+              func.func @linear(%x: f32, %w: f32, %b: f32) -> f32 {
+                %p = "mymath.mul"(%x, %w) : (f32, f32) -> f32
+                %y = "mymath.add"(%p, %b) : (f32, f32) -> f32
+                return %y : f32
+              }
+            }
+            """
+            op_def = sess.define_op(linear_mlir, dialect="mymath")
+            # Zero `mymath.*` opaques (only upstream `func.return`'s C++ verifier may appear)
+            self.assertFalse(
+                any("mymath" in o["id"] for o in op_def.schema["formula"]["opaques"]),
+                op_def.schema["formula"]["opaques"],
+            )
+            mechs = op_def.schema["mechanisms"]
+            self.assertEqual(mechs["effect"]["effects"], {"kind": "known", "effects": []})
+            self.assertEqual(mechs["effect"]["speculatability"], "always")
+            self.assertTrue(mechs["algebraic"]["sameOperandsAndResultType"])
+            # Cross-dialect port connectability via Lean 4 `checkPortConnectable`
+            self.assertTrue(sess.can_connect("mymath.linear", 0, "arith.addf", 0)["connectable"])
+            self.assertFalse(sess.can_connect("mymath.linear", 0, "arith.addi", 0)["connectable"])
+
+            # 3. Greedy nested-region fusion + DCE inside `scf.for`
+            host_loop_mlir = """
+            module {
+              func.func @accum(%lb: index, %ub: index, %step: index,
+                               %init: f32, %w: f32, %b: f32) -> f32 {
+                %res = scf.for %iv = %lb to %ub step %step iter_args(%acc = %init) -> (f32) {
+                  %dead = "mymath.add"(%w, %b) : (f32, f32) -> f32
+                  %p = "mymath.mul"(%acc, %w) : (f32, f32) -> f32
+                  %y = "mymath.add"(%p, %b) : (f32, f32) -> f32
+                  scf.yield %y : f32
+                }
+                return %res : f32
+              }
+            }
+            """
+            fused_mlir, rw_rep = sess.rewrite(
+                host_loop_mlir,
+                [
+                    (
+                        "fuse_mymath_fma",
+                        linear_mlir,
+                        """
+                        module {
+                          func.func @r(%x: f32, %w: f32, %b: f32) -> f32 {
+                            %y = "mymath.fma"(%x, %w, %b) : (f32, f32, f32) -> f32
+                            return %y : f32
+                          }
+                        }
+                        """,
+                    )
+                ],
+                enable_dce=True,
+                verify_cpp=False,  # still contains custom unregistered `mymath.fma`
+            )
+            self.assertEqual(rw_rep["appliedRules"], ["fuse_mymath_fma", "dce"], rw_rep)
+            self.assertIn("mymath.fma", fused_mlir)
+            self.assertNotIn("mymath.mul", fused_mlir)
+            self.assertNotIn("mymath.add", fused_mlir)
+
+            # 4. Full atomic dialect conversion to pure upstream `arith` + strict MLIR C++ verify
+            lowered_mlir, conv_rep = sess.convert(
+                fused_mlir,
+                {
+                    "mode": "full",
+                    "legalDialects": ["arith", "func", "scf"],
+                    "illegalDialects": ["mymath"],
+                    "atomic": True,
+                },
+                [
+                    {
+                        "name": "lower_mymath_fma_to_arith",
+                        "lhs": """
+                        module {
+                          func.func @l(%x: f32, %w: f32, %b: f32) -> f32 {
+                            %y = "mymath.fma"(%x, %w, %b) : (f32, f32, f32) -> f32
+                            return %y : f32
+                          }
+                        }
+                        """,
+                        "rhs": """
+                        module {
+                          func.func @r(%x: f32, %w: f32, %b: f32) -> f32 {
+                            %p = arith.mulf %x, %w : f32
+                            %y = arith.addf %p, %b : f32
+                            return %y : f32
+                          }
+                        }
+                        """,
+                        "operandArities": [1, 1, 1],
+                        "resultArities": [1],
+                    }
+                ],
+                max_steps=16,
+                verify_cpp=True,
+            )
+            self.assertIsNotNone(lowered_mlir)
+            assert lowered_mlir is not None
+            self.assertTrue(conv_rep["converted"], conv_rep)
+            self.assertTrue(conv_rep["castFree"], conv_rep)
+            self.assertNotIn("mymath.", lowered_mlir)
+            self.assertIn("arith.mulf", lowered_mlir)
+            self.assertIn("arith.addf", lowered_mlir)
+            self.assertIn("scf.for", lowered_mlir)
+
+    def test_12_unified_import_status_no_silent_constraint_drop(self) -> None:
+        """Unified ImportStatus audit guarantees zero silent constraint drops:
+        - Non-trivial ODS attribute constraints (`ods.attr:...`) emit explicit `OpaquePred`s
+          rather than silently degrading to unconstrained `Any`;
+        - `EssenceSession.import_status()` classifies all loaded ops into `exact` /
+          `opaque_boundary` / `fallback` with `silentDrops == 0`;
+        - `parse_mlir_with_status` explicitly flags unregistered ops as `fallback`."""
+        # 1. ODS attribute constraint is NEVER silently dropped
+        cmpi_schema = self.session.native_schemas["arith.cmpi"]
+        cmpi_audit = audit_schema_import(cmpi_schema)
+        self.assertEqual(cmpi_audit["status"], "opaque_boundary", cmpi_audit)
+        self.assertIn("ods.attr", cmpi_audit["opaqueByCategory"], cmpi_audit)
+
+        # 2. Session-wide unified import status
+        st = self.session.import_status()
+        self.assertEqual(st["silentDrops"], 0)
+        self.assertEqual(
+            st["exactCount"] + st["opaqueBoundaryCount"] + st["fallbackCount"],
+            st["totalOps"],
+        )
+        self.assertEqual(st["fallbackCount"], 0)
+        self.assertIn("ods.attr", st["opaqueByCategory"])
+
+        # 3. Unregistered op in IR explicitly triggers `fallback` status (never silent)
+        _, _, ir_status = parse_mlir_with_status(
+            """
+            module {
+              func.func @unknown_op(%x: i32) -> i32 {
+                %y = "mystery.op"(%x) : (i32) -> i32
+                return %y : i32
+              }
+            }
+            """,
+            self.session.native_schemas,
+        )
+        self.assertEqual(ir_status["status"], "fallback", ir_status)
+        self.assertEqual(ir_status["fallbackOps"], ["mystery.op"], ir_status)
+        self.assertEqual(ir_status["silentDrops"], 0)
 
 
 if __name__ == "__main__":

@@ -48,6 +48,8 @@ All MLIR modeling and usage unifies around one core morphism:
 
 ## 4. Verification Discipline
 
-- **Zero `sorryAx`**: Every Lean 4 metatheorem in `MetaTheory.lean`, `Query.lean`, `Interface.lean`, and `Morphism.lean` must pass `#print axioms` using only standard Lean axioms `[propext, Classical.choice, Quot.sound]`.
+- **Zero `sorryAx`**: Every Lean 4 metatheorem in `MetaTheory.lean`, `Query.lean`, `Interface.lean`, `Affine.lean`, and `Morphism.lean` must pass `#print axioms` using only standard Lean axioms `[propext, Classical.choice, Quot.sound]`.
+- **Unified `ImportStatus` (Zero Silent Constraint Drops)**: Importers (`bridge/ods_to_essence.py`, `bridge/mlir_ir_bridge.py`) MUST NEVER silently discard an ODS type/attribute/trait constraint or an unregistered op. Every uncompiled constraint or fallback must emit an explicit argument-bound `OpaquePred` and surface a unified `ImportStatus` (`exact` / `opaque_boundary` / `fallback`).
+- **Explicit Guarantee Boundaries**: Clearly separate (a) **model-internal metatheorems** proved in Lean 4, (b) **import fidelity** audited by `ImportStatus` + differential tests, and (c) **program operational semantics** (explicitly out of scope). Structural/constraint well-formedness and refinement do **not** imply runtime value equivalence.
 - **Differential Grounding**: Keep the real upstream LLVM MLIR C++ verifier (`mlir.ir.Module.parse` + `Operation.verify()`) as a differential oracle to catch modeling drift without violating Boundary #3.
-- **Keep Kernel Modular**: Do not bloat `Unify.lean` with dialect-specific special cases; put new essence layers in dedicated Lean modules (`Interface.lean`, `Morphism.lean`, etc.).
+- **Keep Kernel Modular**: Do not bloat `Unify.lean` or `Morphism.lean` with dialect-specific special cases; put new essence layers in dedicated Lean modules (`Interface.lean`, `Affine.lean`, `Morphism.lean`, etc.).

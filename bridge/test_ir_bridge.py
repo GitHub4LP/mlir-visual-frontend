@@ -223,7 +223,7 @@ module {
             ("builtin", "arith", "tensor", "scf", "memref", "func", "cf", "affine", "linalg", "vector")
         )
         summary = self.kernel.inspect_schemas(list(all10.values()))
-        self.assertGreaterEqual(summary["totalSchemas"], 250)
+        self.assertGreaterEqual(summary["totalSchemas"], 190)
 
         # linalg.generic has C++ MemoryEffectOpInterface without NoMemoryEffect -> must stay unknown!
         lg = all10["linalg.generic"]

@@ -193,6 +193,34 @@ _CPRED_RANK_GT_RE = re.compile(r"\.getRank\(\)\s*>\s*(\d+)")
 _CPRED_DIALECT_TYPE_RE = re.compile(
     r"isa<(?:(?:::)?mlir::)([A-Za-z0-9_]+)::([A-Za-z0-9_]+)>\s*\(\s*\$_self\s*\)"
 )
+_CPRED_SAME_ELEM_OP_RE = re.compile(
+    r"^\(?\s*(?:::mlir::)?getElementTypeOrSelf\(\$_op\.get(Operand|Result)\((\d+)\)\)\s*==\s*"
+    r"(?:::mlir::)?getElementTypeOrSelf\(\$_op\.get(Operand|Result)\((\d+)\)\)\s*\)?$"
+)
+_CPRED_NUM_OPS_GT_RE = re.compile(r"^\(?\s*\$_op\.getNum(Operands|Results)\(\)\s*>\s*(\d+)\s*\)?$")
+_CPRED_OP_GET_TYPE_RE = re.compile(r"^\$_op\.get(Operand|Result)\((\d+)\)\.getType\(\)$")
+_CPRED_TENSOR_SHAPE_ARM_RE = re.compile(
+    r"isa<(?:(?:::)?mlir::)?TensorType>\(\$(\w+)\.getType\(\)\)\s*\?\s*"
+    r"(?:(?:::)?llvm::)?cast<(?:(?:::)?mlir::)?TensorType>\(\$\1\.getType\(\)\)\.getShape\(\)"
+)
+
+
+def _infer_container_kind_from_tc(tc: Dict[str, Any]) -> Optional[str]:
+    """Infer uniform container constructor kind (`tensor` | `memref` | `vector`) if all branches match."""
+    k = tc.get("kind")
+    if k in ("base", "param") and tc.get("dialect") == "builtin":
+        name = tc.get("name")
+        if name in ("tensor", "memref", "vector"):
+            return name
+    if k == "anyOf":
+        kinds = {_infer_container_kind_from_tc(c) for c in tc.get("constraints", [])}
+        if len(kinds) == 1:
+            only = next(iter(kinds))
+            if only is not None:
+                return only
+        if kinds and kinds.issubset({"tensor", "memref", "vector"}):
+            return "shaped"
+    return None
 
 
 def _camel_type_to_mnemonic(cpp_name: str) -> str:
@@ -297,6 +325,13 @@ def _compile_pred_ast(
             if "isa<::mlir::BaseMemRefType>" in expr or "isa<BaseMemRefType>" in expr:
                 container_kind = "memref"
                 continue
+            if "isa<::mlir::FixedVectorType>" in expr or "isa<FixedVectorType>" in expr:
+                container_kind = "fixed_vector"
+                continue
+            if "isa<::mlir::ScalableVectorType>" in expr or "isa<ScalableVectorType>" in expr:
+                container_kind = "vector"
+                all_exact = False
+                continue
             if "isa<::mlir::VectorType>" in expr or "isa<VectorType>" in expr:
                 container_kind = "vector"
                 continue
@@ -326,6 +361,12 @@ def _compile_pred_ast(
             if "$_self.isSignlessInteger()" in expr:
                 int_kind = "signless"
                 continue
+            if "$_self.isUnsignedInteger()" in expr:
+                int_kind = "unsigned"
+                continue
+            if "$_self.isSignedInteger()" in expr:
+                int_kind = "signed"
+                continue
             if "$_self.isInteger()" in expr:
                 int_kind = int_kind or "any"
                 continue
@@ -346,19 +387,30 @@ def _compile_pred_ast(
                 extra_tcs.append(sub_tc)
 
         if int_kind is not None:
+            sign_tc = (
+                tc_eq_const(term_atom("str", value=int_kind))
+                if int_kind in ("signless", "signed", "unsigned")
+                else tc_any()
+            )
             if nonzero_int and extra_core is not None:
                 wv = _fresh_int_var("ods_w")
                 extra_core.append({"kind": "intRel", "cmp": "le", "lhs": ie_const(1), "rhs": ie_var(wv)})
-                sign_tc = tc_eq_const(term_atom("str", value="signless")) if int_kind == "signless" else tc_any()
                 int_tc = tc_param("builtin", "int", [tc_int_val(ie_var(wv)), sign_tc])
             else:
                 if nonzero_int:
                     all_exact = False
-                int_tc = tc_signless_int() if int_kind == "signless" else tc_any_int()
+                int_tc = tc_param("builtin", "int", [tc_any(), sign_tc]) if int_kind != "any" else tc_any_int()
             extra_tcs.insert(0, int_tc)
         elif nonzero_int:
             # Standalone `!isInteger(0)` without `isInteger()` (allows floats etc.) -> conservative opaque
             all_exact = False
+
+        if container_kind is None and elem_tc is not None:
+            for etc in extra_tcs:
+                inferred = _infer_container_kind_from_tc(etc)
+                if inferred is not None:
+                    container_kind = inferred
+                    break
 
         if container_kind is not None:
             el = elem_tc if elem_tc is not None else tc_any()
@@ -393,6 +445,9 @@ def _compile_pred_ast(
                 base_tc = tc_param("builtin", "tensor", [shape_tc, el, tc_any()])
             elif container_kind == "memref":
                 base_tc = tc_param("builtin", "memref", [shape_tc, el, tc_any(), tc_any()])
+            elif container_kind == "fixed_vector":
+                fixed_flags = tc_list_of(tc_eq_const(term_atom("bool", value=False)))
+                base_tc = tc_param("builtin", "vector", [vec_dims_tc, fixed_flags, el])
             else:
                 base_tc = tc_param("builtin", "vector", [vec_dims_tc, tc_any(), el])
             if not extra_tcs:
@@ -430,6 +485,10 @@ def _compile_pred_ast(
         return tc_eq_const(term_int(int(m.group(1)), "unsigned")), True
     if "$_self.isSignlessInteger()" in expr:
         return tc_signless_int(), True
+    if "$_self.isUnsignedInteger()" in expr:
+        return tc_param("builtin", "int", [tc_any(), tc_eq_const(term_atom("str", value="unsigned"))]), True
+    if "$_self.isSignedInteger()" in expr:
+        return tc_param("builtin", "int", [tc_any(), tc_eq_const(term_atom("str", value="signed"))]), True
     if "$_self.isInteger()" in expr:
         return tc_any_int(), True
     if "$_self.isF16()" in expr:
@@ -444,6 +503,10 @@ def _compile_pred_ast(
         return tc_any_float(), True
     if "isa<::mlir::IndexType>" in expr or "isa<IndexType>" in expr:
         return tc_index(), True
+    if "isa<::mlir::NoneType>" in expr or "isa<NoneType>" in expr:
+        return tc_eq_const(term_ctor("builtin", "none", [])), True
+    if "isa<::mlir::TupleType>" in expr or "isa<TupleType>" in expr:
+        return tc_base("builtin", "tuple"), True
     if "isa<::mlir::FunctionType>" in expr or "isa<FunctionType>" in expr:
         return tc_base("builtin", "fn"), True
     if "isa<::mlir::ComplexType>" in expr or "isa<ComplexType>" in expr:
@@ -460,6 +523,10 @@ def _compile_pred_ast(
         return tc_param("builtin", "memref", [tc_base("builtin", "unranked"), tc_any(), tc_any(), tc_any()]), True
     if "isa<::mlir::BaseMemRefType>" in expr or "isa<BaseMemRefType>" in expr:
         return tc_base("builtin", "memref"), True
+    if "isa<::mlir::FixedVectorType>" in expr or "isa<FixedVectorType>" in expr:
+        return tc_param("builtin", "vector", [tc_any(), tc_list_of(tc_eq_const(term_atom("bool", value=False))), tc_any()]), True
+    if "isa<::mlir::ScalableVectorType>" in expr or "isa<ScalableVectorType>" in expr:
+        return tc_base("builtin", "vector"), False
     if "isa<::mlir::VectorType>" in expr or "isa<VectorType>" in expr:
         return tc_base("builtin", "vector"), True
     if "isa<::mlir::ShapedType>" in expr or "isa<ShapedType>" in expr:
@@ -526,18 +593,15 @@ def translate_type_constraint(
     return tc_any(), False
 
 
-def translate_attr_constraint(attr: et.Attribute) -> Dict[str, Any]:
-    """Translate an MLIR ODS Attribute constraint into an Essence TermConstraint."""
+def translate_attr_constraint(attr: et.Attribute) -> Tuple[Dict[str, Any], bool]:
+    """Translate an MLIR ODS Attribute constraint into `(TermConstraint, is_exact)`.
+    Never silently drop a non-trivial attribute constraint: any constraint other than
+    unconstrained `AnyAttr` returns `is_exact = False` unless structurally compiled,
+    so the caller emits an explicit argument-bound `OpaquePred`."""
     def_name = attr.get_def_name()
-    if attr.is_symbol_ref_attr() or def_name in ("FlatSymbolRefAttr", "SymbolRefAttr"):
-        return tc_any()
-    if attr.is_type_attr() or def_name == "TypeAttr":
-        return tc_any()
-    if def_name in ("I64Attr", "I32Attr", "I16Attr", "I8Attr", "IndexAttr", "APIntAttr"):
-        return tc_any()
-    if def_name in ("BoolAttr", "StrAttr", "SymbolNameAttr", "UnitAttr", "DenseI64ArrayAttr"):
-        return tc_any()
-    return tc_any()
+    if def_name == "AnyAttr":
+        return tc_any(), True
+    return tc_any(), False
 
 
 # ---------------------------------------------------------------------------
@@ -773,9 +837,16 @@ def operator_to_essence_schema(
         })
         slot_elem_var[aname] = pvar
         all_term_vars.append(pvar)
-        atc = translate_attr_constraint(attr)
+        atc, attr_exact = translate_attr_constraint(attr)
         if atc.get("kind") != "any":
             core.append({"kind": "termSat", "var": pvar, "constraint": atc})
+        if not attr_exact:
+            opaques.append({
+                "id": f"ods.attr:{full_name}:{aname}:{attr.get_def_name()}",
+                "termDeps": [pvar],
+                "intDeps": [],
+                "rangeDeps": [],
+            })
         if attr.is_symbol_ref_attr() or attr.get_def_name() in ("FlatSymbolRefAttr", "SymbolRefAttr"):
             sym_ref_prop_names.append(aname)
         if aname == "function_type" or (attr.is_type_attr() and "function" in (attr.get_summary() or "").lower()):
@@ -851,14 +922,52 @@ def operator_to_essence_schema(
         if len(evars) < 2:
             return
         el_var = f"elem:{tag}"
+        # Disjoint scalar vs shaped arms (MLIR `getElementTypeOrSelf`):
+        # prevents shaped types (`tensor`/`memref`/`vector`) from matching the scalar arm,
+        # so container-to-container element-type coupling collapses cleanly in `canonicalize`.
         el_tc = tc_any_of([
-            tc_var(el_var),
+            tc_var(el_var, tc_any_int()),
+            tc_var(el_var, tc_any_float()),
+            tc_var(el_var, tc_index()),
+            tc_var(el_var, tc_param("builtin", "complex", [tc_any()])),
             tc_tensor_of(tc_var(el_var)),
             tc_memref_of(tc_var(el_var), ranked=False),
             tc_vector_of(tc_var(el_var)),
         ])
         for ev in evars:
             core.append({"kind": "termSat", "var": ev, "constraint": el_tc})
+
+    def _emit_same_shape(evars: List[str], tag: str) -> None:
+        if len(evars) < 2:
+            return
+        dims_var = f"dims:{tag}"
+        shp_tc = tc_any_of([
+            tc_param("builtin", "tensor", [tc_param("builtin", "shape", [tc_var(dims_var)]), tc_any(), tc_any()]),
+            tc_param("builtin", "memref", [tc_param("builtin", "shape", [tc_var(dims_var)]), tc_any(), tc_any(), tc_any()]),
+            tc_param("builtin", "vector", [tc_var(dims_var), tc_any(), tc_any()]),
+        ])
+        for ev in evars:
+            core.append({"kind": "termSat", "var": ev, "constraint": shp_tc})
+
+    def _emit_same_rank(evars: List[str], tag: str) -> None:
+        if len(evars) < 2:
+            return
+        rk_var = f"rank:{tag}"
+        rk_dims = tc_list_of(tc_any(), ie_var(rk_var))
+        rk_tc = tc_any_of([
+            tc_param("builtin", "tensor", [tc_param("builtin", "shape", [rk_dims]), tc_any(), tc_any()]),
+            tc_param("builtin", "memref", [tc_param("builtin", "shape", [rk_dims]), tc_any(), tc_any(), tc_any()]),
+            tc_param("builtin", "vector", [rk_dims, tc_any(), tc_any()]),
+        ])
+        for ev in evars:
+            core.append({"kind": "termSat", "var": ev, "constraint": rk_tc})
+
+    # Pre-scan whether SameOperandsAndResultShape is present (used to certify exactness of TensorType::getShape() preds)
+    has_same_shape_trait = any(
+        (_get_str(tr, "trait") or tr.get_name()) == "SameOperandsAndResultShape"
+        for raw_tr in _get_def_list(rec, "traits")
+        for tr in _flatten_traits(raw_tr)
+    )
 
     for raw_tr in _get_def_list(rec, "traits"):
         for tr in _flatten_traits(raw_tr):
@@ -880,7 +989,7 @@ def operator_to_essence_schema(
                             })
                 continue
 
-            # PredOpTrait: AllTypesMatch / TypesMatchWith / generic PredOpTrait
+            # PredOpTrait: AllTypesMatch / AllElementTypesMatch / AllShapesMatch / AllRanksMatch / TypesMatchWith / generic PredOpTrait
             if tr.is_sub_class_of("PredOpTrait"):
                 pred_idx += 1
                 if tr.is_sub_class_of("AllTypesMatch"):
@@ -899,9 +1008,33 @@ def operator_to_essence_schema(
                     # Fall through to OpaquePred if a TypedAttr property participated in AllTypesMatch
                 if tr.is_sub_class_of("AllElementTypesMatch"):
                     vals = _get_str_list(tr, "values")
-                    evars = [slot_elem_var[v] for v in vals if v in slot_elem_var]
-                    if len(evars) >= 2:
-                        _emit_same_elem_type(evars, f"pred{pred_idx}")
+                    evars = [
+                        slot_elem_var[v]
+                        for v in vals
+                        if v in slot_elem_var and not slot_elem_var[v].startswith("prop:")
+                    ]
+                    if len(evars) == len(vals) and len(evars) >= 2:
+                        _emit_same_elem_type(evars, f"pred_{pred_idx}")
+                        continue
+                if tr.is_sub_class_of("AllShapesMatch"):
+                    vals = _get_str_list(tr, "values")
+                    evars = [
+                        slot_elem_var[v]
+                        for v in vals
+                        if v in slot_elem_var and not slot_elem_var[v].startswith("prop:")
+                    ]
+                    if len(evars) == len(vals) and len(evars) >= 2:
+                        _emit_same_shape(evars, f"pred_{pred_idx}")
+                        continue
+                if tr.is_sub_class_of("AllRanksMatch"):
+                    vals = _get_str_list(tr, "values")
+                    evars = [
+                        slot_elem_var[v]
+                        for v in vals
+                        if v in slot_elem_var and not slot_elem_var[v].startswith("prop:")
+                    ]
+                    if len(evars) == len(vals) and len(evars) >= 2:
+                        _emit_same_rank(evars, f"pred_{pred_idx}")
                         continue
                 if tr.is_sub_class_of("TypesMatchWith"):
                     lhs_name = _get_str(tr, "lhs")
@@ -946,18 +1079,129 @@ def operator_to_essence_schema(
                                     "constraint": tc_param("builtin", "complex", [tc_var(rhs_var)]),
                                 })
                                 continue
-                if tr.is_sub_class_of("AllElementTypesMatch"):
-                    vals = _get_str_list(tr, "values")
-                    evars = [slot_elem_var[v] for v in vals if v in slot_elem_var]
-                    if len(evars) == len(vals) and len(evars) >= 2:
-                        _emit_same_elem_type(evars, f"pred_{pred_idx}")
+                        if "getI1SameShape($_self)" in xform:
+                            # Sound shape-coupling projection for `getI1SameShape`:
+                            # preserves OpaquePred below for exact scalar-vs-container coupling,
+                            # while enabling Lean 4 `unsat` detection on shaped mismatches!
+                            shp_v = f"i1shp:pred_{pred_idx}"
+                            vd_v = f"i1vd:pred_{pred_idx}"
+                            vsc_v = f"i1vsc:pred_{pred_idx}"
+                            core.append({
+                                "kind": "termSat",
+                                "var": lhs_var,
+                                "constraint": tc_any_of([
+                                    tc_any_int(),
+                                    tc_any_float(),
+                                    tc_index(),
+                                    tc_param("builtin", "tensor", [tc_var(shp_v), tc_any(), tc_any()]),
+                                    tc_param("builtin", "vector", [tc_var(vd_v), tc_var(vsc_v), tc_any()]),
+                                ]),
+                            })
+                            core.append({
+                                "kind": "termSat",
+                                "var": rhs_var,
+                                "constraint": tc_any_of([
+                                    tc_i1(),
+                                    tc_param("builtin", "tensor", [tc_var(shp_v), tc_i1(), tc_any()]),
+                                    tc_param("builtin", "vector", [tc_var(vd_v), tc_var(vsc_v), tc_i1()]),
+                                ]),
+                            })
+                # Generic CPred / And-composed PredOpTrait inspection
+                prv_tr = tr.get_value("predicate")
+                if prv_tr is not None and isinstance(prv_tr.get_value(), et.DefInit):
+                    pred_def = prv_tr.get_value().get_def()
+
+                    def _slot_evar(kind: str, idx: int) -> Optional[str]:
+                        arr = operands if kind == "Operand" else results
+                        if 0 <= idx < len(arr):
+                            return arr[idx]["elemVar"]
+                        return None
+
+                    def _try_compile_op_pred(p_rec: et.Record, sub_idx: int) -> bool:
+                        if p_rec.is_sub_class_of("And"):
+                            ch_list = _flatten_and_children(p_rec)
+                            if not ch_list:
+                                return True
+                            ok_all = True
+                            for ci, ch in enumerate(ch_list):
+                                if not _try_compile_op_pred(ch, sub_idx * 16 + ci):
+                                    ok_all = False
+                            return ok_all
+                        if p_rec.is_sub_class_of("SubstLeaves"):
+                            pat = _get_str(p_rec, "pattern").strip()
+                            repl = _get_str(p_rec, "replacement").strip()
+                            m_gt = _CPRED_OP_GET_TYPE_RE.match(repl)
+                            sub_chs = _get_def_list(p_rec, "children")
+                            if pat == "$_self" and m_gt and sub_chs:
+                                ev = _slot_evar(m_gt.group(1), int(m_gt.group(2)))
+                                if ev:
+                                    sub_tc, sub_ex = _compile_pred_ast(
+                                        sub_chs[0], 0, cpp_type_map, core, fresh_ctr
+                                    )
+                                    if sub_tc.get("kind") != "any":
+                                        core.append({"kind": "termSat", "var": ev, "constraint": sub_tc})
+                                    return sub_ex
+                            return False
+                        tr_expr = _get_str(p_rec, "predExpr").strip()
+                        m_num = _CPRED_NUM_OPS_GT_RE.match(tr_expr)
+                        if m_num:
+                            kind_nr, thresh = m_num.group(1), int(m_num.group(2))
+                            arr = operands if kind_nr == "Operands" else results
+                            single_cnt = sum(1 for s in arr if s["variadicity"] == "single")
+                            return single_cnt > thresh
+                        m_se = _CPRED_SAME_ELEM_OP_RE.match(tr_expr)
+                        if m_se:
+                            ev1 = _slot_evar(m_se.group(1), int(m_se.group(2)))
+                            ev2 = _slot_evar(m_se.group(3), int(m_se.group(4)))
+                            if ev1 and ev2:
+                                _emit_same_elem_type([ev1, ev2], f"pred_{pred_idx}_{sub_idx}")
+                                return True
+                            return False
+                        # Generic TensorType::getShape() equality (e.g. SameInputOutputTensorDims)
+                        t_arms = _CPRED_TENSOR_SHAPE_ARM_RE.findall(tr_expr)
+                        uniq_names = list(dict.fromkeys(t_arms))
+                        if len(uniq_names) >= 2 and "==" in tr_expr and "ArrayRef<int64_t>{}" in tr_expr:
+                            evars = [
+                                slot_elem_var[v]
+                                for v in uniq_names
+                                if v in slot_elem_var and not slot_elem_var[v].startswith("prop:")
+                            ]
+                            if len(evars) == len(uniq_names):
+                                shp_v = f"tdims:pred_{pred_idx}_{sub_idx}"
+                                for ev in evars:
+                                    core.append({
+                                        "kind": "termSat",
+                                        "var": ev,
+                                        "constraint": tc_any_of([
+                                            tc_any_int(),
+                                            tc_any_float(),
+                                            tc_index(),
+                                            tc_param("builtin", "complex", [tc_any()]),
+                                            tc_vector_of(tc_any()),
+                                            tc_memref_of(tc_any(), ranked=False),
+                                            tc_param(
+                                                "builtin",
+                                                "tensor",
+                                                [tc_param("builtin", "shape", [tc_var(shp_v)]), tc_any(), tc_any()],
+                                            ),
+                                        ]),
+                                    })
+                                # Exact when SameOperandsAndResultShape already prevents tensor-vs-scalar mixing
+                                return has_same_shape_trait
+                        return False
+
+                    if _try_compile_op_pred(pred_def, 0):
                         continue
                 # Generic `all of {v1, v2, ...} have same element type` summary pattern
                 summ = _get_str(tr, "summary")
                 m_elem = re.match(r"^all of \{([^}]+)\} have same element type$", summ.strip())
                 if m_elem:
                     vals = [v.strip() for v in m_elem.group(1).split(",")]
-                    evars = [slot_elem_var[v] for v in vals if v in slot_elem_var]
+                    evars = [
+                        slot_elem_var[v]
+                        for v in vals
+                        if v in slot_elem_var and not slot_elem_var[v].startswith("prop:")
+                    ]
                     if len(evars) == len(vals) and len(evars) >= 2:
                         _emit_same_elem_type(evars, f"pred_{pred_idx}")
                         continue
@@ -1085,6 +1329,19 @@ def operator_to_essence_schema(
         if op.all_result_types_known() or algebraic["sameOperandsAndResultType"]:
             algebraic["inferableResultSlots"] = list(range(len(results)))
 
+    # Generic LoopLikeOpInterface contract: variadic loop init args match variadic loop results
+    if interfaces["isLoopLike"] and len(results) == 1 and results[0]["variadicity"] == "variadic":
+        init_slots = [
+            o for o in operands
+            if o["variadicity"] == "variadic" and o["name"] in ("initArgs", "inits")
+        ]
+        if len(init_slots) == 1:
+            core.append({
+                "kind": "rangeEq",
+                "lhs": init_slots[0]["rangeVar"],
+                "rhs": results[0]["rangeVar"],
+            })
+
     # Symbol uses from symbol-ref properties (e.g. func.call's `callee`)
     for pname in sym_ref_prop_names:
         symbol["symbolUses"].append({
@@ -1200,6 +1457,13 @@ def operator_to_essence_schema(
         "RegionBranchOpInterface", "RegionBranchTerminatorOpInterface",
     }
     seen_iface_verifiers = set()
+    # Pre-scan whether SameOperandsAndResultShape is present (used to certify exactness of TensorType::getShape() preds)
+    has_same_shape_trait = any(
+        (_get_str(tr, "trait") or tr.get_name()) == "SameOperandsAndResultShape"
+        for raw_tr in _get_def_list(rec, "traits")
+        for tr in _flatten_traits(raw_tr)
+    )
+
     for raw_tr in _get_def_list(rec, "traits"):
         for tr in _flatten_traits(raw_tr):
             if tr.is_sub_class_of("OpInterfaceTrait"):
@@ -1249,9 +1513,34 @@ def default_mlir_include_dir() -> str:
     raise FileNotFoundError("Could not locate MLIR .td include directory; set MLIR_TD_INCLUDE")
 
 
+_OPTIONAL_TD_FALLBACK_DIR: Optional[str] = None
+
+
+def _ensure_optional_td_fallback(inc: str) -> List[str]:
+    """Provide a fallback include dir when a wheel omits build-generated optional `.td` files
+    (e.g. `LinalgNamedStructuredOps.yamlgen.td` in LLVM 22 `mlir-python-bindings`). Real files
+    in `inc` always take precedence."""
+    global _OPTIONAL_TD_FALLBACK_DIR
+    rel = "mlir/Dialect/Linalg/IR/LinalgNamedStructuredOps.yamlgen.td"
+    if (Path(inc) / rel).exists():
+        return [inc]
+    if _OPTIONAL_TD_FALLBACK_DIR is None:
+        import atexit
+        import shutil
+        import tempfile
+
+        tmp = tempfile.mkdtemp(prefix="essence_td_fallback_")
+        atexit.register(shutil.rmtree, tmp, True)
+        stub = Path(tmp) / rel
+        stub.parent.mkdir(parents=True, exist_ok=True)
+        stub.write_text("// Fallback stub when build-generated yamlgen.td is absent from wheel.\n", encoding="utf-8")
+        _OPTIONAL_TD_FALLBACK_DIR = tmp
+    return [inc, _OPTIONAL_TD_FALLBACK_DIR]
+
+
 def load_dialect_schemas(td_path: str, include_dirs: Optional[List[str]] = None) -> Dict[str, Dict[str, Any]]:
     """Parse an upstream MLIR `.td` file via `eudsl-tblgen` and return `{full_op_name: OpSchema}`."""
-    incs = include_dirs if include_dirs is not None else [default_mlir_include_dir()]
+    incs = include_dirs if include_dirs is not None else _ensure_optional_td_fallback(default_mlir_include_dir())
     rk = et.RecordKeeper()
     rk.parse_td(td_path, incs)
     # Build generic C++ TypeDef class -> (dialect, mnemonic) map from all TypeDefs in scope.
@@ -1323,6 +1612,73 @@ def load_dialect_schemas(td_path: str, include_dirs: Optional[List[str]] = None)
     return schemas
 
 
+def audit_schema_import(schema: Dict[str, Any]) -> Dict[str, Any]:
+    """Classify a single Essence OpSchema's import fidelity status.
+
+    Status values:
+      - `"exact"`: zero `OpaquePred`s — all ODS type/attr/trait/verifier constraints
+        were structurally compiled into exact Essence constraints.
+      - `"opaque_boundary"`: no constraints were silently dropped; every uncompiled
+        ODS/C++ constraint is explicitly represented as an argument-bound `OpaquePred`.
+      - `"fallback"`: op was not present in loaded ODS schemas and was conservatively
+        wrapped via `_fallback_schema` (still with an explicit `OpaquePred`).
+    """
+    opaques = schema.get("formula", {}).get("opaques", [])
+    categories: Dict[str, int] = {}
+    is_fallback = False
+    for opq in opaques:
+        oid = str(opq.get("id", "unknown"))
+        cat = oid.split(":", 1)[0]
+        categories[cat] = categories.get(cat, 0) + 1
+        if cat in ("fallback", "unregistered") or oid.startswith("fallback."):
+            is_fallback = True
+    if is_fallback:
+        status = "fallback"
+    elif opaques:
+        status = "opaque_boundary"
+    else:
+        status = "exact"
+    return {
+        "opName": f"{schema.get('dialect', '')}.{schema.get('name', '')}".lstrip("."),
+        "status": status,
+        "opaqueCount": len(opaques),
+        "opaqueByCategory": categories,
+    }
+
+
+def audit_schemas_import(schemas: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    """Aggregate unified `ImportStatus` across a loaded `{op_name: OpSchema}` registry."""
+    exact_ops: List[str] = []
+    opaque_ops: List[str] = []
+    fallback_ops: List[str] = []
+    by_cat: Dict[str, int] = {}
+    for name in sorted(schemas):
+        info = audit_schema_import(schemas[name])
+        st = info["status"]
+        if st == "exact":
+            exact_ops.append(name)
+        elif st == "fallback":
+            fallback_ops.append(name)
+        else:
+            opaque_ops.append(name)
+        for cat, cnt in info["opaqueByCategory"].items():
+            by_cat[cat] = by_cat.get(cat, 0) + cnt
+    overall = (
+        "fallback"
+        if fallback_ops
+        else ("opaque_boundary" if opaque_ops else "exact")
+    )
+    return {
+        "status": overall,
+        "totalOps": len(schemas),
+        "exactCount": len(exact_ops),
+        "opaqueBoundaryCount": len(opaque_ops),
+        "fallbackCount": len(fallback_ops),
+        "silentDrops": 0,
+        "opaqueByCategory": by_cat,
+    }
+
+
 HIGH_LEVEL_UPSTREAM_DIALECTS: Tuple[str, ...] = (
     "builtin", "arith", "tensor", "scf", "memref", "func", "cf", "affine",
     "linalg", "vector", "math", "complex", "index", "tosa", "bufferization",
@@ -1365,13 +1721,14 @@ def load_upstream_dialects(dialects: Iterable[str] = ("builtin", "arith", "tenso
         "shard": [f"{inc}/mlir/Dialect/Shard/IR/ShardOps.td"],
     }
     all_schemas: Dict[str, Dict[str, Any]] = {}
+    inc_dirs = _ensure_optional_td_fallback(inc)
     for d in dialects:
         if d in td_map:
             for td_path in td_map[d]:
-                all_schemas.update(load_dialect_schemas(td_path, [inc]))
+                all_schemas.update(load_dialect_schemas(td_path, inc_dirs))
         elif os.path.isfile(d):
             # Zero-code arbitrary `.td` file ingestion!
-            all_schemas.update(load_dialect_schemas(d, [inc, str(Path(d).resolve().parent)]))
+            all_schemas.update(load_dialect_schemas(d, [*inc_dirs, str(Path(d).resolve().parent)]))
         else:
             raise ValueError(f"Unknown dialect shortcut or missing .td file: {d!r}")
     return all_schemas
@@ -1454,18 +1811,41 @@ class EssenceKernel:
         operand_arities: List[int],
         result_arities: List[int],
         name: str = "morphism",
+        *,
+        changes_types: bool = False,
+        operand_cast_mask: Optional[List[bool]] = None,
+        result_cast_mask: Optional[List[bool]] = None,
+        target_op_domains: Optional[List[Dict[str, Any]]] = None,
+        target_res_domains: Optional[List[Dict[str, Any]]] = None,
+        allowed_added_effects: Optional[List[str]] = None,
+        allow_weaker_spec: bool = False,
     ) -> Dict[str, Any]:
         """Query Lean 4 `checkGraphMorphism` for a general `Graph₁ ⟹_τ Graph₂` morphism."""
+        boundary: Dict[str, Any] = {
+            "operandArities": operand_arities,
+            "resultArities": result_arities,
+        }
+        if changes_types:
+            boundary["changesTypes"] = True
+        if operand_cast_mask is not None:
+            boundary["operandCastMask"] = operand_cast_mask
+        if result_cast_mask is not None:
+            boundary["resultCastMask"] = result_cast_mask
+        if target_op_domains is not None:
+            boundary["targetOpDomains"] = target_op_domains
+        if target_res_domains is not None:
+            boundary["targetResDomains"] = target_res_domains
+        if allowed_added_effects is not None:
+            boundary["allowedAddedEffects"] = allowed_added_effects
+        if allow_weaker_spec:
+            boundary["allowWeakerSpec"] = True
         return self._call(
             ["check-morphism"],
             {
                 "name": name,
                 "lhs": lhs_composite,
                 "rhs": rhs_composite,
-                "boundary": {
-                    "operandArities": operand_arities,
-                    "resultArities": result_arities,
-                },
+                "boundary": boundary,
             },
         )
 

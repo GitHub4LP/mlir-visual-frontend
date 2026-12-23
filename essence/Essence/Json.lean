@@ -999,7 +999,16 @@ instance : FromJson BoundaryMorphism where
   fromJson? j := do
     let opArities ← j.getObjValAs? (List Nat) "operandArities"
     let resArities ← j.getObjValAs? (List Nat) "resultArities"
-    return { operandArities := opArities, resultArities := resArities }
+    return
+      { operandArities      := opArities
+        resultArities       := resArities
+        changesTypes        := ← getOpt j "changesTypes" false
+        operandCastMask     := ← getOpt j "operandCastMask" []
+        resultCastMask      := ← getOpt j "resultCastMask" []
+        targetOpDomains     := ← getOpt j "targetOpDomains" []
+        targetResDomains    := ← getOpt j "targetResDomains" []
+        allowedAddedEffects := ← getOpt j "allowedAddedEffects" []
+        allowWeakerSpec     := ← getOpt j "allowWeakerSpec" false }
 
 instance : ToJson GraphMorphismReport where
   toJson r := mkObj
@@ -1019,13 +1028,45 @@ instance : ToJson ApplyRewriteReport where
     , ("wfReport", optJson r.wfReport)
     , ("error", optJson r.error?) ]
 
+instance : FromJson PropTransform where
+  fromJson? j := do
+    let k ← j.getObjValAs? String "kind"
+    match k with
+    | "copy" =>
+        let sIdx := (j.getObjValAs? Nat "srcNodeIdx").toOption.getD 0
+        let sProp ← j.getObjValAs? String "srcProp"
+        let dIdx := (j.getObjValAs? Nat "dstNodeIdx").toOption.getD 0
+        let dProp := (j.getObjValAs? String "dstProp").toOption.getD sProp
+        return .copy sIdx sProp dIdx dProp
+    | "mapTable" =>
+        let sIdx := (j.getObjValAs? Nat "srcNodeIdx").toOption.getD 0
+        let sProp ← j.getObjValAs? String "srcProp"
+        let dIdx := (j.getObjValAs? Nat "dstNodeIdx").toOption.getD 0
+        let dProp := (j.getObjValAs? String "dstProp").toOption.getD sProp
+        let entries ← j.getObjValAs? (List Json) "table"
+        let tbl ← entries.mapM fun ej => do
+          let kTerm ← ej.getObjValAs? Term "from"
+          let vTerm ← ej.getObjValAs? Term "to"
+          return (kTerm, vTerm)
+        return .mapTable sIdx sProp dIdx dProp tbl
+    | "composeAffine" =>
+        let oIdx := (j.getObjValAs? Nat "outerNodeIdx").toOption.getD 0
+        let oProp ← j.getObjValAs? String "outerProp"
+        let iIdx := (j.getObjValAs? Nat "innerNodeIdx").toOption.getD 0
+        let iProp := (j.getObjValAs? String "innerProp").toOption.getD oProp
+        let dIdx := (j.getObjValAs? Nat "dstNodeIdx").toOption.getD 0
+        let dProp := (j.getObjValAs? String "dstProp").toOption.getD oProp
+        return .composeAffine oIdx oProp iIdx iProp dIdx dProp
+    | other => throw s!"Unknown PropTransform kind: {other}"
+
 instance : FromJson GraphRewrite where
   fromJson? j := do
     let name := (j.getObjValAs? String "name").toOption.getD "rewrite"
     let lhs ← j.getObjValAs? CompositeDef "lhs"
     let rhs ← j.getObjValAs? CompositeDef "rhs"
     let rounds := (j.getObjValAs? Nat "rounds").toOption.getD 8
-    return { name := name, lhs := lhs, rhs := rhs, rounds := rounds }
+    let propTransforms ← getOpt j "propTransforms" ([] : List PropTransform)
+    return { name := name, lhs := lhs, rhs := rhs, rounds := rounds, propTransforms := propTransforms }
 
 instance : FromJson GraphMorphism where
   fromJson? j := do
@@ -1034,15 +1075,70 @@ instance : FromJson GraphMorphism where
     let rhs ← j.getObjValAs? CompositeDef "rhs"
     let boundary ← j.getObjValAs? BoundaryMorphism "boundary"
     let rounds := (j.getObjValAs? Nat "rounds").toOption.getD 8
-    return { name := name, lhs := lhs, rhs := rhs, boundary := boundary, rounds := rounds }
+    let propTransforms ← getOpt j "propTransforms" ([] : List PropTransform)
+    return
+      { name           := name
+        lhs            := lhs
+        rhs            := rhs
+        boundary       := boundary
+        rounds         := rounds
+        propTransforms := propTransforms }
+
+instance : FromJson ConversionMode where
+  fromJson? j := do
+    match ← j.getStr? with
+    | "partial" | "partialConv" => return .partialConv
+    | "full"    | "fullConv"    => return .fullConv
+    | other => throw s!"Unknown ConversionMode: {other}"
+
+partial def dynamicPredFromJson (j : Json) : Except String DynamicLegalityPred := do
+  let k ← j.getObjValAs? String "kind"
+  match k with
+  | "forbidPortDomain" =>
+      return .forbidPortDomain (← j.getObjValAs? TermConstraint "domain")
+  | "requirePortDomain" =>
+      return .requirePortDomain (← j.getObjValAs? TermConstraint "domain")
+  | "requirePure" =>
+      return .requirePure
+  | "allOf" =>
+      let arr ← j.getObjValAs? (Array Json) "preds"
+      let preds ← arr.toList.mapM dynamicPredFromJson
+      return .allOf preds
+  | other => throw s!"Unknown DynamicLegalityPred kind: {other}"
+
+instance : FromJson DynamicLegalityPred where fromJson? := dynamicPredFromJson
+
+instance : FromJson DynamicLegalityRule where
+  fromJson? j := do
+    let opName? ← getOptOption (α := OpName) j "opName"
+    let dialect? ← getOptOption (α := DialectName) j "dialect"
+    let pred ← j.getObjValAs? DynamicLegalityPred "pred"
+    return { opName? := opName?, dialect? := dialect?, pred := pred }
+
+instance : FromJson TypeConversionRule where
+  fromJson? j := do
+    let src ← j.getObjValAs? TermConstraint "sourceDomain"
+    let tgts ← getOpt j "targetDomains" ([] : List TermConstraint)
+    let tgt ← match j.getObjValAs? TermConstraint "targetDomain" with
+      | .ok t => pure t
+      | .error err =>
+          match tgts with
+          | t0 :: _ => pure t0
+          | [] => throw err
+    return { sourceDomain := src, targetDomain := tgt, targetDomains := tgts }
 
 instance : FromJson ConversionTargetSpec where
   fromJson? j := do
     return
-      { legalDialects   := ← getOpt j "legalDialects" []
-        illegalDialects := ← getOpt j "illegalDialects" []
-        legalOps        := ← getOpt j "legalOps" []
-        illegalOps      := ← getOpt j "illegalOps" [] }
+      { legalDialects    := ← getOpt j "legalDialects" []
+        illegalDialects  := ← getOpt j "illegalDialects" []
+        legalOps         := ← getOpt j "legalOps" []
+        illegalOps       := ← getOpt j "illegalOps" []
+        dynamicRules     := ← getOpt j "dynamicRules" []
+        mode             := ← getOpt j "mode" .partialConv
+        typeConversions  := ← getOpt j "typeConversions" []
+        convertSignature := ← getOpt j "convertSignature" false
+        atomic           := ← getOpt j "atomic" false }
 
 instance : ToJson GreedyRewriteReport where
   toJson r := mkObj
@@ -1058,11 +1154,14 @@ instance : ToJson DialectConversionReport where
     [ ("converted", toJson r.converted)
     , ("fullyLegal", toJson r.fullyLegal)
     , ("castFree", toJson r.castFree)
+    , ("rolledBack", toJson r.rolledBack)
     , ("stepsApplied", toJson r.stepsApplied)
     , ("castsCancelled", toJson r.castsCancelled)
     , ("appliedMorphisms", toJson r.appliedMorphisms)
     , ("rejectedMorphisms", toJson r.rejectedMorphisms)
     , ("remainingIllegalOps", toJson r.remainingIllegalOps)
+    , ("convertedValues", Json.arr (r.convertedValues.toArray.map fun (nv, ov) =>
+        mkObj [("newVal", toJson nv), ("origVal", toJson ov)]))
     , ("host", toJson r.host)
     , ("wfReport", toJson r.wfReport) ]
 

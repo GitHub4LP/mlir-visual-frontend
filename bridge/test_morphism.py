@@ -15,14 +15,17 @@ import unittest
 from mlir import ir
 
 from composite_lib import CompositeError, CompositeLibrary
-from mlir_ir_bridge import composite_to_mlir_generic, mlir_type_to_term, parse_mlir_func
-from ods_to_essence import EssenceKernel, load_upstream_dialects
+from essence_session import tensor_to_memref_type
+from mlir_ir_bridge import composite_to_mlir_generic, mlir_type_to_term, parse_mlir_func, parse_mlir_module
+from ods_to_essence import EssenceKernel, load_upstream_dialects, tc_base, term_atom
 
 
 class TestGraphMorphism(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.schemas = load_upstream_dialects()
+        cls.schemas = load_upstream_dialects(
+            ("builtin", "arith", "tensor", "scf", "memref", "func", "cf", "affine", "complex")
+        )
         cls.kernel = EssenceKernel()
 
     def test_01_valid_bidirectional_graph_rewrite(self) -> None:
@@ -689,6 +692,1280 @@ class TestGraphMorphism(unittest.TestCase):
             rep_neg["appliedRules"],
             f"Must NOT skip intervening side-effecting memref.store: {rep_neg}",
         )
+
+    def test_11_nested_region_pattern_matching_and_rewriting(self) -> None:
+        """Pure Lean 4 `greedy-rewrite` recursively matches entire region-bearing ops
+        (e.g. `scf.if` with both `then`/`else` regions and shared captured operands),
+        rewrites identical branches into a flat op verified by LLVM MLIR C++, and
+        rejects non-identical branches via monotone SSA env consistency."""
+        lhs_if, _ = parse_mlir_func(
+            """
+            module {
+              func.func @lhs(%c: i1, %a: i32, %b: i32) -> i32 {
+                %r = scf.if %c -> (i32) {
+                  %p = arith.addi %a, %b : i32
+                  scf.yield %p : i32
+                } else {
+                  %q = arith.addi %a, %b : i32
+                  scf.yield %q : i32
+                }
+                return %r : i32
+              }
+            }
+            """,
+            self.schemas,
+        )
+        rhs_flat, _ = parse_mlir_func(
+            """
+            module {
+              func.func @rhs(%c: i1, %a: i32, %b: i32) -> i32 {
+                %r = arith.addi %a, %b : i32
+                return %r : i32
+              }
+            }
+            """,
+            self.schemas,
+        )
+
+        # (a) Positive: host has identical branches using `%x, %y` -> matched & simplified!
+        host_same, vtypes_same = parse_mlir_func(
+            """
+            module {
+              func.func @same_branches(%cond: i1, %x: i32, %y: i32) -> i32 {
+                %res = scf.if %cond -> (i32) {
+                  %t1 = arith.addi %x, %y : i32
+                  scf.yield %t1 : i32
+                } else {
+                  %t2 = arith.addi %x, %y : i32
+                  scf.yield %t2 : i32
+                }
+                %out = arith.muli %res, %x : i32
+                return %out : i32
+              }
+            }
+            """,
+            self.schemas,
+        )
+        rep_pos = self.kernel.greedy_rewrite(
+            host_same,
+            rules=[{"name": "fold_identical_if", "lhs": lhs_if, "rhs": rhs_flat}],
+            enable_dce=False,
+            max_steps=8,
+        )
+        self.assertTrue(rep_pos["converged"], rep_pos)
+        self.assertTrue(rep_pos["wfReport"]["wellFormed"], rep_pos)
+        self.assertIn("fold_identical_if", rep_pos["appliedRules"], rep_pos)
+        ops_after = [n["schema"]["name"] for n in rep_pos["host"]["body"]["blocks"][0]["nodes"]]
+        self.assertNotIn("if", ops_after, "Identical-branch scf.if must be simplified away")
+        self.assertIn("addi", ops_after)
+        mlir_out = composite_to_mlir_generic(rep_pos["host"], vtypes_same)
+        with ir.Context():
+            mod = ir.Module.parse(mlir_out)
+            self.assertTrue(mod.operation.verify(), f"MLIR C++ rejected nested-region rewrite:\n{mlir_out}")
+
+        # (b) Negative: else branch uses `%z` instead of `%y` -> MUST NOT match!
+        host_diff, _ = parse_mlir_func(
+            """
+            module {
+              func.func @diff_branches(%cond: i1, %x: i32, %y: i32, %z: i32) -> i32 {
+                %res = scf.if %cond -> (i32) {
+                  %t1 = arith.addi %x, %y : i32
+                  scf.yield %t1 : i32
+                } else {
+                  %t2 = arith.addi %x, %z : i32
+                  scf.yield %t2 : i32
+                }
+                return %res : i32
+              }
+            }
+            """,
+            self.schemas,
+        )
+        rep_neg = self.kernel.greedy_rewrite(
+            host_diff,
+            rules=[{"name": "fold_identical_if", "lhs": lhs_if, "rhs": rhs_flat}],
+            enable_dce=False,
+            max_steps=8,
+        )
+        self.assertNotIn(
+            "fold_identical_if",
+            rep_neg["appliedRules"],
+            f"Must NOT match scf.if with non-identical branches: {rep_neg}",
+        )
+
+    def test_12_recursively_pure_region_dce_and_effect_safety(self) -> None:
+        """Certified recursive-purity DCE (`isNodeEffectivelyPure`) deletes dead pure
+        `scf.if` ops, refuses to delete dead `scf.if` ops containing `arith.divsi`
+        or `memref.store`, and refuses to skip impure `scf.if` in non-contiguous matching."""
+        # (a) Dead pure scf.if -> MUST be eliminated by DCE
+        host_dead_pure_if, vtypes_pure = parse_mlir_func(
+            """
+            module {
+              func.func @dead_pure_if(%cond: i1, %a: i32, %b: i32) -> i32 {
+                %unused = scf.if %cond -> (i32) {
+                  %s = arith.addi %a, %b : i32
+                  scf.yield %s : i32
+                } else {
+                  %m = arith.muli %a, %b : i32
+                  scf.yield %m : i32
+                }
+                return %a : i32
+              }
+            }
+            """,
+            self.schemas,
+        )
+        rep_pure = self.kernel.greedy_rewrite(
+            host_dead_pure_if, rules=[], enable_dce=True, max_steps=8
+        )
+        self.assertTrue(rep_pure["converged"], rep_pure)
+        self.assertIn("dce", rep_pure["appliedRules"], rep_pure)
+        ops_pure = [n["schema"]["name"] for n in rep_pure["host"]["body"]["blocks"][0]["nodes"]]
+        self.assertNotIn("if", ops_pure, "Dead pure scf.if must be eliminated by recursive DCE")
+        mlir_pure = composite_to_mlir_generic(rep_pure["host"], vtypes_pure)
+        with ir.Context():
+            mod = ir.Module.parse(mlir_pure)
+            self.assertTrue(mod.operation.verify(), f"MLIR C++ rejected recursive DCE IR:\n{mlir_pure}")
+
+        # (b) Dead scf.if containing conditional-speculatable `arith.divsi` -> MUST NOT be deleted!
+        host_dead_div_if, _ = parse_mlir_func(
+            """
+            module {
+              func.func @dead_div_if(%cond: i1, %a: i32, %b: i32) -> i32 {
+                %unused = scf.if %cond -> (i32) {
+                  %q = arith.divsi %a, %b : i32
+                  scf.yield %q : i32
+                } else {
+                  scf.yield %a : i32
+                }
+                return %a : i32
+              }
+            }
+            """,
+            self.schemas,
+        )
+        rep_div = self.kernel.greedy_rewrite(
+            host_dead_div_if, rules=[], enable_dce=True, max_steps=8
+        )
+        ops_div = [n["schema"]["name"] for n in rep_div["host"]["body"]["blocks"][0]["nodes"]]
+        self.assertIn("if", ops_div, "Dead scf.if containing arith.divsi MUST NOT be deleted by DCE")
+
+        # (c) Dead scf.if containing `memref.store` -> MUST NOT be deleted!
+        host_dead_store_if, _ = parse_mlir_func(
+            """
+            module {
+              func.func @dead_store_if(%cond: i1, %a: i32, %m: memref<i32>) -> i32 {
+                scf.if %cond {
+                  memref.store %a, %m[] : memref<i32>
+                  scf.yield
+                }
+                return %a : i32
+              }
+            }
+            """,
+            self.schemas,
+        )
+        rep_store = self.kernel.greedy_rewrite(
+            host_dead_store_if, rules=[], enable_dce=True, max_steps=8
+        )
+        ops_store = [n["schema"]["name"] for n in rep_store["host"]["body"]["blocks"][0]["nodes"]]
+        self.assertIn("if", ops_store, "Dead scf.if containing memref.store MUST NOT be deleted by DCE")
+
+    def test_13_tensor_to_memref_dynamic_legality_full_conversion(self) -> None:
+        """Real cross-type `tensor -> memref` bufferization with `DynamicallyLegal` `scf.if`
+        in closed-world `full` mode:
+        - `scf.if` on `i32` is dynamically legal and MUST remain untouched;
+        - `scf.if` on `tensor<4xf32>` is dynamically illegal and MUST convert to `memref<4xf32>`;
+        - Both conversion orders (`empty` first vs `if` first) cancel all 3 inverse casts,
+          reach `castFree = True`, `fullyLegal = True`, and pass real LLVM MLIR C++ `Operation.verify()`!"""
+        host_mlir = """
+        module {
+          func.func @buf_if(%cond: i1, %a: i32, %b: i32, %idx: index) -> (i32, f32) {
+            %s = arith.addi %a, %b : i32
+            %k = scf.if %cond -> (i32) {
+              scf.yield %s : i32
+            } else {
+              scf.yield %b : i32
+            }
+            %t0 = tensor.empty() : tensor<4xf32>
+            %t1 = tensor.empty() : tensor<4xf32>
+            %t_sel = scf.if %cond -> (tensor<4xf32>) {
+              scf.yield %t0 : tensor<4xf32>
+            } else {
+              scf.yield %t1 : tensor<4xf32>
+            }
+            %v = tensor.extract %t_sel[%idx] : tensor<4xf32>
+            return %k, %v : i32, f32
+          }
+        }
+        """
+        lhs_empty, _ = parse_mlir_func(
+            """
+            module {
+              func.func @lhs() -> tensor<4xf32> {
+                %t = tensor.empty() : tensor<4xf32>
+                return %t : tensor<4xf32>
+              }
+            }
+            """,
+            self.schemas,
+        )
+        rhs_alloc, rhs_alloc_vt = parse_mlir_func(
+            """
+            module {
+              func.func @rhs() -> memref<4xf32> {
+                %m = memref.alloc() : memref<4xf32>
+                return %m : memref<4xf32>
+              }
+            }
+            """,
+            self.schemas,
+        )
+        lhs_if, _ = parse_mlir_func(
+            """
+            module {
+              func.func @lhs(%c: i1, %x: tensor<4xf32>, %y: tensor<4xf32>) -> tensor<4xf32> {
+                %r = scf.if %c -> (tensor<4xf32>) {
+                  scf.yield %x : tensor<4xf32>
+                } else {
+                  scf.yield %y : tensor<4xf32>
+                }
+                return %r : tensor<4xf32>
+              }
+            }
+            """,
+            self.schemas,
+        )
+        rhs_if, rhs_if_vt = parse_mlir_func(
+            """
+            module {
+              func.func @rhs(%c: i1, %x: memref<4xf32>, %y: memref<4xf32>) -> memref<4xf32> {
+                %r = scf.if %c -> (memref<4xf32>) {
+                  scf.yield %x : memref<4xf32>
+                } else {
+                  scf.yield %y : memref<4xf32>
+                }
+                return %r : memref<4xf32>
+              }
+            }
+            """,
+            self.schemas,
+        )
+        lhs_extract, _ = parse_mlir_func(
+            """
+            module {
+              func.func @lhs(%t: tensor<4xf32>, %i: index) -> f32 {
+                %v = tensor.extract %t[%i] : tensor<4xf32>
+                return %v : f32
+              }
+            }
+            """,
+            self.schemas,
+        )
+        rhs_load, rhs_load_vt = parse_mlir_func(
+            """
+            module {
+              func.func @rhs(%m: memref<4xf32>, %i: index) -> f32 {
+                %v = memref.load %m[%i] : memref<4xf32>
+                return %v : f32
+              }
+            }
+            """,
+            self.schemas,
+        )
+
+        m_empty = {
+            "name": "empty_to_alloc",
+            "lhs": lhs_empty,
+            "rhs": rhs_alloc,
+            "boundary": {
+                "operandArities": [],
+                "resultArities": [1],
+                "changesTypes": True,
+                "resultCastMask": [True],
+                "targetResDomains": [tc_base("builtin", "memref")],
+                "allowedAddedEffects": ["alloc"],
+                "allowWeakerSpec": True,
+            },
+        }
+        m_if = {
+            "name": "if_tensor_to_memref",
+            "lhs": lhs_if,
+            "rhs": rhs_if,
+            "boundary": {
+                "operandArities": [1, 1, 1],
+                "resultArities": [1],
+                "changesTypes": True,
+                "operandCastMask": [False, True, True],
+                "resultCastMask": [True],
+            },
+        }
+        m_extract = {
+            "name": "extract_to_load",
+            "lhs": lhs_extract,
+            "rhs": rhs_load,
+            "boundary": {
+                "operandArities": [1, 1],
+                "resultArities": [1],
+                "changesTypes": True,
+                "operandCastMask": [True, False],
+                "resultCastMask": [False],
+                "targetOpDomains": [tc_base("builtin", "memref"), tc_base("builtin", "index")],
+                "allowedAddedEffects": ["read"],
+                "allowWeakerSpec": True,
+            },
+        }
+        target = {
+            "mode": "full",
+            "legalDialects": ["arith", "memref", "func"],
+            "illegalDialects": ["tensor"],
+            "dynamicRules": [
+                {
+                    "dialect": "scf",
+                    "pred": {
+                        "kind": "forbidPortDomain",
+                        "domain": tc_base("builtin", "tensor"),
+                    },
+                }
+            ],
+        }
+        rhs_vt_by_name = {
+            "empty_to_alloc": (rhs_alloc, rhs_alloc_vt),
+            "if_tensor_to_memref": (rhs_if, rhs_if_vt),
+            "extract_to_load": (rhs_load, rhs_load_vt),
+        }
+
+        host, host_vt = parse_mlir_func(host_mlir, self.schemas)
+        cast_schema = self.schemas["builtin.unrealized_conversion_cast"]
+
+        # Test BOTH morphism application orders (empty-first AND if-first) to verify
+        # domain-specialized cast preservation makes dynamic legality order-independent!
+        for order_name, morph_list in [
+            ("empty_first", [m_empty, m_if, m_extract]),
+            ("if_first", [m_if, m_empty, m_extract]),
+        ]:
+            with self.subTest(order=order_name):
+                rep = self.kernel.dialect_convert(
+                    host, target, morph_list, cast_schema, max_steps=16
+                )
+                self.assertTrue(rep["converted"], rep)
+                self.assertTrue(rep["fullyLegal"], rep)
+                self.assertTrue(rep["castFree"], rep)
+                self.assertEqual(rep["rejectedMorphisms"], [], rep)
+                self.assertEqual(rep["remainingIllegalOps"], [], rep)
+                self.assertGreaterEqual(rep["castsCancelled"], 3, rep)
+                # `if_tensor_to_memref` must run ONCE (only on the tensor scf.if, NOT the i32 scf.if!)
+                self.assertEqual(
+                    rep["appliedMorphisms"].count("if_tensor_to_memref"),
+                    1,
+                    f"i32 scf.if must NOT be rewritten: {rep['appliedMorphisms']}",
+                )
+                out_nodes = rep["host"]["body"]["blocks"][0]["nodes"]
+                out_ops = [f"{n['schema']['dialect']}.{n['schema']['name']}" for n in out_nodes]
+                self.assertEqual(out_ops.count("scf.if"), 2, out_ops)
+                self.assertEqual(out_ops.count("memref.alloc"), 2, out_ops)
+                self.assertEqual(out_ops.count("memref.load"), 1, out_ops)
+                self.assertFalse(any(op.startswith("tensor.") for op in out_ops), out_ops)
+                self.assertNotIn("builtin.unrealized_conversion_cast", out_ops)
+
+                # Emit real MLIR and verify with upstream LLVM MLIR C++ `Operation.verify()`
+                merged_vt = dict(host_vt)
+                for step_idx, mname in enumerate(rep["appliedMorphisms"]):
+                    r_comp, r_vt = rhs_vt_by_name[mname]
+                    r_ops = [v for o in r_comp["boundary"]["operands"] for v in o["vals"]]
+                    r_res = [v for r in r_comp["boundary"]["results"] for v in r["vals"]]
+                    pfx = f"%c{step_idx}_{mname}"
+                    for i, rv in enumerate(r_ops):
+                        if rv in r_vt:
+                            merged_vt.setdefault(f"{pfx}_sc_{i}", r_vt[rv])
+                    for j, rv in enumerate(r_res):
+                        if rv in r_vt:
+                            merged_vt.setdefault(f"{pfx}_tc_{j}", r_vt[rv])
+                mlir_out = composite_to_mlir_generic(rep["host"], merged_vt)
+                with ir.Context():
+                    mod = ir.Module.parse(mlir_out)
+                    self.assertTrue(
+                        mod.operation.verify(),
+                        f"LLVM MLIR C++ rejected bufferized IR ({order_name}):\n{mlir_out}",
+                    )
+
+    def test_14_partial_vs_full_conversion_and_morphism_certification(self) -> None:
+        """Verifies Partial vs closed-world Full conversion mode (Theorem 15), plus
+        negative certification tests for effect accounting (Theorem 9c) and target domain
+        refinement (Theorem 9d)."""
+        host_partial, host_vt = parse_mlir_func(
+            """
+            module {
+              func.func @part(%t_in: tensor<4xf32>, %idx: index) -> f32 {
+                %v = tensor.extract %t_in[%idx] : tensor<4xf32>
+                return %v : f32
+              }
+            }
+            """,
+            self.schemas,
+        )
+        lhs_extract, _ = parse_mlir_func(
+            """
+            module {
+              func.func @lhs(%t: tensor<4xf32>, %i: index) -> f32 {
+                %v = tensor.extract %t[%i] : tensor<4xf32>
+                return %v : f32
+              }
+            }
+            """,
+            self.schemas,
+        )
+        rhs_load, rhs_load_vt = parse_mlir_func(
+            """
+            module {
+              func.func @rhs(%m: memref<4xf32>, %i: index) -> f32 {
+                %v = memref.load %m[%i] : memref<4xf32>
+                return %v : f32
+              }
+            }
+            """,
+            self.schemas,
+        )
+        m_extract = {
+            "name": "extract_to_load",
+            "lhs": lhs_extract,
+            "rhs": rhs_load,
+            "boundary": {
+                "operandArities": [1, 1],
+                "resultArities": [1],
+                "changesTypes": True,
+                "operandCastMask": [True, False],
+                "resultCastMask": [False],
+                "targetOpDomains": [tc_base("builtin", "memref"), tc_base("builtin", "index")],
+                "allowedAddedEffects": ["read"],
+                "allowWeakerSpec": True,
+            },
+        }
+        cast_schema = self.schemas["builtin.unrealized_conversion_cast"]
+
+        # (a) Partial mode: residual boundary cast is legal -> converted=True, castFree=False, MLIR C++ verifies!
+        rep_part = self.kernel.dialect_convert(
+            host_partial,
+            {"mode": "partial", "legalDialects": ["memref", "func"], "illegalDialects": ["tensor"]},
+            [m_extract],
+            cast_schema,
+        )
+        self.assertTrue(rep_part["converted"], rep_part)
+        self.assertTrue(rep_part["fullyLegal"], rep_part)
+        self.assertFalse(rep_part["castFree"], "Boundary cast must remain in partial conversion")
+        merged_vt = dict(host_vt)
+        r_ops = [v for o in rhs_load["boundary"]["operands"] for v in o["vals"]]
+        merged_vt["%c0_extract_to_load_sc_0"] = rhs_load_vt[r_ops[0]]
+        mlir_part = composite_to_mlir_generic(rep_part["host"], merged_vt)
+        self.assertIn("builtin.unrealized_conversion_cast", mlir_part)
+        with ir.Context():
+            mod = ir.Module.parse(mlir_part)
+            self.assertTrue(mod.operation.verify(), f"LLVM MLIR C++ rejected partial IR:\n{mlir_part}")
+
+        # (b) Full closed-world mode: residual boundary cast is NOT legal -> converted=False!
+        rep_full = self.kernel.dialect_convert(
+            host_partial,
+            {"mode": "full", "legalDialects": ["memref", "func"], "illegalDialects": ["tensor"]},
+            [m_extract],
+            cast_schema,
+        )
+        self.assertFalse(rep_full["converted"], rep_full)
+        self.assertFalse(rep_full["fullyLegal"], rep_full)
+        self.assertIn("builtin.unrealized_conversion_cast", rep_full["remainingIllegalOps"])
+
+        # (c) Negative certification tests: unlicensed effect & invalid target domain
+        lhs_empty, _ = parse_mlir_func(
+            """
+            module {
+              func.func @lhs() -> tensor<4xf32> {
+                %t = tensor.empty() : tensor<4xf32>
+                return %t : tensor<4xf32>
+              }
+            }
+            """,
+            self.schemas,
+        )
+        rhs_alloc, _ = parse_mlir_func(
+            """
+            module {
+              func.func @rhs() -> memref<4xf32> {
+                %m = memref.alloc() : memref<4xf32>
+                return %m : memref<4xf32>
+              }
+            }
+            """,
+            self.schemas,
+        )
+        # Unlicensed `alloc` effect (none allowed)
+        bad_eff_none = self.kernel.check_morphism(
+            lhs_empty, rhs_alloc, [], [1],
+            name="bad_eff_none", changes_types=True, allow_weaker_spec=True,
+        )
+        self.assertFalse(bad_eff_none["valid"], bad_eff_none)
+        self.assertTrue(any(v["dimension"] == "effect" for v in bad_eff_none["violations"]), bad_eff_none)
+
+        # Wrong licensed effect (`read` instead of `alloc`)
+        bad_eff_wrong = self.kernel.check_morphism(
+            lhs_empty, rhs_alloc, [], [1],
+            name="bad_eff_wrong", changes_types=True,
+            allowed_added_effects=["read"], allow_weaker_spec=True,
+        )
+        self.assertFalse(bad_eff_wrong["valid"], bad_eff_wrong)
+        self.assertTrue(any(v["dimension"] == "effect" for v in bad_eff_wrong["violations"]), bad_eff_wrong)
+
+        # False targetResDomains claim (`tensor` instead of `memref`)
+        bad_dom = self.kernel.check_morphism(
+            lhs_empty, rhs_alloc, [], [1],
+            name="bad_dom", changes_types=True,
+            target_res_domains=[tc_base("builtin", "tensor")],
+            allowed_added_effects=["alloc"], allow_weaker_spec=True,
+        )
+        self.assertFalse(bad_dom["valid"], bad_dom)
+        self.assertTrue(any(v["dimension"] == "target_domains" for v in bad_dom["violations"]), bad_dom)
+
+    def test_15_signature_conversion_and_scf_for_iter_args_bufferization(self) -> None:
+        """Universal function signature conversion + structural `scf.for` (`iter_args`) + nested
+        `scf.if` bufferization using ONLY leaf morphisms (`empty_to_alloc`, `extract_to_load`)
+        and declarative `TypeConversionRule` (`builtin.tensor ↦ builtin.memref`), verified by
+        real LLVM MLIR C++ `Operation.verify()`."""
+        host_loop, host_vt = parse_mlir_func(
+            """
+            module {
+              func.func @loop_buf(%lb: index, %ub: index, %step: index, %cond: i1,
+                                  %t0: tensor<4xf32>, %acc0: f32) -> (tensor<4xf32>, f32) {
+                %res_t, %res_f = scf.for %iv = %lb to %ub step %step
+                    iter_args(%cur_t = %t0, %cur_f = %acc0) -> (tensor<4xf32>, f32) {
+                  %v = tensor.extract %cur_t[%iv] : tensor<4xf32>
+                  %next_f = arith.addf %cur_f, %v : f32
+                  %next_t = scf.if %cond -> (tensor<4xf32>) {
+                    scf.yield %cur_t : tensor<4xf32>
+                  } else {
+                    %fresh = tensor.empty() : tensor<4xf32>
+                    scf.yield %fresh : tensor<4xf32>
+                  }
+                  scf.yield %next_t, %next_f : tensor<4xf32>, f32
+                }
+                return %res_t, %res_f : tensor<4xf32>, f32
+              }
+            }
+            """,
+            self.schemas,
+        )
+        lhs_empty, _ = parse_mlir_func(
+            "module { func.func @lhs() -> tensor<4xf32> { %t = tensor.empty() : tensor<4xf32>\n return %t : tensor<4xf32> } }",
+            self.schemas,
+        )
+        rhs_alloc, rhs_alloc_vt = parse_mlir_func(
+            "module { func.func @rhs() -> memref<4xf32> { %m = memref.alloc() : memref<4xf32>\n return %m : memref<4xf32> } }",
+            self.schemas,
+        )
+        lhs_extract, _ = parse_mlir_func(
+            "module { func.func @lhs(%t: tensor<4xf32>, %i: index) -> f32 { %v = tensor.extract %t[%i] : tensor<4xf32>\n return %v : f32 } }",
+            self.schemas,
+        )
+        rhs_load, rhs_load_vt = parse_mlir_func(
+            "module { func.func @rhs(%m: memref<4xf32>, %i: index) -> f32 { %v = memref.load %m[%i] : memref<4xf32>\n return %v : f32 } }",
+            self.schemas,
+        )
+        morphisms = [
+            {
+                "name": "empty_to_alloc",
+                "lhs": lhs_empty,
+                "rhs": rhs_alloc,
+                "boundary": {
+                    "operandArities": [],
+                    "resultArities": [1],
+                    "changesTypes": True,
+                    "resultCastMask": [True],
+                    "targetResDomains": [tc_base("builtin", "memref")],
+                    "allowedAddedEffects": ["alloc"],
+                    "allowWeakerSpec": True,
+                },
+            },
+            {
+                "name": "extract_to_load",
+                "lhs": lhs_extract,
+                "rhs": rhs_load,
+                "boundary": {
+                    "operandArities": [1, 1],
+                    "resultArities": [1],
+                    "changesTypes": True,
+                    "operandCastMask": [True, False],
+                    "resultCastMask": [False],
+                    "targetOpDomains": [tc_base("builtin", "memref"), tc_base("builtin", "index")],
+                    "allowedAddedEffects": ["read"],
+                    "allowWeakerSpec": True,
+                },
+            },
+        ]
+        target_spec = {
+            "mode": "full",
+            "legalDialects": ["arith", "memref", "func"],
+            "illegalDialects": ["tensor"],
+            "dynamicRules": [
+                {
+                    "dialect": "scf",
+                    "pred": {"kind": "forbidPortDomain", "domain": tc_base("builtin", "tensor")},
+                }
+            ],
+            "typeConversions": [
+                {
+                    "sourceDomain": tc_base("builtin", "tensor"),
+                    "targetDomain": tc_base("builtin", "memref"),
+                }
+            ],
+            "convertSignature": True,
+            "atomic": True,
+        }
+        rep = self.kernel.dialect_convert(
+            host_loop, target_spec, morphisms,
+            self.schemas["builtin.unrealized_conversion_cast"], max_steps=32,
+        )
+        self.assertTrue(rep["converted"], rep)
+        self.assertTrue(rep["fullyLegal"], rep)
+        self.assertTrue(rep["castFree"], rep)
+        self.assertFalse(rep["rolledBack"], rep)
+        self.assertEqual(rep["remainingIllegalOps"], [], rep)
+        self.assertIn("structural:func_sig", rep["appliedMorphisms"])
+        self.assertIn("structural:region_sig", rep["appliedMorphisms"])
+        self.assertGreaterEqual(rep["castsCancelled"], 5, rep)
+
+        # Emit real MLIR using convertedValues + tensor_to_memref_type and C++ verify!
+        merged_vt = dict(host_vt)
+        rhs_map = {"empty_to_alloc": (rhs_alloc, rhs_alloc_vt), "extract_to_load": (rhs_load, rhs_load_vt)}
+        loop_step = 0
+        for mname in rep["appliedMorphisms"]:
+            if mname == "structural:func_sig":
+                continue
+            if mname in rhs_map:
+                r_comp, r_vt = rhs_map[mname]
+                r_ops = [v for o in r_comp["boundary"]["operands"] for v in o["vals"]]
+                r_res = [v for r in r_comp["boundary"]["results"] for v in r["vals"]]
+                pfx = f"%c{loop_step}_{mname}"
+                for i, rv in enumerate(r_ops):
+                    if rv in r_vt:
+                        merged_vt.setdefault(f"{pfx}_sc_{i}", r_vt[rv])
+                for j, rv in enumerate(r_res):
+                    if rv in r_vt:
+                        merged_vt.setdefault(f"{pfx}_tc_{j}", r_vt[rv])
+            loop_step += 1
+        for entry in rep["convertedValues"]:
+            if entry["origVal"] in merged_vt:
+                merged_vt[entry["newVal"]] = tensor_to_memref_type(merged_vt[entry["origVal"]])
+
+        mlir_out = composite_to_mlir_generic(rep["host"], merged_vt)
+        self.assertNotIn("tensor.", mlir_out)
+        self.assertNotIn("tensor<", mlir_out)
+        self.assertNotIn("unrealized_conversion_cast", mlir_out)
+        self.assertIn("scf.for", mlir_out)
+        self.assertIn("scf.if", mlir_out)
+        self.assertIn("memref.alloc", mlir_out)
+        self.assertIn("memref.load", mlir_out)
+        self.assertIn("function_type = (index, index, index, i1, memref<4xf32>, f32) -> (memref<4xf32>, f32)", mlir_out)
+        with ir.Context():
+            mod = ir.Module.parse(mlir_out)
+            self.assertTrue(mod.operation.verify(), f"LLVM MLIR C++ rejected loop IR:\n{mlir_out}")
+
+    def test_16_multiblock_cfg_block_args_and_transactional_rollback(self) -> None:
+        """(a) Multi-block CFG block-argument conversion (`cf.cond_br` -> `^bb1(%arg)`)
+        with zero `cf.*` morphisms, C++ verified; (b) Atomic transactional rollback
+        (Theorem 17) guarantees bit-for-bit restoration of untouched `host` on failure."""
+        host_cfg, host_cfg_vt = parse_mlir_func(
+            """
+            module {
+              func.func @cfg_buf(%cond: i1, %idx: index) -> f32 {
+                %t0 = tensor.empty() : tensor<4xf32>
+                %t1 = tensor.empty() : tensor<4xf32>
+                cf.cond_br %cond, ^bb1(%t0 : tensor<4xf32>), ^bb1(%t1 : tensor<4xf32>)
+              ^bb1(%arg: tensor<4xf32>):
+                %v = tensor.extract %arg[%idx] : tensor<4xf32>
+                return %v : f32
+              }
+            }
+            """,
+            self.schemas,
+        )
+        lhs_empty, _ = parse_mlir_func(
+            "module { func.func @lhs() -> tensor<4xf32> { %t = tensor.empty() : tensor<4xf32>\n return %t : tensor<4xf32> } }",
+            self.schemas,
+        )
+        rhs_alloc, rhs_alloc_vt = parse_mlir_func(
+            "module { func.func @rhs() -> memref<4xf32> { %m = memref.alloc() : memref<4xf32>\n return %m : memref<4xf32> } }",
+            self.schemas,
+        )
+        lhs_extract, _ = parse_mlir_func(
+            "module { func.func @lhs(%t: tensor<4xf32>, %i: index) -> f32 { %v = tensor.extract %t[%i] : tensor<4xf32>\n return %v : f32 } }",
+            self.schemas,
+        )
+        rhs_load, rhs_load_vt = parse_mlir_func(
+            "module { func.func @rhs(%m: memref<4xf32>, %i: index) -> f32 { %v = memref.load %m[%i] : memref<4xf32>\n return %v : f32 } }",
+            self.schemas,
+        )
+        morphisms = [
+            {
+                "name": "empty_to_alloc",
+                "lhs": lhs_empty,
+                "rhs": rhs_alloc,
+                "boundary": {
+                    "operandArities": [],
+                    "resultArities": [1],
+                    "changesTypes": True,
+                    "resultCastMask": [True],
+                    "targetResDomains": [tc_base("builtin", "memref")],
+                    "allowedAddedEffects": ["alloc"],
+                    "allowWeakerSpec": True,
+                },
+            },
+            {
+                "name": "extract_to_load",
+                "lhs": lhs_extract,
+                "rhs": rhs_load,
+                "boundary": {
+                    "operandArities": [1, 1],
+                    "resultArities": [1],
+                    "changesTypes": True,
+                    "operandCastMask": [True, False],
+                    "resultCastMask": [False],
+                    "targetOpDomains": [tc_base("builtin", "memref"), tc_base("builtin", "index")],
+                    "allowedAddedEffects": ["read"],
+                    "allowWeakerSpec": True,
+                },
+            },
+        ]
+        cast_schema = self.schemas["builtin.unrealized_conversion_cast"]
+
+        # (a) Multi-block CFG block-arg conversion
+        rep_cfg = self.kernel.dialect_convert(
+            host_cfg,
+            {
+                "mode": "full",
+                "legalDialects": ["memref", "func", "cf"],
+                "illegalDialects": ["tensor"],
+                "typeConversions": [
+                    {
+                        "sourceDomain": tc_base("builtin", "tensor"),
+                        "targetDomain": tc_base("builtin", "memref"),
+                    }
+                ],
+                "atomic": True,
+            },
+            morphisms,
+            cast_schema,
+            max_steps=32,
+        )
+        self.assertTrue(rep_cfg["converted"], rep_cfg)
+        self.assertTrue(rep_cfg["fullyLegal"], rep_cfg)
+        self.assertTrue(rep_cfg["castFree"], rep_cfg)
+        self.assertFalse(rep_cfg["rolledBack"], rep_cfg)
+        self.assertIn("structural:cfg_block_args", rep_cfg["appliedMorphisms"])
+        self.assertGreaterEqual(rep_cfg["castsCancelled"], 3, rep_cfg)
+
+        merged_vt = dict(host_cfg_vt)
+        rhs_map = {"empty_to_alloc": (rhs_alloc, rhs_alloc_vt), "extract_to_load": (rhs_load, rhs_load_vt)}
+        for loop_step, mname in enumerate(rep_cfg["appliedMorphisms"]):
+            if mname in rhs_map:
+                r_comp, r_vt = rhs_map[mname]
+                r_ops = [v for o in r_comp["boundary"]["operands"] for v in o["vals"]]
+                r_res = [v for r in r_comp["boundary"]["results"] for v in r["vals"]]
+                pfx = f"%c{loop_step}_{mname}"
+                for i, rv in enumerate(r_ops):
+                    if rv in r_vt:
+                        merged_vt.setdefault(f"{pfx}_sc_{i}", r_vt[rv])
+                for j, rv in enumerate(r_res):
+                    if rv in r_vt:
+                        merged_vt.setdefault(f"{pfx}_tc_{j}", r_vt[rv])
+        for entry in rep_cfg["convertedValues"]:
+            if entry["origVal"] in merged_vt:
+                merged_vt[entry["newVal"]] = tensor_to_memref_type(merged_vt[entry["origVal"]])
+
+        mlir_cfg = composite_to_mlir_generic(rep_cfg["host"], merged_vt)
+        self.assertNotIn("tensor.", mlir_cfg)
+        self.assertNotIn("tensor<", mlir_cfg)
+        self.assertNotIn("unrealized_conversion_cast", mlir_cfg)
+        self.assertIn("cf.cond_br", mlir_cfg)
+        self.assertIn("memref.alloc", mlir_cfg)
+        self.assertIn("memref.load", mlir_cfg)
+        with ir.Context():
+            mod = ir.Module.parse(mlir_cfg)
+            self.assertTrue(mod.operation.verify(), f"LLVM MLIR C++ rejected CFG IR:\n{mlir_cfg}")
+
+        # (b) Transactional atomic rollback: full mode + convertSignature=False leaves boundary cast
+        #     -> MUST roll back cleanly with rep["host"] == host_rb!
+        host_rb, _ = parse_mlir_func(
+            """
+            module {
+              func.func @rollback(%t: tensor<4xf32>, %idx: index) -> f32 {
+                %v = tensor.extract %t[%idx] : tensor<4xf32>
+                return %v : f32
+              }
+            }
+            """,
+            self.schemas,
+        )
+        rep_rb = self.kernel.dialect_convert(
+            host_rb,
+            {
+                "mode": "full",
+                "legalDialects": ["memref", "func"],
+                "illegalDialects": ["tensor"],
+                "convertSignature": False,
+                "atomic": True,
+            },
+            [morphisms[1]],
+            cast_schema,
+        )
+        self.assertFalse(rep_rb["converted"], rep_rb)
+        self.assertFalse(rep_rb["fullyLegal"], rep_rb)
+        self.assertTrue(rep_rb["rolledBack"], rep_rb)
+        self.assertIn("builtin.unrealized_conversion_cast", rep_rb["remainingIllegalOps"])
+        self.assertEqual(rep_rb["convertedValues"], [])
+        self.assertEqual(
+            rep_rb["host"]["body"]["blocks"][0]["nodes"][0]["schema"]["name"],
+            "extract",
+            "Atomic rollback must restore original untouched host IR",
+        )
+        self.assertEqual(
+            len(rep_rb["host"]["body"]["blocks"][0]["nodes"]),
+            len(host_rb["body"]["blocks"][0]["nodes"]),
+        )
+
+    def test_17_module_level_cross_function_signature_and_call_conversion(self) -> None:
+        """Module-level cross-function signature & call-site co-conversion (`builtin.module`
+        with `func.func @callee` + `func.func @caller` calling `@callee`), using ONLY leaf
+        morphisms (`empty_to_alloc`, `extract_to_load`), verified by LLVM MLIR C++."""
+        mod_comp, mod_vt = parse_mlir_module(
+            """
+            module {
+              func.func @callee(%t: tensor<4xf32>, %idx: index) -> (tensor<4xf32>, f32) {
+                %v = tensor.extract %t[%idx] : tensor<4xf32>
+                return %t, %v : tensor<4xf32>, f32
+              }
+              func.func @caller(%i: index) -> f32 {
+                %t0 = tensor.empty() : tensor<4xf32>
+                %t1, %v1 = func.call @callee(%t0, %i) : (tensor<4xf32>, index) -> (tensor<4xf32>, f32)
+                %v2 = tensor.extract %t1[%i] : tensor<4xf32>
+                %sum = arith.addf %v1, %v2 : f32
+                return %sum : f32
+              }
+            }
+            """,
+            self.schemas,
+        )
+        lhs_empty, _ = parse_mlir_func(
+            "module { func.func @lhs() -> tensor<4xf32> { %t = tensor.empty() : tensor<4xf32>\n return %t : tensor<4xf32> } }",
+            self.schemas,
+        )
+        rhs_alloc, rhs_alloc_vt = parse_mlir_func(
+            "module { func.func @rhs() -> memref<4xf32> { %m = memref.alloc() : memref<4xf32>\n return %m : memref<4xf32> } }",
+            self.schemas,
+        )
+        lhs_extract, _ = parse_mlir_func(
+            "module { func.func @lhs(%t: tensor<4xf32>, %i: index) -> f32 { %v = tensor.extract %t[%i] : tensor<4xf32>\n return %v : f32 } }",
+            self.schemas,
+        )
+        rhs_load, rhs_load_vt = parse_mlir_func(
+            "module { func.func @rhs(%m: memref<4xf32>, %i: index) -> f32 { %v = memref.load %m[%i] : memref<4xf32>\n return %v : f32 } }",
+            self.schemas,
+        )
+        morphisms = [
+            {
+                "name": "empty_to_alloc",
+                "lhs": lhs_empty,
+                "rhs": rhs_alloc,
+                "boundary": {
+                    "operandArities": [],
+                    "resultArities": [1],
+                    "changesTypes": True,
+                    "resultCastMask": [True],
+                    "targetResDomains": [tc_base("builtin", "memref")],
+                    "allowedAddedEffects": ["alloc"],
+                    "allowWeakerSpec": True,
+                },
+            },
+            {
+                "name": "extract_to_load",
+                "lhs": lhs_extract,
+                "rhs": rhs_load,
+                "boundary": {
+                    "operandArities": [1, 1],
+                    "resultArities": [1],
+                    "changesTypes": True,
+                    "operandCastMask": [True, False],
+                    "resultCastMask": [False],
+                    "targetOpDomains": [tc_base("builtin", "memref"), tc_base("builtin", "index")],
+                    "allowedAddedEffects": ["read"],
+                    "allowWeakerSpec": True,
+                },
+            },
+        ]
+        rep = self.kernel.dialect_convert(
+            mod_comp,
+            {
+                "mode": "full",
+                "legalDialects": ["arith", "memref", "func"],
+                "illegalDialects": ["tensor"],
+                "typeConversions": [
+                    {
+                        "sourceDomain": tc_base("builtin", "tensor"),
+                        "targetDomain": tc_base("builtin", "memref"),
+                    }
+                ],
+                "convertSignature": True,
+                "atomic": True,
+            },
+            morphisms,
+            self.schemas["builtin.unrealized_conversion_cast"],
+            max_steps=32,
+        )
+        self.assertTrue(rep["converted"], rep)
+        self.assertTrue(rep["fullyLegal"], rep)
+        self.assertTrue(rep["castFree"], rep)
+        self.assertFalse(rep["rolledBack"], rep)
+        self.assertIn("structural:module_sig", rep["appliedMorphisms"])
+        self.assertEqual(rep["remainingIllegalOps"], [])
+        self.assertGreaterEqual(rep["castsCancelled"], 4, rep)
+
+        merged_vt = dict(mod_vt)
+        rhs_map = {"empty_to_alloc": (rhs_alloc, rhs_alloc_vt), "extract_to_load": (rhs_load, rhs_load_vt)}
+        loop_step = 0
+        for mname in rep["appliedMorphisms"]:
+            if mname in ("structural:func_sig", "structural:module_sig"):
+                continue
+            if mname in rhs_map:
+                r_comp, r_vt = rhs_map[mname]
+                r_ops = [v for o in r_comp["boundary"]["operands"] for v in o["vals"]]
+                r_res = [v for r in r_comp["boundary"]["results"] for v in r["vals"]]
+                pfx = f"%c{loop_step}_{mname}"
+                for i, rv in enumerate(r_ops):
+                    if rv in r_vt:
+                        merged_vt.setdefault(f"{pfx}_sc_{i}", r_vt[rv])
+                for j, rv in enumerate(r_res):
+                    if rv in r_vt:
+                        merged_vt.setdefault(f"{pfx}_tc_{j}", r_vt[rv])
+            loop_step += 1
+        changed = True
+        while changed:
+            changed = False
+            for entry in rep["convertedValues"]:
+                if entry["newVal"] not in merged_vt and entry["origVal"] in merged_vt:
+                    merged_vt[entry["newVal"]] = tensor_to_memref_type(merged_vt[entry["origVal"]])
+                    changed = True
+
+        mlir_mod = composite_to_mlir_generic(rep["host"], merged_vt)
+        self.assertNotIn("tensor.", mlir_mod)
+        self.assertNotIn("tensor<", mlir_mod)
+        self.assertNotIn("unrealized_conversion_cast", mlir_mod)
+        self.assertIn("func.call", mlir_mod)
+        self.assertIn("function_type = (memref<4xf32>, index) -> (memref<4xf32>, f32)", mlir_mod)
+        self.assertIn("(memref<4xf32>, index) -> (memref<4xf32>, f32)", mlir_mod)
+        with ir.Context():
+            mod = ir.Module.parse(mlir_mod)
+            self.assertTrue(mod.operation.verify(), f"LLVM MLIR C++ rejected converted module:\n{mlir_mod}")
+
+    def test_18_property_aware_prop_transforms_maptable_and_copy(self) -> None:
+        """Declarative `PropTransform` (`mapTable` and `copy`) in pure Lean 4 `greedy-rewrite`:
+        (a) Single `arith.cmpi` operand-commute rule maps `slt(2) -> sgt(4)` and `sle(3) -> sge(5)`
+            via `mapTable`, while cleanly rejecting unmapped `ult(6)`!
+        (b) `PropTransform.copy` forwards an arbitrary matched host property onto the RHS op,
+            verified by real LLVM MLIR C++ `Operation.verify()`."""
+        lhs_cmp, _ = parse_mlir_func(
+            """
+            module {
+              func.func @lhs(%a: i32, %b: i32) -> i1 {
+                %c = arith.cmpi slt, %a, %b : i32
+                return %c : i1
+              }
+            }
+            """,
+            self.schemas,
+        )
+        rhs_cmp_swap, _ = parse_mlir_func(
+            """
+            module {
+              func.func @rhs(%a: i32, %b: i32) -> i1 {
+                %c = arith.cmpi sgt, %b, %a : i32
+                return %c : i1
+              }
+            }
+            """,
+            self.schemas,
+        )
+        rule_flip = {
+            "name": "flip_cmpi",
+            "lhs": lhs_cmp,
+            "rhs": rhs_cmp_swap,
+            "propTransforms": [
+                {
+                    "kind": "mapTable",
+                    "srcNodeIdx": 0,
+                    "srcProp": "predicate",
+                    "dstNodeIdx": 0,
+                    "dstProp": "predicate",
+                    "table": [
+                        {"from": term_atom("int", value=2), "to": term_atom("int", value=4)},
+                        {"from": term_atom("int", value=3), "to": term_atom("int", value=5)},
+                    ],
+                }
+            ],
+        }
+
+        # (a1) Host with `sle` (predicate=3) -> rewrites to `sge` (predicate=5) with swapped operands!
+        host_sle, host_sle_vt = parse_mlir_func(
+            """
+            module {
+              func.func @cmp_sle(%x: i32, %y: i32) -> i1 {
+                %c = arith.cmpi sle, %x, %y : i32
+                return %c : i1
+              }
+            }
+            """,
+            self.schemas,
+        )
+        rep_sle = self.kernel.greedy_rewrite(host_sle, [rule_flip], enable_dce=False, max_steps=4)
+        self.assertTrue(rep_sle["converged"], rep_sle)
+        self.assertEqual(rep_sle["appliedRules"], ["flip_cmpi"], rep_sle)
+        cmp_node = rep_sle["host"]["body"]["blocks"][0]["nodes"][0]
+        pred_vals = [p["term"] for p in cmp_node["propTerms"] if p["name"] == "predicate"]
+        self.assertEqual(pred_vals, [term_atom("int", value=5)], cmp_node["propTerms"])
+        mlir_sle = composite_to_mlir_generic(rep_sle["host"], host_sle_vt)
+        with ir.Context():
+            mod = ir.Module.parse(mlir_sle)
+            self.assertTrue(mod.operation.verify(), f"LLVM MLIR C++ rejected flipped cmpi:\n{mlir_sle}")
+            self.assertIn("arith.cmpi sge, %arg1, %arg0", str(mod))
+
+        # (a2) Host with `ult` (predicate=6, NOT in table) -> cleanly rejected (0 steps applied)!
+        host_ult, _ = parse_mlir_func(
+            """
+            module {
+              func.func @cmp_ult(%x: i32, %y: i32) -> i1 {
+                %c = arith.cmpi ult, %x, %y : i32
+                return %c : i1
+              }
+            }
+            """,
+            self.schemas,
+        )
+        rep_ult = self.kernel.greedy_rewrite(host_ult, [rule_flip], enable_dce=False, max_steps=4)
+        self.assertEqual(rep_ult["stepsApplied"], 0, rep_ult)
+
+        # (b) `PropTransform.copy`: eliminate dead add before cmpi while copying arbitrary `ne` (1) predicate
+        lhs_add_cmp, _ = parse_mlir_func(
+            """
+            module {
+              func.func @lhs(%a: i32, %b: i32) -> i1 {
+                %dead = arith.addi %a, %b : i32
+                %c = arith.cmpi eq, %a, %b : i32
+                return %c : i1
+              }
+            }
+            """,
+            self.schemas,
+        )
+        rhs_cmp_only, _ = parse_mlir_func(
+            """
+            module {
+              func.func @rhs(%a: i32, %b: i32) -> i1 {
+                %c = arith.cmpi eq, %a, %b : i32
+                return %c : i1
+              }
+            }
+            """,
+            self.schemas,
+        )
+        rule_copy = {
+            "name": "drop_dead_keep_pred",
+            "lhs": lhs_add_cmp,
+            "rhs": rhs_cmp_only,
+            "propTransforms": [
+                {"kind": "copy", "srcNodeIdx": 1, "srcProp": "predicate", "dstNodeIdx": 0, "dstProp": "predicate"}
+            ],
+        }
+        host_ne, host_ne_vt = parse_mlir_func(
+            """
+            module {
+              func.func @cmp_ne(%x: i32, %y: i32) -> i1 {
+                %d = arith.addi %x, %y : i32
+                %c = arith.cmpi ne, %x, %y : i32
+                return %c : i1
+              }
+            }
+            """,
+            self.schemas,
+        )
+        rep_ne = self.kernel.greedy_rewrite(host_ne, [rule_copy], enable_dce=False, max_steps=4)
+        self.assertEqual(rep_ne["appliedRules"], ["drop_dead_keep_pred"], rep_ne)
+        mlir_ne = composite_to_mlir_generic(rep_ne["host"], host_ne_vt)
+        with ir.Context():
+            mod = ir.Module.parse(mlir_ne)
+            self.assertTrue(mod.operation.verify(), f"LLVM MLIR C++ rejected copied-prop IR:\n{mlir_ne}")
+            self.assertIn("arith.cmpi ne, %arg0, %arg1", str(mod))
+            self.assertNotIn("arith.addi", str(mod))
+
+    def test_19_affine_map_composition_prop_transform(self) -> None:
+        """L7 `PropTransform.composeAffine` (Theorem 21): fuses two chained `affine.apply`
+        ops by composing their `AffineMapTerm` properties (`f ∘ g`) in pure Lean 4 and
+        verifying the emitted fused MLIR with LLVM MLIR C++ `Operation.verify()`."""
+        lhs_comp, _ = parse_mlir_func(
+            """
+            module {
+              func.func @lhs(%x: index) -> index {
+                %1 = affine.apply affine_map<(d0) -> (d0)>(%x)
+                %2 = affine.apply affine_map<(d0) -> (d0)>(%1)
+                return %2 : index
+              }
+            }
+            """,
+            self.schemas,
+        )
+        rhs_comp, _ = parse_mlir_func(
+            """
+            module {
+              func.func @rhs(%x: index) -> index {
+                %2 = affine.apply affine_map<(d0) -> (d0)>(%x)
+                return %2 : index
+              }
+            }
+            """,
+            self.schemas,
+        )
+        rule_fuse = {
+            "name": "fuse_affine_apply",
+            "lhs": lhs_comp,
+            "rhs": rhs_comp,
+            "propTransforms": [
+                {
+                    "kind": "composeAffine",
+                    "outerNodeIdx": 1,
+                    "outerProp": "map",
+                    "innerNodeIdx": 0,
+                    "innerProp": "map",
+                    "dstNodeIdx": 0,
+                    "dstProp": "map",
+                }
+            ],
+        }
+        host_comp, host_vt = parse_mlir_func(
+            """
+            module {
+              func.func @chain(%x: index) -> index {
+                %1 = affine.apply affine_map<(d0) -> (d0 * 2 + 1)>(%x)
+                %2 = affine.apply affine_map<(d0) -> (d0 + 3)>(%1)
+                return %2 : index
+              }
+            }
+            """,
+            self.schemas,
+        )
+        rep = self.kernel.greedy_rewrite(host_comp, [rule_fuse], enable_dce=False, max_steps=4)
+        self.assertEqual(rep["appliedRules"], ["fuse_affine_apply"], rep)
+        self.assertTrue(rep["wfReport"]["wellFormed"], rep["wfReport"])
+        mlir_out = composite_to_mlir_generic(rep["host"], host_vt)
+        with ir.Context():
+            mod = ir.Module.parse(mlir_out)
+            self.assertTrue(mod.operation.verify(), f"LLVM MLIR C++ rejected fused affine IR:\n{mlir_out}")
+            mod_str = str(mod)
+            # Only one affine.apply remains, with composed map (d0 * 2 + 1) + 3 == d0 * 2 + 4
+            self.assertEqual(mod_str.count("affine.apply"), 1, mod_str)
+            self.assertIn("d0 * 2 + 4", mod_str)
+
+    def test_20_one_to_n_complex_unpacking_module_and_calls(self) -> None:
+        """True `1:N` type unpacking (`complex<f32> -> (f32, f32)`, Theorem 22) across a
+        multi-function `builtin.module` (`@add_c` + `@caller` + `func.call @add_c`), with
+        ZERO `func.*` morphisms, 0 remaining casts, and LLVM MLIR C++ `Operation.verify()`."""
+        mod_src = """
+        module {
+          func.func @add_c(%a: complex<f32>, %b: complex<f32>) -> complex<f32> {
+            %s = complex.add %a, %b : complex<f32>
+            return %s : complex<f32>
+          }
+          func.func @caller(%x: complex<f32>, %y: complex<f32>) -> complex<f32> {
+            %r = func.call @add_c(%x, %y) : (complex<f32>, complex<f32>) -> complex<f32>
+            return %r : complex<f32>
+          }
+        }
+        """
+        host, host_vt = parse_mlir_module(mod_src, self.schemas, name="complex_mod")
+
+        lhs_add, _ = parse_mlir_func(
+            """
+            module {
+              func.func @lhs(%a: complex<f32>, %b: complex<f32>) -> complex<f32> {
+                %s = complex.add %a, %b : complex<f32>
+                return %s : complex<f32>
+              }
+            }
+            """,
+            self.schemas,
+        )
+        rhs_add, rhs_vt = parse_mlir_func(
+            """
+            module {
+              func.func @rhs(%ar: f32, %ai: f32, %br: f32, %bi: f32) -> (f32, f32) {
+                %sr = arith.addf %ar, %br : f32
+                %si = arith.addf %ai, %bi : f32
+                return %sr, %si : f32, f32
+              }
+            }
+            """,
+            self.schemas,
+        )
+        f32_tc = tc_base("builtin", "float")
+        morph_add = {
+            "name": "complex_add_to_arith",
+            "lhs": lhs_add,
+            "rhs": rhs_add,
+            "boundary": {
+                "operandArities": [2, 2],
+                "resultArities": [2],
+                "changesTypes": True,
+                "operandCastMask": [True, True],
+                "resultCastMask": [True],
+            },
+        }
+        target = {
+            "mode": "full",
+            "legalDialects": ["arith", "func"],
+            "illegalDialects": ["complex"],
+            "typeConversions": [
+                {
+                    "sourceDomain": tc_base("builtin", "complex"),
+                    "targetDomains": [f32_tc, f32_tc],
+                }
+            ],
+            "convertSignature": True,
+            "atomic": True,
+        }
+        cast_schema = self.schemas["builtin.unrealized_conversion_cast"]
+        rep = self.kernel.dialect_convert(host, target, [morph_add], cast_schema, max_steps=32)
+        self.assertTrue(rep["converted"], rep)
+        self.assertTrue(rep["fullyLegal"], rep)
+        self.assertTrue(rep["castFree"], rep)
+        self.assertFalse(rep["rolledBack"], rep)
+        self.assertIn("structural:module_sig", rep["appliedMorphisms"])
+        self.assertIn("complex_add_to_arith", rep["appliedMorphisms"])
+        self.assertTrue(rep["wfReport"]["wellFormed"], rep["wfReport"])
+
+        # Populate unpacked f32 types for converted SSA values
+        with ir.Context():
+            f32_term = mlir_type_to_term(ir.F32Type.get())
+        merged_vt = dict(host_vt)
+        for entry in rep.get("convertedValues", []):
+            merged_vt[entry["newVal"]] = f32_term
+        for j in range(2):
+            merged_vt[f"%c0_complex_add_to_arith_tc_{j}"] = f32_term
+        for rv, rty in rhs_vt.items():
+            bare = rv[1:] if rv.startswith("%") else rv
+            merged_vt.setdefault(f"%c0_complex_add_to_arith_{bare}", rty)
+
+        mlir_out = composite_to_mlir_generic(rep["host"], merged_vt)
+        with ir.Context():
+            mod = ir.Module.parse(mlir_out)
+            self.assertTrue(mod.operation.verify(), f"LLVM MLIR C++ rejected 1:N unpacked module:\n{mlir_out}")
+            mod_str = str(mod)
+            self.assertNotIn("complex", mod_str)
+            self.assertNotIn("unrealized_conversion_cast", mod_str)
+            self.assertIn("call @add_c(%arg0, %arg1, %arg2, %arg3) : (f32, f32, f32, f32) -> (f32, f32)", mod_str)
+            self.assertEqual(mod_str.count("arith.addf"), 2, mod_str)
 
 
 if __name__ == "__main__":

@@ -41,6 +41,9 @@ def termCSubsumes (c₁ c₂ : TermConstraint) : Bool :=
       | .eqConst (.ctor d₁ n₁ _), .base d₂ n₂ => d₁ == d₂ && n₁ == n₂
       | .eqConst (.ctor d₁ n₁ ts), .param d₂ n₂ ps =>
           d₁ == d₂ && n₁ == n₂ && termSatParamsConst ts ps
+      | .eqConst (.atom (.int k₁)), .intVal (.const k₂) => k₁ == k₂
+      | .listOf e₁ l₁?, .listOf e₂ l₂? =>
+          termCSubsumes e₁ e₂ && (l₂?.isNone || l₁? == l₂?)
       | .anyOf cs, sup => termCSubsumesAllLeft cs sup
       | sub, .allOf cs => termCSubsumesAllRight sub cs
       | sub, .anyOf cs => termCSubsumesAnyRight sub cs
@@ -99,7 +102,10 @@ theorem termCSubsumes_sound (ρ : Env) (t : Term) (sub sup : TermConstraint)
         | allOf cs =>
             simp only [satTermC] at hsat
             exact termCSubsumesAnyLeft_sound ρ t cs (.eqConst t₂) hsub hsat
-        | eqConst tc => cases tc <;> cases hsub
+        | eqConst tc =>
+            cases tc with
+            | atom a => cases a <;> cases hsub
+            | ctor _ _ _ | list _ | dict _ | affine _ | intSet _ => cases hsub
         | any | base _ _ | param _ _ _ | listOf _ _ | intVal _ | var _ _ =>
             cases hsub
   | base d₂ n₂ =>
@@ -124,7 +130,8 @@ theorem termCSubsumes_sound (ρ : Env) (t : Term) (sub sup : TermConstraint)
                 rcases hsub with ⟨rfl, rfl⟩
                 simp only [satTermC] at hsat ⊢
                 subst hsat; exact ⟨ts, rfl⟩
-            | atom _ | list _ | dict _ | affine _ | intSet _ => cases hsub
+            | atom a => cases a <;> cases hsub
+            | list _ | dict _ | affine _ | intSet _ => cases hsub
         | anyOf cs =>
             simp only [satTermC] at hsat
             exact termCSubsumesAllLeft_sound ρ t cs (.base d₂ n₂) hsub hsat
@@ -156,7 +163,8 @@ theorem termCSubsumes_sound (ρ : Env) (t : Term) (sub sup : TermConstraint)
                 subst hsat
                 simp only [satTermC]
                 exact ⟨trivial, trivial, termSatParamsConst_sound ρ ts ps₂ hps⟩
-            | atom _ | list _ | dict _ | affine _ | intSet _ => cases hsub
+            | atom a => cases a <;> cases hsub
+            | list _ | dict _ | affine _ | intSet _ => cases hsub
         | anyOf cs =>
             simp only [satTermC] at hsat
             exact termCSubsumesAllLeft_sound ρ t cs (.param d₂ n₂ ps₂) hsub hsat
@@ -170,27 +178,65 @@ theorem termCSubsumes_sound (ρ : Env) (t : Term) (sub sup : TermConstraint)
       · have h := _root_.beq_iff_eq.mp heq; subst h; exact hsat
       · simp only [heq, Bool.false_eq_true, ↓reduceIte] at hsub
         cases sub with
+        | listOf e₁ l₁ =>
+            simp only [Bool.and_eq_true, Bool.or_eq_true, _root_.beq_iff_eq] at hsub
+            rcases hsub with ⟨he, hl⟩
+            cases t with
+            | list ts =>
+                unfold satTermC at hsat ⊢
+                dsimp only at hsat ⊢
+                refine ⟨?_, ?_⟩
+                · have hlist : ∀ xs, satTermCListOf ρ xs e₁ → satTermCListOf ρ xs e₂ := by
+                    intro xs
+                    induction xs with
+                    | nil => intro _; simp [satTermCListOf]
+                    | cons x xs ih =>
+                        intro hx
+                        simp only [satTermCListOf] at hx ⊢
+                        exact ⟨termCSubsumes_sound ρ x e₁ e₂ he hx.1, ih hx.2⟩
+                  exact hlist ts hsat.1
+                · cases hl with
+                  | inl hnone => cases l₂ <;> simp at hnone ⊢
+                  | inr hleq => subst hleq; exact hsat.2
+            | atom _ | ctor _ _ _ | dict _ | affine _ | intSet _ => simp [satTermC] at hsat
         | anyOf cs =>
             simp only [satTermC] at hsat
             exact termCSubsumesAllLeft_sound ρ t cs (.listOf e₂ l₂) hsub hsat
         | allOf cs =>
             simp only [satTermC] at hsat
             exact termCSubsumesAnyLeft_sound ρ t cs (.listOf e₂ l₂) hsub hsat
-        | eqConst tc => cases tc <;> cases hsub
-        | any | base _ _ | param _ _ _ | listOf _ _ | intVal _ | var _ _ => cases hsub
+        | eqConst tc =>
+            cases tc with
+            | atom a => cases a <;> cases hsub
+            | ctor _ _ _ | list _ | dict _ | affine _ | intSet _ => cases hsub
+        | any | base _ _ | param _ _ _ | intVal _ | var _ _ => cases hsub
   | intVal e₂ =>
       unfold termCSubsumes at hsub
       by_cases heq : sub == .intVal e₂
       · have h := _root_.beq_iff_eq.mp heq; subst h; exact hsat
       · simp only [heq, Bool.false_eq_true, ↓reduceIte] at hsub
         cases sub with
+        | eqConst tc =>
+            cases tc with
+            | atom a =>
+                cases a with
+                | int k₁ =>
+                    cases e₂ with
+                    | const k₂ =>
+                        have hk : k₁ = k₂ := _root_.beq_iff_eq.mp hsub
+                        subst hk
+                        simp only [satTermC, IntExpr.eval] at hsat ⊢
+                        exact hsat
+                    | var _ | add _ _ | sub _ _ | mul _ _ | floorDiv _ _ | ceilDiv _ _ | mod _ _ =>
+                        cases hsub
+                | _ => cases hsub
+            | _ => cases hsub
         | anyOf cs =>
             simp only [satTermC] at hsat
             exact termCSubsumesAllLeft_sound ρ t cs (.intVal e₂) hsub hsat
         | allOf cs =>
             simp only [satTermC] at hsat
             exact termCSubsumesAnyLeft_sound ρ t cs (.intVal e₂) hsub hsat
-        | eqConst tc => cases tc <;> cases hsub
         | any | base _ _ | param _ _ _ | listOf _ _ | intVal _ | var _ _ => cases hsub
   | var v₂ inner₂ =>
       unfold termCSubsumes at hsub
@@ -204,7 +250,10 @@ theorem termCSubsumes_sound (ρ : Env) (t : Term) (sub sup : TermConstraint)
         | allOf cs =>
             simp only [satTermC] at hsat
             exact termCSubsumesAnyLeft_sound ρ t cs (.var v₂ inner₂) hsub hsat
-        | eqConst tc => cases tc <;> cases hsub
+        | eqConst tc =>
+            cases tc with
+            | atom a => cases a <;> cases hsub
+            | ctor _ _ _ | list _ | dict _ | affine _ | intSet _ => cases hsub
         | any | base _ _ | param _ _ _ | listOf _ _ | intVal _ | var _ _ => cases hsub
   | allOf cs₂ =>
       unfold termCSubsumes at hsub
@@ -216,7 +265,10 @@ theorem termCSubsumes_sound (ρ : Env) (t : Term) (sub sup : TermConstraint)
             simp only [satTermC] at hsat
             exact termCSubsumesAllLeft_sound ρ t cs₁ (.allOf cs₂) hsub hsat
         | eqConst tc =>
-            cases tc <;> (simp only [satTermC]; exact termCSubsumesAllRight_sound ρ t _ cs₂ hsub hsat)
+            cases tc with
+            | atom a => cases a <;> (simp only [satTermC]; exact termCSubsumesAllRight_sound ρ t _ cs₂ hsub hsat)
+            | ctor _ _ _ | list _ | dict _ | affine _ | intSet _ =>
+                simp only [satTermC]; exact termCSubsumesAllRight_sound ρ t _ cs₂ hsub hsat
         | any | base _ _ | param _ _ _ | listOf _ _ | intVal _ | var _ _ | allOf _ =>
             simp only [satTermC]
             exact termCSubsumesAllRight_sound ρ t _ cs₂ hsub hsat
@@ -230,7 +282,10 @@ theorem termCSubsumes_sound (ρ : Env) (t : Term) (sub sup : TermConstraint)
             simp only [satTermC] at hsat
             exact termCSubsumesAllLeft_sound ρ t cs₁ (.anyOf cs₂) hsub hsat
         | eqConst tc =>
-            cases tc <;> (simp only [satTermC]; exact termCSubsumesAnyRight_sound ρ t _ cs₂ hsub hsat)
+            cases tc with
+            | atom a => cases a <;> (simp only [satTermC]; exact termCSubsumesAnyRight_sound ρ t _ cs₂ hsub hsat)
+            | ctor _ _ _ | list _ | dict _ | affine _ | intSet _ =>
+                simp only [satTermC]; exact termCSubsumesAnyRight_sound ρ t _ cs₂ hsub hsat
         | any | base _ _ | param _ _ _ | listOf _ _ | intVal _ | var _ _ | allOf _ =>
             simp only [satTermC]
             exact termCSubsumesAnyRight_sound ρ t _ cs₂ hsub hsat
@@ -329,6 +384,946 @@ theorem termCSubsumesAnyLeft_sound (ρ : Env) (t : Term) (cs : List TermConstrai
       | inr hcs => exact termCSubsumesAnyLeft_sound ρ t cs sup hcs hsat.2
 termination_by sizeOf cs + sizeOf sup
 end
+
+-- ============================================================================
+-- 1b. Certified Existential `IntVar` Witness Subsumption (`portDomainRefines`)
+-- ============================================================================
+-- Enables alpha-equivalent refinement across distinct internal `IntVar` names
+-- (e.g., `n1.ods_w:0 ≥ 1` in a nested `scf.if` refining `n0.ods_w:0 ≥ 1` in a flat RHS,
+--  or concrete `i32` refining polymorphic `int(w ≥ 1, "signless")`), with full soundness!
+
+/-- Apply a sequential list of `IntVar ↦ IntExpr` witness substitutions to a `TermConstraint`. -/
+def substIMapTermC : List (VarId × IntExpr) → TermConstraint → TermConstraint
+  | [], tc => tc
+  | (v, e) :: rest, tc => substIMapTermC rest (tc.substI v e)
+
+/-- Corresponding sequential witness environment update. -/
+def applyIntWitnessEnv (ρ : Env) : List (VarId × IntExpr) → Env
+  | [] => ρ
+  | (v, e) :: rest =>
+      let ρ' := applyIntWitnessEnv ρ rest
+      ρ'.setI v (e.eval ρ'.iVal)
+
+theorem applyIntWitnessEnv_tVal (ρ : Env) :
+    ∀ σ, (applyIntWitnessEnv ρ σ).tVal = ρ.tVal
+  | [] => rfl
+  | (_, _) :: rest => by simp [applyIntWitnessEnv, Env.setI, applyIntWitnessEnv_tVal ρ rest]
+
+theorem applyIntWitnessEnv_rVal (ρ : Env) :
+    ∀ σ, (applyIntWitnessEnv ρ σ).rVal = ρ.rVal
+  | [] => rfl
+  | (_, _) :: rest => by simp [applyIntWitnessEnv, Env.setI, applyIntWitnessEnv_rVal ρ rest]
+
+theorem satTermC_substIMapTermC (ρ : Env) (t : Term) :
+    ∀ (σ : List (VarId × IntExpr)) (tc : TermConstraint),
+      satTermC ρ t (substIMapTermC σ tc) ↔ satTermC (applyIntWitnessEnv ρ σ) t tc
+  | [], tc => Iff.rfl
+  | (v, e) :: rest, tc => by
+      simp only [substIMapTermC, applyIntWitnessEnv]
+      exact (satTermC_substIMapTermC ρ t rest (tc.substI v e)).trans
+        (satTermC_substI v e (applyIntWitnessEnv ρ rest) tc t)
+
+private def mergeLower (a b : Option Int) : Option Int :=
+  match a, b with
+  | none, x => x
+  | x, none => x
+  | some x, some y => some (max x y)
+
+private def mergeUpper (a b : Option Int) : Option Int :=
+  match a, b with
+  | none, x => x
+  | x, none => x
+  | some x, some y => some (min x y)
+
+private def checkSimpleBoundStep (v : VarId) (b : Option Int × Option Int) (c : Constraint) :
+    Option (Option Int × Option Int) :=
+  let (lo?, hi?) := b
+  match c with
+  | .termSat _ _ | .termEq _ _ | .compatShp _ _ | .rangeSat _ _ | .rangeEq _ _ =>
+      some (lo?, hi?)
+  | .rangeAt _ idx _ => if idx.vars.contains v then none else some (lo?, hi?)
+  | .rangeLenEq _ le => if le.vars.contains v then none else some (lo?, hi?)
+  | .dimSum _ ax out => if ax.vars.contains v || out.vars.contains v then none else some (lo?, hi?)
+  | .intRel cmp a b =>
+      if !a.vars.contains v && !b.vars.contains v then
+        some (lo?, hi?)
+      else
+        match cmp, a, b with
+        | .le, .const k, .var u => if u == v then some (mergeLower lo? (some k), hi?) else none
+        | .lt, .const k, .var u => if u == v then some (mergeLower lo? (some (k + 1)), hi?) else none
+        | .le, .var u, .const k => if u == v then some (lo?, mergeUpper hi? (some k)) else none
+        | .lt, .var u, .const k => if u == v then some (lo?, mergeUpper hi? (some (k - 1))) else none
+        | .eq, .var u, .const k => if u == v then some (mergeLower lo? (some k), mergeUpper hi? (some k)) else none
+        | .eq, .const k, .var u => if u == v then some (mergeLower lo? (some k), mergeUpper hi? (some k)) else none
+        | _, _, _ => none
+
+private def isSimpleBoundedIntVarAux (v : VarId) :
+    List Constraint → Option Int × Option Int → Option (Option Int × Option Int)
+  | [], b => some b
+  | c :: cs, b =>
+      match checkSimpleBoundStep v b c with
+      | none => none
+      | some b' => isSimpleBoundedIntVarAux v cs b'
+
+/-- Inspect whether `v` in `core` has ONLY simple constant `IntRel` bounds `[lo?, hi?]`
+    (not coupled to any other `IntVar` or `rangeLenEq`/`rangeAt`/`dimSum`). -/
+def isSimpleBoundedIntVar (core : List Constraint) (v : VarId) : Option (Option Int × Option Int) :=
+  isSimpleBoundedIntVarAux v core (none, none)
+
+private theorem mergeLower_bounds (a : Option Int) (k x : Int)
+    (h : ∀ l, mergeLower a (some k) = some l → l ≤ x) :
+    (∀ l, a = some l → l ≤ x) ∧ k ≤ x := by
+  cases a with
+  | none =>
+      have hk := h k (by simp [mergeLower])
+      exact ⟨(fun _ h' => by cases h'), hk⟩
+  | some y =>
+      have hm := h (max y k) (by simp [mergeLower])
+      exact ⟨(fun l hl => by cases hl; omega), by omega⟩
+
+private theorem mergeUpper_bounds (a : Option Int) (k x : Int)
+    (h : ∀ u, mergeUpper a (some k) = some u → x ≤ u) :
+    (∀ u, a = some u → x ≤ u) ∧ x ≤ k := by
+  cases a with
+  | none =>
+      have hk := h k (by simp [mergeUpper])
+      exact ⟨(fun _ h' => by cases h'), hk⟩
+  | some y =>
+      have hm := h (min y k) (by simp [mergeUpper])
+      exact ⟨(fun u hu => by cases hu; omega), by omega⟩
+
+/-- Helper predicate: if `c` is an `.intRel` mentioning `v`, then `satConstraint ρ' c`. -/
+def intRelMentionsSat (ρ' : Env) (v : VarId) : Constraint → Prop
+  | .intRel cmp ea eb => (ea.vars.contains v || eb.vars.contains v) = true → satConstraint ρ' (.intRel cmp ea eb)
+  | _ => True
+
+private theorem checkSimpleBoundStep_sound (v : VarId) (b b' : Option Int × Option Int)
+    (c : Constraint) (hstep : checkSimpleBoundStep v b c = some b')
+    (ρ' : Env)
+    (hlo : ∀ l, b'.1 = some l → l ≤ ρ'.iVal v)
+    (hhi : ∀ u, b'.2 = some u → ρ'.iVal v ≤ u) :
+    (∀ l, b.1 = some l → l ≤ ρ'.iVal v) ∧
+    (∀ u, b.2 = some u → ρ'.iVal v ≤ u) ∧
+    intRelMentionsSat ρ' v c := by
+  rcases b with ⟨lo?, hi?⟩
+  cases c with
+  | termSat _ _ | termEq _ _ | compatShp _ _ | rangeSat _ _ | rangeEq _ _ =>
+      simp only [checkSimpleBoundStep, Option.some.injEq] at hstep
+      subst hstep; exact ⟨hlo, hhi, trivial⟩
+  | rangeAt _ idx _ =>
+      simp only [checkSimpleBoundStep] at hstep
+      split at hstep
+      · cases hstep
+      · cases hstep; exact ⟨hlo, hhi, trivial⟩
+  | rangeLenEq _ le =>
+      simp only [checkSimpleBoundStep] at hstep
+      split at hstep
+      · cases hstep
+      · cases hstep; exact ⟨hlo, hhi, trivial⟩
+  | dimSum _ ax out =>
+      simp only [checkSimpleBoundStep] at hstep
+      split at hstep
+      · cases hstep
+      · cases hstep; exact ⟨hlo, hhi, trivial⟩
+  | intRel cmp ea eb =>
+      simp only [checkSimpleBoundStep] at hstep
+      by_cases hnot : (!ea.vars.contains v && !eb.vars.contains v) = true
+      · simp only [hnot, ↓reduceIte, Option.some.injEq] at hstep
+        subst hstep
+        refine ⟨hlo, hhi, fun hmem => ?_⟩
+        simp only [Bool.and_eq_true, Bool.not_eq_true'] at hnot
+        simp only [Bool.or_eq_true, hnot.1, hnot.2, Bool.false_eq_true, or_self] at hmem
+      · simp only [hnot, Bool.false_eq_true, ↓reduceIte] at hstep
+        cases cmp with
+        | le =>
+            cases ea with
+            | const k =>
+                cases eb with
+                | var u =>
+                    dsimp only at hstep
+                    by_cases huv : (u == v) = true
+                    · simp only [huv, ↓reduceIte, Option.some.injEq] at hstep
+                      have hu : u = v := _root_.beq_iff_eq.mp huv
+                      subst hu; subst hstep
+                      have hm := mergeLower_bounds lo? k (ρ'.iVal u) hlo
+                      refine ⟨hm.1, hhi, fun _ => ?_⟩
+                      simp only [satConstraint, IntCmp.eval, IntExpr.eval]; omega
+                    · simp only [huv, Bool.false_eq_true, ↓reduceIte] at hstep; cases hstep
+                | _ => cases hstep
+            | var u =>
+                cases eb with
+                | const k =>
+                    dsimp only at hstep
+                    by_cases huv : (u == v) = true
+                    · simp only [huv, ↓reduceIte, Option.some.injEq] at hstep
+                      have hu : u = v := _root_.beq_iff_eq.mp huv
+                      subst hu; subst hstep
+                      have hm := mergeUpper_bounds hi? k (ρ'.iVal u) hhi
+                      refine ⟨hlo, hm.1, fun _ => ?_⟩
+                      simp only [satConstraint, IntCmp.eval, IntExpr.eval]; omega
+                    · simp only [huv, Bool.false_eq_true, ↓reduceIte] at hstep; cases hstep
+                | _ => cases hstep
+            | _ => cases hstep
+        | lt =>
+            cases ea with
+            | const k =>
+                cases eb with
+                | var u =>
+                    dsimp only at hstep
+                    by_cases huv : (u == v) = true
+                    · simp only [huv, ↓reduceIte, Option.some.injEq] at hstep
+                      have hu : u = v := _root_.beq_iff_eq.mp huv
+                      subst hu; subst hstep
+                      have hm := mergeLower_bounds lo? (k + 1) (ρ'.iVal u) hlo
+                      refine ⟨hm.1, hhi, fun _ => ?_⟩
+                      simp only [satConstraint, IntCmp.eval, IntExpr.eval]; omega
+                    · simp only [huv, Bool.false_eq_true, ↓reduceIte] at hstep; cases hstep
+                | _ => cases hstep
+            | var u =>
+                cases eb with
+                | const k =>
+                    dsimp only at hstep
+                    by_cases huv : (u == v) = true
+                    · simp only [huv, ↓reduceIte, Option.some.injEq] at hstep
+                      have hu : u = v := _root_.beq_iff_eq.mp huv
+                      subst hu; subst hstep
+                      have hm := mergeUpper_bounds hi? (k - 1) (ρ'.iVal u) hhi
+                      refine ⟨hlo, hm.1, fun _ => ?_⟩
+                      simp only [satConstraint, IntCmp.eval, IntExpr.eval]; omega
+                    · simp only [huv, Bool.false_eq_true, ↓reduceIte] at hstep; cases hstep
+                | _ => cases hstep
+            | _ => cases hstep
+        | eq =>
+            cases ea with
+            | const k =>
+                cases eb with
+                | var u =>
+                    dsimp only at hstep
+                    by_cases huv : (u == v) = true
+                    · simp only [huv, ↓reduceIte, Option.some.injEq] at hstep
+                      have hu : u = v := _root_.beq_iff_eq.mp huv
+                      subst hu; subst hstep
+                      have hml := mergeLower_bounds lo? k (ρ'.iVal u) hlo
+                      have hmu := mergeUpper_bounds hi? k (ρ'.iVal u) hhi
+                      refine ⟨hml.1, hmu.1, fun _ => ?_⟩
+                      simp only [satConstraint, IntCmp.eval, IntExpr.eval]; omega
+                    · simp only [huv, Bool.false_eq_true, ↓reduceIte] at hstep; cases hstep
+                | _ => cases hstep
+            | var u =>
+                cases eb with
+                | const k =>
+                    dsimp only at hstep
+                    by_cases huv : (u == v) = true
+                    · simp only [huv, ↓reduceIte, Option.some.injEq] at hstep
+                      have hu : u = v := _root_.beq_iff_eq.mp huv
+                      subst hu; subst hstep
+                      have hml := mergeLower_bounds lo? k (ρ'.iVal u) hlo
+                      have hmu := mergeUpper_bounds hi? k (ρ'.iVal u) hhi
+                      refine ⟨hml.1, hmu.1, fun _ => ?_⟩
+                      simp only [satConstraint, IntCmp.eval, IntExpr.eval]; omega
+                    · simp only [huv, Bool.false_eq_true, ↓reduceIte] at hstep; cases hstep
+                | _ => cases hstep
+            | _ => cases hstep
+        | ne => cases hstep
+
+private theorem isSimpleBoundedIntVarAux_sound (v : VarId) :
+    ∀ (cs : List Constraint) (b bEnd : Option Int × Option Int),
+      isSimpleBoundedIntVarAux v cs b = some bEnd →
+      ∀ (ρ' : Env),
+        (∀ l, bEnd.1 = some l → l ≤ ρ'.iVal v) →
+        (∀ u, bEnd.2 = some u → ρ'.iVal v ≤ u) →
+        (∀ l, b.1 = some l → l ≤ ρ'.iVal v) ∧
+        (∀ u, b.2 = some u → ρ'.iVal v ≤ u) ∧
+        (∀ c ∈ cs, intRelMentionsSat ρ' v c)
+  | [], b, bEnd, h, ρ', hlo, hhi => by
+      simp only [isSimpleBoundedIntVarAux, Option.some.injEq] at h
+      subst h
+      exact ⟨hlo, hhi, fun _ hmem => by cases hmem⟩
+  | c :: cs, b, bEnd, h, ρ', hlo, hhi => by
+      simp only [isSimpleBoundedIntVarAux] at h
+      cases hs : checkSimpleBoundStep v b c with
+      | none => simp [hs] at h
+      | some b' =>
+          simp only [hs] at h
+          have ih := isSimpleBoundedIntVarAux_sound v cs b' bEnd h ρ' hlo hhi
+          have hst := checkSimpleBoundStep_sound v b b' c hs ρ' ih.1 ih.2.1
+          refine ⟨hst.1, hst.2.1, fun c' hc' => ?_⟩
+          simp only [List.mem_cons] at hc'
+          cases hc' with
+          | inl heq => subst heq; exact hst.2.2
+          | inr hrest => exact ih.2.2 c' hrest
+
+theorem isSimpleBoundedIntVar_intRel_sound (dCore : List Constraint) (v : VarId)
+    (dB : Option Int × Option Int) (h : isSimpleBoundedIntVar dCore v = some dB)
+    (ρ' : Env)
+    (hlo : ∀ l, dB.1 = some l → l ≤ ρ'.iVal v)
+    (hhi : ∀ u, dB.2 = some u → ρ'.iVal v ≤ u) :
+    ∀ c ∈ dCore, intRelMentionsSat ρ' v c :=
+  (isSimpleBoundedIntVarAux_sound v dCore (none, none) dB h ρ' hlo hhi).2.2
+
+/-- Extract sound lower/upper constant bounds for `v` from closed difference edges. -/
+def lookupDiffVarBounds (edges : List DiffEdge) (v : VarId) : Option Int × Option Int :=
+  if v == zeroNode then (none, none)
+  else
+    edges.foldl (fun (lo?, hi?) (a, b, w) =>
+      if a == zeroNode && b == v then (mergeLower lo? (some (-w)), hi?)
+      else if a == v && b == zeroNode then (lo?, mergeUpper hi? (some w))
+      else (lo?, hi?)) (none, none)
+
+private theorem lookupDiffVarBounds_sound (ρ : Env) (edges : List DiffEdge) (v : VarId)
+    (hes : ∀ e ∈ edges, diffEdgeHolds ρ e) :
+    let (lo?, hi?) := lookupDiffVarBounds edges v
+    (∀ l, lo? = some l → l ≤ ρ.iVal v) ∧ (∀ h, hi? = some h → ρ.iVal v ≤ h) := by
+  unfold lookupDiffVarBounds
+  by_cases hzv : v == zeroNode
+  · simp only [hzv, ↓reduceIte]
+    exact ⟨(fun _ h => by cases h), (fun _ h => by cases h)⟩
+  · simp only [hzv, Bool.false_eq_true, ↓reduceIte]
+    suffices hgen : ∀ (es : List DiffEdge) (init : Option Int × Option Int),
+        (∀ e ∈ es, diffEdgeHolds ρ e) →
+        ((∀ l, init.1 = some l → l ≤ ρ.iVal v) ∧ (∀ h, init.2 = some h → ρ.iVal v ≤ h)) →
+        let r := es.foldl (fun (lo?, hi?) (a, b, w) =>
+          if a == zeroNode && b == v then (mergeLower lo? (some (-w)), hi?)
+          else if a == v && b == zeroNode then (lo?, mergeUpper hi? (some w))
+          else (lo?, hi?)) init
+        (∀ l, r.1 = some l → l ≤ ρ.iVal v) ∧ (∀ h, r.2 = some h → ρ.iVal v ≤ h) by
+      exact hgen edges (none, none) hes ⟨(fun _ h => by cases h), (fun _ h => by cases h)⟩
+    intro es
+    induction es with
+    | nil => intro init _ hinit; exact hinit
+    | cons e rest ih =>
+        rcases e with ⟨a, b, w⟩
+        intro init hmem hinit
+        simp only [List.foldl_cons]
+        apply ih _ (fun e' he' => hmem e' (by simp [he']))
+        have he := hmem (a, b, w) (by simp)
+        by_cases h1 : (a == zeroNode && b == v) = true
+        · simp only [h1, ↓reduceIte]
+          simp only [Bool.and_eq_true, _root_.beq_iff_eq] at h1
+          rcases h1 with ⟨rfl, rfl⟩
+          simp only [diffEdgeHolds, evalDiffNode, beq_self_eq_true, hzv,
+            Bool.false_eq_true, ↓reduceIte] at he
+          refine ⟨fun l hl => ?_, hinit.2⟩
+          cases hi1 : init.1 with
+          | none =>
+              rw [hi1] at hl; simp only [mergeLower, Option.some.injEq] at hl; omega
+          | some x =>
+              have hx := hinit.1 x hi1
+              rw [hi1] at hl; simp only [mergeLower, Option.some.injEq] at hl; omega
+        · simp only [h1, Bool.false_eq_true, ↓reduceIte]
+          by_cases h2 : (a == v && b == zeroNode) = true
+          · simp only [h2, ↓reduceIte]
+            simp only [Bool.and_eq_true, _root_.beq_iff_eq] at h2
+            rcases h2 with ⟨rfl, rfl⟩
+            simp only [diffEdgeHolds, evalDiffNode, beq_self_eq_true, hzv,
+              Bool.false_eq_true, ↓reduceIte] at he
+            refine ⟨hinit.1, fun h hh => ?_⟩
+            cases hi2 : init.2 with
+            | none =>
+                rw [hi2] at hh; simp only [mergeUpper, Option.some.injEq] at hh; omega
+            | some x =>
+                have hx := hinit.2 x hi2
+                rw [hi2] at hh; simp only [mergeUpper, Option.some.injEq] at hh; omega
+          · simp only [h2, Bool.false_eq_true, ↓reduceIte]
+            exact hinit
+
+/-- Check whether every integer in `[uLo?, uHi?]` lies within `[dLo?, dHi?]`. -/
+def intBoundsContained (uB dB : Option Int × Option Int) : Bool :=
+  let loOk := match dB.1 with
+    | none => true
+    | some dl => match uB.1 with | some ul => decide (dl ≤ ul) | none => false
+  let hiOk := match dB.2 with
+    | none => true
+    | some dh => match uB.2 with | some uh => decide (uh ≤ dh) | none => false
+  loOk && hiOk
+
+private theorem intBoundsContained_sound (uB dB : Option Int × Option Int) (x : Int)
+    (hc : intBoundsContained uB dB = true)
+    (hulo : ∀ l, uB.1 = some l → l ≤ x)
+    (huhi : ∀ u, uB.2 = some u → x ≤ u) :
+    (∀ l, dB.1 = some l → l ≤ x) ∧ (∀ u, dB.2 = some u → x ≤ u) := by
+  unfold intBoundsContained at hc
+  simp only [Bool.and_eq_true] at hc
+  rcases hc with ⟨hlo, hhi⟩
+  constructor
+  · intro l hl
+    rw [hl] at hlo
+    cases hu : uB.1 with
+    | none => simp [hu] at hlo
+    | some ul =>
+        simp only [hu, decide_eq_true_eq] at hlo
+        have := hulo ul hu; omega
+  · intro u hu'
+    rw [hu'] at hhi
+    cases hu : uB.2 with
+    | none => simp [hu] at hhi
+    | some uh =>
+        simp only [hu, decide_eq_true_eq] at hhi
+        have := huhi uh hu; omega
+
+private def tcCtorKey : TermConstraint → Option (DialectName × CtorName)
+  | .base d n => some (d, n)
+  | .param d n _ => some (d, n)
+  | .eqConst (.ctor d n _) => some (d, n)
+  | _ => none
+
+private def proposeIntWitnessesTerms : List Term → List TermConstraint → List (VarId × IntExpr)
+  | [], [] => []
+  | .atom (.int k) :: ts, .intVal (.var vd) :: ps =>
+      (vd, .const k) :: proposeIntWitnessesTerms ts ps
+  | .ctor d₁ n₁ args₁ :: ts, .param d₂ n₂ ps₂ :: ps =>
+      (if d₁ == d₂ && n₁ == n₂ then proposeIntWitnessesTerms args₁ ps₂ else []) ++
+        proposeIntWitnessesTerms ts ps
+  | .list es :: ts, .listOf _ (some (.var vd)) :: ps =>
+      (vd, .const (Int.ofNat es.length)) :: proposeIntWitnessesTerms ts ps
+  | _ :: ts, _ :: ps => proposeIntWitnessesTerms ts ps
+  | _, _ => []
+termination_by ts ps => sizeOf ts + sizeOf ps
+
+mutual
+/-- Heuristically propose candidate `(dIntVar, uIntExpr)` witnesses by structural alignment. -/
+private def proposeIntWitnesses : TermConstraint → TermConstraint → List (VarId × IntExpr)
+  | .intVal eu, .intVal (.var vd) => if eu == .var vd then [] else [(vd, eu)]
+  | .eqConst (.atom (.int k)), .intVal (.var vd) => [(vd, .const k)]
+  | .eqConst (.ctor d₁ n₁ args₁), .param d₂ n₂ ps₂ =>
+      if d₁ == d₂ && n₁ == n₂ then proposeIntWitnessesTerms args₁ ps₂ else []
+  | .listOf e₁ (some eu), .listOf e₂ (some (.var vd)) =>
+      (if eu == .var vd then [] else [(vd, eu)]) ++ proposeIntWitnesses e₁ e₂
+  | .listOf e₁ _, .listOf e₂ _ => proposeIntWitnesses e₁ e₂
+  | .param d₁ n₁ ps₁, .param d₂ n₂ ps₂ =>
+      if d₁ == d₂ && n₁ == n₂ then proposeIntWitnessesList ps₁ ps₂ else []
+  | .allOf cs₁, sup => proposeIntWitnessesAllLeft cs₁ sup
+  | sub, .allOf cs₂ => proposeIntWitnessesAllRight sub cs₂
+  | .anyOf cs₁, .anyOf cs₂ => proposeIntWitnessesAny cs₁ cs₂
+  | sub, .anyOf cs₂ =>
+      match tcCtorKey sub with
+      | some k => proposeIntWitnessesFindCtor sub k cs₂
+      | none => []
+  | _, _ => []
+termination_by c₁ c₂ => sizeOf c₁ + sizeOf c₂
+
+private def proposeIntWitnessesList : List TermConstraint → List TermConstraint → List (VarId × IntExpr)
+  | [], [] => []
+  | a :: as, b :: bs => proposeIntWitnesses a b ++ proposeIntWitnessesList as bs
+  | _, _ => []
+termination_by as bs => sizeOf as + sizeOf bs
+
+private def proposeIntWitnessesAllLeft : List TermConstraint → TermConstraint → List (VarId × IntExpr)
+  | [], _ => []
+  | c :: cs, sup => proposeIntWitnesses c sup ++ proposeIntWitnessesAllLeft cs sup
+termination_by cs sup => sizeOf cs + sizeOf sup
+
+private def proposeIntWitnessesAllRight (sub : TermConstraint) : List TermConstraint → List (VarId × IntExpr)
+  | [] => []
+  | c :: cs => proposeIntWitnesses sub c ++ proposeIntWitnessesAllRight sub cs
+termination_by cs => sizeOf sub + sizeOf cs
+
+private def proposeIntWitnessesFindCtor (c₁ : TermConstraint) (k : DialectName × CtorName) :
+    List TermConstraint → List (VarId × IntExpr)
+  | [] => []
+  | c₂ :: rest =>
+      if tcCtorKey c₂ == some k then proposeIntWitnesses c₁ c₂
+      else proposeIntWitnessesFindCtor c₁ k rest
+termination_by cs₂ => sizeOf c₁ + sizeOf cs₂
+
+private def proposeIntWitnessesAny : List TermConstraint → List TermConstraint → List (VarId × IntExpr)
+  | [], _ => []
+  | c₁ :: rest, cs₂ =>
+      let here := match tcCtorKey c₁ with
+        | some k => proposeIntWitnessesFindCtor c₁ k cs₂
+        | none => []
+      here ++ proposeIntWitnessesAny rest cs₂
+termination_by cs₁ cs₂ => sizeOf cs₁ + sizeOf cs₂
+end
+
+private def WitnessValid (uEdges : List DiffEdge) (dCore : List Constraint) :
+    List (VarId × IntExpr) → Prop
+  | [] => True
+  | (vd, eu) :: rest =>
+      WitnessValid uEdges dCore rest ∧
+      (∀ kv ∈ rest, kv.1 ≠ vd) ∧
+      (∀ kv ∈ rest, ∀ w ∈ eu.vars, kv.1 ≠ w) ∧
+      ∃ dB uB,
+        isSimpleBoundedIntVar dCore vd = some dB ∧
+        intBoundsContained uB dB = true ∧
+        ((∃ k, eu = .const k ∧ uB = (some k, some k)) ∨
+         (∃ vu, eu = .var vu ∧ vu ≠ zeroNode ∧ uB = lookupDiffVarBounds uEdges vu))
+
+private def addCertifiedWitness (uEdges : List DiffEdge) (dCore : List Constraint)
+    (acc : List (VarId × IntExpr)) (cand : VarId × IntExpr) : List (VarId × IntExpr) :=
+  let (vd, eu) := cand
+  if vd == zeroNode || acc.any (fun kv => kv.1 == vd) || acc.any (fun kv => eu.vars.contains kv.1) then
+    acc
+  else
+    match isSimpleBoundedIntVar dCore vd with
+    | none => acc
+    | some dB =>
+        match eu with
+        | .const k =>
+            if intBoundsContained (some k, some k) dB then (vd, .const k) :: acc else acc
+        | .var vu =>
+            if vu != zeroNode && intBoundsContained (lookupDiffVarBounds uEdges vu) dB then
+              (vd, .var vu) :: acc
+            else acc
+        | _ => acc
+
+private theorem addCertifiedWitness_valid (uEdges : List DiffEdge) (dCore : List Constraint)
+    (acc : List (VarId × IntExpr)) (cand : VarId × IntExpr)
+    (hacc : WitnessValid uEdges dCore acc) :
+    WitnessValid uEdges dCore (addCertifiedWitness uEdges dCore acc cand) := by
+  rcases cand with ⟨vd, eu⟩
+  unfold addCertifiedWitness
+  by_cases hskip : (vd == zeroNode || acc.any (fun kv => kv.1 == vd) ||
+      acc.any (fun kv => eu.vars.contains kv.1)) = true
+  · simp only [hskip, ↓reduceIte]; exact hacc
+  · simp only [hskip, Bool.false_eq_true, ↓reduceIte]
+    simp only [Bool.or_eq_true, not_or] at hskip
+    have hnoDup : ∀ kv ∈ acc, kv.1 ≠ vd := by
+      intro kv hkv heq
+      apply hskip.1.2
+      rw [List.any_eq_true]
+      exact ⟨kv, hkv, _root_.beq_iff_eq.mpr heq⟩
+    have hdisj : ∀ kv ∈ acc, ∀ w ∈ eu.vars, kv.1 ≠ w := by
+      intro kv hkv w hw heq
+      apply hskip.2
+      rw [List.any_eq_true]
+      exact ⟨kv, hkv, List.contains_iff_mem.mpr (heq ▸ hw)⟩
+    cases hdb : isSimpleBoundedIntVar dCore vd with
+    | none => exact hacc
+    | some dB =>
+        cases eu with
+        | const k =>
+            dsimp only
+            split
+            · rename_i hcont
+              exact ⟨hacc, hnoDup, hdisj, dB, (some k, some k), hdb, hcont, Or.inl ⟨k, rfl, rfl⟩⟩
+            · exact hacc
+        | var vu =>
+            dsimp only
+            split
+            · rename_i hok
+              simp only [Bool.and_eq_true, bne_iff_ne] at hok
+              exact ⟨hacc, hnoDup, hdisj, dB, lookupDiffVarBounds uEdges vu, hdb, hok.2,
+                Or.inr ⟨vu, rfl, hok.1, rfl⟩⟩
+            · exact hacc
+        | add _ _ | sub _ _ | mul _ _ | floorDiv _ _ | ceilDiv _ _ | mod _ _ =>
+            exact hacc
+
+/-- Filter proposed witness bindings so EVERY entry is certified sound against
+    `uCore` difference-logic bounds and `dCore` simple constant bounds, with no cycles. -/
+def buildCertifiedIntWitness (uCore dCore : List Constraint) (uDom dDom : TermConstraint) :
+    List (VarId × IntExpr) :=
+  let uEdges := closeDiffEdges (extractDiffEdges uCore)
+  let raw := proposeIntWitnesses uDom dDom
+  raw.foldl (addCertifiedWitness uEdges dCore) []
+
+private theorem buildCertifiedIntWitness_valid (uCore dCore : List Constraint)
+    (uDom dDom : TermConstraint) :
+    WitnessValid (closeDiffEdges (extractDiffEdges uCore)) dCore
+      (buildCertifiedIntWitness uCore dCore uDom dDom) := by
+  unfold buildCertifiedIntWitness
+  suffices h : ∀ (raw acc : List (VarId × IntExpr)),
+      WitnessValid (closeDiffEdges (extractDiffEdges uCore)) dCore acc →
+      WitnessValid (closeDiffEdges (extractDiffEdges uCore)) dCore
+        (raw.foldl (addCertifiedWitness (closeDiffEdges (extractDiffEdges uCore)) dCore) acc) by
+    exact h _ [] trivial
+  intro raw
+  induction raw with
+  | nil => intro acc hacc; exact hacc
+  | cons cand rest ih =>
+      intro acc hacc
+      simp only [List.foldl_cons]
+      exact ih _ (addCertifiedWitness_valid _ _ acc cand hacc)
+
+private theorem applyIntWitnessEnv_iVal_not_mem (ρ : Env) (w : VarId) :
+    ∀ σ, (∀ kv ∈ σ, kv.1 ≠ w) → (applyIntWitnessEnv ρ σ).iVal w = ρ.iVal w
+  | [], _ => rfl
+  | (v, e) :: rest, hne => by
+      have hv : v ≠ w := hne (v, e) (by simp)
+      have hrest : ∀ kv ∈ rest, kv.1 ≠ w := fun kv hkv => hne kv (by simp [hkv])
+      have hbeq : (w == v) = false := Bool.eq_false_iff.mpr (fun h => hv (_root_.beq_iff_eq.mp h).symm)
+      simp only [applyIntWitnessEnv, Env.setI, hbeq]
+      exact applyIntWitnessEnv_iVal_not_mem ρ w rest hrest
+
+private theorem witnessValid_bounds_sound (uEdges : List DiffEdge) (dCore : List Constraint)
+    (ρ : Env) (hes : ∀ e ∈ uEdges, diffEdgeHolds ρ e) :
+    ∀ (σ : List (VarId × IntExpr)), WitnessValid uEdges dCore σ →
+      ∀ v ∈ σ.map Prod.fst,
+        ∃ dB, isSimpleBoundedIntVar dCore v = some dB ∧
+          (∀ l, dB.1 = some l → l ≤ (applyIntWitnessEnv ρ σ).iVal v) ∧
+          (∀ u, dB.2 = some u → (applyIntWitnessEnv ρ σ).iVal v ≤ u)
+  | [], _, _, hmem => by cases hmem
+  | (vd, eu) :: rest, hval, v, hmem => by
+      rcases hval with ⟨hrestVal, hnoDup, hdisj, dB, uB, hdb, hcont, hu⟩
+      simp only [List.map_cons, List.mem_cons] at hmem
+      cases hmem with
+      | inl hveq =>
+          subst hveq
+          refine ⟨dB, hdb, ?_⟩
+          simp only [applyIntWitnessEnv, Env.setI, beq_self_eq_true, ↓reduceIte]
+          rcases hu with ⟨k, rfl, rfl⟩ | ⟨vu, rfl, _, rfl⟩
+          · simp only [IntExpr.eval]
+            exact intBoundsContained_sound (some k, some k) dB k hcont
+              (fun l hl => by cases hl; omega) (fun u hu' => by cases hu'; omega)
+          · have hvuNot : ∀ kv ∈ rest, kv.1 ≠ vu := fun kv hkv => hdisj kv hkv vu (by simp [IntExpr.vars])
+            have heval : (IntExpr.var vu).eval (applyIntWitnessEnv ρ rest).iVal = ρ.iVal vu := by
+              simp only [IntExpr.eval]
+              exact applyIntWitnessEnv_iVal_not_mem ρ vu rest hvuNot
+            rw [heval]
+            have hlb := lookupDiffVarBounds_sound ρ uEdges vu hes
+            exact intBoundsContained_sound (lookupDiffVarBounds uEdges vu) dB (ρ.iVal vu) hcont
+              hlb.1 hlb.2
+      | inr hvRest =>
+          obtain ⟨dBv, hdbv, hlo, hhi⟩ := witnessValid_bounds_sound uEdges dCore ρ hes rest hrestVal v hvRest
+          have hne : v ≠ vd := by
+            rw [List.mem_map] at hvRest
+            obtain ⟨kv, hkv, rfl⟩ := hvRest
+            exact hnoDup kv hkv
+          have hbeq : (v == vd) = false := Bool.eq_false_iff.mpr (fun h => hne (_root_.beq_iff_eq.mp h))
+          refine ⟨dBv, hdbv, ?_, ?_⟩
+          · intro l hl
+            simp only [applyIntWitnessEnv, Env.setI, hbeq]
+            exact hlo l hl
+          · intro u hu'
+            simp only [applyIntWitnessEnv, Env.setI, hbeq]
+            exact hhi u hu'
+
+/-- Compute a certified existential `IntVar` witness substitution `σ` proving `uDom ⊆ dDom`. -/
+def portDomainWitness (uCore dCore : List Constraint) (uDom dDom : TermConstraint) :
+    Option (List (VarId × IntExpr)) :=
+  if termCSubsumes uDom dDom then some []
+  else
+    let σ := buildCertifiedIntWitness uCore dCore uDom dDom
+    if termCSubsumes uDom (substIMapTermC σ dDom) then some σ else none
+
+/-- Certified port-domain refinement: checks syntactic `termCSubsumes` first, then
+    existential `IntVar` witness subsumption (`substIMapTermC σ dDom`) so alpha-renamed
+    internal ODS bitwidth/rank variables and concrete refinements pass soundly! -/
+def portDomainRefines (uCore dCore : List Constraint) (uDom dDom : TermConstraint) : Bool :=
+  (portDomainWitness uCore dCore uDom dDom).isSome
+
+/-- **Soundness of Certified Existential `IntVar` Witness Subsumption**:
+    Whenever `portDomainWitness uCore dCore uDom dDom = some σ`, for EVERY model `ρ`
+    of `uCore` and term `t` satisfying `uDom`, there exists a witness environment `ρ'`
+    agreeing with `ρ` on ALL `tVal` and `rVal` such that:
+    1. `satTermC ρ' t dDom`, AND
+    2. EVERY `intRel` bound constraint in `dCore` mentioning ANY substituted witness
+       variable `vd ∈ σ.map Prod.fst` is satisfied by `ρ'`! -/
+theorem portDomainRefines_sound (uCore dCore : List Constraint) (uDom dDom : TermConstraint)
+    (σ : List (VarId × IntExpr))
+    (hw : portDomainWitness uCore dCore uDom dDom = some σ)
+    (ρ : Env) (huCore : satCore ρ uCore) (t : Term) (ht : satTermC ρ t uDom) :
+    ∃ ρ', ρ'.tVal = ρ.tVal ∧ ρ'.rVal = ρ.rVal ∧ satTermC ρ' t dDom ∧
+      ∀ vd ∈ σ.map Prod.fst, ∀ c ∈ dCore, intRelMentionsSat ρ' vd c := by
+  unfold portDomainWitness at hw
+  split at hw
+  · rename_i hsub
+    cases hw
+    exact ⟨ρ, rfl, rfl, termCSubsumes_sound ρ t uDom dDom hsub ht, fun _ hmem => by cases hmem⟩
+  · dsimp only at hw
+    split at hw
+    · rename_i hsub
+      cases hw
+      let σ₀ := buildCertifiedIntWitness uCore dCore uDom dDom
+      have hsatSub : satTermC ρ t (substIMapTermC σ₀ dDom) :=
+        termCSubsumes_sound ρ t uDom (substIMapTermC σ₀ dDom) hsub ht
+      have hes : ∀ e ∈ closeDiffEdges (extractDiffEdges uCore), diffEdgeHolds ρ e :=
+        closeDiffEdges_sound ρ _ (extractDiffEdges_sound ρ uCore huCore)
+      have hval := buildCertifiedIntWitness_valid uCore dCore uDom dDom
+      refine ⟨applyIntWitnessEnv ρ σ₀, applyIntWitnessEnv_tVal ρ σ₀, applyIntWitnessEnv_rVal ρ σ₀,
+        (satTermC_substIMapTermC ρ t σ₀ dDom).mp hsatSub, ?_⟩
+      intro vd hvd
+      obtain ⟨dB, hdb, hlo, hhi⟩ := witnessValid_bounds_sound _ dCore ρ hes σ₀ hval vd hvd
+      exact isSimpleBoundedIntVar_intRel_sound dCore vd dB hdb (applyIntWitnessEnv ρ σ₀) hlo hhi
+    · cases hw
+
+-- ============================================================================
+-- 1c. Certified Existential `TermVar` Renaming (`substTMapTermC`)
+-- ============================================================================
+-- Enables alpha-equivalent refinement across distinct internal `TermVar` binders
+-- (e.g., `n1.i1shp:pred_1` from `arith.cmpi` at node 1 refining `n0.i1shp:pred_1`
+--  at node 0) using a single functional substitution `σT` across ALL ports so
+-- cross-port shape/element coupling is strictly preserved!
+
+/-- Lookup a `TermVar` in a simultaneous renaming map `σT`. -/
+def lookupTermVarWitness (σT : List (VarId × VarId)) (v : VarId) : VarId :=
+  match σT.find? (fun kv => kv.1 == v) with
+  | some (_, u) => u
+  | none => v
+
+mutual
+/-- Simultaneously rename `.var` binders in a `TermConstraint` using `σT`. -/
+def substTMapTermC (σT : List (VarId × VarId)) : TermConstraint → TermConstraint
+  | .any => .any
+  | .base d n => .base d n
+  | .param d n ps => .param d n (substTMapTermCList σT ps)
+  | .listOf e len? => .listOf (substTMapTermC σT e) len?
+  | .intVal e => .intVal e
+  | .eqConst t => .eqConst t
+  | .anyOf cs => .anyOf (substTMapTermCList σT cs)
+  | .allOf cs => .allOf (substTMapTermCList σT cs)
+  | .var v inner => .var (lookupTermVarWitness σT v) (substTMapTermC σT inner)
+
+def substTMapTermCList (σT : List (VarId × VarId)) : List TermConstraint → List TermConstraint
+  | [] => []
+  | c :: cs => substTMapTermC σT c :: substTMapTermCList σT cs
+end
+
+/-- Witness environment induced by a simultaneous `TermVar` renaming `σT`. -/
+def applyTermWitnessEnv (ρ : Env) (σT : List (VarId × VarId)) : Env :=
+  { ρ with tVal := fun v => ρ.tVal (lookupTermVarWitness σT v) }
+
+theorem applyTermWitnessEnv_iVal (ρ : Env) (σT : List (VarId × VarId)) :
+    (applyTermWitnessEnv ρ σT).iVal = ρ.iVal := rfl
+
+theorem applyTermWitnessEnv_rVal (ρ : Env) (σT : List (VarId × VarId)) :
+    (applyTermWitnessEnv ρ σT).rVal = ρ.rVal := rfl
+
+theorem applyTermWitnessEnv_ext (ρ : Env) (σT : List (VarId × VarId)) (w : VarId)
+    (hnot : ∀ kv ∈ σT, kv.1 ≠ w) :
+    (applyTermWitnessEnv ρ σT).tVal w = ρ.tVal w := by
+  simp only [applyTermWitnessEnv, lookupTermVarWitness]
+  cases hf : σT.find? (fun kv => kv.1 == w) with
+  | none => rfl
+  | some kv =>
+      have hmem := List.mem_of_find?_eq_some hf
+      have hpred := List.find?_some hf
+      exact absurd (_root_.beq_iff_eq.mp hpred) (hnot kv hmem)
+
+private theorem satTermCListOf_substTMapTermC (ρ : Env) (σT : List (VarId × VarId))
+    (e : TermConstraint) (ih : ∀ x, satTermC ρ x (substTMapTermC σT e) ↔ satTermC (applyTermWitnessEnv ρ σT) x e) :
+    ∀ es, satTermCListOf ρ es (substTMapTermC σT e) ↔ satTermCListOf (applyTermWitnessEnv ρ σT) es e
+  | [] => by simp [satTermCListOf]
+  | x :: xs => by
+      simp only [satTermCListOf]
+      exact and_congr (ih x) (satTermCListOf_substTMapTermC ρ σT e ih xs)
+
+mutual
+theorem satTermC_substTMapTermC (ρ : Env) (σT : List (VarId × VarId)) :
+    ∀ (tc : TermConstraint) (t : Term),
+      satTermC ρ t (substTMapTermC σT tc) ↔ satTermC (applyTermWitnessEnv ρ σT) t tc
+  | .any, _ => by simp [substTMapTermC, satTermC]
+  | .base _ _, _ => by simp [substTMapTermC, satTermC]
+  | .intVal _, _ => by simp [substTMapTermC, satTermC, applyTermWitnessEnv]
+  | .eqConst _, _ => by simp [substTMapTermC, satTermC]
+  | .param d n ps, t => by
+      cases t with
+      | ctor d' n' ts =>
+          simp only [substTMapTermC, satTermC]
+          exact and_congr_right fun _ => and_congr_right fun _ =>
+            satTermCParams_substTMapTermC ρ σT ps ts
+      | atom _ | list _ | dict _ | affine _ | intSet _ =>
+          simp [substTMapTermC, satTermC]
+  | .listOf e len?, t => by
+      cases t with
+      | list es =>
+          cases len? with
+          | none =>
+              simp only [substTMapTermC, satTermC]
+              exact and_congr_left fun _ =>
+                satTermCListOf_substTMapTermC ρ σT e (satTermC_substTMapTermC ρ σT e) es
+          | some le =>
+              simp only [substTMapTermC, satTermC, applyTermWitnessEnv]
+              exact and_congr_left fun _ =>
+                satTermCListOf_substTMapTermC ρ σT e (satTermC_substTMapTermC ρ σT e) es
+      | atom _ | ctor _ _ _ | dict _ | affine _ | intSet _ =>
+          simp [substTMapTermC, satTermC]
+  | .anyOf cs, t => by
+      simp only [substTMapTermC, satTermC]
+      exact satTermCAny_substTMapTermC ρ σT cs t
+  | .allOf cs, t => by
+      simp only [substTMapTermC, satTermC]
+      exact satTermCAll_substTMapTermC ρ σT cs t
+  | .var v inner, t => by
+      simp only [substTMapTermC, satTermC, applyTermWitnessEnv]
+      exact and_congr_right fun _ => satTermC_substTMapTermC ρ σT inner t
+
+theorem satTermCParams_substTMapTermC (ρ : Env) (σT : List (VarId × VarId)) :
+    ∀ (ps : List TermConstraint) (ts : List Term),
+      satTermCParams ρ ts (substTMapTermCList σT ps) ↔ satTermCParams (applyTermWitnessEnv ρ σT) ts ps
+  | [], [] => by simp [substTMapTermCList, satTermCParams]
+  | [], _ :: _ => by simp [substTMapTermCList, satTermCParams]
+  | _ :: _, [] => by simp [substTMapTermCList, satTermCParams]
+  | p :: ps, t :: ts => by
+      simp only [substTMapTermCList, satTermCParams]
+      exact and_congr (satTermC_substTMapTermC ρ σT p t)
+        (satTermCParams_substTMapTermC ρ σT ps ts)
+
+theorem satTermCAny_substTMapTermC (ρ : Env) (σT : List (VarId × VarId)) :
+    ∀ (cs : List TermConstraint) (t : Term),
+      satTermCAny ρ t (substTMapTermCList σT cs) ↔ satTermCAny (applyTermWitnessEnv ρ σT) t cs
+  | [], _ => by simp [substTMapTermCList, satTermCAny]
+  | c :: cs, t => by
+      simp only [substTMapTermCList, satTermCAny]
+      exact or_congr (satTermC_substTMapTermC ρ σT c t)
+        (satTermCAny_substTMapTermC ρ σT cs t)
+
+theorem satTermCAll_substTMapTermC (ρ : Env) (σT : List (VarId × VarId)) :
+    ∀ (cs : List TermConstraint) (t : Term),
+      satTermCAll ρ t (substTMapTermCList σT cs) ↔ satTermCAll (applyTermWitnessEnv ρ σT) t cs
+  | [], _ => by simp [substTMapTermCList, satTermCAll]
+  | c :: cs, t => by
+      simp only [substTMapTermCList, satTermCAll]
+      exact and_congr (satTermC_substTMapTermC ρ σT c t)
+        (satTermCAll_substTMapTermC ρ σT cs t)
+end
+
+private def constraintUsesTopTermVar (v : VarId) : Constraint → Bool
+  | .termSat u _ => u == v
+  | .termEq u w => u == v || w == v
+  | .compatShp u w => u == v || w == v
+  | .rangeAt _ _ u => u == v
+  | .dimSum u _ _ => u == v
+  | _ => false
+
+/-- True iff `v` is a purely internal existential binder (not an external port variable
+    and not constrained at top level in `dCore`). -/
+def isInternalExistentialTermVar (dCore : List Constraint) (extVars : List VarId) (v : VarId) : Bool :=
+  !extVars.contains v && !dCore.any (constraintUsesTopTermVar v)
+
+mutual
+private def proposeTermVarWitnesses : TermConstraint → TermConstraint → List (VarId × VarId)
+  | .var vu c₁, .var vd c₂ =>
+      (if vu == vd then [] else [(vd, vu)]) ++ proposeTermVarWitnesses c₁ c₂
+  | .param d₁ n₁ ps₁, .param d₂ n₂ ps₂ =>
+      if d₁ == d₂ && n₁ == n₂ then proposeTermVarWitnessesList ps₁ ps₂ else []
+  | .listOf e₁ _, .listOf e₂ _ => proposeTermVarWitnesses e₁ e₂
+  | .allOf cs₁, sup => proposeTermVarWitnessesAllLeft cs₁ sup
+  | sub, .allOf cs₂ => proposeTermVarWitnessesAllRight sub cs₂
+  | .anyOf cs₁, .anyOf cs₂ => proposeTermVarWitnessesAny cs₁ cs₂
+  | sub, .anyOf cs₂ =>
+      match tcCtorKey sub with
+      | some k => proposeTermVarWitnessesFindCtor sub k cs₂
+      | none => []
+  | _, _ => []
+termination_by c₁ c₂ => sizeOf c₁ + sizeOf c₂
+
+private def proposeTermVarWitnessesList : List TermConstraint → List TermConstraint → List (VarId × VarId)
+  | [], [] => []
+  | a :: as, b :: bs => proposeTermVarWitnesses a b ++ proposeTermVarWitnessesList as bs
+  | _, _ => []
+termination_by as bs => sizeOf as + sizeOf bs
+
+private def proposeTermVarWitnessesAllLeft : List TermConstraint → TermConstraint → List (VarId × VarId)
+  | [], _ => []
+  | c :: cs, sup => proposeTermVarWitnesses c sup ++ proposeTermVarWitnessesAllLeft cs sup
+termination_by cs sup => sizeOf cs + sizeOf sup
+
+private def proposeTermVarWitnessesAllRight (sub : TermConstraint) : List TermConstraint → List (VarId × VarId)
+  | [] => []
+  | c :: cs => proposeTermVarWitnesses sub c ++ proposeTermVarWitnessesAllRight sub cs
+termination_by cs => sizeOf sub + sizeOf cs
+
+private def proposeTermVarWitnessesFindCtor (c₁ : TermConstraint) (k : DialectName × CtorName) :
+    List TermConstraint → List (VarId × VarId)
+  | [] => []
+  | .anyOf subCs :: rest =>
+      proposeTermVarWitnessesFindCtor c₁ k subCs ++ proposeTermVarWitnessesFindCtor c₁ k rest
+  | c₂ :: rest =>
+      if tcCtorKey c₂ == some k then proposeTermVarWitnesses c₁ c₂
+      else proposeTermVarWitnessesFindCtor c₁ k rest
+termination_by cs₂ => sizeOf c₁ + sizeOf cs₂
+
+private def proposeTermVarWitnessesAny : List TermConstraint → List TermConstraint → List (VarId × VarId)
+  | [], _ => []
+  | .anyOf subCs :: rest, cs₂ =>
+      proposeTermVarWitnessesAny subCs cs₂ ++ proposeTermVarWitnessesAny rest cs₂
+  | c₁ :: rest, cs₂ =>
+      let here := match tcCtorKey c₁ with
+        | some k => proposeTermVarWitnessesFindCtor c₁ k cs₂
+        | none => []
+      here ++ proposeTermVarWitnessesAny rest cs₂
+termination_by cs₁ cs₂ => sizeOf cs₁ + sizeOf cs₂
+end
+
+private def addCertifiedTermWitness (dCore : List Constraint) (extVars : List VarId)
+    (acc : List (VarId × VarId)) (cand : VarId × VarId) : List (VarId × VarId) :=
+  let (vd, vu) := cand
+  if vd == vu || acc.any (fun kv => kv.1 == vd) || !isInternalExistentialTermVar dCore extVars vd then
+    acc
+  else
+    (vd, vu) :: acc
+
+/-- Build a single functional existential `TermVar` renaming across all port domain pairs,
+    never touching any external port variable in `extVars`. -/
+def buildCertifiedTermWitness (dCore : List Constraint) (extVars : List VarId)
+    (domPairs : List (TermConstraint × TermConstraint)) : List (VarId × VarId) :=
+  let raw := domPairs.foldl (fun acc (uDom, dDom) => acc ++ proposeTermVarWitnesses uDom dDom) []
+  raw.foldl (addCertifiedTermWitness dCore extVars) []
+
+private theorem addCertifiedTermWitness_disjoint_ext (dCore : List Constraint) (extVars : List VarId)
+    (acc : List (VarId × VarId)) (cand : VarId × VarId)
+    (hacc : ∀ kv ∈ acc, !extVars.contains kv.1 = true) :
+    ∀ kv ∈ addCertifiedTermWitness dCore extVars acc cand, !extVars.contains kv.1 = true := by
+  rcases cand with ⟨vd, vu⟩
+  unfold addCertifiedTermWitness
+  dsimp only
+  split
+  · exact hacc
+  · rename_i hskip
+    simp only [Bool.or_eq_true, Bool.not_eq_true', not_or] at hskip
+    have hint : isInternalExistentialTermVar dCore extVars vd = true := by
+      cases h : isInternalExistentialTermVar dCore extVars vd
+      · exact absurd h hskip.2
+      · rfl
+    simp only [isInternalExistentialTermVar, Bool.and_eq_true] at hint
+    intro kv hkv
+    simp only [List.mem_cons] at hkv
+    cases hkv with
+    | inl heq => subst heq; exact hint.1
+    | inr hmem => exact hacc kv hmem
+
+theorem buildCertifiedTermWitness_disjoint_ext (dCore : List Constraint) (extVars : List VarId)
+    (domPairs : List (TermConstraint × TermConstraint)) :
+    ∀ w ∈ extVars, ∀ kv ∈ buildCertifiedTermWitness dCore extVars domPairs, kv.1 ≠ w := by
+  unfold buildCertifiedTermWitness
+  suffices h : ∀ (raw acc : List (VarId × VarId)),
+      (∀ kv ∈ acc, !extVars.contains kv.1 = true) →
+      ∀ kv ∈ raw.foldl (addCertifiedTermWitness dCore extVars) acc, !extVars.contains kv.1 = true by
+    intro w hw kv hkv heq
+    have hnot := h _ [] (fun _ hmem => by cases hmem) kv hkv
+    rw [heq] at hnot
+    have hcont : extVars.contains w = true := List.contains_iff_mem.mpr hw
+    rw [hcont] at hnot
+    cases hnot
+  intro raw
+  induction raw with
+  | nil => intro acc hacc; exact hacc
+  | cons cand rest ih =>
+      intro acc hacc
+      simp only [List.foldl_cons]
+      exact ih _ (addCertifiedTermWitness_disjoint_ext dCore extVars acc cand hacc)
+
+/-- **Soundness of Combined Certified Existential `TermVar` + `IntVar` Witness Subsumption**:
+    Whenever `portDomainWitness uCore dCore uDom (substTMapTermC σT dDom) = some σI` where `σT`
+    comes from `buildCertifiedTermWitness dCore extVars domPairs`, for EVERY model `ρ` of
+    `uCore` and `t` satisfying `uDom`, there exists `ρ'` agreeing with `ρ` on EVERY external
+    port variable `w ∈ extVars` and on all `rVal`, satisfying `dDom` and all `intRel` bounds
+    for `σI` in `dCore`! -/
+theorem portDomainRefines_termWitness_sound (uCore dCore : List Constraint)
+    (extVars : List VarId) (domPairs : List (TermConstraint × TermConstraint))
+    (uDom dDom : TermConstraint) (σI : List (VarId × IntExpr))
+    (hw : portDomainWitness uCore dCore uDom
+            (substTMapTermC (buildCertifiedTermWitness dCore extVars domPairs) dDom) = some σI)
+    (ρ : Env) (huCore : satCore ρ uCore) (t : Term) (ht : satTermC ρ t uDom) :
+    ∃ ρ', (∀ w ∈ extVars, ρ'.tVal w = ρ.tVal w) ∧ ρ'.rVal = ρ.rVal ∧ satTermC ρ' t dDom ∧
+      ∀ vd ∈ σI.map Prod.fst, ∀ c ∈ dCore, intRelMentionsSat ρ' vd c := by
+  let σT := buildCertifiedTermWitness dCore extVars domPairs
+  obtain ⟨ρ₁, htVal₁, hrVal₁, hsatSub, hbounds⟩ :=
+    portDomainRefines_sound uCore dCore uDom (substTMapTermC σT dDom) σI hw ρ huCore t ht
+  let ρ' := applyTermWitnessEnv ρ₁ σT
+  have hsatD : satTermC ρ' t dDom := (satTermC_substTMapTermC ρ₁ σT dDom t).mp hsatSub
+  have hext : ∀ w ∈ extVars, ρ'.tVal w = ρ.tVal w := by
+    intro w hw'
+    rw [applyTermWitnessEnv_ext ρ₁ σT w (buildCertifiedTermWitness_disjoint_ext dCore extVars domPairs w hw')]
+    exact congrFun htVal₁ w
+  refine ⟨ρ', hext, hrVal₁, hsatD, ?_⟩
+  intro vd hvd c hc
+  have h1 := hbounds vd hvd c hc
+  cases c with
+  | intRel cmp a b => exact h1
+  | termSat _ _ | termEq _ _ | compatShp _ _ | rangeSat _ _ | rangeEq _ _ | rangeAt _ _ _ | rangeLenEq _ _ | dimSum _ _ _ =>
+      exact h1
 
 -- ============================================================================
 -- 2. Sound Cross-Port Equality Closure & 6-Family Schema Refinement (`checkSchemaRefinement`)
@@ -565,12 +1560,19 @@ def checkSchemaRefinement (user derived : OpSchema) : RefinementReport :=
   let varViols := allPairs.filterMap fun (us, ds) =>
     if us.variadicity == ds.variadicity then none
     else some { dimension := "slots", message := s!"port '{us.name}' variadicity mismatch" }
+  let dExtVars := derived.operands.filterMap (·.elemVar?) ++ derived.results.filterMap (·.elemVar?)
+  let domPairs := allPairs.filterMap fun (us, ds) =>
+    match us.elemVar?, ds.elemVar? with
+    | some uv, some dv =>
+        some (lookupPortDomain user.formula.core uv, lookupPortDomain derived.formula.core dv)
+    | _, _ => none
+  let σT := buildCertifiedTermWitness derived.formula.core dExtVars domPairs
   let portViols := allPairs.filterMap fun (us, ds) =>
     match us.elemVar?, ds.elemVar? with
     | some uv, some dv =>
         let uDom := lookupPortDomain user.formula.core uv
-        let dDom := lookupPortDomain derived.formula.core dv
-        if termCSubsumes uDom dDom then none
+        let dDom := substTMapTermC σT (lookupPortDomain derived.formula.core dv)
+        if portDomainRefines user.formula.core derived.formula.core uDom dDom then none
         else some { dimension := "types", message := s!"port '{us.name}' domain is not contained in derived domain" }
     | _, _ => none
   let mappedVars : List (String × VarId × VarId) :=
@@ -640,6 +1642,15 @@ theorem checkSchemaRefinement_pure_sound (user derived : OpSchema)
                 | cons _ _ => simp [hue, hde, effectSetSubsumes] at hno_eff
   · rw [hsp] at hno_spec
     cases hds : derived.mechanisms.effect.speculatability <;> simp [hds, specLe] at hno_spec ⊢
+
+/-- Soundness of EffectSet refinement: if `checkSchemaRefinement user derived` succeeds,
+    then `derived`'s effects are subsumed by `user`'s claimed effects. -/
+theorem checkSchemaRefinement_effects_sound (user derived : OpSchema)
+    (href : (checkSchemaRefinement user derived).refines = true) :
+    effectSetSubsumes derived.mechanisms.effect.effects user.mechanisms.effect.effects = true := by
+  simp only [checkSchemaRefinement, List.isEmpty_iff, List.append_eq_nil_iff,
+    checkCond_eq_nil_iff, Bool.not_eq_false'] at href
+  exact href.1.1.1.1.1.1.1.1.2
 
 /-- Soundness of IsolatedFromAbove refinement. -/
 theorem checkSchemaRefinement_iso_sound (user derived : OpSchema)
@@ -800,8 +1811,11 @@ theorem checkPortConnectable_single_to_range_unsat_sound (srcSchema dstSchema : 
 
 -- Axiom guards: 0 sorryAx, standard Lean axioms only!
 #print axioms termCSubsumes_sound
+#print axioms portDomainRefines_sound
+#print axioms portDomainRefines_termWitness_sound
 #print axioms coreImpliesTermEq_sound
 #print axioms checkSchemaRefinement_pure_sound
+#print axioms checkSchemaRefinement_effects_sound
 #print axioms checkSchemaRefinement_iso_sound
 #print axioms checkSchemaRefinement_crossPortEq_sound
 #print axioms checkPortConnectable_unsat_sound

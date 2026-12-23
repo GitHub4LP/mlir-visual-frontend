@@ -380,30 +380,38 @@ essence/
 ├── lakefile.toml
 ├── Essence/
 │   ├── Term.lean        -- §1-§2: Atom, IntExpr, AffineMapTerm, Term, 3-sort Constraints, exact & 3-valued semantics
-│   ├── IR.lean          -- §3: Port/Property/Region/Successor slots, 6 Mechanism families, IR graph, WF (L1-L8)
-│   ├── Unify.lean       -- §4: Principal-signature canonical unifier, Int/Dim closure, 6-family Typeclass synthesizer
-│   ├── MetaTheory.lean  -- §5: The 4 universal metatheorems (0 sorry, #print axioms guarded)
-│   └── Main.lean        -- Native CLI / JSON interface for thin importers & external callers
+│   ├── IR.lean          -- §3: Port/Property/Region/Successor slots, 7 Mechanism families, IR graph, WF (L1-L8)
+│   ├── Unify.lean       -- §4: Principal-signature canonical unifier, Int/Dim closure, 7-family mechanism synthesizer
+│   ├── MetaTheory.lean  -- §5: Universal metatheorems 1-4 (0 sorryAx, 19 #print axioms guards)
+│   ├── Query.lean       -- Certified schema refinement (IntVar/TermVar witnesses) & port connectability (10 #print axioms)
+│   ├── Interface.lean   -- Open ShapedTypeInterface, InterfaceRegistry, DLTI, Callable/LoopLike/DPS/Bufferizable (16 #print axioms)
+│   ├── Affine.lean      -- L7 AffineMap & IntegerSet evaluation, composition, rank consistency (5 #print axioms)
+│   ├── Morphism.lean    -- Unified Graph <-> Graph algebra, PropTransform, greedy rewrite/DCE, 1:1/1:N dialect conversion (35 #print axioms)
+│   ├── Examples.lean    -- 8 executable cross-mechanism walkthroughs
+│   ├── Json.lean        -- Thin Lean.Data.Json wire codec (outside the proof kernel)
+│   └── Main.lean        -- Native CLI (`essence_cli`) for thin importers & external callers
 └── Essence.lean
 ```
 
 ### 7.2 Direct Mapping from `eudsl-tblgen` (`mlir::tblgen::*`) → `Essence`
 
-No regex scraping over raw JSON dumps; every LLVM TableGen C++ object exposed by `eudsl-tblgen` maps directly:
+No regex scraping over raw JSON dumps; every LLVM TableGen C++ object exposed by `eudsl-tblgen` maps directly (with **zero silent constraint drops**: any uncompiled type, attribute, predicate, or C++ verifier emits an explicit argument-bound `OpaquePred` tracked by `ImportStatus`):
 
 | `eudsl-tblgen` C++ Class | Direct Mapping into `Essence` |
 |---|---|
 | `mlir::tblgen::AttrOrTypeDef` (`AttrDef`/`TypeDef`) + `AttrOrTypeParameter` | Registers canonical `Term.ctor dialect name [paramSorts...]` |
 | `mlir::tblgen::Operator` (`operands`, `results`, `properties`, `attributes`, `regions`, `successors`) | Maps 1:1 into `OpSchema`'s 6 slots (`PortSlot`, `PropertySlot`, `RegionSlot`, `SuccessorSlot`) |
-| `mlir::tblgen::Constraint` / `Pred` (`CPred`, `CombinedPred`, `SubstLeavesPred`) | Structural ODS combinators (`AnyTypeOf`, `AllOf`, `ShapedContainerType`, `ElementType`) → `TermConstraint` / `RangeConstraint` / `IntRel`; unrecognized raw C++ `CPred` → explicit `Constraint.opaque id deps` |
-| `mlir::tblgen::NativeTrait` / `InternalTrait` / `InterfaceTrait` | Maps directly to the 6 `Mechanism` families (`IsolatedFromAbove`, `HasParent`, `IsTerminator`, `SymbolTable`, `RegionBranchOpInterface`, `AttrSized*Segments`, `SameOperandsAndResultType`, `ConditionallySpeculatable`, etc.) |
+| `mlir::tblgen::Constraint` / `Pred` (`CPred`, `CombinedPred`, `SubstLeavesPred`) | Structural ODS combinators (`AnyTypeOf`, `AllOf`, `ShapedContainerType`, `ElementType`) → `TermConstraint` / `RangeConstraint` / `IntRel`; unrecognized type/attr/op predicates → explicit `Constraint.opaque id deps` |
+| `mlir::tblgen::NativeTrait` / `InternalTrait` / `InterfaceTrait` | Maps directly to the 7 `Mechanism` families (`IsolatedFromAbove`, `HasParent`, `IsTerminator`, `SymbolTable`, `RegionBranchOpInterface`, `AttrSized*Segments`, `SameOperandsAndResultType`, `ConditionallySpeculatable`, `DestinationStyle`, `Bufferizable`, etc.) |
 | `mlir::tblgen::SideEffectTrait` + `SideEffect` | Maps directly to `EffectInstance(kind, resource, target)` & `RecursiveMemoryEffect` |
 | `mlir::tblgen::InferredResultType` | Populates `AlgebraicMech.inferableResults` |
 
 ---
 
-## 8. Immediate Execution Plan
+## 8. Implementation Status & Guarantee Boundaries
 
-1. **Milestone 1 (Complete in this spec)**: Spec locked at [mlir-essence-v1.md](file:///root/hi_mlir-visual-frontend/mlir-visual-frontend/spec/mlir-essence-v1.md).
-2. **Milestone 2 (Next)**: Implement `essence/Essence/{Term,IR,Unify,MetaTheory,Main}.lean`, compile & prove all 4 universal metatheorems on `cnb-mlir` (`lake build`, 0 errors, 0 warnings, 0 `sorryAx`), and verify all 4 hard walkthroughs directly inside Lean 4 (`#eval` / kernel test runner).
-3. **Milestone 3**: Install/verify `eudsl-tblgen` on `cnb-mlir`, build the thin `eudsl-tblgen → Essence` importer over real upstream MLIR `.td` dialects, run minimal bridge-translation sanity checks, and retire the duplicate Python modeling files.
+All milestones above are implemented and verified end-to-end (`bash scripts/check_all.sh`):
+
+1. **Pure Lean 4 Kernel (`essence/`)**: 11 modules, 0 external dependencies, 0 warnings, **85 `#print axioms`** checks depending only on `[propext, Classical.choice, Quot.sound]` (0 `sorryAx`).
+2. **Thin Bridge & Differential Oracle (`bridge/`)**: Zero-code `eudsl-tblgen` + `mlir.ir` bridge with unified `ImportStatus` auditing (`exact` / `opaque_boundary` / `fallback`, zero silent drops) and differential verification against upstream LLVM MLIR 22 C++ `Operation.verify()`.
+3. **Guarantee Boundary**: The Lean 4 theorems establish **model-internal soundness** (constraint canonicalization, principal-signature maximality, 7-family mechanism synthesis, L1–L8 structural preservation, and static refinement). Import fidelity is guarded by `ImportStatus` + differential C++ verification; runtime program value equivalence is explicitly out of scope (`spec/REQUIREMENTS.md` §2.4).

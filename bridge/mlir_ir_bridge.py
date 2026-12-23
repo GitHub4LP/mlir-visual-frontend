@@ -30,48 +30,70 @@ from ods_to_essence import (
 # 1. MLIR AffineExpr / AffineMap / IntegerSet -> Essence IntExpr / Term
 # ---------------------------------------------------------------------------
 
+def _as_affine(expr: Any, cls: Any) -> Optional[Any]:
+    """Compatibly downcast an MLIR `AffineExpr` across MLIR Python binding versions.
+
+    Newer MLIR bindings auto-downcast `AffineExpr` subclasses and drop `.isinstance`;
+    older bindings return base `ir.AffineExpr` and expose `cls.isinstance(expr)` + `cls(expr)`.
+    """
+    if isinstance(expr, cls):
+        return expr
+    checker = getattr(cls, "isinstance", None)
+    if checker is not None and checker(expr):
+        return cls(expr)
+    return None
+
+
 def affine_expr_to_int_expr(expr: Any) -> Dict[str, Any]:
     """Translate an MLIR `AffineExpr` into an Essence `IntExpr` JSON dict."""
-    if isinstance(expr, ir.AffineConstantExpr):
-        return {"kind": "const", "value": int(expr.value)}
-    if isinstance(expr, ir.AffineDimExpr):
-        return {"kind": "var", "var": f"d{expr.position}"}
-    if isinstance(expr, ir.AffineSymbolExpr):
-        return {"kind": "var", "var": f"s{expr.position}"}
-    if isinstance(expr, ir.AffineAddExpr):
+    c = _as_affine(expr, ir.AffineConstantExpr)
+    if c is not None:
+        return {"kind": "const", "value": int(c.value)}
+    d = _as_affine(expr, ir.AffineDimExpr)
+    if d is not None:
+        return {"kind": "var", "var": f"d{d.position}"}
+    s = _as_affine(expr, ir.AffineSymbolExpr)
+    if s is not None:
+        return {"kind": "var", "var": f"s{s.position}"}
+    a = _as_affine(expr, ir.AffineAddExpr)
+    if a is not None:
         return {
             "kind": "add",
-            "lhs": affine_expr_to_int_expr(expr.lhs),
-            "rhs": affine_expr_to_int_expr(expr.rhs),
+            "lhs": affine_expr_to_int_expr(a.lhs),
+            "rhs": affine_expr_to_int_expr(a.rhs),
         }
-    if isinstance(expr, ir.AffineMulExpr):
+    m = _as_affine(expr, ir.AffineMulExpr)
+    if m is not None:
         return {
             "kind": "mul",
-            "lhs": affine_expr_to_int_expr(expr.lhs),
-            "rhs": affine_expr_to_int_expr(expr.rhs),
+            "lhs": affine_expr_to_int_expr(m.lhs),
+            "rhs": affine_expr_to_int_expr(m.rhs),
         }
-    if isinstance(expr, ir.AffineFloorDivExpr):
-        rhs = expr.rhs
-        div = int(rhs.value) if isinstance(rhs, ir.AffineConstantExpr) else 1
+    fd = _as_affine(expr, ir.AffineFloorDivExpr)
+    if fd is not None:
+        rhs_c = _as_affine(fd.rhs, ir.AffineConstantExpr)
+        div = int(rhs_c.value) if rhs_c is not None else 1
         return {
             "kind": "floorDiv",
-            "lhs": affine_expr_to_int_expr(expr.lhs),
+            "lhs": affine_expr_to_int_expr(fd.lhs),
             "divisor": max(div, 0),
         }
-    if isinstance(expr, ir.AffineCeilDivExpr):
-        rhs = expr.rhs
-        div = int(rhs.value) if isinstance(rhs, ir.AffineConstantExpr) else 1
+    cd = _as_affine(expr, ir.AffineCeilDivExpr)
+    if cd is not None:
+        rhs_c = _as_affine(cd.rhs, ir.AffineConstantExpr)
+        div = int(rhs_c.value) if rhs_c is not None else 1
         return {
             "kind": "ceilDiv",
-            "lhs": affine_expr_to_int_expr(expr.lhs),
+            "lhs": affine_expr_to_int_expr(cd.lhs),
             "divisor": max(div, 0),
         }
-    if isinstance(expr, ir.AffineModExpr):
-        rhs = expr.rhs
-        div = int(rhs.value) if isinstance(rhs, ir.AffineConstantExpr) else 1
+    md = _as_affine(expr, ir.AffineModExpr)
+    if md is not None:
+        rhs_c = _as_affine(md.rhs, ir.AffineConstantExpr)
+        div = int(rhs_c.value) if rhs_c is not None else 1
         return {
             "kind": "mod",
-            "lhs": affine_expr_to_int_expr(expr.lhs),
+            "lhs": affine_expr_to_int_expr(md.lhs),
             "divisor": max(div, 0),
         }
     return {"kind": "const", "value": 0}
@@ -380,6 +402,25 @@ class _IRLowerer:
         self.val_counter = 0
         self.node_counter = 0
         self.region_counter = 0
+        self.import_events: List[Dict[str, Any]] = []
+        self.fallback_ops: List[str] = []
+        self.opaque_nodes: int = 0
+
+    def import_status(self) -> Dict[str, Any]:
+        """Return unified IR import fidelity status (zero silent drops)."""
+        if self.fallback_ops:
+            status = "fallback"
+        elif self.opaque_nodes > 0 or self.import_events:
+            status = "opaque_boundary"
+        else:
+            status = "exact"
+        return {
+            "status": status,
+            "fallbackOps": list(dict.fromkeys(self.fallback_ops)),
+            "opaqueNodeCount": self.opaque_nodes,
+            "events": list(self.import_events),
+            "silentDrops": 0,
+        }
 
     def val_id(self, v: ir.Value) -> str:
         if v not in self.val_map:
@@ -416,6 +457,8 @@ class _IRLowerer:
 
         schema = self.schemas.get(op_name)
         if schema is None:
+            self.fallback_ops.append(op_name)
+            self.import_events.append({"kind": "fallback_schema", "op": op_name, "nodeId": nid})
             schema = _fallback_schema(
                 op_name,
                 len(op.operands),
@@ -423,6 +466,8 @@ class _IRLowerer:
                 len(op.regions),
                 len(op.successors),
             )
+        if schema.get("formula", {}).get("opaques"):
+            self.opaque_nodes += 1
 
         # Segment sizes attributes (if present)
         opnd_segs: Optional[List[int]] = None
@@ -664,9 +709,100 @@ def parse_mlir_module(
         return mlir_module_to_composite(mod, schemas, name=name)
 
 
+def parse_mlir_with_status(
+    mlir_src: str,
+    schemas: Dict[str, Dict[str, Any]],
+    *,
+    is_module: bool = False,
+    func_name: Optional[str] = None,
+    preserve_concrete_types: bool = False,
+    name: str = "module_comp",
+) -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]], Dict[str, Any]]:
+    """Parse MLIR assembly and return `(composite, value_types, import_status)` so callers
+    always observe whether lowering was `exact`, `opaque_boundary`, or `fallback`."""
+    with ir.Context() as ctx:
+        ctx.allow_unregistered_dialects = True
+        mod = ir.Module.parse(mlir_src)
+        if is_module:
+            op = mod.operation
+            lowerer = _IRLowerer(schemas)
+            body_reg = lowerer.lower_region(op.regions[0], kind="graphRegion")
+            comp = {
+                "dialect": "user",
+                "name": name,
+                "boundary": {
+                    "operands": [],
+                    "results": [],
+                    "isSymbolTable": True,
+                    "regionKind": "graphRegion",
+                },
+                "body": body_reg,
+            }
+            return comp, lowerer.val_types, lowerer.import_status()
+        for op in mod.body.operations:
+            if op.operation.name == "func.func":
+                sname = str(op.operation.attributes["sym_name"].value)
+                if func_name is None or sname == func_name:
+                    comp, vtypes = mlir_func_to_composite(
+                        op, schemas, preserve_concrete_types=preserve_concrete_types
+                    )
+                    # Collect import status directly from the lowered CompositeDef nodes
+                    fallback_ops: List[str] = []
+                    events: List[Dict[str, Any]] = []
+                    opaque_nodes = 0
+
+                    def _scan_region(reg: Dict[str, Any]) -> None:
+                        nonlocal opaque_nodes
+                        for blk in reg.get("blocks", []):
+                            for nd in blk.get("nodes", []):
+                                opqs = nd.get("schema", {}).get("formula", {}).get("opaques", [])
+                                if opqs:
+                                    opaque_nodes += 1
+                                for oq in opqs:
+                                    oid = str(oq.get("id", ""))
+                                    if oid.startswith("unregistered:"):
+                                        opn = oid.split(":", 1)[1]
+                                        fallback_ops.append(opn)
+                                        events.append({"kind": "fallback_schema", "op": opn, "nodeId": nd.get("id")})
+                                for sub_r in nd.get("regions", []):
+                                    _scan_region(sub_r)
+
+                    _scan_region(comp["body"])
+                    status = "fallback" if fallback_ops else ("opaque_boundary" if opaque_nodes > 0 else "exact")
+                    return comp, vtypes, {
+                        "status": status,
+                        "fallbackOps": list(dict.fromkeys(fallback_ops)),
+                        "opaqueNodeCount": opaque_nodes,
+                        "events": events,
+                        "silentDrops": 0,
+                    }
+        raise ValueError(f"func.func {func_name!r} not found in MLIR module")
+
+
 # ---------------------------------------------------------------------------
 # 4. Essence CompositeDef -> MLIR Generic Assembly (round-trip emission)
 # ---------------------------------------------------------------------------
+
+def _fmt_int_expr(expr: Dict[str, Any]) -> str:
+    k = expr.get("kind")
+    if k == "const":
+        return str(expr.get("value", 0))
+    if k == "var":
+        return str(expr.get("var", "d0"))
+    if k == "add":
+        return f"({_fmt_int_expr(expr['lhs'])} + {_fmt_int_expr(expr['rhs'])})"
+    if k == "sub":
+        return f"({_fmt_int_expr(expr['lhs'])} - {_fmt_int_expr(expr['rhs'])})"
+    if k == "mul":
+        return f"({_fmt_int_expr(expr['lhs'])} * {_fmt_int_expr(expr['rhs'])})"
+    if k == "floorDiv":
+        return f"({_fmt_int_expr(expr['lhs'])} floordiv {expr.get('divisor', 1)})"
+    if k == "ceilDiv":
+        return f"({_fmt_int_expr(expr['lhs'])} ceildiv {expr.get('divisor', 1)})"
+    if k == "mod":
+        return f"({_fmt_int_expr(expr['lhs'])} mod {expr.get('divisor', 1)})"
+    return "0"
+
 
 def _fmt_term_attr(term: Dict[str, Any]) -> str:
     k = term.get("kind")
@@ -686,6 +822,14 @@ def _fmt_term_attr(term: Dict[str, Any]) -> str:
     if k == "list":
         els = ", ".join(_fmt_term_attr(e) for e in term.get("elems", []))
         return f"[{els}]"
+    if k == "affine":
+        m = term.get("map", {})
+        nd = int(m.get("numDims", 0))
+        ns = int(m.get("numSyms", 0))
+        dims = ", ".join(f"d{i}" for i in range(nd))
+        syms = f"[{', '.join(f's{j}' for j in range(ns))}]" if ns > 0 else ""
+        res = ", ".join(_fmt_int_expr(e) for e in m.get("results", []))
+        return f"affine_map<({dims}){syms} -> ({res})>"
     if k == "ctor":
         if term.get("dialect") == "builtin":
             return term_to_mlir_type_str(term)
@@ -726,16 +870,51 @@ def composite_to_mlir_generic(
                 if node.get("successors"):
                     succ_str = "[" + ", ".join(f"^{s['blockId']}" for s in node["successors"]) + "]"
 
+                prop_parts = []
                 attr_parts = []
+                # For Callable definitions (e.g. `func.func`) with a non-empty body region,
+                # derive live `function_type` from current entry block args & ReturnLike operands
+                # so module-level signature conversion emits exact updated MLIR function types.
+                live_fn_ty: Optional[str] = None
+                if sc["mechanisms"]["symbol"].get("callable") is not None and node.get("regions"):
+                    cal_ridx = int(sc["mechanisms"]["symbol"]["callable"].get("regionIdx", 0))
+                    if cal_ridx < len(node["regions"]) and node["regions"][cal_ridx].get("blocks"):
+                        cal_blks = node["regions"][cal_ridx]["blocks"]
+                        cal_in = ", ".join(vtype(a) for a in cal_blks[0].get("args", []))
+                        cal_ret_vs: List[str] = []
+                        for cb in cal_blks:
+                            if cb.get("nodes"):
+                                clast = cb["nodes"][-1]
+                                if clast["schema"]["mechanisms"]["placement"].get("returnLike"):
+                                    cal_ret_vs = [v for grp in clast["operandVals"] for v in grp]
+                                    break
+                        cal_out = ", ".join(vtype(v) for v in cal_ret_vs)
+                        live_fn_ty = f"({cal_in}) -> ({cal_out})"
+
                 for p in node.get("propTerms", []):
                     if p.get("term") is not None:
-                        attr_parts.append(f"{p['name']} = {_fmt_term_attr(p['term'])}")
+                        if p["name"] == "function_type" and live_fn_ty is not None:
+                            prop_parts.append(f"function_type = {live_fn_ty}")
+                        else:
+                            prop_parts.append(f"{p['name']} = {_fmt_term_attr(p['term'])}")
                 for a in node.get("discardableAttrs", []):
                     attr_parts.append(f"{a['name']} = {_fmt_term_attr(a['term'])}")
+                has_seg_prop = False
                 if sc["mechanisms"]["segment"].get("attrSizedOperandSegments"):
                     seg = ", ".join(str(len(grp)) for grp in node["operandVals"])
-                    attr_parts.append(f"operandSegmentSizes = array<i32: {seg}>")
-                attr_str = f" {{{', '.join(attr_parts)}}}" if attr_parts else ""
+                    prop_parts.append(f"operandSegmentSizes = array<i32: {seg}>")
+                    has_seg_prop = True
+                if sc["mechanisms"]["segment"].get("attrSizedResultSegments"):
+                    seg = ", ".join(str(len(grp)) for grp in node["resultVals"])
+                    prop_parts.append(f"resultSegmentSizes = array<i32: {seg}>")
+                    has_seg_prop = True
+                if has_seg_prop:
+                    prop_str = f" <{{{', '.join(prop_parts)}}}>" if prop_parts else ""
+                    disc_str = f" {{{', '.join(attr_parts)}}}" if attr_parts else ""
+                    attr_str = prop_str + disc_str
+                else:
+                    combined = prop_parts + attr_parts
+                    attr_str = f" {{{', '.join(combined)}}}" if combined else ""
 
                 if node.get("regions"):
                     lines.append(f'{indent}{lhs}"{full_op}"({opnd_str}){succ_str} ({{')
@@ -747,6 +926,10 @@ def composite_to_mlir_generic(
                 else:
                     lines.append(f'{indent}{lhs}"{full_op}"({opnd_str}){succ_str}{attr_str} : ({in_tys}) -> ({out_tys})')
         return lines
+
+    if comp["boundary"].get("isSymbolTable"):
+        body_lines = emit_region(comp["body"], "  ")
+        return "\n".join(["module {", *body_lines, "}"]) + "\n"
 
     in_tys = ", ".join(vtype(o["vals"][0]) for o in comp["boundary"]["operands"] if o["vals"])
     out_tys = ", ".join(vtype(r["vals"][0]) for r in comp["boundary"]["results"] if r["vals"])
