@@ -838,8 +838,8 @@ structure DerivedComposite where
     1. Builds exact inlined formula (`compositeInlinedFormula c`);
     2. Canonicalizes with exact residual retention (`canonicalize`);
     3. Projects port domains, inter-port equalities, `IntVar` bounds & transitive orders;
-    4. Synthesizes all 6 orthogonal MLIR Mechanism families (Placement, Flow, Symbol,
-       Effect+Escape+Speculatability+Pure, Segment, Algebraic). -/
+    4. Synthesizes all orthogonal MLIR Mechanism families (Placement, Flow, Symbol,
+       Effect+Escape+Speculatability+Pure, Segment, Algebraic, Interfaces). -/
 def deriveComposite (c : CompositeDef) (rounds : Nat := 8) : DerivedComposite :=
   let ext := c.extVars
   let inlined := compositeInlinedFormula c

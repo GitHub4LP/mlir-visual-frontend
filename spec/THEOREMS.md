@@ -1,6 +1,6 @@
 # Lean 4 Metatheorem Classification Index (`#print axioms` Audit)
 
-> **Total**: **91** theorems audited by `#print axioms` across 5 modules (`0` `sorryAx`; all depend strictly on standard Lean 4 axioms `[propext, Classical.choice, Quot.sound]`).
+> **Axiom Audit**: Every theorem below is audited by `#print axioms` (`0` `sorryAx`; all depend strictly on standard Lean 4 axioms `[propext, Classical.choice, Quot.sound]`).
 >
 > **Guarantee Scope (Tier 1 Only)**: Every theorem below proves a **model-internal** property of the Essence Lean 4 formalization (`Term`, `Constraint`, `IR`, `OpSchema`, `CompositeDef`, `GraphRewrite`, `TypeConverter`, `TypeConverterSpec`, `GraphMorphism`).
 > - **Import fidelity** (ODS/IR → Essence JSON) is **not** a Lean theorem — it is audited by `ImportStatus` (`exact` / `opaque_boundary` / `fallback`) with live source-side vs. emitted inventory reconciliation (`silentDrops = unaccountedCount`, `reconciled`) and LLVM MLIR 22 C++ differential tests.
@@ -18,7 +18,7 @@
 
 ---
 
-## 1. `Essence/MetaTheory.lean` (19 theorems — Derivation, Inlining Equivalence & Mechanism Synthesis)
+## 1. `Essence/MetaTheory.lean` — Derivation, Inlining Equivalence & Mechanism Synthesis
 
 | # | Theorem | Depth | What It Proves (Model-Internal) |
 | --- | --- | --- | --- |
@@ -44,7 +44,7 @@
 
 ---
 
-## 2. `Essence/Query.lean` (10 theorems — Subsumption, Refinement & Port Connectability)
+## 2. `Essence/Query.lean` — Subsumption, Refinement & Port Connectability
 
 | # | Theorem | Depth | What It Proves (Model-Internal) |
 | --- | --- | --- | --- |
@@ -61,7 +61,7 @@
 
 ---
 
-## 3. `Essence/Interface.lean` (16 theorems — Open Registries & Family 7 OpInterface Contracts)
+## 3. `Essence/Interface.lean` — Open Registries & Family 7 OpInterface Contracts
 
 | # | Theorem | Depth | What It Proves (Model-Internal) |
 | --- | --- | --- | --- |
@@ -84,7 +84,7 @@
 
 ---
 
-## 4. `Essence/Affine.lean` (5 theorems — L7 Affine Algebra)
+## 4. `Essence/Affine.lean` — L7 Affine Algebra
 
 | # | Theorem | Depth | What It Proves (Model-Internal) |
 | --- | --- | --- | --- |
@@ -96,7 +96,7 @@
 
 ---
 
-## 5. `Essence/Morphism.lean` (41 theorems — Unified `Graph ⇄ Graph` Algebra, Rewriting & Conversion)
+## 5. `Essence/Morphism.lean` — Unified `Graph ⇄ Graph` Algebra, Rewriting & Conversion
 
 | # | Theorem | Depth | What It Proves (Model-Internal) |
 | --- | --- | --- | --- |
@@ -141,3 +141,28 @@
 | 89 | `context_plug_derive_accepts_mono` | Core Metatheorem | **Semantic formula-layer outer-context refinement**: chaining with Theorem 1 (`composite_inline_accepts_equiv`), local 3-valued formula refinement `nodesFormula lhs ⊢ nodesFormula rhs` algebraically implies every boundary assignment accepted by `deriveComposite C[lhs]` is accepted by `deriveComposite C[rhs]` (without any runtime WF guard). |
 | 90 | `runGreedyRewrites_converged_no_matches` | Driver Guard Theorem | **Honest fixed-point convergence**: whenever `runGreedyRewrites` reports `converged = true`, zero matching certified rewrite or DCE candidates remain in `rep.host` (no false-positive convergence when a matched candidate fails global WF or fuel is exhausted). |
 | 91 | `TypeConverterSpec.induceBoundary_id` | Core Metatheorem | **First-class `τ` identity law**: when `τ.rules = []` (`TypeConverterSpec.id`), `τ.induceBoundary` reduces identically to `BoundaryMorphism.identity`. |
+| 92 | `context_plug_preserves_L3_deep` | Core Metatheorem | **Constructive L3 preservation**: plugging locally L3-valid `rhsNodes` into *any* outer `BlockContext` `C[·]` algebraically preserves deep recursive L3 segments without a runtime WF guard. |
+| 93 | `context_plug_preserves_placement_deep` | Core Metatheorem | **Constructive Placement preservation**: plugging locally Placement-valid `rhsNodes` (`HasParent`/`HasAncestor`) into *any* outer `BlockContext` `C[·]` algebraically preserves deep Placement without a runtime WF guard. |
+| 94 | `context_plug_preserves_L4_deep` | Core Metatheorem | **Constructive L4 preservation**: plugging terminator-preserving, mid-block-terminator-free `rhsNodes` into *any* outer `BlockContext` `C[·]` algebraically preserves deep L4 terminators and CFG successor arities. |
+| 95 | `context_plug_preserves_L3_placement_L4` | Core Metatheorem | **Combined constructive structural WF**: unifies L3, Placement, and L4 preservation for arbitrary outer contexts `C[LHS] ↦ C[RHS]`. |
+| 96 | `context_plug_preserves_L1_singleBlock` | Core Metatheorem | **Constructive L1 dominance preservation**: in any single-block `ssaCFG` `BlockContext`, substituting locally L1-valid, terminator- and direct-result-preserving `rhsNodes` algebraically preserves `checkRegionWF_L1` without a runtime WF guard. |
+| 97 | `castRoundTripLegal_sound` | Core Metatheorem | **Round-trip cast legality**: whenever `castRoundTripLegal c1 c2 = true`, every typed outer port of `c1` and `c2` is semantically domain-compatible (`d1 ⊑ d2 ∨ d2 ⊑ d1`), blocking disjoint type-changing cast cancellation. |
+
+---
+
+## 6. `Essence/Dominance.lean` — CompCertSSA / MLIR CFG Path Dominance, Completeness, Cross-Region & Mathlib Lattice
+
+| # | Theorem | Depth | What It Proves (Model-Internal) |
+| --- | --- | --- | --- |
+| 98 | `Speculatability.meet_eq_inf` | Core Metatheorem | `Speculatability.meet` coincides identically with Mathlib's `LinearOrder`/`BoundedOrder` lattice infimum `⊓` (`⊤ = .always`, `⊥ = .never`). |
+| 99 | `BlockDominatesInSSACFG.refl` | Core Metatheorem | Every block dominates itself along all CFG paths in an `ssaCFG` region. |
+| 100 | `BlockDominatesInSSACFG.trans` | Core Metatheorem | CFG path dominance in `ssaCFG` regions is transitive (forming a Mathlib `Preorder`). |
+| 101 | `BlockDominatesInSSACFG.entry_dom` | Core Metatheorem | The region entry block dominates every block in an `ssaCFG` region. |
+| 102 | `BlockDominatesInSSACFG.unreachable_dom` | Core Metatheorem | Every unreachable block is vacuously dominated by all blocks (matching MLIR / CompCertSSA / VeIR). |
+| 103 | `CFGPath.toSimple_bounded` | Core Metatheorem | Every `CFGPath` (even in arbitrary cyclic CFGs with backedges) contains a `Nodup` simple subpath of length `≤ r.blocks.length` (via Mathlib `Finset.card_le_card`). |
+| 104 | `computeDominators_sound` | Core Metatheorem | **Executable dataflow dominator soundness**: under unique block IDs, `blockDominates (computeDominators r) a b = true` implies mathematical `BlockDominatesInSSACFG r a b` along *every* CFG path from entry (including cyclic CFGs). |
+| 105 | `computeDominators_complete` | Core Metatheorem | **Executable dataflow dominator completeness**: on reachable regions with unique block IDs, every mathematical dominator is found by `computeDominators`. |
+| 106 | `computeDominators_iff` | Core Metatheorem | **Exact decision characterization**: on reachable regions with unique block IDs, `computeDominators` decides `BlockDominatesInSSACFG` iff. |
+| 107 | `blockDominates_region_sound` | Core Metatheorem | Unified region-level dominance soundness bridging `computeDominators` to `BlockDominatesInRegion` for both `ssaCFG` and `graphRegion`. |
+| 108 | `DominatesAcrossRegions.refl` | Core Metatheorem | Cross-region hierarchical dominance is reflexive for every block in a region. |
+| 109 | `DominatesAcrossRegions.trans_ssaCFG_left` | Core Metatheorem | Cross-region hierarchical dominance composes transitively on the left with outer `ssaCFG` dominance (respecting `IsolatedFromAbove` barriers). |

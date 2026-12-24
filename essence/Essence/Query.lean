@@ -10,7 +10,7 @@ Built directly on the single authoritative Lean 4 kernel (`Essence.Term`, `Essen
 
 Provides two core capabilities for humans and AI designing MLIR ops & composites:
 1. **`checkSchemaRefinement`**: Checks whether a user/AI-authored `OpSchema` validly
-   refines a kernel-derived `OpSchema` across all 6 orthogonal Mechanism families and
+   refines a kernel-derived `OpSchema` across all orthogonal Mechanism families and
    port type domains, returning structured per-dimension diagnostics on failure.
    Backed by `termCSubsumes_sound`, `checkSchemaRefinement_pure_sound`, and
    `checkSchemaRefinement_iso_sound`.

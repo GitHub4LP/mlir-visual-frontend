@@ -2,5 +2,4 @@ __pycache__/
 *.pyc
 .venv/
 essence/.lake/
-essence/lake-manifest.json
 logs/

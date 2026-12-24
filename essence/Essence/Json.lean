@@ -320,7 +320,7 @@ instance : FromJson Formula where
         opaques := ← getOpt j "opaques" [] }
 
 -- ============================================================================
--- 3. Slots & 6 Mechanism Families
+-- 3. Slots & Mechanism Families
 -- ============================================================================
 
 instance : ToJson RegionKind where

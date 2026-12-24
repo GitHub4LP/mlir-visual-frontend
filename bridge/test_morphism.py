@@ -2246,6 +2246,104 @@ class TestGraphMorphism(unittest.TestCase):
         self.assertEqual(rep_conv["appliedMorphisms"], ["morph_good_alt"], rep_conv)
         self.assertTrue(rep_conv["wfReport"]["wellFormed"], rep_conv)
 
+    def test_23_cast_roundtrip_legality_prevents_mismatched_cancel(self) -> None:
+        """Verifies `castRoundTripLegal`: a type-mismatched cast pair (`int -> index -> float`)
+        must NOT be silently canceled, whereas a matching round-trip (`int -> index -> int`)
+        IS canceled cleanly."""
+        import copy
+
+        cast_schema = copy.deepcopy(self.schemas["builtin.unrealized_conversion_cast"])
+        ret_schema = copy.deepcopy(self.schemas["func.return"])
+
+        def mk_typed_cast_schema(in_dom: dict, out_dom: dict) -> dict:
+            s = copy.deepcopy(cast_schema)
+            in_rvar = s["operands"][0]["rangeVar"]
+            out_rvar = s["results"][0]["rangeVar"]
+            extra = [
+                {"kind": "rangeAt", "range": in_rvar, "index": {"kind": "const", "value": 0}, "var": "cast_in_0"},
+                {"kind": "termSat", "var": "cast_in_0", "constraint": in_dom},
+                {"kind": "rangeAt", "range": out_rvar, "index": {"kind": "const", "value": 0}, "var": "cast_out_0"},
+                {"kind": "termSat", "var": "cast_out_0", "constraint": out_dom},
+            ]
+            s["formula"]["core"] = list(s["formula"]["core"]) + extra
+            return s
+
+        def mk_cast_chain_host(c1_in: dict, c1_out: dict, c2_in: dict, c2_out: dict) -> dict:
+            return {
+                "dialect": "func",
+                "name": "cast_chain",
+                "boundary": {
+                    "operands": [{"slot": {"name": "a", "variadicity": "single", "rangeVar": "r_a", "elemVar": "a"}, "vals": ["%a"]}],
+                    "results": [{"slot": {"name": "r", "variadicity": "single", "rangeVar": "r_r", "elemVar": "r"}, "vals": ["%c2"]}],
+                    "properties": [],
+                    "regions": [],
+                    "successors": [],
+                    "isSymbolTable": False,
+                    "regionKind": "ssaCFG",
+                    "enclosingOp": "func.func",
+                },
+                "body": {
+                    "id": "entry",
+                    "kind": "ssaCFG",
+                    "blocks": [
+                        {
+                            "id": "bb0",
+                            "args": ["%a"],
+                            "nodes": [
+                                {
+                                    "id": "n_c1",
+                                    "schema": mk_typed_cast_schema(c1_in, c1_out),
+                                    "operandVals": [["%a"]],
+                                    "resultVals": [["%c1"]],
+                                    "propTerms": [],
+                                    "regions": [],
+                                    "successors": [],
+                                    "discardableAttrs": [],
+                                },
+                                {
+                                    "id": "n_c2",
+                                    "schema": mk_typed_cast_schema(c2_in, c2_out),
+                                    "operandVals": [["%c1"]],
+                                    "resultVals": [["%c2"]],
+                                    "propTerms": [],
+                                    "regions": [],
+                                    "successors": [],
+                                    "discardableAttrs": [],
+                                },
+                                {
+                                    "id": "n_ret",
+                                    "schema": ret_schema,
+                                    "operandVals": [["%c2"]],
+                                    "resultVals": [],
+                                    "propTerms": [],
+                                    "regions": [],
+                                    "successors": [],
+                                    "discardableAttrs": [],
+                                },
+                            ],
+                        }
+                    ],
+                },
+            }
+
+        target = {"mode": "partial", "legalDialects": ["func"], "illegalDialects": []}
+        int_tc = tc_base("builtin", "int")
+        idx_tc = tc_base("builtin", "index")
+        flt_tc = tc_base("builtin", "float")
+
+        # (1) Mismatched round-trip: int -> index -> float MUST NOT cancel!
+        host_bad = mk_cast_chain_host(int_tc, idx_tc, idx_tc, flt_tc)
+        rep_bad = self.kernel.dialect_convert(host_bad, target, [], cast_schema, max_steps=4)
+        self.assertEqual(rep_bad["castsCancelled"], 0, rep_bad)
+        self.assertFalse(rep_bad["castFree"], rep_bad)
+
+        # (2) Valid round-trip: int -> index -> int MUST cancel both casts cleanly!
+        host_ok = mk_cast_chain_host(int_tc, idx_tc, idx_tc, int_tc)
+        rep_ok = self.kernel.dialect_convert(host_ok, target, [], cast_schema, max_steps=4)
+        self.assertEqual(rep_ok["castsCancelled"], 1, rep_ok)
+        self.assertTrue(rep_ok["castFree"], rep_ok)
+        self.assertTrue(rep_ok["wfReport"]["wellFormed"], rep_ok)
+
 
 if __name__ == "__main__":
     unittest.main()

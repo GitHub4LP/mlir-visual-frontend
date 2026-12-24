@@ -1,5 +1,6 @@
 import Essence.Term
 import Essence.IR
+import Essence.Dominance
 import Essence.Unify
 import Essence.MetaTheory
 import Essence.Query

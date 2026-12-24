@@ -12,7 +12,7 @@ Thin umbrella module re-exporting:
 - `Essence.Morphism.Legality`: value-domain inference, `DynamicallyLegal`, cast cancellation, morphism splicing
 - `Essence.Morphism.Convert`: `1:1`/`1:N` function/module/`scf`/`cf` conversion and transactional `runDialectConversion`
 
-All 41 metatheorems depend solely on standard Lean axioms `[propext, Classical.choice, Quot.sound]`.
+All metatheorems depend solely on standard Lean axioms `[propext, Classical.choice, Quot.sound]`.
 -/
 
 namespace Essence
@@ -59,6 +59,12 @@ namespace Essence
 #print axioms context_plug_preserves_isolatedFromAbove
 #print axioms context_plug_refines_mechanisms
 #print axioms context_plug_derive_accepts_mono
+#print axioms context_plug_preserves_L3_deep
+#print axioms context_plug_preserves_placement_deep
+#print axioms context_plug_preserves_L4_deep
+#print axioms context_plug_preserves_L3_placement_L4
+#print axioms context_plug_preserves_L1_singleBlock
+#print axioms castRoundTripLegal_sound
 
 
 end Essence

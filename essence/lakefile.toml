@@ -2,6 +2,11 @@ name = "essence"
 version = "0.1.0"
 defaultTargets = ["Essence", "essence_cli"]
 
+[[require]]
+name = "mathlib"
+scope = "leanprover-community"
+rev = "v4.37.1"
+
 [[lean_lib]]
 name = "Essence"
 

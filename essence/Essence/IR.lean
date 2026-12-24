@@ -1,14 +1,14 @@
 import Essence.Term
 
 /-!
-# MLIR Essence Metamodel — Complete IR Ontology, 6 Mechanism Families & 8 Interaction Laws (`Essence.IR`)
+# MLIR Essence Metamodel — Complete IR Ontology, Mechanism Families & Interaction Laws (`Essence.IR`)
 
 Formalization of `spec/mlir-essence-v1.md` §3.
 Zero external dependencies beyond `Essence.Term`, 0 `sorry`, 0 warnings.
 
 Covers:
 - All 6 Op slots (`operands`, `results`, `properties`, `discardableAttrs`, `regions`, `successors`);
-- All 6 orthogonal Mechanism families (unified Traits + Interfaces);
+- Orthogonal Mechanism families (unified Traits + Interfaces: Placement, Flow, Symbol, Effect, Segment, Algebraic, Interfaces);
 - Full nested IR (`IRNode`, `IRBlock`, `IRRegion` with `ssaCFG | graphRegion`);
 - Exact isomorphism `OpDef = ⟨OpSchema, Option CompositeDef⟩`;
 - Executable + formalized rules for all 8 cross-mechanism interaction laws (L1–L8):
@@ -83,7 +83,7 @@ structure SuccessorSlot where
   deriving DecidableEq, Repr
 
 -- ============================================================================
--- 2. The 6 Orthogonal Mechanism Families (Unified Traits + Interfaces)
+-- 2. Orthogonal Mechanism Families (Unified Traits + Interfaces)
 -- ============================================================================
 
 -- Family 1: Nesting & Structural Placement
@@ -441,18 +441,18 @@ def entryBlockHasNoPreds (r : IRRegion) : Bool :=
   | []       => true
   | entry :: _ => (blockPreds r entry.id).isEmpty
 
-private def listInter (a b : List BlockId) : List BlockId :=
+def listInter (a b : List BlockId) : List BlockId :=
   a.filter (fun x => b.contains x)
 
 def listUnion (a b : List BlockId) : List BlockId :=
   a ++ b.filter (fun x => !a.contains x)
 
-private def lookupDom (doms : List (BlockId × List BlockId)) (b : BlockId) : List BlockId :=
+def lookupDom (doms : List (BlockId × List BlockId)) (b : BlockId) : List BlockId :=
   match doms.find? (fun p => p.1 == b) with
   | some (_, ds) => ds
   | none => []
 
-private def domStep (r : IRRegion) (entryId : BlockId)
+def domStep (r : IRRegion) (entryId : BlockId)
     (doms : List (BlockId × List BlockId)) : List (BlockId × List BlockId) :=
   r.blocks.map fun b =>
     if b.id == entryId then
@@ -465,6 +465,12 @@ private def domStep (r : IRRegion) (entryId : BlockId)
           let common := prest.foldl (fun acc p => listInter acc (lookupDom doms p)) (lookupDom doms p0)
           (b.id, listUnion [b.id] common)
 
+/-- Iterative dataflow dominator fixed-point loop (`k` steps of `domStep`). -/
+def domIter (r : IRRegion) (entryId : BlockId) :
+    Nat → List (BlockId × List BlockId) → List (BlockId × List BlockId)
+  | 0, d     => d
+  | n + 1, d => domIter r entryId n (domStep r entryId d)
+
 /-- Iterative dataflow dominator map (bounded by `|blocks| + 1` iterations). -/
 def computeDominators (r : IRRegion) : List (BlockId × List BlockId) :=
   match r.blocks with
@@ -473,10 +479,7 @@ def computeDominators (r : IRRegion) : List (BlockId × List BlockId) :=
       let allIds := r.blocks.map (·.id)
       let init := r.blocks.map fun b =>
         (b.id, if b.id == entry.id then [entry.id] else allIds)
-      let rec loop : Nat → List (BlockId × List BlockId) → List (BlockId × List BlockId)
-        | 0, d     => d
-        | n + 1, d => loop n (domStep r entry.id d)
-      loop (r.blocks.length + 1) init
+      domIter r entry.id (r.blocks.length + 1) init
 
 def blockDominates (doms : List (BlockId × List BlockId)) (a b : BlockId) : Bool :=
   (lookupDom doms b).contains a
@@ -544,17 +547,18 @@ def collectFreeCapturesRegions (inScope : List ValueId) : List IRRegion → List
 termination_by rs => sizeOf rs
 end
 
+/-- Helper for `findDefInRegion`: locate value `v` among block `bid`'s nodes starting at `idx`. -/
+def findDefInBlockNodes (bid : BlockId) (v : ValueId) : Nat → List IRNode → Option (BlockId × Option Nat)
+  | _, [] => none
+  | idx, n :: ns =>
+      if (nodeAllResults n).contains v then some (bid, some idx)
+      else findDefInBlockNodes bid v (idx + 1) ns
+
 /-- Value-definition position inside a single region: `(blockId, opIndex?)` where `none` = block arg. -/
-private def findDefInRegion (r : IRRegion) (v : ValueId) : Option (BlockId × Option Nat) :=
+def findDefInRegion (r : IRRegion) (v : ValueId) : Option (BlockId × Option Nat) :=
   r.blocks.findSome? fun b =>
     if b.args.contains v then some (b.id, none)
-    else
-      let rec go (idx : Nat) : List IRNode → Option (BlockId × Option Nat)
-        | [] => none
-        | n :: ns =>
-            if (nodeAllResults n).contains v then some (b.id, some idx)
-            else go (idx + 1) ns
-      go 0 b.nodes
+    else findDefInBlockNodes b.id v 0 b.nodes
 
 -- L1(b)-(c): Check intra-region dominance & `IsolatedFromAbove` capture legality.
 mutual

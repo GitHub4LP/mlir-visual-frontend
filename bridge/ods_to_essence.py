@@ -1007,7 +1007,7 @@ def operator_to_essence_schema(
         if aname == "sym_name" or attr.get_def_name() == "SymbolNameAttr":
             sym_name_prop_var = pvar
 
-    # 3. Traits & Interfaces -> 6 Mechanism Families
+    # 3. Traits & Interfaces -> Mechanism Families
     placement = {
         "hasParent": None,
         "hasAncestor": None,

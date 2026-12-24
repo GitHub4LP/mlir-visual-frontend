@@ -365,55 +365,108 @@ def substValsRegions (subst : List (ValueId × ValueId)) : List IRRegion → Lis
 termination_by rs => sizeOf rs
 end
 
+/-- Extract the declared domain of input port `i` on a materialized `builtin.unrealized_conversion_cast`
+    node (`mkCastNode` binds `"cast_in_i"` in `schema.formula.core`; untyped casts return `.any`). -/
+def castInputDomain (c : IRNode) (i : Nat) : TermConstraint :=
+  lookupPortDomain c.schema.formula.core s!"cast_in_{i}"
+
+/-- Extract the declared domain of output port `i` on a materialized `builtin.unrealized_conversion_cast`
+    node (`mkCastNode` binds `"cast_out_i"` in `schema.formula.core`; untyped casts return `.any`). -/
+def castOutputDomain (c : IRNode) (i : Nat) : TermConstraint :=
+  lookupPortDomain c.schema.formula.core s!"cast_out_{i}"
+
+/-- Two cast-port domains are round-trip compatible iff either side is unconstrained (`.any`)
+    or one refines the other (`d1 ⊑ d2 ∨ d2 ⊑ d1`, e.g., `builtin.memref` and
+    `memref<4xf32>` are compatible, whereas `builtin.int` and `builtin.float` are disjoint). -/
+def castDomainsCompat (d1 d2 : TermConstraint) : Bool :=
+  d1 == .any || d2 == .any || termCSubsumes d1 d2 || termCSubsumes d2 d1
+
+/-- Explicit round-trip legality predicate for canceling `c1 : X → Y` followed by `c2 : Y → Z`
+    (inspired by VeIR's `reconcilePairingCast legal`):
+    1. Outer round-trip ports `X` (`c1` inputs) and `Z` (`c2` outputs) have equal arity and
+       compatible domains (prevents silently canceling disjoint type-changing pairs like
+       `int → index → float`);
+    2. Intermediate ports `Y` (`c1` outputs and `c2` inputs) have compatible domains. -/
+def castRoundTripLegal (c1 c2 : IRNode) : Bool :=
+  let nOuter := (nodeAllOperands c1).length
+  let nMid   := (nodeAllResults c1).length
+  nOuter == (nodeAllResults c2).length &&
+  nMid   == (nodeAllOperands c2).length &&
+  (List.range nOuter).all (fun i => castDomainsCompat (castInputDomain c1 i) (castOutputDomain c2 i)) &&
+  (List.range nMid).all   (fun j => castDomainsCompat (castOutputDomain c1 j) (castInputDomain c2 j))
+
+/-- **Core Metatheorem (`castRoundTripLegal_sound`)**:
+    Whenever `castRoundTripLegal c1 c2 = true`, for EVERY outer port `i < (nodeAllOperands c1).length`
+    whose source and target cast domains are both constrained (`≠ .any`), one domain semantically
+    refines the other across ALL models `(ρ, t)` (preventing disjoint round-trip cancellation). -/
+theorem castRoundTripLegal_sound (c1 c2 : IRNode)
+    (hleg : castRoundTripLegal c1 c2 = true)
+    (i : Nat) (hi : i < (nodeAllOperands c1).length)
+    (h1 : castInputDomain c1 i ≠ .any) (h2 : castOutputDomain c2 i ≠ .any) :
+    (∀ ρ t, satTermC ρ t (castInputDomain c1 i) → satTermC ρ t (castOutputDomain c2 i)) ∨
+    (∀ ρ t, satTermC ρ t (castOutputDomain c2 i) → satTermC ρ t (castInputDomain c1 i)) := by
+  unfold castRoundTripLegal at hleg
+  simp only [Bool.and_eq_true, List.all_eq_true] at hleg
+  have hcompat := hleg.1.2 i (List.mem_range.mpr hi)
+  unfold castDomainsCompat at hcompat
+  have hb1 : (castInputDomain c1 i == .any) = false := beq_false_of_ne h1
+  have hb2 : (castOutputDomain c2 i == .any) = false := beq_false_of_ne h2
+  simp only [hb1, hb2, Bool.false_or, Bool.or_eq_true] at hcompat
+  rcases hcompat with hsub12 | hsub21
+  · exact Or.inl (fun ρ t hs => termCSubsumes_sound ρ t _ _ hsub12 hs)
+  · exact Or.inr (fun ρ t hs => termCSubsumes_sound ρ t _ _ hsub21 hs)
+
 mutual
 /-- Cancel one nested consumer `builtin.unrealized_conversion_cast` inside `r` that consumes
-    `midVals` and produces `c2Res` of length `srcVals.length`, substituting `c2Res ↦ srcVals`
+    `midVals` and satisfies `castRoundTripLegal c1 c2`, substituting `c2Res ↦ srcVals`
     in the remainder of that nested block and returning `(newRegion, subst)`. -/
-private def cancelNestedCastInRegion (srcVals midVals : List ValueId) (r : IRRegion) :
+private def cancelNestedCastInRegion (c1 : IRNode) (srcVals midVals : List ValueId) (r : IRRegion) :
     Option (IRRegion × List (ValueId × ValueId)) :=
-  match cancelNestedCastInBlocks srcVals midVals r.blocks [] with
+  match cancelNestedCastInBlocks c1 srcVals midVals r.blocks [] with
   | some (newBlks, subst) => some ({ r with blocks := newBlks }, subst)
   | none => none
 termination_by sizeOf r
 
-private def cancelNestedCastInBlocks (srcVals midVals : List ValueId) :
+private def cancelNestedCastInBlocks (c1 : IRNode) (srcVals midVals : List ValueId) :
     List IRBlock → List IRBlock → Option (List IRBlock × List (ValueId × ValueId))
   | [], _ => none
   | b :: bs, prev =>
       have := b.sizeOf_nodes_lt
-      match cancelNestedCastInBlockNodes srcVals midVals b.nodes [] with
+      match cancelNestedCastInBlockNodes c1 srcVals midVals b.nodes [] with
       | some (newNodes, subst) => some (prev ++ ({ b with nodes := newNodes } :: bs), subst)
-      | none => cancelNestedCastInBlocks srcVals midVals bs (prev ++ [b])
+      | none => cancelNestedCastInBlocks c1 srcVals midVals bs (prev ++ [b])
 termination_by bs => sizeOf bs
 
-private def cancelNestedCastInBlockNodes (srcVals midVals : List ValueId) :
+private def cancelNestedCastInBlockNodes (c1 : IRNode) (srcVals midVals : List ValueId) :
     List IRNode → List IRNode → Option (List IRNode × List (ValueId × ValueId))
   | [], _ => none
   | n :: ns, prev =>
       have := n.sizeOf_regions_lt
       let nOps := nodeAllOperands n
       let nRes := nodeAllResults n
-      if isUnrealizedCastNode n && nOps == midVals && srcVals.length == nRes.length then
+      if isUnrealizedCastNode n && nOps == midVals && srcVals.length == nRes.length &&
+         castRoundTripLegal c1 n then
         let subst := nRes.zip srcVals
         some (prev ++ substValsNodes subst ns, subst)
       else
-        match cancelNestedCastInRegions srcVals midVals n.regions [] with
+        match cancelNestedCastInRegions c1 srcVals midVals n.regions [] with
         | some (newRegs, subst) => some (prev ++ ({ n with regions := newRegs } :: ns), subst)
-        | none => cancelNestedCastInBlockNodes srcVals midVals ns (prev ++ [n])
+        | none => cancelNestedCastInBlockNodes c1 srcVals midVals ns (prev ++ [n])
 termination_by ns => sizeOf ns
 
-private def cancelNestedCastInRegions (srcVals midVals : List ValueId) :
+private def cancelNestedCastInRegions (c1 : IRNode) (srcVals midVals : List ValueId) :
     List IRRegion → List IRRegion → Option (List IRRegion × List (ValueId × ValueId))
   | [], _ => none
   | r :: rs, prev =>
-      match cancelNestedCastInRegion srcVals midVals r with
+      match cancelNestedCastInRegion c1 srcVals midVals r with
       | some (newR, subst) => some (prev ++ (newR :: rs), subst)
-      | none => cancelNestedCastInRegions srcVals midVals rs (prev ++ [r])
+      | none => cancelNestedCastInRegions c1 srcVals midVals rs (prev ++ [r])
 termination_by rs => sizeOf rs
 end
 
 /-- Collect all candidate inverse pair (or fan-out / cross-region consumer) cancellations of
-    `builtin.unrealized_conversion_cast` nodes in a block, returning `(newNodes, subst)` for each:
+    `builtin.unrealized_conversion_cast` nodes in a block, gated by `castRoundTripLegal c1 c2`,
+    returning `(newNodes, subst)` for each:
     - Same-block sole consumer: drops BOTH `c1` and `c2`, substitutes `c2Res ↦ srcVals` in `after2`.
     - Same-block fan-out / partial consumer: drops `c2` (keeping `c1`), substitutes `c2Res ↦ srcVals`.
     - Nested-region consumer inside `after1`: drops inner `c2`, substitutes `c2Res ↦ srcVals`,
@@ -438,7 +491,8 @@ private def collectCastCancelsInBlock (blkNodes : List IRNode) (outerUsed : List
                   let c2Ops := nodeAllOperands c2
                   let c2Res := nodeAllResults c2
                   let here :=
-                    if isUnrealizedCastNode c2 && c2Ops == midVals && srcVals.length == c2Res.length then
+                    if isUnrealizedCastNode c2 && c2Ops == midVals && srcVals.length == c2Res.length &&
+                       castRoundTripLegal c1 c2 then
                       let otherUses :=
                         collectUsedValsNodes before1 ++ collectUsedValsNodes between ++
                         collectUsedValsNodes after2 ++ outerUsed
@@ -452,7 +506,7 @@ private def collectCastCancelsInBlock (blkNodes : List IRNode) (outerUsed : List
                   here ++ findC2 (between ++ [c2]) after2
             let sameBlk := findC2 [] after1
             let nested :=
-              match cancelNestedCastInBlockNodes srcVals midVals after1 [] with
+              match cancelNestedCastInBlockNodes c1 srcVals midVals after1 [] with
               | some (newAfter1, subst) =>
                   let remUses := collectUsedValsNodes before1 ++ collectUsedValsNodes newAfter1 ++ outerUsed
                   if midVals.all (fun v => !remUses.contains v) then
