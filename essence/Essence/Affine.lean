@@ -11,7 +11,7 @@ shared across `affine`, `memref` strided layouts, `tensor` slices, and `linalg` 
 - Exact denotational evaluation `evalAffineMap` & `evalIntegerSet`;
 - Identity map `AffineMapTerm.identity` & composition `AffineMapTerm.compose`;
 - Machine-checked theorems (0 `sorryAx`):
-  - `evalIntExpr_substMap` (substitution commutes with evaluation);
+  - `IntExpr.eval_substMap` (substitution commutes with evaluation);
   - `affineMap_compose_eval` (`eval (f ∘ g) dims syms = eval f (eval g dims syms) syms`);
   - `affineMap_eval_identity` (`eval (id n) dims syms = dims` when `dims.length = n`);
   - `affineMap_compose_results_len` (`(f ∘ g).results.length = f.results.length`).

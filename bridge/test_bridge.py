@@ -4,7 +4,7 @@ These tests verify:
   1. Generic mechanism translation of real upstream LLVM `.td` dialects
      (`builtin`, `arith`, `tensor`, `scf`, `memref`, `func`) into Essence JSON
      and lossless ingestion by the Lean 4 `essence_cli` binary.
-  2. End-to-end principal-signature derivation & 6-family mechanism synthesis by
+  2. End-to-end principal-signature derivation & 7-family mechanism synthesis by
      the formally proved Lean 4 kernel (`deriveComposite`) directly on graphs
      built from real ODS-imported op schemas (zero hand-written schemas).
 """
@@ -499,6 +499,89 @@ class TestOdsToEssenceBridge(unittest.TestCase):
         inc = default_mlir_include_dir()
         direct = load_upstream_dialects([f"{inc}/mlir/Dialect/Math/IR/MathOps.td"])
         self.assertIn("math.fma", direct)
+
+    def test_08_exhaustive_ods_trait_audit_no_silent_drops(self) -> None:
+        """Unmodeled verifying ODS traits (e.g. Elementwise, ResultsBroadcastableShape,
+        SymbolUserOpInterface) emit explicit `ods.trait:...` OpaquePreds instead of
+        being silently dropped, and `::mlir::OpTrait::`-qualified segment traits map cleanly."""
+        from ods_to_essence import audit_schema_import, audit_schemas_import
+
+        # arith.addi carries Elementwise (which has verifyElementwise in MLIR C++)
+        addi_opqs = [o["id"] for o in self.schemas["arith.addi"]["formula"]["opaques"]]
+        self.assertTrue(
+            any(oid.startswith("ods.trait:arith.addi:Elementwise") for oid in addi_opqs),
+            f"Expected explicit ods.trait for Elementwise, got: {addi_opqs}",
+        )
+        self.assertEqual(audit_schema_import(self.schemas["arith.addi"])["status"], "opaque_boundary")
+
+        # func.call carries SymbolUserOpInterface::Trait
+        call_opqs = [o["id"] for o in self.schemas["func.call"]["formula"]["opaques"]]
+        self.assertTrue(
+            any("SymbolUserOpInterface::Trait" in oid for oid in call_opqs),
+            f"Expected explicit ods.trait for SymbolUserOpInterface, got: {call_opqs}",
+        )
+
+        # tosa.add carries ResultsBroadcastableShape
+        tosa_schemas = load_upstream_dialects(("tosa",))
+        tosa_add_opqs = [o["id"] for o in tosa_schemas["tosa.add"]["formula"]["opaques"]]
+        self.assertTrue(
+            any("ResultsBroadcastableShape" in oid for oid in tosa_add_opqs),
+            f"Expected explicit ods.trait for ResultsBroadcastableShape, got: {tosa_add_opqs}",
+        )
+        tosa_audit = audit_schemas_import(tosa_schemas)
+        self.assertGreater(tosa_audit["opaqueByCategory"].get("ods.trait", 0), 0)
+
+        # Namespaced `::mlir::OpTrait::SameVariadicOperandSize` is normalized and modeled
+        self.assertTrue(
+            tosa_schemas["tosa.conv2d"]["mechanisms"]["segment"].get("sameVariadicOperandSize"),
+            "Expected ::mlir::OpTrait::SameVariadicOperandSize on tosa.conv2d to be modeled",
+        )
+
+    def test_09_variadic_result_opaques_and_source_inventory_reconciliation(self) -> None:
+        """Source-side inventory reconciliation replaces hardcoded `silentDrops = 0`:
+        - Variadic/optional results with inexact ODS type constraints (e.g. `tosa.cond_if`,
+          `async.execute`, `transform.sequence`) emit explicit `ods.type:<op>.out.*` OpaquePreds;
+        - All 25 upstream dialects reconcile with `reconciledCount == totalOps` and `silentDrops == 0`;
+        - Dropping an OpaquePred or slot from a schema immediately triggers `silentDrops > 0`;
+        - Unprovenanced hand-crafted schemas without `_importInventory` report `reconciled == False`."""
+        import copy
+        from ods_to_essence import (
+            HIGH_LEVEL_UPSTREAM_DIALECTS,
+            audit_schema_import,
+            audit_schemas_import,
+        )
+
+        schemas25 = load_upstream_dialects(HIGH_LEVEL_UPSTREAM_DIALECTS)
+        for op_name in ("tosa.cond_if", "tosa.while_loop", "transform.sequence"):
+            opqs = [o["id"] for o in schemas25[op_name]["formula"]["opaques"]]
+            self.assertTrue(
+                any(oid.startswith(f"ods.type:{op_name}.out.") for oid in opqs),
+                f"Expected explicit ods.type opaque for variadic result on {op_name}, got: {opqs}",
+            )
+
+        st25 = audit_schemas_import(schemas25)
+        self.assertEqual(st25["reconciledCount"], st25["totalOps"], st25)
+        self.assertEqual(st25["unreconciledCount"], 0, st25)
+        self.assertEqual(st25["silentDrops"], 0, st25)
+
+        # Negative test: mutating a schema to drop an `ods.type:` OpaquePred MUST be detected!
+        corrupted = copy.deepcopy(schemas25["tosa.cond_if"])
+        corrupted["formula"]["opaques"] = [
+            o for o in corrupted["formula"]["opaques"] if not o["id"].startswith("ods.type:")
+        ]
+        corrupted_audit = audit_schema_import(corrupted)
+        self.assertTrue(corrupted_audit["reconciled"])
+        self.assertGreater(
+            corrupted_audit["silentDrops"],
+            0,
+            f"Expected inventory reconciliation to catch dropped ods.type opaque: {corrupted_audit}",
+        )
+
+        # Negative test: hand-crafted schema without `_importInventory` reports `reconciled = False`
+        handcrafted = copy.deepcopy(schemas25["arith.addi"])
+        handcrafted.pop("_importInventory", None)
+        hc_audit = audit_schema_import(handcrafted)
+        self.assertFalse(hc_audit["reconciled"])
 
 
 if __name__ == "__main__":

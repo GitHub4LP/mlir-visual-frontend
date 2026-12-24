@@ -178,90 +178,10 @@ theorem evalDynamicPred_sound (valDom : ValueId → TermConstraint) (n : IRNode)
     simp only [evalDynamicPred] at h
     exact (isNodeEffectivelyPure_iff n).mp h
 
-/-- Declarative type-domain conversion rule (`sourceDomain ↦ targetDomain` for `1:1`, or
-    `sourceDomain ↦ targetDomains` for `1:N` type unpacking such as `complex<f32> ↦ [f32, f32]`),
-    used by universal structural signature conversion (function boundary, module-level
-    `Callable`/`Call` co-conversion, `RegionBranchOpInterface` region/block-arg ops like
-    `scf.for`/`scf.if`, and multi-block CFG `BranchOpInterface` block args). -/
-structure TypeConversionRule where
-  sourceDomain  : TermConstraint
-  targetDomain  : TermConstraint
-  targetDomains : List TermConstraint := []
-  deriving Repr
-
-/-- Effective target domain list (`1:1` `[r.targetDomain]` when `targetDomains` is empty,
-    or `1:N` `r.targetDomains` when non-empty). -/
-def TypeConversionRule.effectiveTargets (r : TypeConversionRule) : List TermConstraint :=
-  if r.targetDomains.isEmpty then [r.targetDomain] else r.targetDomains
-
-theorem TypeConversionRule.effectiveTargets_ne_nil (r : TypeConversionRule) :
-    r.effectiveTargets ≠ [] := by
-  unfold TypeConversionRule.effectiveTargets
-  cases h : r.targetDomains with
-  | nil => simp
-  | cons hd tl => simp
-
-/-- Match the first `TypeConversionRule` whose `sourceDomain` subsumes a non-trivial inferred
-    value domain `dom`, returning its `1:N` `effectiveTargets`. Returns `none` on `.any`. -/
-def matchTypeConversionMany (rules : List TypeConversionRule) (dom : TermConstraint) :
-    Option (List TermConstraint) :=
-  if dom == .any then none
-  else
-    match rules.find? (fun r => termCSubsumes dom r.sourceDomain) with
-    | some r => some r.effectiveTargets
-    | none   => none
-
-theorem matchTypeConversionMany_sound (rules : List TypeConversionRule) (dom : TermConstraint)
-    (tgtDoms : List TermConstraint) (h : matchTypeConversionMany rules dom = some tgtDoms) :
-    tgtDoms ≠ [] ∧
-    ∃ r ∈ rules, r.effectiveTargets = tgtDoms ∧
-      ∀ ρ t, satTermC ρ t dom → satTermC ρ t r.sourceDomain := by
-  unfold matchTypeConversionMany at h
-  split at h
-  · cases h
-  · cases hfind : rules.find? (fun r => termCSubsumes dom r.sourceDomain) with
-    | none => rw [hfind] at h; cases h
-    | some r =>
-        rw [hfind] at h
-        simp only [Option.some.injEq] at h
-        have hmem := List.mem_of_find?_eq_some hfind
-        have hsub := List.find?_some (p := fun (r : TypeConversionRule) => termCSubsumes dom r.sourceDomain) hfind
-        exact ⟨h ▸ r.effectiveTargets_ne_nil, r, hmem, h,
-          fun ρ t hsat => termCSubsumes_sound ρ t dom r.sourceDomain hsub hsat⟩
-
-/-- Match the first `TypeConversionRule` whose `sourceDomain` subsumes a non-trivial inferred
-    value domain `dom`. Returns `none` on unconstrained `.any` to preserve polymorphism. -/
-def matchTypeConversion (rules : List TypeConversionRule) (dom : TermConstraint) :
-    Option TermConstraint :=
-  if dom == .any then none
-  else
-    match rules.find? (fun r => termCSubsumes dom r.sourceDomain) with
-    | some r => some r.targetDomain
-    | none   => none
-
-/-- **Theorem 16 (`matchTypeConversion` Soundness)**:
-    Whenever `matchTypeConversion rules dom = some tgtDom`, there exists a declared rule
-    `r ∈ rules` with `r.targetDomain = tgtDom` such that EVERY model `(ρ, t)` satisfying
-    the inferred domain `dom` semantically satisfies `r.sourceDomain`. -/
-theorem matchTypeConversion_sound (rules : List TypeConversionRule) (dom tgtDom : TermConstraint)
-    (h : matchTypeConversion rules dom = some tgtDom) :
-    ∃ r ∈ rules, r.targetDomain = tgtDom ∧
-      ∀ ρ t, satTermC ρ t dom → satTermC ρ t r.sourceDomain := by
-  unfold matchTypeConversion at h
-  split at h
-  · cases h
-  · cases hfind : rules.find? (fun r => termCSubsumes dom r.sourceDomain) with
-    | none => rw [hfind] at h; cases h
-    | some r =>
-        rw [hfind] at h
-        simp only [Option.some.injEq] at h
-        have hmem := List.mem_of_find?_eq_some hfind
-        have hsub := List.find?_some (p := fun (r : TypeConversionRule) => termCSubsumes dom r.sourceDomain) hfind
-        exact ⟨r, hmem, h, fun ρ t hsat => termCSubsumes_sound ρ t dom r.sourceDomain hsub hsat⟩
-
 /-- Declarative JSON-serializable `ConversionTarget` specification supporting
     static Legal/Illegal ops & dialects, `DynamicallyLegal` rules, Full/Partial mode,
-    universal structural type conversions, function signature conversion, and atomic rollback. -/
+    universal structural type conversions (via the first-class `TypeConverterSpec` `τ`),
+    function signature conversion, and atomic rollback. -/
 structure ConversionTargetSpec where
   legalDialects    : List DialectName         := []
   illegalDialects  : List DialectName         := []
@@ -273,6 +193,10 @@ structure ConversionTargetSpec where
   convertSignature : Bool                     := false
   atomic           : Bool                     := false
   deriving Repr
+
+/-- View the target's `typeConversions` as the single first-class `TypeConverterSpec` (`τ`). -/
+def ConversionTargetSpec.typeConverter (spec : ConversionTargetSpec) : TypeConverterSpec :=
+  { rules := spec.typeConversions }
 
 /-- Compile a declarative `ConversionTargetSpec` into a `ConversionTarget` backed by
     kernel-inferred value domains `valDom`.
@@ -488,99 +412,109 @@ private def cancelNestedCastInRegions (srcVals midVals : List ValueId) :
 termination_by rs => sizeOf rs
 end
 
-/-- Cancel one inverse pair (or fan-out / cross-region consumer) of
-    `builtin.unrealized_conversion_cast` nodes in a block, returning `(newNodes, subst)`:
+/-- Collect all candidate inverse pair (or fan-out / cross-region consumer) cancellations of
+    `builtin.unrealized_conversion_cast` nodes in a block, returning `(newNodes, subst)` for each:
     - Same-block sole consumer: drops BOTH `c1` and `c2`, substitutes `c2Res ↦ srcVals` in `after2`.
     - Same-block fan-out / partial consumer: drops `c2` (keeping `c1`), substitutes `c2Res ↦ srcVals`.
     - Nested-region consumer inside `after1`: drops inner `c2`, substitutes `c2Res ↦ srcVals`,
       and also drops `c1` if `midVals` now has zero remaining uses. -/
-private def cancelOneCastPairInBlock (blkNodes : List IRNode) (outerUsed : List ValueId) :
-    Option (List IRNode × List (ValueId × ValueId)) :=
-  let rec findC1 (before1 : List IRNode) : List IRNode → Option (List IRNode × List (ValueId × ValueId))
-    | [] => none
+private def collectCastCancelsInBlock (blkNodes : List IRNode) (outerUsed : List ValueId) :
+    List (List IRNode × List (ValueId × ValueId)) :=
+  let rec findC1 (before1 : List IRNode) : List IRNode → List (List IRNode × List (ValueId × ValueId))
+    | [] => []
     | c1 :: after1 =>
+        let rest := findC1 (before1 ++ [c1]) after1
         if !isUnrealizedCastNode c1 then
-          findC1 (before1 ++ [c1]) after1
+          rest
         else
           let srcVals := nodeAllOperands c1
           let midVals := nodeAllResults c1
           if midVals.isEmpty then
-            findC1 (before1 ++ [c1]) after1
+            rest
           else
-            let rec findC2 (between : List IRNode) : List IRNode → Option (List IRNode × List (ValueId × ValueId))
-              | [] => none
+            let rec findC2 (between : List IRNode) : List IRNode → List (List IRNode × List (ValueId × ValueId))
+              | [] => []
               | c2 :: after2 =>
                   let c2Ops := nodeAllOperands c2
                   let c2Res := nodeAllResults c2
-                  if isUnrealizedCastNode c2 && c2Ops == midVals && srcVals.length == c2Res.length then
-                    let otherUses :=
-                      collectUsedValsNodes before1 ++ collectUsedValsNodes between ++
-                      collectUsedValsNodes after2 ++ outerUsed
-                    let subst := c2Res.zip srcVals
-                    let newAfter2 := substValsNodes subst after2
-                    if midVals.all (fun v => !otherUses.contains v) then
-                      some (before1 ++ between ++ newAfter2, subst)
-                    else
-                      some (before1 ++ [c1] ++ between ++ newAfter2, subst)
+                  let here :=
+                    if isUnrealizedCastNode c2 && c2Ops == midVals && srcVals.length == c2Res.length then
+                      let otherUses :=
+                        collectUsedValsNodes before1 ++ collectUsedValsNodes between ++
+                        collectUsedValsNodes after2 ++ outerUsed
+                      let subst := c2Res.zip srcVals
+                      let newAfter2 := substValsNodes subst after2
+                      if midVals.all (fun v => !otherUses.contains v) then
+                        [(before1 ++ between ++ newAfter2, subst)]
+                      else
+                        [(before1 ++ [c1] ++ between ++ newAfter2, subst)]
+                    else []
+                  here ++ findC2 (between ++ [c2]) after2
+            let sameBlk := findC2 [] after1
+            let nested :=
+              match cancelNestedCastInBlockNodes srcVals midVals after1 [] with
+              | some (newAfter1, subst) =>
+                  let remUses := collectUsedValsNodes before1 ++ collectUsedValsNodes newAfter1 ++ outerUsed
+                  if midVals.all (fun v => !remUses.contains v) then
+                    [(before1 ++ newAfter1, subst)]
                   else
-                    findC2 (between ++ [c2]) after2
-            match findC2 [] after1 with
-            | some updated => some updated
-            | none =>
-                match cancelNestedCastInBlockNodes srcVals midVals after1 [] with
-                | some (newAfter1, subst) =>
-                    let remUses := collectUsedValsNodes before1 ++ collectUsedValsNodes newAfter1 ++ outerUsed
-                    if midVals.all (fun v => !remUses.contains v) then
-                      some (before1 ++ newAfter1, subst)
-                    else
-                      some (before1 ++ [c1] ++ newAfter1, subst)
-                | none => findC1 (before1 ++ [c1]) after1
+                    [(before1 ++ [c1] ++ newAfter1, subst)]
+              | none => []
+            sameBlk ++ nested ++ rest
   findC1 [] blkNodes
 
 mutual
-/-- Recursively cancel one inverse `builtin.unrealized_conversion_cast` pair in a region,
-    returning `(newRegion, subst)` so boundary results stay synchronized. -/
-def cancelOneCastPairInRegion (outerUsed : List ValueId) (r : IRRegion) :
-    Option (IRRegion × List (ValueId × ValueId)) :=
-  match cancelOneCastPairInBlocks outerUsed r.blocks [] with
-  | some (newBlocks, subst) => some ({ r with blocks := newBlocks }, subst)
-  | none => none
+/-- Recursively collect all candidate inverse `builtin.unrealized_conversion_cast` pair
+    cancellations in a region, returning `(newRegion, subst)` so WF-failing candidates
+    can be skipped via backtracking. -/
+def collectCastCancelsInRegion (outerUsed : List ValueId) (r : IRRegion) :
+    List (IRRegion × List (ValueId × ValueId)) :=
+  (collectCastCancelsInBlocks outerUsed r.blocks []).map fun (newBlocks, subst) =>
+    ({ r with blocks := newBlocks }, subst)
 termination_by sizeOf r
 
-def cancelOneCastPairInBlocks (outerUsed : List ValueId) :
-    List IRBlock → List IRBlock → Option (List IRBlock × List (ValueId × ValueId))
-  | [], _ => none
+def collectCastCancelsInBlocks (outerUsed : List ValueId) :
+    List IRBlock → List IRBlock → List (List IRBlock × List (ValueId × ValueId))
+  | [], _ => []
   | b :: bs, prev =>
       have := b.sizeOf_nodes_lt
       let otherUses := collectUsedValsBlocks prev ++ collectUsedValsBlocks bs ++ outerUsed
-      match cancelOneCastPairInBlock b.nodes otherUses with
-      | some (newNodes, subst) => some (prev ++ ({ b with nodes := newNodes } :: bs), subst)
-      | none =>
-          match cancelOneCastPairInNodes otherUses b.nodes [] with
-          | some (newNodes, subst) => some (prev ++ ({ b with nodes := newNodes } :: bs), subst)
-          | none => cancelOneCastPairInBlocks outerUsed bs (prev ++ [b])
+      let here :=
+        (collectCastCancelsInBlock b.nodes otherUses).map fun (newNodes, subst) =>
+          (prev ++ ({ b with nodes := newNodes } :: bs), subst)
+      let nested :=
+        (collectCastCancelsInNodes otherUses b.nodes []).map fun (newNodes, subst) =>
+          (prev ++ ({ b with nodes := newNodes } :: bs), subst)
+      here ++ nested ++ collectCastCancelsInBlocks outerUsed bs (prev ++ [b])
 termination_by bs => sizeOf bs
 
-def cancelOneCastPairInNodes (outerUsed : List ValueId) :
-    List IRNode → List IRNode → Option (List IRNode × List (ValueId × ValueId))
-  | [], _ => none
+def collectCastCancelsInNodes (outerUsed : List ValueId) :
+    List IRNode → List IRNode → List (List IRNode × List (ValueId × ValueId))
+  | [], _ => []
   | n :: ns, prev =>
       have := n.sizeOf_regions_lt
       let sibUses := collectUsedValsNodes prev ++ collectUsedValsNodes ns ++ outerUsed
-      match cancelOneCastPairInRegions sibUses n.regions [] with
-      | some (newRegs, subst) => some (prev ++ ({ n with regions := newRegs } :: ns), subst)
-      | none => cancelOneCastPairInNodes outerUsed ns (prev ++ [n])
+      let nested :=
+        (collectCastCancelsInRegions sibUses n.regions []).map fun (newRegs, subst) =>
+          (prev ++ ({ n with regions := newRegs } :: ns), subst)
+      nested ++ collectCastCancelsInNodes outerUsed ns (prev ++ [n])
 termination_by ns => sizeOf ns
 
-def cancelOneCastPairInRegions (outerUsed : List ValueId) :
-    List IRRegion → List IRRegion → Option (List IRRegion × List (ValueId × ValueId))
-  | [], _ => none
+def collectCastCancelsInRegions (outerUsed : List ValueId) :
+    List IRRegion → List IRRegion → List (List IRRegion × List (ValueId × ValueId))
+  | [], _ => []
   | r :: rs, prev =>
-      match cancelOneCastPairInRegion outerUsed r with
-      | some (newR, subst) => some (prev ++ (newR :: rs), subst)
-      | none => cancelOneCastPairInRegions outerUsed rs (prev ++ [r])
+      let here :=
+        (collectCastCancelsInRegion outerUsed r).map fun (newR, subst) =>
+          (prev ++ (newR :: rs), subst)
+      here ++ collectCastCancelsInRegions outerUsed rs (prev ++ [r])
 termination_by rs => sizeOf rs
 end
+
+/-- Backwards-compatible single-step cast cancellation (first candidate). -/
+def cancelOneCastPairInRegion (outerUsed : List ValueId) (r : IRRegion) :
+    Option (IRRegion × List (ValueId × ValueId)) :=
+  (collectCastCancelsInRegion outerUsed r).head?
 
 mutual
 /-- Strip dangling internal `TermVar`/`IntVar` references from a `TermConstraint` before
@@ -631,6 +565,18 @@ def mkCastNode (castSchema : OpSchema) (nid : NodeId)
     operandVals := [inVals]
     resultVals  := [outVals] }
 
+/-- Unified `TypeConverterSpec`-driven boundary cast materializer shared by morphism splicing,
+    function signature conversion, structured region-op conversion, and CFG block-arg conversion.
+    When `isSourceToTarget = true`, emits a `1:N` cast `srcVal -> tgtVals`; otherwise emits an
+    `N:1` cast `tgtVals -> srcVal`. -/
+def materializeBoundaryCast (castSchema : OpSchema) (nid : NodeId)
+    (isSourceToTarget : Bool) (srcVal : ValueId) (tgtVals : List ValueId)
+    (srcDom : TermConstraint) (tgtDoms : List TermConstraint) : IRNode :=
+  if isSourceToTarget then
+    mkCastNode castSchema nid [srcVal] tgtVals [srcDom] tgtDoms
+  else
+    mkCastNode castSchema nid tgtVals [srcVal] tgtDoms [srcDom]
+
 /-- Partition a flat list of values according to a list of consecutive arities. -/
 private def splitByArities : List Nat → List α → List (List α)
   | [], _ => []
@@ -643,13 +589,15 @@ def flatSlotDomains (core : List Constraint) (slots : List PortSlot) : List Term
     | some ev => lookupPortDomain core ev
     | none    => .any
 
-/-- A pre-certified `GraphMorphism` paired with its derived LHS/RHS port domains. -/
+/-- A pre-certified `GraphMorphism` paired with its resolved `effBoundary` (induced by `τ` when
+    `typeConverter?` is attached) and its derived LHS/RHS port domains. -/
 structure CertifiedMorphism where
-  gm       : GraphMorphism
-  lhsOpDom : List TermConstraint
-  lhsResDom : List TermConstraint
-  rhsOpDom : List TermConstraint
-  rhsResDom : List TermConstraint
+  gm          : GraphMorphism
+  effBoundary : BoundaryMorphism
+  lhsOpDom    : List TermConstraint
+  lhsResDom   : List TermConstraint
+  rhsOpDom    : List TermConstraint
+  rhsResDom   : List TermConstraint
 
 def pickDom (primary fallback : TermConstraint) : TermConstraint :=
   if primary != .any then primary else fallback
@@ -661,15 +609,17 @@ private def spliceMatchedMorphism (cm : CertifiedMorphism) (valDom : ValueId →
     (castSchema : OpSchema) (pfx : String) (blkNodes : List IRNode) (matchedIdxs : List Nat)
     (hOps hRes : List ValueId) : Option (List IRNode) :=
   let gm := cm.gm
+  let b  := cm.effBoundary
   match gm.rhs.body.blocks with
   | [rhsBlk] =>
       let rhsOpFlat  := gm.rhs.boundary.operands.foldl (fun acc (_, vs) => acc ++ vs) []
       let rhsResFlat := gm.rhs.boundary.results.foldl (fun acc (_, vs) => acc ++ vs) []
-      if gm.boundary.isIdentity hOps.length hRes.length &&
+      if b.isIdentity hOps.length hRes.length &&
          rhsOpFlat.length == hOps.length && rhsResFlat.length == hRes.length then
         -- 1:1 same-type direct boundary conversion (no casts needed)
         let vmap := rhsOpFlat.zip hOps ++ rhsResFlat.zip hRes
-        let bodyNodes := rhsBlk.nodes.filter (fun nd => !nd.schema.mechanisms.placement.returnLike)
+        let bodyNodes := rhsBlk.nodes.filter (fun nd =>
+          !nd.schema.mechanisms.placement.returnLike && nd.schema.fullName != "essence.type_pin")
         let spliced := remapNodesHygienic vmap pfx bodyNodes
         let matchedNodes := matchedIdxs.filterMap (fun i => blkNodes[i]?)
         match applyPropTransforms matchedNodes gm.propTransforms spliced with
@@ -679,15 +629,15 @@ private def spliceMatchedMorphism (cm : CertifiedMorphism) (valDom : ValueId →
         -- General 1:1 cross-type / 1:N / 0:1 boundary conversion: materialize casts per mask/arity
         let srcCastRes := (List.range rhsOpFlat.length).map (fun i => s!"%{pfx}_sc_{i}")
         let tgtCastIn  := (List.range rhsResFlat.length).map (fun i => s!"%{pfx}_tc_{i}")
-        let rhsOpGroups  := splitByArities gm.boundary.operandArities rhsOpFlat
-        let castOpGroups := splitByArities gm.boundary.operandArities srcCastRes
+        let rhsOpGroups  := splitByArities b.operandArities rhsOpFlat
+        let castOpGroups := splitByArities b.operandArities srcCastRes
         let rhsOpDomFlat := (List.range rhsOpFlat.length).map fun k =>
-          pickDom (cm.rhsOpDom[k]?.getD .any) (gm.boundary.targetOpDomains[k]?.getD .any)
-        let rhsOpDomGroups := splitByArities gm.boundary.operandArities rhsOpDomFlat
+          pickDom (cm.rhsOpDom[k]?.getD .any) (b.targetOpDomains[k]?.getD .any)
+        let rhsOpDomGroups := splitByArities b.operandArities rhsOpDomFlat
         let opBuilt := (hOps.zipIdx).foldl (fun (casts, vm) (hv, i) =>
           let rGrp := rhsOpGroups[i]?.getD []
           let cGrp := castOpGroups[i]?.getD []
-          let shouldCast := (rGrp.length != 1) || (gm.boundary.operandCastMask[i]?.getD true)
+          let shouldCast := (rGrp.length != 1) || (b.operandCastMask[i]?.getD true)
           if !shouldCast then
             match rGrp with
             | [rOp] => (casts, vm ++ [(rOp, hv)])
@@ -697,18 +647,18 @@ private def spliceMatchedMorphism (cm : CertifiedMorphism) (valDom : ValueId →
           else
             let inDom := pickDom (cm.lhsOpDom[i]?.getD .any) (valDom hv)
             let outDoms := rhsOpDomGroups[i]?.getD []
-            (casts ++ [mkCastNode castSchema s!"{pfx}_src_cast_{i}" [hv] cGrp [inDom] outDoms],
+            (casts ++ [materializeBoundaryCast castSchema s!"{pfx}_src_cast_{i}" true hv cGrp inDom outDoms],
              vm ++ rGrp.zip cGrp)) ([], [])
 
-        let rhsResGroups  := splitByArities gm.boundary.resultArities rhsResFlat
-        let castResGroups := splitByArities gm.boundary.resultArities tgtCastIn
+        let rhsResGroups  := splitByArities b.resultArities rhsResFlat
+        let castResGroups := splitByArities b.resultArities tgtCastIn
         let rhsResDomFlat := (List.range rhsResFlat.length).map fun k =>
-          pickDom (cm.rhsResDom[k]?.getD .any) (gm.boundary.targetResDomains[k]?.getD .any)
-        let rhsResDomGroups := splitByArities gm.boundary.resultArities rhsResDomFlat
+          pickDom (cm.rhsResDom[k]?.getD .any) (b.targetResDomains[k]?.getD .any)
+        let rhsResDomGroups := splitByArities b.resultArities rhsResDomFlat
         let resBuilt := (hRes.zipIdx).foldl (fun (casts, vm) (hv, j) =>
           let rGrp := rhsResGroups[j]?.getD []
           let cGrp := castResGroups[j]?.getD []
-          let shouldCast := (rGrp.length != 1) || (gm.boundary.resultCastMask[j]?.getD true)
+          let shouldCast := (rGrp.length != 1) || (b.resultCastMask[j]?.getD true)
           if !shouldCast then
             match rGrp with
             | [rRes] => (casts, vm ++ [(rRes, hv)])
@@ -718,11 +668,12 @@ private def spliceMatchedMorphism (cm : CertifiedMorphism) (valDom : ValueId →
           else
             let outDom := pickDom (cm.lhsResDom[j]?.getD .any) (valDom hv)
             let inDoms := rhsResDomGroups[j]?.getD []
-            (casts ++ [mkCastNode castSchema s!"{pfx}_tgt_cast_{j}" cGrp [hv] inDoms [outDom]],
+            (casts ++ [materializeBoundaryCast castSchema s!"{pfx}_tgt_cast_{j}" false hv cGrp outDom inDoms],
              vm ++ rGrp.zip cGrp)) ([], [])
 
         let vmap := opBuilt.2 ++ resBuilt.2
-        let bodyNodes := rhsBlk.nodes.filter (fun nd => !nd.schema.mechanisms.placement.returnLike)
+        let bodyNodes := rhsBlk.nodes.filter (fun nd =>
+          !nd.schema.mechanisms.placement.returnLike && nd.schema.fullName != "essence.type_pin")
         let spliced := remapNodesHygienic vmap pfx bodyNodes
         let matchedNodes := matchedIdxs.filterMap (fun i => blkNodes[i]?)
         match applyPropTransforms matchedNodes gm.propTransforms spliced with
@@ -730,83 +681,91 @@ private def spliceMatchedMorphism (cm : CertifiedMorphism) (valDom : ValueId →
         | none => none
   | _ => none
 
-/-- Find the first illegal DAG subgraph in a block matching any certified `GraphMorphism`. -/
-private def findMorphismMatchInBlock (tgt : ConversionTarget) (valDom : ValueId → TermConstraint)
+/-- Collect all illegal DAG subgraph matches in a block across all certified `GraphMorphism`s. -/
+private def collectMorphismMatchesInBlock (tgt : ConversionTarget) (valDom : ValueId → TermConstraint)
     (morphisms : List CertifiedMorphism) (castSchema : OpSchema) (stepTag : String)
     (blkNodes : List IRNode) (outerUsed : List ValueId) :
-    Option (String × List IRNode) :=
-  let rec tryMorphs : List CertifiedMorphism → Option (String × List IRNode)
-    | [] => none
+    List (String × List IRNode) :=
+  let rec tryMorphs : List CertifiedMorphism → List (String × List IRNode)
+    | [] => []
     | cm :: rest =>
         let gm := cm.gm
-        let rec tryPos (idx : Nat) : Nat → Option (String × List IRNode)
-          | 0 => none
+        let rec tryPos (idx : Nat) : Nat → List (String × List IRNode)
+          | 0 => []
           | fuel + 1 =>
-              match matchPatternAt gm.lhs blkNodes idx outerUsed gm.propTransforms with
-              | some (hOps, hRes, matchedIdxs) =>
-                  let matchedNodes := (blkNodes.zipIdx.filter (fun (_, i) => matchedIdxs.contains i)).map Prod.fst
-                  if matchedNodes.any (fun n => !tgt.isNodeLegal n) then
-                    match spliceMatchedMorphism cm valDom castSchema (stepTag ++ "_" ++ gm.name) blkNodes matchedIdxs hOps hRes with
-                    | some newNodes => some (gm.name, newNodes)
-                    | none => tryPos (idx + 1) fuel
-                  else
-                    tryPos (idx + 1) fuel
-              | none => tryPos (idx + 1) fuel
-        match tryPos 0 blkNodes.length with
-        | some hit => some hit
-        | none => tryMorphs rest
+              let here :=
+                match matchPatternAt gm.lhs blkNodes idx outerUsed gm.propTransforms with
+                | some (hOps, hRes, matchedIdxs) =>
+                    let matchedNodes := (blkNodes.zipIdx.filter (fun (_, i) => matchedIdxs.contains i)).map Prod.fst
+                    if matchedNodes.any (fun n => !tgt.isNodeLegal n) then
+                      match spliceMatchedMorphism cm valDom castSchema (stepTag ++ "_" ++ gm.name) blkNodes matchedIdxs hOps hRes with
+                      | some newNodes => [(gm.name, newNodes)]
+                      | none => []
+                    else []
+                | none => []
+              here ++ tryPos (idx + 1) fuel
+        tryPos 0 blkNodes.length ++ tryMorphs rest
   tryMorphs morphisms
 
 mutual
-/-- Recursively apply one certified `GraphMorphism` to an illegal subgraph in a region. -/
-def convertOnceInRegion (tgt : ConversionTarget) (valDom : ValueId → TermConstraint)
+/-- Recursively collect all candidate applications of certified `GraphMorphism`s to illegal
+    subgraphs in a region so the driver can backtrack past WF-failing candidates. -/
+def collectConversionsInRegion (tgt : ConversionTarget) (valDom : ValueId → TermConstraint)
     (morphisms : List CertifiedMorphism) (castSchema : OpSchema) (stepTag : String)
-    (outerUsed : List ValueId) (r : IRRegion) : Option (String × IRRegion) :=
-  match convertOnceInBlocks tgt valDom morphisms castSchema stepTag outerUsed r.blocks [] with
-  | some (mname, newBlocks) => some (mname, { r with blocks := newBlocks })
-  | none => none
+    (outerUsed : List ValueId) (r : IRRegion) : List (String × IRRegion) :=
+  (collectConversionsInBlocks tgt valDom morphisms castSchema stepTag outerUsed r.blocks []).map
+    fun (mname, newBlocks) => (mname, { r with blocks := newBlocks })
 termination_by sizeOf r
 
-def convertOnceInBlocks (tgt : ConversionTarget) (valDom : ValueId → TermConstraint)
+def collectConversionsInBlocks (tgt : ConversionTarget) (valDom : ValueId → TermConstraint)
     (morphisms : List CertifiedMorphism) (castSchema : OpSchema) (stepTag : String)
     (outerUsed : List ValueId) :
-    List IRBlock → List IRBlock → Option (String × List IRBlock)
-  | [], _ => none
+    List IRBlock → List IRBlock → List (String × List IRBlock)
+  | [], _ => []
   | b :: bs, prev =>
       have := b.sizeOf_nodes_lt
       let otherUses := collectUsedValsBlocks prev ++ collectUsedValsBlocks bs ++ outerUsed
-      match findMorphismMatchInBlock tgt valDom morphisms castSchema stepTag b.nodes otherUses with
-      | some (mname, newNodes) => some (mname, prev ++ ({ b with nodes := newNodes } :: bs))
-      | none =>
-          match convertOnceInNodes tgt valDom morphisms castSchema stepTag otherUses b.nodes [] with
-          | some (mname, newNodes) => some (mname, prev ++ ({ b with nodes := newNodes } :: bs))
-          | none => convertOnceInBlocks tgt valDom morphisms castSchema stepTag outerUsed bs (prev ++ [b])
+      let here :=
+        (collectMorphismMatchesInBlock tgt valDom morphisms castSchema stepTag b.nodes otherUses).map
+          fun (mname, newNodes) => (mname, prev ++ ({ b with nodes := newNodes } :: bs))
+      let nested :=
+        (collectConversionsInNodes tgt valDom morphisms castSchema stepTag otherUses b.nodes []).map
+          fun (mname, newNodes) => (mname, prev ++ ({ b with nodes := newNodes } :: bs))
+      here ++ nested ++ collectConversionsInBlocks tgt valDom morphisms castSchema stepTag outerUsed bs (prev ++ [b])
 termination_by bs => sizeOf bs
 
-def convertOnceInNodes (tgt : ConversionTarget) (valDom : ValueId → TermConstraint)
+def collectConversionsInNodes (tgt : ConversionTarget) (valDom : ValueId → TermConstraint)
     (morphisms : List CertifiedMorphism) (castSchema : OpSchema) (stepTag : String)
     (outerUsed : List ValueId) :
-    List IRNode → List IRNode → Option (String × List IRNode)
-  | [], _ => none
+    List IRNode → List IRNode → List (String × List IRNode)
+  | [], _ => []
   | n :: ns, prev =>
       have := n.sizeOf_regions_lt
       let sibUses := collectUsedValsNodes prev ++ collectUsedValsNodes ns ++ outerUsed
-      match convertOnceInRegions tgt valDom morphisms castSchema stepTag sibUses n.regions [] with
-      | some (mname, newRegs) => some (mname, prev ++ ({ n with regions := newRegs } :: ns))
-      | none => convertOnceInNodes tgt valDom morphisms castSchema stepTag outerUsed ns (prev ++ [n])
+      let nested :=
+        (collectConversionsInRegions tgt valDom morphisms castSchema stepTag sibUses n.regions []).map
+          fun (mname, newRegs) => (mname, prev ++ ({ n with regions := newRegs } :: ns))
+      nested ++ collectConversionsInNodes tgt valDom morphisms castSchema stepTag outerUsed ns (prev ++ [n])
 termination_by ns => sizeOf ns
 
-def convertOnceInRegions (tgt : ConversionTarget) (valDom : ValueId → TermConstraint)
+def collectConversionsInRegions (tgt : ConversionTarget) (valDom : ValueId → TermConstraint)
     (morphisms : List CertifiedMorphism) (castSchema : OpSchema) (stepTag : String)
     (outerUsed : List ValueId) :
-    List IRRegion → List IRRegion → Option (String × List IRRegion)
-  | [], _ => none
+    List IRRegion → List IRRegion → List (String × List IRRegion)
+  | [], _ => []
   | r :: rs, prev =>
-      match convertOnceInRegion tgt valDom morphisms castSchema stepTag outerUsed r with
-      | some (mname, newR) => some (mname, prev ++ (newR :: rs))
-      | none => convertOnceInRegions tgt valDom morphisms castSchema stepTag outerUsed rs (prev ++ [r])
+      let here :=
+        (collectConversionsInRegion tgt valDom morphisms castSchema stepTag outerUsed r).map
+          fun (mname, newR) => (mname, prev ++ (newR :: rs))
+      here ++ collectConversionsInRegions tgt valDom morphisms castSchema stepTag outerUsed rs (prev ++ [r])
 termination_by rs => sizeOf rs
 end
+
+/-- Backwards-compatible single-step conversion (first candidate). -/
+def convertOnceInRegion (tgt : ConversionTarget) (valDom : ValueId → TermConstraint)
+    (morphisms : List CertifiedMorphism) (castSchema : OpSchema) (stepTag : String)
+    (outerUsed : List ValueId) (r : IRRegion) : Option (String × IRRegion) :=
+  (collectConversionsInRegion tgt valDom morphisms castSchema stepTag outerUsed r).head?
 
 /-- Substitute SSA value IDs in `CompositeBoundary.results` after inverse cast cancellation. -/
 def substBoundaryResults (subst : List (ValueId × ValueId)) (b : CompositeBoundary) :

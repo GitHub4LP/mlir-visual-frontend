@@ -5,7 +5,7 @@ Architecture invariant:
   - Translates real parsed MLIR IR (`mlir.ir.Module`, `Operation`, `Region`,
     `Block`, `Type`, `Attribute`, `AffineMap`) directly into Essence JSON
     (`CompositeDef`, `IRRegion`, `Term`) so the proved Lean 4 kernel
-    (`essence_cli`) performs all principal-signature derivation, 6-family
+    (`essence_cli`) performs all principal-signature derivation, 7-family
     mechanism synthesis, and L1–L8 well-formedness checking.
   - Also supports emitting Essence `CompositeDef` back to MLIR generic assembly.
 """
@@ -30,22 +30,57 @@ from ods_to_essence import (
 # 1. MLIR AffineExpr / AffineMap / IntegerSet -> Essence IntExpr / Term
 # ---------------------------------------------------------------------------
 
+def _downcast_ir(obj: Any) -> Any:
+    """Downcast a base MLIR `ir.Type` or `ir.Attribute` to its concrete subclass if supported."""
+    downcast = getattr(obj, "maybe_downcast", None)
+    return downcast() if callable(downcast) else obj
+
+
+def _iter_attr_map(mapping: Any):
+    """Yield `(name, downcast_attr)` pairs from `ir.DictAttr` or `ir.OpAttributeMap` across MLIR versions.
+
+    `ir.DictAttr` (and older `OpAttributeMap`) yields `ir.NamedAttribute` items (`.name`, `.attr`),
+    while newer `OpAttributeMap` yields `str` keys indexed via `mapping[k]`.
+    """
+    for item in mapping:
+        if hasattr(item, "name") and hasattr(item, "attr"):
+            yield str(item.name), _downcast_ir(item.attr)
+        else:
+            key = str(item)
+            yield key, _downcast_ir(mapping[key])
+
+
 def _as_affine(expr: Any, cls: Any) -> Optional[Any]:
     """Compatibly downcast an MLIR `AffineExpr` across MLIR Python binding versions.
 
-    Newer MLIR bindings auto-downcast `AffineExpr` subclasses and drop `.isinstance`;
-    older bindings return base `ir.AffineExpr` and expose `cls.isinstance(expr)` + `cls(expr)`.
+    Handles:
+    - auto-downcast subclasses (`isinstance(expr, cls)`),
+    - older bindings exposing `cls.isinstance(expr)` + `cls(expr)`,
+    - newer bindings that dropped `.isinstance` while APIs like `IntegerSetConstraint.expr`
+      still return base `ir.AffineExpr` (downcast via `cls(expr)` catching `ValueError`/`TypeError`).
     """
     if isinstance(expr, cls):
         return expr
     checker = getattr(cls, "isinstance", None)
-    if checker is not None and checker(expr):
+    if checker is not None:
+        return cls(expr) if checker(expr) else None
+    try:
         return cls(expr)
-    return None
+    except (ValueError, TypeError):
+        return None
+
+
+class UnsupportedAffineExprError(ValueError):
+    """Raised when an MLIR AffineExpr cannot be faithfully represented in Essence IntExpr
+    (e.g. semi-affine division/modulo with a symbolic divisor or an unknown expr kind)."""
 
 
 def affine_expr_to_int_expr(expr: Any) -> Dict[str, Any]:
-    """Translate an MLIR `AffineExpr` into an Essence `IntExpr` JSON dict."""
+    """Translate a pure MLIR `AffineExpr` into an Essence `IntExpr` JSON dict.
+
+    Raises `UnsupportedAffineExprError` instead of silently mutating semantics when
+    encountering semi-affine non-constant divisors, non-positive divisors, or unknown exprs.
+    """
     c = _as_affine(expr, ir.AffineConstantExpr)
     if c is not None:
         return {"kind": "const", "value": int(c.value)}
@@ -72,31 +107,34 @@ def affine_expr_to_int_expr(expr: Any) -> Dict[str, Any]:
     fd = _as_affine(expr, ir.AffineFloorDivExpr)
     if fd is not None:
         rhs_c = _as_affine(fd.rhs, ir.AffineConstantExpr)
-        div = int(rhs_c.value) if rhs_c is not None else 1
+        if rhs_c is None or int(rhs_c.value) <= 0:
+            raise UnsupportedAffineExprError(f"Non-constant or non-positive floorDiv divisor in {expr}")
         return {
             "kind": "floorDiv",
             "lhs": affine_expr_to_int_expr(fd.lhs),
-            "divisor": max(div, 0),
+            "divisor": int(rhs_c.value),
         }
     cd = _as_affine(expr, ir.AffineCeilDivExpr)
     if cd is not None:
         rhs_c = _as_affine(cd.rhs, ir.AffineConstantExpr)
-        div = int(rhs_c.value) if rhs_c is not None else 1
+        if rhs_c is None or int(rhs_c.value) <= 0:
+            raise UnsupportedAffineExprError(f"Non-constant or non-positive ceilDiv divisor in {expr}")
         return {
             "kind": "ceilDiv",
             "lhs": affine_expr_to_int_expr(cd.lhs),
-            "divisor": max(div, 0),
+            "divisor": int(rhs_c.value),
         }
     md = _as_affine(expr, ir.AffineModExpr)
     if md is not None:
         rhs_c = _as_affine(md.rhs, ir.AffineConstantExpr)
-        div = int(rhs_c.value) if rhs_c is not None else 1
+        if rhs_c is None or int(rhs_c.value) <= 0:
+            raise UnsupportedAffineExprError(f"Non-constant or non-positive mod divisor in {expr}")
         return {
             "kind": "mod",
             "lhs": affine_expr_to_int_expr(md.lhs),
-            "divisor": max(div, 0),
+            "divisor": int(rhs_c.value),
         }
-    return {"kind": "const", "value": 0}
+    raise UnsupportedAffineExprError(f"Unsupported MLIR AffineExpr: {expr!r} ({type(expr).__name__})")
 
 
 def affine_map_to_term(amap: ir.AffineMap) -> Dict[str, Any]:
@@ -113,8 +151,17 @@ def affine_map_to_term(amap: ir.AffineMap) -> Dict[str, Any]:
 def integer_set_to_term(iset: ir.IntegerSet) -> Dict[str, Any]:
     conds = []
     for i, c in enumerate(iset.constraints):
-        is_eq = bool(iset.is_eq(i)) if hasattr(iset, "is_eq") else False
-        conds.append({"isEq": is_eq, "expr": affine_expr_to_int_expr(c)})
+        if hasattr(c, "expr") and hasattr(c, "is_eq"):
+            expr_obj = c.expr
+            is_eq = bool(c.is_eq)
+        elif hasattr(iset, "is_eq"):
+            expr_obj = c
+            is_eq = bool(iset.is_eq(i))
+        else:
+            raise UnsupportedAffineExprError(
+                f"Cannot determine equality flag for IntegerSet constraint {c!r}"
+            )
+        conds.append({"isEq": is_eq, "expr": affine_expr_to_int_expr(expr_obj)})
     return {
         "kind": "intSet",
         "set": {
@@ -137,6 +184,7 @@ def _dim_to_term(d: int) -> Dict[str, Any]:
 
 def mlir_type_to_term(ty: ir.Type) -> Dict[str, Any]:
     """Translate any MLIR `ir.Type` into an Essence open `Term` JSON dict."""
+    ty = _downcast_ir(ty)
     if isinstance(ty, ir.IntegerType):
         sign = "signed" if ty.is_signed else ("unsigned" if ty.is_unsigned else "signless")
         return term_int(int(ty.width), sign)
@@ -202,6 +250,7 @@ def mlir_type_to_term(ty: ir.Type) -> Dict[str, Any]:
 
 def mlir_attr_to_term(attr: ir.Attribute) -> Dict[str, Any]:
     """Translate any MLIR `ir.Attribute` into an Essence `Term` JSON dict."""
+    attr = _downcast_ir(attr)
     if isinstance(attr, ir.UnitAttr):
         return term_atom("unit")
     if isinstance(attr, ir.BoolAttr):
@@ -217,17 +266,17 @@ def mlir_attr_to_term(attr: ir.Attribute) -> Dict[str, Any]:
     if isinstance(attr, ir.TypeAttr):
         return mlir_type_to_term(attr.value)
     if isinstance(attr, ir.AffineMapAttr):
-        return affine_map_to_term(attr.value)
-    if isinstance(attr, ir.IntegerSetAttr):
-        raw = str(attr)
         try:
-            # Parse inner `affine_set<...>` if exposed via IntegerSet.parse
-            inner = raw.strip()
-            if inner.startswith("affine_set<"):
-                return integer_set_to_term(ir.IntegerSet.parse(inner))
-        except Exception:
-            pass
-        return term_ctor("builtin", "intSetAttr", [term_atom("str", value=raw)])
+            return affine_map_to_term(attr.value)
+        except UnsupportedAffineExprError:
+            return term_ctor("builtin", "affineMapAttr", [term_atom("str", value=str(attr))])
+    if isinstance(attr, ir.IntegerSetAttr):
+        if hasattr(attr, "value"):
+            try:
+                return integer_set_to_term(attr.value)
+            except UnsupportedAffineExprError:
+                pass
+        return term_ctor("builtin", "intSetAttr", [term_atom("str", value=str(attr))])
     if isinstance(attr, ir.DenseI64ArrayAttr):
         return term_ctor(
             "builtin",
@@ -251,7 +300,7 @@ def mlir_attr_to_term(attr: ir.Attribute) -> Dict[str, Any]:
     if isinstance(attr, ir.DictAttr):
         return {
             "kind": "dict",
-            "entries": [{"key": k, "value": mlir_attr_to_term(attr[k])} for k in attr],
+            "entries": [{"key": k, "value": mlir_attr_to_term(v)} for k, v in _iter_attr_map(attr)],
         }
     return term_ctor("attr", type(attr).__name__, [term_atom("str", value=str(attr))])
 
@@ -298,7 +347,7 @@ def term_to_mlir_type_str(term: Dict[str, Any]) -> str:
                         lay.get("kind") == "affine"
                         and lay.get("map", {}).get("numSyms", 0) == 0
                         and lay.get("map", {}).get("results")
-                        == [{"kind": "dim", "index": i} for i in range(lay.get("map", {}).get("numDims", 0))]
+                        == [{"kind": "var", "var": f"d{i}"} for i in range(lay.get("map", {}).get("numDims", 0))]
                     )
                 )
                 if not is_default_lay:
@@ -438,6 +487,21 @@ def _split_values_by_slots(
     return out
 
 
+def _contains_opaque_affine_attr(term: Any) -> bool:
+    if not isinstance(term, dict):
+        return False
+    k = term.get("kind")
+    if k == "ctor" and term.get("dialect") == "builtin" and term.get("name") in ("affineMapAttr", "intSetAttr"):
+        return True
+    if k == "list":
+        return any(_contains_opaque_affine_attr(e) for e in term.get("elems", []))
+    if k == "dict":
+        return any(_contains_opaque_affine_attr(e.get("value")) for e in term.get("entries", []))
+    if k == "ctor":
+        return any(_contains_opaque_affine_attr(p) for p in term.get("params", []))
+    return False
+
+
 class _IRLowerer:
     def __init__(self, schemas: Dict[str, Dict[str, Any]]) -> None:
         self.schemas = schemas
@@ -449,9 +513,30 @@ class _IRLowerer:
         self.import_events: List[Dict[str, Any]] = []
         self.fallback_ops: List[str] = []
         self.opaque_nodes: int = 0
+        # Live source-side vs emitted inventory counters for genuine reconciliation
+        self.source_ops: int = 0
+        self.emitted_ops: int = 0
+        self.source_operands: int = 0
+        self.emitted_operands: int = 0
+        self.source_results: int = 0
+        self.emitted_results: int = 0
+        self.source_attrs: int = 0
+        self.emitted_attrs: int = 0
+        self.source_regions: int = 0
+        self.emitted_regions: int = 0
+        self.source_successors: int = 0
+        self.emitted_successors: int = 0
 
     def import_status(self) -> Dict[str, Any]:
-        """Return unified IR import fidelity status (zero silent drops)."""
+        """Return unified IR import fidelity status with genuine source-vs-emitted reconciliation."""
+        unaccounted = (
+            max(0, self.source_ops - self.emitted_ops)
+            + max(0, self.source_operands - self.emitted_operands)
+            + max(0, self.source_results - self.emitted_results)
+            + max(0, self.source_attrs - self.emitted_attrs)
+            + max(0, self.source_regions - self.emitted_regions)
+            + max(0, self.source_successors - self.emitted_successors)
+        )
         if self.fallback_ops:
             status = "fallback"
         elif self.opaque_nodes > 0 or self.import_events:
@@ -463,7 +548,23 @@ class _IRLowerer:
             "fallbackOps": list(dict.fromkeys(self.fallback_ops)),
             "opaqueNodeCount": self.opaque_nodes,
             "events": list(self.import_events),
-            "silentDrops": 0,
+            "reconciled": True,
+            "silentDrops": unaccounted,
+            "inventory": {
+                "sourceOps": self.source_ops,
+                "emittedOps": self.emitted_ops,
+                "sourceOperands": self.source_operands,
+                "emittedOperands": self.emitted_operands,
+                "sourceResults": self.source_results,
+                "emittedResults": self.emitted_results,
+                "sourceAttrs": self.source_attrs,
+                "emittedAttrs": self.emitted_attrs,
+                "sourceRegions": self.source_regions,
+                "emittedRegions": self.emitted_regions,
+                "sourceSuccessors": self.source_successors,
+                "emittedSuccessors": self.emitted_successors,
+                "unaccountedCount": unaccounted,
+            },
         }
 
     def val_id(self, v: ir.Value) -> str:
@@ -498,6 +599,7 @@ class _IRLowerer:
         op_name = op.name
         nid = f"n{self.node_counter}"
         self.node_counter += 1
+        self.source_ops += 1
 
         schema = self.schemas.get(op_name)
         if schema is None:
@@ -517,42 +619,57 @@ class _IRLowerer:
         opnd_segs: Optional[List[int]] = None
         res_segs: Optional[List[int]] = None
         if "operandSegmentSizes" in op.attributes:
-            seg_attr = op.attributes["operandSegmentSizes"]
+            seg_attr = _downcast_ir(op.attributes["operandSegmentSizes"])
             opnd_segs = [int(x) for x in seg_attr]
         if "resultSegmentSizes" in op.attributes:
-            seg_attr = op.attributes["resultSegmentSizes"]
+            seg_attr = _downcast_ir(op.attributes["resultSegmentSizes"])
             res_segs = [int(x) for x in seg_attr]
 
         flat_opnds = [self.val_id(v) for v in op.operands]
         flat_res = [self.val_id(v) for v in op.results]
+        self.source_operands += len(flat_opnds)
+        self.source_results += len(flat_res)
         operand_vals = _split_values_by_slots(flat_opnds, schema["operands"], opnd_segs)
         result_vals = _split_values_by_slots(flat_res, schema["results"], res_segs)
+        self.emitted_operands += sum(len(grp) for grp in operand_vals)
+        self.emitted_results += sum(len(grp) for grp in result_vals)
 
         # Separate semantic properties vs discardable attrs (L2)
         prop_names = {p["name"] for p in schema["properties"]}
         prop_terms: List[Dict[str, Any]] = []
         discardable: List[Dict[str, Any]] = []
-        for k in op.attributes:
+        for k, raw_attr in _iter_attr_map(op.attributes):
             if k in ("operandSegmentSizes", "resultSegmentSizes"):
                 continue
-            raw_attr = op.attributes[k]
+            self.source_attrs += 1
             if isinstance(raw_attr, ir.IntegerAttr) and str(raw_attr.type) != "i64":
                 self.val_types[f"__attr_type__:{nid}:{k}"] = str(raw_attr.type)  # type: ignore[assignment]
             t = mlir_attr_to_term(raw_attr)
+            if _contains_opaque_affine_attr(t):
+                self.import_events.append({
+                    "kind": "opaque_affine_attr",
+                    "op": op_name,
+                    "nodeId": nid,
+                    "attr": k,
+                })
             if k in prop_names:
                 prop_terms.append({"name": k, "term": t})
             else:
                 discardable.append({"name": k, "term": t})
+        self.emitted_attrs += len(prop_terms) + len(discardable)
 
         # Regions
         out_regs: List[Dict[str, Any]] = []
+        self.source_regions += len(op.regions)
         for ri, reg in enumerate(op.regions):
             rkind = schema["regions"][ri]["kind"] if ri < len(schema["regions"]) else "ssaCFG"
             out_regs.append(self.lower_region(reg, kind=rkind))
+        self.emitted_regions += len(out_regs)
 
         # Successors with branch arguments
         out_succs: List[Dict[str, Any]] = []
         succ_list = list(op.successors)
+        self.source_successors += len(succ_list)
         if succ_list:
             # Map successor operands: for cf.br -> slot 0; for cf.cond_br -> slots 1, 2;
             # generally trailing variadic operand slots correspond to successors.
@@ -561,6 +678,8 @@ class _IRLowerer:
             for si, sb in enumerate(succ_list):
                 bid = block_ids.get(sb, f"ext_bb{si}")
                 out_succs.append({"blockId": bid, "args": succ_arg_slots[si]})
+        self.emitted_successors += len(out_succs)
+        self.emitted_ops += 1
 
         return {
             "id": nid,
@@ -574,25 +693,16 @@ class _IRLowerer:
         }
 
 
-def mlir_func_to_composite(
+def _mlir_func_to_composite_with_status(
     func_op: Any,
     schemas: Dict[str, Dict[str, Any]],
     *,
     dialect: str = "user",
     preserve_concrete_types: bool = False,
-) -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]]]:
-    """Translate a real `func.func` Operation into an Essence `CompositeDef` JSON dict.
-
-    - `preserve_concrete_types=False` (default): strips concrete function signature types
-      so Lean 4 `deriveComposite` derives the most general polymorphic principal signature
-      and 6-family mechanisms solely from the body operations.
-    - `preserve_concrete_types=True`: attaches concrete argument/result types as boundary
-      `eqConst` constraints to verify that the concrete instantiation satisfies the body.
-
-    Returns `(composite_def, val_types)` where `val_types` maps `%vN` to its concrete Term.
-    """
+) -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]], Dict[str, Any]]:
+    """Translate a real `func.func` Operation into `(composite_def, val_types, import_status)`."""
     op = func_op.operation
-    sym_name = str(op.attributes["sym_name"].value) if "sym_name" in op.attributes else "anon"
+    sym_name = str(_downcast_ir(op.attributes["sym_name"]).value) if "sym_name" in op.attributes else "anon"
     lowerer = _IRLowerer(schemas)
     body_reg = lowerer.lower_region(op.regions[0], kind="ssaCFG")
 
@@ -695,7 +805,33 @@ def mlir_func_to_composite(
         },
         "body": body_reg,
     }
-    return comp, lowerer.val_types
+    return comp, lowerer.val_types, lowerer.import_status()
+
+
+def mlir_func_to_composite(
+    func_op: Any,
+    schemas: Dict[str, Dict[str, Any]],
+    *,
+    dialect: str = "user",
+    preserve_concrete_types: bool = False,
+) -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]]]:
+    """Translate a real `func.func` Operation into an Essence `CompositeDef` JSON dict.
+
+    - `preserve_concrete_types=False` (default): strips concrete function signature types
+      so Lean 4 `deriveComposite` derives the most general polymorphic principal signature
+      and 7-family mechanisms solely from the body operations.
+    - `preserve_concrete_types=True`: attaches concrete argument/result types as boundary
+      `eqConst` constraints to verify that the concrete instantiation satisfies the body.
+
+    Returns `(composite_def, val_types)` where `val_types` maps `%vN` to its concrete Term.
+    """
+    comp, vtypes, _ = _mlir_func_to_composite_with_status(
+        func_op,
+        schemas,
+        dialect=dialect,
+        preserve_concrete_types=preserve_concrete_types,
+    )
+    return comp, vtypes
 
 
 def mlir_module_to_composite(
@@ -735,7 +871,7 @@ def parse_mlir_func(
         mod = ir.Module.parse(mlir_src)
         for op in mod.body.operations:
             if op.operation.name == "func.func":
-                sname = str(op.operation.attributes["sym_name"].value)
+                sname = str(_downcast_ir(op.operation.attributes["sym_name"]).value)
                 if func_name is None or sname == func_name:
                     return mlir_func_to_composite(
                         op, schemas, preserve_concrete_types=preserve_concrete_types
@@ -788,41 +924,11 @@ def parse_mlir_with_status(
             return comp, lowerer.val_types, lowerer.import_status()
         for op in mod.body.operations:
             if op.operation.name == "func.func":
-                sname = str(op.operation.attributes["sym_name"].value)
+                sname = str(_downcast_ir(op.operation.attributes["sym_name"]).value)
                 if func_name is None or sname == func_name:
-                    comp, vtypes = mlir_func_to_composite(
+                    return _mlir_func_to_composite_with_status(
                         op, schemas, preserve_concrete_types=preserve_concrete_types
                     )
-                    # Collect import status directly from the lowered CompositeDef nodes
-                    fallback_ops: List[str] = []
-                    events: List[Dict[str, Any]] = []
-                    opaque_nodes = 0
-
-                    def _scan_region(reg: Dict[str, Any]) -> None:
-                        nonlocal opaque_nodes
-                        for blk in reg.get("blocks", []):
-                            for nd in blk.get("nodes", []):
-                                opqs = nd.get("schema", {}).get("formula", {}).get("opaques", [])
-                                if opqs:
-                                    opaque_nodes += 1
-                                for oq in opqs:
-                                    oid = str(oq.get("id", ""))
-                                    if oid.startswith("unregistered:"):
-                                        opn = oid.split(":", 1)[1]
-                                        fallback_ops.append(opn)
-                                        events.append({"kind": "fallback_schema", "op": opn, "nodeId": nd.get("id")})
-                                for sub_r in nd.get("regions", []):
-                                    _scan_region(sub_r)
-
-                    _scan_region(comp["body"])
-                    status = "fallback" if fallback_ops else ("opaque_boundary" if opaque_nodes > 0 else "exact")
-                    return comp, vtypes, {
-                        "status": status,
-                        "fallbackOps": list(dict.fromkeys(fallback_ops)),
-                        "opaqueNodeCount": opaque_nodes,
-                        "events": events,
-                        "silentDrops": 0,
-                    }
         raise ValueError(f"func.func {func_name!r} not found in MLIR module")
 
 
@@ -848,7 +954,7 @@ def _fmt_int_expr(expr: Dict[str, Any]) -> str:
         return f"({_fmt_int_expr(expr['lhs'])} ceildiv {expr.get('divisor', 1)})"
     if k == "mod":
         return f"({_fmt_int_expr(expr['lhs'])} mod {expr.get('divisor', 1)})"
-    return "0"
+    raise ValueError(f"Unsupported Essence IntExpr kind: {k!r}")
 
 
 def _fmt_term_attr(term: Dict[str, Any]) -> str:
@@ -869,6 +975,11 @@ def _fmt_term_attr(term: Dict[str, Any]) -> str:
     if k == "list":
         els = ", ".join(_fmt_term_attr(e) for e in term.get("elems", []))
         return f"[{els}]"
+    if k == "dict":
+        ents = ", ".join(
+            f"{e['key']} = {_fmt_term_attr(e['value'])}" for e in term.get("entries", [])
+        )
+        return f"{{{ents}}}"
     if k == "affine":
         m = term.get("map", {})
         nd = int(m.get("numDims", 0))
@@ -884,7 +995,7 @@ def _fmt_term_attr(term: Dict[str, Any]) -> str:
         dims = ", ".join(f"d{i}" for i in range(nd))
         syms = f"[{', '.join(f's{j}' for j in range(ns))}]" if ns > 0 else ""
         cs = []
-        for c in s.get("constraints", []):
+        for c in s.get("conds", []):
             op_s = "==" if c.get("isEq") else ">="
             cs.append(f"{_fmt_int_expr(c['expr'])} {op_s} 0")
         return f"affine_set<({dims}){syms} : ({', '.join(cs)})>"
@@ -892,10 +1003,8 @@ def _fmt_term_attr(term: Dict[str, Any]) -> str:
         if term.get("dialect") == "builtin":
             cname = term.get("name", "")
             ps = term.get("params", [])
-            if cname == "typedIntAttr" and len(ps) == 2:
-                iv = ps[0].get("atom", {}).get("value", 0)
-                ty = term_to_mlir_type_str(ps[1])
-                return f"{iv} : {ty}"
+            if cname in ("affineMapAttr", "intSetAttr") and len(ps) == 1:
+                return str(ps[0].get("atom", {}).get("value", ""))
             if cname in ("denseI64Array", "denseI32Array", "denseBoolArray") and len(ps) == 1:
                 ety = {"denseI64Array": "i64", "denseI32Array": "i32", "denseBoolArray": "i1"}[cname]
                 elems = ps[0].get("elems", [])

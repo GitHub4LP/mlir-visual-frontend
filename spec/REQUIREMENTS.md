@@ -39,7 +39,7 @@ All MLIR modeling and usage unifies around one core morphism:
   Schema₁ ────────── ⊑_τ (Refines) ────────▶ Schema₂
 ```
 
-- **Composition / Function Property Derivation (`Graph → Schema`)**: Given any well-formed graph of native or composite ops, derive its exact principal `OpSchema` (ports, constraints, 6 mechanism families) and structural well-formedness diagnostics.
+- **Composition / Function Property Derivation (`Graph → Schema`)**: Given any well-formed graph of native or composite ops, derive its exact principal `OpSchema` (ports, constraints, 7 mechanism families) and structural well-formedness diagnostics.
 - **Op ↔ Graph Isomorphism**: Special case where `τ = id`, `Graph₁` is a single op node, and `Schema₁ ≡ Schema₂` (mutual refinement).
 - **Local Rewrite / Pattern / Canonicalization (`Graph₁ ⟹ Graph₂`)**: Special case where `τ = id` and `Schema₂ ⊑ Schema₁` (`RHS` refines `LHS` without introducing new captures, escaping effects, or violating constraints). Substituting `Graph₁` with `Graph₂` in *any* valid outer context `C[·]` preserves global L1–L8 invariants. (DCE is the special case `Pure` subgraph `⟹ ∅`.)
 - **Multi-Level Dialect & Type Conversion (`Graph₁ ⟹_τ Graph₂`)**: Functorial generalization where `τ` maps boundary types/ports (`1:1`, `1:N`, `0:1`), `ConversionTarget` classifies legality (`Legal` / `DynamicallyLegal` / `Illegal`), and `UnrealizedConversionCast` bridges cancel pairwise under full conversion coverage.
@@ -49,7 +49,7 @@ All MLIR modeling and usage unifies around one core morphism:
 ## 4. Verification Discipline
 
 - **Zero `sorryAx`**: Every Lean 4 metatheorem in `MetaTheory.lean`, `Query.lean`, `Interface.lean`, `Affine.lean`, and `Morphism.lean` must pass `#print axioms` using only standard Lean axioms `[propext, Classical.choice, Quot.sound]`.
-- **Unified `ImportStatus` (Zero Silent Constraint Drops)**: Importers (`bridge/ods_to_essence.py`, `bridge/mlir_ir_bridge.py`) MUST NEVER silently discard an ODS type/attribute/trait constraint or an unregistered op. Every uncompiled constraint or fallback must emit an explicit argument-bound `OpaquePred` and surface a unified `ImportStatus` (`exact` / `opaque_boundary` / `fallback`).
+- **Unified `ImportStatus` (Audited ODS/IR Boundary)**: Importers (`bridge/ods_to_essence.py`, `bridge/mlir_ir_bridge.py`) MUST exhaustively classify ODS types, attributes, `PredOpTrait`s, native/interface traits, C++ verifiers, and IR attributes (including semi-affine expressions) so unmodeled verifying constraints emit explicit argument-bound `OpaquePred`s or lossless opaque-boundary events surfaced via `ImportStatus` (`exact` / `opaque_boundary` / `fallback`).
 - **Explicit Guarantee Boundaries**: Clearly separate (a) **model-internal metatheorems** proved in Lean 4, (b) **import fidelity** audited by `ImportStatus` + differential tests, and (c) **program operational semantics** (explicitly out of scope). Structural/constraint well-formedness and refinement do **not** imply runtime value equivalence.
 - **Differential Grounding**: Keep the real upstream LLVM MLIR C++ verifier (`mlir.ir.Module.parse` + `Operation.verify()`) as a differential oracle to catch modeling drift without violating Boundary #3.
 - **Keep Kernel Modular**: Do not bloat `Unify.lean` or `Morphism.lean` with dialect-specific special cases; put new essence layers in dedicated Lean modules (`Interface.lean`, `Affine.lean`, `Morphism.lean`, etc.).

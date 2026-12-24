@@ -4,7 +4,7 @@ Architecture invariant:
   - ZERO constraint solving, ZERO type/effect/symbol/trait synthesis in Python.
   - Translates real upstream LLVM MLIR TableGen (.td) definitions generically by
     declarative ODS mechanism into Essence `OpSchema` JSON.
-  - Delegates ALL canonicalization, principal-signature derivation, 6-family
+  - Delegates ALL canonicalization, principal-signature derivation, 7-family
     mechanism synthesis, and well-formedness checking to the proved Lean 4
     kernel (`essence_cli`).
 """
@@ -16,7 +16,7 @@ import os
 import re
 import subprocess
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 import eudsl_tblgen as et
 
@@ -737,6 +737,65 @@ def _extract_dag_slot_effects(
 # Main generic Operator -> Essence OpSchema JSON translator
 # ---------------------------------------------------------------------------
 
+# Explicitly audited MLIR ODS traits/interfaces that carry NO static IR
+# verification semantics (pure assembly formatting, pass-query interfaces,
+# codegen/builder adaptors, or empty marker tags in MLIR C++).
+# Any trait NOT modeled into Mechanisms/Core and NOT in this audited set
+# MUST emit an explicit argument-bound `ods.trait:...` OpaquePred so that
+# no ODS trait constraint is ever silently dropped.
+_NON_VERIFYING_ODS_TRAITS: Set[str] = {
+    # Assembly printing/parsing helper
+    "OpAsmOpInterface::Trait",
+    # Pure optimization / pass-query interfaces (no static verifier)
+    "VectorUnrollOpInterface::Trait",
+    "TilingInterface::Trait",
+    "MaskableOpInterface::Trait",
+    "MaskingOpInterface::Trait",
+    "AggregatedOpInterface::Trait",
+    "PromotableMemOpInterface::Trait",
+    "PromotableAllocationOpInterface::Trait",
+    "DestructurableAccessorOpInterface::Trait",
+    "DestructurableAllocationOpInterface::Trait",
+    "MemorySpaceCastConsumerOpInterface::Trait",
+    "InferIntRangeInterface::Trait",
+    "InferStridedMetadataOpInterface::Trait",
+    "AlignmentAttrOpInterface::Trait",
+    "ArithFastMathInterface::Trait",
+    "ArithIntegerOverflowFlagsInterface::Trait",
+    "ArithRoundingModeInterface::Trait",
+    "QueryProfileInterface::Trait",
+    "QueryExtensionInterface::Trait",
+    "StageWithSortSparseOp::Trait",
+    "AffineMapAccessInterface::Trait",
+    "PatternDescriptorOpInterface::Trait",
+    "ConversionPatternDescriptorOpInterface::Trait",
+    "MatchOpInterface::Trait",
+    "TosaOp::Trait",
+    # Empty C++ marker / builder-adaptor traits (no verifyTrait in MLIR C++)
+    "Scalarizable",
+    "Vectorizable",
+    "Tensorizable",
+    "MemRefsNormalizable",
+    "AutomaticAllocationScope",
+    "AffineScope",
+    "InferShapedTypeOpAdaptor",
+    "InferTensorType",
+}
+
+_MODELED_IFACE_VERIFIERS: Set[str] = {
+    "Symbol", "SymbolTable", "IsolatedFromAbove", "InferTypeOpInterface",
+    "ConditionallySpeculatable", "MemoryEffectOpInterface",
+    "RegionBranchOpInterface", "RegionBranchTerminatorOpInterface",
+}
+
+
+def _normalize_trait_name(tname: str) -> str:
+    for pfx in ("::mlir::OpTrait::", "mlir::OpTrait::", "::mlir::", "mlir::"):
+        if tname.startswith(pfx):
+            return tname[len(pfx):]
+    return tname
+
+
 def _parse_has_parent_ops(trait_name: str) -> List[str]:
     m = re.search(r"Has(?:Parent|Ancestor)<(.+)>::Impl", trait_name)
     if not m:
@@ -798,6 +857,17 @@ def operator_to_essence_schema(
     opaques: List[Dict[str, Any]] = []
     fresh_ctr: List[int] = [0]
 
+    # Source-side inventory counters for genuine reconciliation (never hardcoded silentDrops=0)
+    src_inexact_type_constraints = 0
+    src_inexact_attr_constraints = 0
+    src_traits_total = 0
+    traits_modeled = 0
+    traits_non_verifying = 0
+    traits_opaque = 0
+    traits_deferred_iface_verifier = 0
+    src_verifiers_total = 0
+    has_unknown_mem_effect = False
+
     # 1. Operands & Results
     operands: List[Dict[str, Any]] = []
     results: List[Dict[str, Any]] = []
@@ -821,6 +891,8 @@ def operator_to_essence_schema(
         slot_range_var[sname] = rvar
         all_range_vars.append(rvar)
         tc, is_exact = translate_type_constraint(o.constraint, cpp_type_map, core, fresh_ctr)
+        if not is_exact:
+            src_inexact_type_constraints += 1
         if evar is not None:
             slot_elem_var[sname] = evar
             all_term_vars.append(evar)
@@ -863,6 +935,8 @@ def operator_to_essence_schema(
         slot_range_var[sname] = rvar
         all_range_vars.append(rvar)
         tc, is_exact = translate_type_constraint(r.constraint, cpp_type_map, core, fresh_ctr)
+        if not is_exact:
+            src_inexact_type_constraints += 1
         if evar is not None:
             slot_elem_var[sname] = evar
             all_term_vars.append(evar)
@@ -882,6 +956,13 @@ def operator_to_essence_schema(
                     "var": rvar,
                     "constraint": {"kind": "rangeOf", "constraint": tc},
                 })
+            if not is_exact:
+                opaques.append({
+                    "id": f"ods.type:{full_name}.out.{sname}:{r.constraint.get_def_name()}",
+                    "termDeps": [],
+                    "intDeps": [],
+                    "rangeDeps": [rvar],
+                })
 
     # 2. Properties / Semantic Attributes
     properties: List[Dict[str, Any]] = []
@@ -889,11 +970,13 @@ def operator_to_essence_schema(
     fn_type_prop_var: Optional[str] = None
     sym_name_prop_var: Optional[str] = None
 
+    src_non_derived_attrs = 0
     for i in range(op.get_num_attributes()):
         na = op.get_attribute(i)
         attr = na.attr
         if attr.is_derived_attr():
             continue
+        src_non_derived_attrs += 1
         aname = na.name
         pvar = f"prop:{aname}"
         required = not (attr.is_optional() or attr.has_default_value())
@@ -906,6 +989,8 @@ def operator_to_essence_schema(
         slot_elem_var[aname] = pvar
         all_term_vars.append(pvar)
         atc, attr_exact = translate_attr_constraint(attr, core, fresh_ctr)
+        if not attr_exact:
+            src_inexact_attr_constraints += 1
         if atc.get("kind") != "any":
             core.append({"kind": "termSat", "var": pvar, "constraint": atc})
         if not attr_exact:
@@ -1032,29 +1117,48 @@ def operator_to_essence_schema(
 
     # Pre-scan whether SameOperandsAndResultShape is present (used to certify exactness of TensorType::getShape() preds)
     has_same_shape_trait = any(
-        (_get_str(tr, "trait") or tr.get_name()) == "SameOperandsAndResultShape"
+        _normalize_trait_name(_get_str(tr, "trait") or tr.get_name()) == "SameOperandsAndResultShape"
         for raw_tr in _get_def_list(rec, "traits")
         for tr in _flatten_traits(raw_tr)
     )
+    seen_iface_verifiers: Set[str] = set()
+    seen_unmodeled_traits: Set[str] = set()
 
     for raw_tr in _get_def_list(rec, "traits"):
         for tr in _flatten_traits(raw_tr):
-            tname = _get_str(tr, "trait") or tr.get_name()
+            src_traits_total += 1
+            tname = _normalize_trait_name(_get_str(tr, "trait") or tr.get_name())
 
             # MemoryEffects trait (includes NoMemoryEffect with empty effects list)
             if tr.is_sub_class_of("MemoryEffects"):
                 eff_recs = _get_def_list(tr, "effects")
                 if not eff_recs:
                     has_no_mem_effect = True
+                    traits_modeled += 1
                 else:
+                    unmodeled_eff = False
                     for er in eff_recs:
-                        kind = _EFFECT_MAP.get(_get_str(er, "effect"))
+                        raw_eff = _get_str(er, "effect")
+                        kind = _EFFECT_MAP.get(raw_eff)
                         if kind:
                             op_level_effects.append({
                                 "kind": kind,
                                 "resource": "DefaultResource",
                                 "target": {"kind": "global"},
                             })
+                        else:
+                            unmodeled_eff = True
+                            has_unknown_mem_effect = True
+                            opaques.append({
+                                "id": f"ods.effect:{full_name}:{raw_eff or er.get_name()}",
+                                "termDeps": list(all_term_vars),
+                                "intDeps": [],
+                                "rangeDeps": list(all_range_vars),
+                            })
+                    if unmodeled_eff:
+                        traits_opaque += 1
+                    else:
+                        traits_modeled += 1
                 continue
 
             # PredOpTrait: AllTypesMatch / AllElementTypesMatch / AllShapesMatch / AllRanksMatch / TypesMatchWith / generic PredOpTrait
@@ -1072,6 +1176,7 @@ def operator_to_essence_schema(
                         for other in evars[1:]:
                             core.append({"kind": "termEq", "lhs": evars[0], "rhs": other})
                         if len(evars) == len(vals):
+                            traits_modeled += 1
                             continue
                     # Fall through to OpaquePred if a TypedAttr property participated in AllTypesMatch
                 if tr.is_sub_class_of("AllElementTypesMatch"):
@@ -1083,6 +1188,7 @@ def operator_to_essence_schema(
                     ]
                     if len(evars) == len(vals) and len(evars) >= 2:
                         _emit_same_elem_type(evars, f"pred_{pred_idx}")
+                        traits_modeled += 1
                         continue
                 if tr.is_sub_class_of("AllShapesMatch"):
                     vals = _get_str_list(tr, "values")
@@ -1093,6 +1199,7 @@ def operator_to_essence_schema(
                     ]
                     if len(evars) == len(vals) and len(evars) >= 2:
                         _emit_same_shape(evars, f"pred_{pred_idx}")
+                        traits_modeled += 1
                         continue
                 if tr.is_sub_class_of("AllRanksMatch"):
                     vals = _get_str_list(tr, "values")
@@ -1103,6 +1210,7 @@ def operator_to_essence_schema(
                     ]
                     if len(evars) == len(vals) and len(evars) >= 2:
                         _emit_same_rank(evars, f"pred_{pred_idx}")
+                        traits_modeled += 1
                         continue
                 if tr.is_sub_class_of("TypesMatchWith"):
                     lhs_name = _get_str(tr, "lhs")
@@ -1113,6 +1221,7 @@ def operator_to_essence_schema(
                     if lhs_var and rhs_var:
                         if xform in ("$_self", ""):
                             core.append({"kind": "termEq", "lhs": lhs_var, "rhs": rhs_var})
+                            traits_modeled += 1
                             continue
                         if ".getElementType()" in xform:
                             if "MemRefType" in xform:
@@ -1121,6 +1230,7 @@ def operator_to_essence_schema(
                                     "var": lhs_var,
                                     "constraint": tc_memref_of(tc_var(rhs_var), ranked=False),
                                 })
+                                traits_modeled += 1
                                 continue
                             if "TensorType" in xform or "RankedTensorType" in xform:
                                 core.append({
@@ -1128,6 +1238,7 @@ def operator_to_essence_schema(
                                     "var": lhs_var,
                                     "constraint": tc_tensor_of(tc_var(rhs_var), ranked=False),
                                 })
+                                traits_modeled += 1
                                 continue
                             if "ShapedType" in xform:
                                 core.append({
@@ -1139,6 +1250,7 @@ def operator_to_essence_schema(
                                         tc_vector_of(tc_var(rhs_var)),
                                     ]),
                                 })
+                                traits_modeled += 1
                                 continue
                             if "ComplexType" in xform:
                                 core.append({
@@ -1146,6 +1258,7 @@ def operator_to_essence_schema(
                                     "var": lhs_var,
                                     "constraint": tc_param("builtin", "complex", [tc_var(rhs_var)]),
                                 })
+                                traits_modeled += 1
                                 continue
                         if "getI1SameShape($_self)" in xform:
                             # Sound shape-coupling projection for `getI1SameShape`:
@@ -1259,6 +1372,7 @@ def operator_to_essence_schema(
                         return False
 
                     if _try_compile_op_pred(pred_def, 0):
+                        traits_modeled += 1
                         continue
                 # Generic `all of {v1, v2, ...} have same element type` summary pattern
                 summ = _get_str(tr, "summary")
@@ -1272,6 +1386,7 @@ def operator_to_essence_schema(
                     ]
                     if len(evars) == len(vals) and len(evars) >= 2:
                         _emit_same_elem_type(evars, f"pred_{pred_idx}")
+                        traits_modeled += 1
                         continue
                 # Unparsed PredOpTrait -> explicit argument-bound OpaquePred!
                 opaques.append({
@@ -1280,6 +1395,7 @@ def operator_to_essence_schema(
                     "intDeps": [],
                     "rangeDeps": list(all_range_vars),
                 })
+                traits_opaque += 1
                 continue
 
             # Native & Interface traits
@@ -1383,6 +1499,31 @@ def operator_to_essence_schema(
                 algebraic["constantLike"] = True
             elif tname in ("InferTypeOpInterface::Trait", "InferTypeOpAdaptor"):
                 has_infer_type_iface = True
+            elif tname in _NON_VERIFYING_ODS_TRAITS:
+                # Audited non-verifying metadata / pass-query / builder trait.
+                traits_non_verifying += 1
+                continue
+            elif tr.is_sub_class_of("OpInterfaceTrait") and _get_str(tr, "verify").strip():
+                # OpInterface with explicit C++ verify body: emitted in section 6 below
+                # as `ods.interface_verifier:<op>:<iface>` (unless modeled).
+                traits_deferred_iface_verifier += 1
+                continue
+            else:
+                # Exhaustive fallback: NEVER silently drop an unmodeled ODS trait or
+                # verifying interface (e.g. Elementwise, SameOperandsAndResultRank,
+                # ResultsBroadcastableShape, NoRegionArguments, SymbolUserOpInterface,
+                # CastOpInterface, or arbitrary custom dialect NativeOpTraits).
+                traits_opaque += 1
+                if tname not in seen_unmodeled_traits:
+                    seen_unmodeled_traits.add(tname)
+                    opaques.append({
+                        "id": f"ods.trait:{full_name}:{tname}",
+                        "termDeps": list(all_term_vars),
+                        "intDeps": [],
+                        "rangeDeps": list(all_range_vars),
+                    })
+                continue
+            traits_modeled += 1
 
     # Emit SameOperandsAndResultType equalities into the declarative formula
     if algebraic["sameOperandsAndResultType"]:
@@ -1425,7 +1566,22 @@ def operator_to_essence_schema(
     for i in range(op.get_num_regions()):
         rg = op.get_region(i)
         rname = rg.name or f"region{i}"
-        r_single = single_block or rg.constraint.get_def_name() in ("SizedRegion", "MaxSizedRegion")
+        rc_def = rg.constraint.get_def_name()
+        rc_summ = (rg.constraint.get_summary() or "").strip()
+        is_sized_one = rc_def in ("SizedRegion", "MaxSizedRegion") or rc_summ in (
+            "region with 1 blocks",
+            "region with at most 1 blocks",
+        )
+        r_single = single_block or is_sized_one
+        # Any non-trivial region constraint beyond AnyRegion / SizedRegion<1> / MaxSizedRegion<1>
+        # must be surfaced as an explicit `ods.region:` OpaquePred rather than silently dropped.
+        if not is_sized_one and rc_def != "AnyRegion" and rc_summ not in ("", "any region"):
+            opaques.append({
+                "id": f"ods.region:{full_name}.{rname}:{rc_def}",
+                "termDeps": list(all_term_vars),
+                "intDeps": [],
+                "rangeDeps": list(all_range_vars),
+            })
         entry_rv = f"reg_entry:{rname}"
         yield_rv = f"reg_yield:{rname}"
         regions.append({
@@ -1469,8 +1625,10 @@ def operator_to_essence_schema(
     # Soundness rule: if an op implements custom C++ `MemoryEffectOpInterface` without
     # `NoMemoryEffect` and without ODS Arg/Res decorators (e.g. `linalg.generic` on memrefs),
     # its own effects are dynamically computed in C++ -> must stay `unknown`!
-    if has_no_mem_effect or all_effects:
-        eff_set: Dict[str, Any] = {"kind": "known", "effects": all_effects}
+    if has_unknown_mem_effect:
+        eff_set = {"kind": "unknown"}
+    elif has_no_mem_effect or all_effects:
+        eff_set = {"kind": "known", "effects": all_effects}
     elif has_recursive_mem_effects and not has_mem_effect_iface:
         eff_set = {"kind": "known", "effects": []}
     else:
@@ -1506,6 +1664,7 @@ def operator_to_essence_schema(
 
     # 6. Explicit Soundness Boundary for C++ verifiers & OpInterface C++ verifiers (never silently drop!)
     if _get_bit(rec, "hasVerifier"):
+        src_verifiers_total += 1
         opaques.append({
             "id": f"ods.cpp_verifier:{full_name}",
             "termDeps": list(all_term_vars),
@@ -1513,25 +1672,13 @@ def operator_to_essence_schema(
             "rangeDeps": list(all_range_vars),
         })
     if _get_bit(rec, "hasRegionVerifier"):
+        src_verifiers_total += 1
         opaques.append({
             "id": f"ods.cpp_region_verifier:{full_name}",
             "termDeps": list(all_term_vars),
             "intDeps": [],
             "rangeDeps": list(all_range_vars),
         })
-    _MODELED_IFACE_VERIFIERS = {
-        "Symbol", "SymbolTable", "IsolatedFromAbove", "InferTypeOpInterface",
-        "ConditionallySpeculatable", "MemoryEffectOpInterface",
-        "RegionBranchOpInterface", "RegionBranchTerminatorOpInterface",
-    }
-    seen_iface_verifiers = set()
-    # Pre-scan whether SameOperandsAndResultShape is present (used to certify exactness of TensorType::getShape() preds)
-    has_same_shape_trait = any(
-        (_get_str(tr, "trait") or tr.get_name()) == "SameOperandsAndResultShape"
-        for raw_tr in _get_def_list(rec, "traits")
-        for tr in _flatten_traits(raw_tr)
-    )
-
     for raw_tr in _get_def_list(rec, "traits"):
         for tr in _flatten_traits(raw_tr):
             if tr.is_sub_class_of("OpInterfaceTrait"):
@@ -1539,12 +1686,58 @@ def operator_to_essence_schema(
                 tname = tr.get_name()
                 if vcode and tname not in _MODELED_IFACE_VERIFIERS and tname not in seen_iface_verifiers:
                     seen_iface_verifiers.add(tname)
+                    src_verifiers_total += 1
                     opaques.append({
                         "id": f"ods.interface_verifier:{full_name}:{tname}",
                         "termDeps": list(all_term_vars),
                         "intDeps": [],
                         "rangeDeps": list(all_range_vars),
                     })
+
+    # 7. Source-side vs emitted inventory reconciliation (genuine silent-drop detection)
+    emitted_type_opaques = sum(1 for oq in opaques if str(oq.get("id", "")).startswith("ods.type:"))
+    emitted_attr_opaques = sum(1 for oq in opaques if str(oq.get("id", "")).startswith("ods.attr:"))
+    emitted_verifier_opaques = sum(
+        1 for oq in opaques
+        if str(oq.get("id", "")).startswith(("ods.cpp_verifier:", "ods.cpp_region_verifier:", "ods.interface_verifier:"))
+    )
+    accounted_traits = traits_modeled + traits_non_verifying + traits_opaque + traits_deferred_iface_verifier
+    unaccounted_count = (
+        max(0, op.get_num_operands() - len(operands))
+        + max(0, op.get_num_results() - len(results))
+        + max(0, src_non_derived_attrs - len(properties))
+        + max(0, op.get_num_regions() - len(regions))
+        + max(0, op.get_num_successors() - len(successors))
+        + max(0, src_inexact_type_constraints - emitted_type_opaques)
+        + max(0, src_inexact_attr_constraints - emitted_attr_opaques)
+        + max(0, src_traits_total - accounted_traits)
+        + max(0, src_verifiers_total - emitted_verifier_opaques)
+    )
+    inventory = {
+        "sourceOperands": op.get_num_operands(),
+        "emittedOperands": len(operands),
+        "sourceResults": op.get_num_results(),
+        "emittedResults": len(results),
+        "sourceNonDerivedAttrs": src_non_derived_attrs,
+        "emittedProperties": len(properties),
+        "sourceRegions": op.get_num_regions(),
+        "emittedRegions": len(regions),
+        "sourceSuccessors": op.get_num_successors(),
+        "emittedSuccessors": len(successors),
+        "sourceInexactTypeConstraints": src_inexact_type_constraints,
+        "emittedTypeOpaques": emitted_type_opaques,
+        "sourceInexactAttrConstraints": src_inexact_attr_constraints,
+        "emittedAttrOpaques": emitted_attr_opaques,
+        "sourceTraits": src_traits_total,
+        "accountedTraits": accounted_traits,
+        "traitsModeled": traits_modeled,
+        "traitsNonVerifying": traits_non_verifying,
+        "traitsOpaque": traits_opaque,
+        "traitsDeferredIfaceVerifier": traits_deferred_iface_verifier,
+        "sourceVerifiers": src_verifiers_total,
+        "emittedVerifierOpaques": emitted_verifier_opaques,
+        "unaccountedCount": unaccounted_count,
+    }
 
     return {
         "dialect": dialect,
@@ -1564,6 +1757,7 @@ def operator_to_essence_schema(
             "algebraic": algebraic,
             "interfaces": interfaces,
         },
+        "_importInventory": inventory,
     }
 
 
@@ -1681,13 +1875,14 @@ def load_dialect_schemas(td_path: str, include_dirs: Optional[List[str]] = None)
 
 
 def audit_schema_import(schema: Dict[str, Any]) -> Dict[str, Any]:
-    """Classify a single Essence OpSchema's import fidelity status.
+    """Classify a single Essence OpSchema's import fidelity status using live
+    source-side vs emitted inventory reconciliation (never hardcoded `silentDrops=0`).
 
     Status values:
-      - `"exact"`: zero `OpaquePred`s — all ODS type/attr/trait/verifier constraints
-        were structurally compiled into exact Essence constraints.
-      - `"opaque_boundary"`: no constraints were silently dropped; every uncompiled
-        ODS/C++ constraint is explicitly represented as an argument-bound `OpaquePred`.
+      - `"exact"`: zero `OpaquePred`s and zero unaccounted drops — all ODS type/attr/trait/
+        verifier constraints were structurally compiled into exact Essence constraints.
+      - `"opaque_boundary"`: zero unaccounted drops; every uncompiled ODS/C++ constraint
+        is explicitly represented as an argument-bound `OpaquePred`.
       - `"fallback"`: op was not present in loaded ODS schemas and was conservatively
         wrapped via `_fallback_schema` (still with an explicit `OpaquePred`).
     """
@@ -1700,6 +1895,30 @@ def audit_schema_import(schema: Dict[str, Any]) -> Dict[str, Any]:
         categories[cat] = categories.get(cat, 0) + 1
         if cat in ("fallback", "unregistered") or oid.startswith("fallback."):
             is_fallback = True
+    inv = schema.get("_importInventory")
+    reconciled = isinstance(inv, dict)
+    silent_drops = 0
+    if reconciled:
+        # Re-verify emitted counts against the live schema object in case the schema was mutated
+        # after lowering (e.g. an OpaquePred or slot was dropped downstream).
+        emitted_type_opaques = categories.get("ods.type", 0)
+        emitted_attr_opaques = categories.get("ods.attr", 0)
+        emitted_verifier_opaques = (
+            categories.get("ods.cpp_verifier", 0)
+            + categories.get("ods.cpp_region_verifier", 0)
+            + categories.get("ods.interface_verifier", 0)
+        )
+        silent_drops = (
+            int(inv.get("unaccountedCount", 0))
+            + max(0, int(inv.get("sourceOperands", 0)) - len(schema.get("operands", [])))
+            + max(0, int(inv.get("sourceResults", 0)) - len(schema.get("results", [])))
+            + max(0, int(inv.get("sourceNonDerivedAttrs", 0)) - len(schema.get("properties", [])))
+            + max(0, int(inv.get("sourceRegions", 0)) - len(schema.get("regions", [])))
+            + max(0, int(inv.get("sourceSuccessors", 0)) - len(schema.get("successors", [])))
+            + max(0, int(inv.get("sourceInexactTypeConstraints", 0)) - emitted_type_opaques)
+            + max(0, int(inv.get("sourceInexactAttrConstraints", 0)) - emitted_attr_opaques)
+            + max(0, int(inv.get("sourceVerifiers", 0)) - emitted_verifier_opaques)
+        )
     if is_fallback:
         status = "fallback"
     elif opaques:
@@ -1711,15 +1930,21 @@ def audit_schema_import(schema: Dict[str, Any]) -> Dict[str, Any]:
         "status": status,
         "opaqueCount": len(opaques),
         "opaqueByCategory": categories,
+        "reconciled": reconciled,
+        "silentDrops": silent_drops,
     }
 
 
 def audit_schemas_import(schemas: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
-    """Aggregate unified `ImportStatus` across a loaded `{op_name: OpSchema}` registry."""
+    """Aggregate unified `ImportStatus` across a loaded `{op_name: OpSchema}` registry,
+    computing `silentDrops` from genuine per-op source-vs-emitted inventory reconciliation."""
     exact_ops: List[str] = []
     opaque_ops: List[str] = []
     fallback_ops: List[str] = []
     by_cat: Dict[str, int] = {}
+    total_silent_drops = 0
+    reconciled_count = 0
+    unreconciled_count = 0
     for name in sorted(schemas):
         info = audit_schema_import(schemas[name])
         st = info["status"]
@@ -1729,6 +1954,11 @@ def audit_schemas_import(schemas: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
             fallback_ops.append(name)
         else:
             opaque_ops.append(name)
+        if info["reconciled"]:
+            reconciled_count += 1
+        else:
+            unreconciled_count += 1
+        total_silent_drops += int(info["silentDrops"])
         for cat, cnt in info["opaqueByCategory"].items():
             by_cat[cat] = by_cat.get(cat, 0) + cnt
     overall = (
@@ -1742,7 +1972,9 @@ def audit_schemas_import(schemas: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
         "exactCount": len(exact_ops),
         "opaqueBoundaryCount": len(opaque_ops),
         "fallbackCount": len(fallback_ops),
-        "silentDrops": 0,
+        "reconciledCount": reconciled_count,
+        "unreconciledCount": unreconciled_count,
+        "silentDrops": total_silent_drops,
         "opaqueByCategory": by_cat,
     }
 
@@ -1876,10 +2108,11 @@ class EssenceKernel:
         self,
         lhs_composite: Dict[str, Any],
         rhs_composite: Dict[str, Any],
-        operand_arities: List[int],
-        result_arities: List[int],
+        operand_arities: Optional[List[int]] = None,
+        result_arities: Optional[List[int]] = None,
         name: str = "morphism",
         *,
+        type_converter: Optional[Any] = None,
         changes_types: bool = False,
         operand_cast_mask: Optional[List[bool]] = None,
         result_cast_mask: Optional[List[bool]] = None,
@@ -1890,8 +2123,8 @@ class EssenceKernel:
     ) -> Dict[str, Any]:
         """Query Lean 4 `checkGraphMorphism` for a general `Graph₁ ⟹_τ Graph₂` morphism."""
         boundary: Dict[str, Any] = {
-            "operandArities": operand_arities,
-            "resultArities": result_arities,
+            "operandArities": operand_arities if operand_arities is not None else [],
+            "resultArities": result_arities if result_arities is not None else [],
         }
         if changes_types:
             boundary["changesTypes"] = True
@@ -1907,15 +2140,15 @@ class EssenceKernel:
             boundary["allowedAddedEffects"] = allowed_added_effects
         if allow_weaker_spec:
             boundary["allowWeakerSpec"] = True
-        return self._call(
-            ["check-morphism"],
-            {
-                "name": name,
-                "lhs": lhs_composite,
-                "rhs": rhs_composite,
-                "boundary": boundary,
-            },
-        )
+        payload: Dict[str, Any] = {
+            "name": name,
+            "lhs": lhs_composite,
+            "rhs": rhs_composite,
+            "boundary": boundary,
+        }
+        if type_converter is not None:
+            payload["typeConverter"] = type_converter
+        return self._call(["check-morphism"], payload)
 
     def apply_rewrite(
         self,

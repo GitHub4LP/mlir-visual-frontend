@@ -1,9 +1,9 @@
 # Lean 4 Metatheorem Classification Index (`#print axioms` Audit)
 
-> **Total**: **89** theorems audited by `#print axioms` across 5 modules (`0` `sorryAx`; all depend strictly on standard Lean 4 axioms `[propext, Classical.choice, Quot.sound]`).
+> **Total**: **91** theorems audited by `#print axioms` across 5 modules (`0` `sorryAx`; all depend strictly on standard Lean 4 axioms `[propext, Classical.choice, Quot.sound]`).
 >
-> **Guarantee Scope (Tier 1 Only)**: Every theorem below proves a **model-internal** property of the Essence Lean 4 formalization (`Term`, `Constraint`, `IR`, `OpSchema`, `CompositeDef`, `GraphRewrite`, `TypeConverter`, `GraphMorphism`).
-> - **Import fidelity** (ODS/IR → Essence JSON) is **not** a Lean theorem — it is audited by `ImportStatus` (`exact` / `opaque_boundary` / `fallback`, `silentDrops = 0`) and LLVM MLIR 22 C++ differential tests.
+> **Guarantee Scope (Tier 1 Only)**: Every theorem below proves a **model-internal** property of the Essence Lean 4 formalization (`Term`, `Constraint`, `IR`, `OpSchema`, `CompositeDef`, `GraphRewrite`, `TypeConverter`, `TypeConverterSpec`, `GraphMorphism`).
+> - **Import fidelity** (ODS/IR → Essence JSON) is **not** a Lean theorem — it is audited by `ImportStatus` (`exact` / `opaque_boundary` / `fallback`) with live source-side vs. emitted inventory reconciliation (`silentDrops = unaccountedCount`, `reconciled`) and LLVM MLIR 22 C++ differential tests.
 > - **Runtime program semantic equivalence** (e.g. bitvector/tensor value preservation) is **explicitly out of scope** (`spec/REQUIREMENTS.md` §2.4).
 
 ---
@@ -96,7 +96,7 @@
 
 ---
 
-## 5. `Essence/Morphism.lean` (39 theorems — Unified `Graph ⇄ Graph` Algebra, Rewriting & Conversion)
+## 5. `Essence/Morphism.lean` (41 theorems — Unified `Graph ⇄ Graph` Algebra, Rewriting & Conversion)
 
 | # | Theorem | Depth | What It Proves (Model-Internal) |
 | --- | --- | --- | --- |
@@ -139,3 +139,5 @@
 | 87 | `context_plug_preserves_isolatedFromAbove` | Core Metatheorem | **Algebraic outer-context composition**: plugging a capture-free, definition-preserving `lhsNodes ↦ rhsNodes` into *any* `BlockContext` `C[·]` algebraically preserves `IsolatedFromAbove` in `deriveComposite`. |
 | 88 | `context_plug_refines_mechanisms` | Core Metatheorem | **Unified outer-context refinement composition**: combines Theorems 86 & 87 for arbitrary outer contexts `C[LHS] ↦ C[RHS]`. |
 | 89 | `context_plug_derive_accepts_mono` | Core Metatheorem | **Semantic formula-layer outer-context refinement**: chaining with Theorem 1 (`composite_inline_accepts_equiv`), local 3-valued formula refinement `nodesFormula lhs ⊢ nodesFormula rhs` algebraically implies every boundary assignment accepted by `deriveComposite C[lhs]` is accepted by `deriveComposite C[rhs]` (without any runtime WF guard). |
+| 90 | `runGreedyRewrites_converged_no_matches` | Driver Guard Theorem | **Honest fixed-point convergence**: whenever `runGreedyRewrites` reports `converged = true`, zero matching certified rewrite or DCE candidates remain in `rep.host` (no false-positive convergence when a matched candidate fails global WF or fuel is exhausted). |
+| 91 | `TypeConverterSpec.induceBoundary_id` | Core Metatheorem | **First-class `τ` identity law**: when `τ.rules = []` (`TypeConverterSpec.id`), `τ.induceBoundary` reduces identically to `BoundaryMorphism.identity`. |

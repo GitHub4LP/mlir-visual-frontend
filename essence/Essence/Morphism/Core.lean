@@ -301,7 +301,7 @@ structure GraphRewriteReport where
 
 /-- Certified checker for a `Graph₁ ⟹ Graph₂` rewrite rule:
     both sides must be deeply well-formed (L1/Placement/L3/L4/L5) and satisfiable,
-    and `derive(rhs)` must refine `derive(lhs)` across all 6 mechanism families,
+    and `derive(rhs)` must refine `derive(lhs)` across all 7 mechanism families,
     port domains, and cross-port relational equalities. -/
 def checkGraphRewrite (rw : GraphRewrite) : GraphRewriteReport :=
   let lhsWF := checkCompositeWF rw.lhs
@@ -656,18 +656,221 @@ def BoundaryMorphism.isIdentity (m : BoundaryMorphism) (opCount resCount : Nat) 
   m.operandArities == List.replicate opCount 1 &&
   m.resultArities == List.replicate resCount 1
 
+/-- Declarative type-domain conversion rule (`sourceDomain ↦ targetDomain` for `1:1`, or
+    `sourceDomain ↦ targetDomains` for `1:N` type unpacking such as `complex<f32> ↦ [f32, f32]`),
+    forming the single first-class `TypeConverterSpec` (`τ`) shared across `GraphMorphism`,
+    `checkGraphMorphism`, `ConversionTargetSpec`, structural signature conversion, and
+    cast materialization. -/
+structure TypeConversionRule where
+  sourceDomain  : TermConstraint
+  targetDomain  : TermConstraint
+  targetDomains : List TermConstraint := []
+  deriving BEq, Repr
+
+/-- Effective target domain list (`1:1` `[r.targetDomain]` when `targetDomains` is empty,
+    or `1:N` `r.targetDomains` when non-empty). -/
+def TypeConversionRule.effectiveTargets (r : TypeConversionRule) : List TermConstraint :=
+  if r.targetDomains.isEmpty then [r.targetDomain] else r.targetDomains
+
+theorem TypeConversionRule.effectiveTargets_ne_nil (r : TypeConversionRule) :
+    r.effectiveTargets ≠ [] := by
+  unfold TypeConversionRule.effectiveTargets
+  cases h : r.targetDomains with
+  | nil => simp
+  | cons hd tl => simp
+
+/-- Match the first `TypeConversionRule` whose `sourceDomain` subsumes a non-trivial inferred
+    value domain `dom`, returning its `1:N` `effectiveTargets`. Returns `none` on `.any`. -/
+def matchTypeConversionMany (rules : List TypeConversionRule) (dom : TermConstraint) :
+    Option (List TermConstraint) :=
+  if dom == .any then none
+  else
+    match rules.find? (fun r => termCSubsumes dom r.sourceDomain) with
+    | some r => some r.effectiveTargets
+    | none   => none
+
+theorem matchTypeConversionMany_sound (rules : List TypeConversionRule) (dom : TermConstraint)
+    (tgtDoms : List TermConstraint) (h : matchTypeConversionMany rules dom = some tgtDoms) :
+    tgtDoms ≠ [] ∧
+    ∃ r ∈ rules, r.effectiveTargets = tgtDoms ∧
+      ∀ ρ t, satTermC ρ t dom → satTermC ρ t r.sourceDomain := by
+  unfold matchTypeConversionMany at h
+  split at h
+  · cases h
+  · cases hfind : rules.find? (fun r => termCSubsumes dom r.sourceDomain) with
+    | none => rw [hfind] at h; cases h
+    | some r =>
+        rw [hfind] at h
+        simp only [Option.some.injEq] at h
+        have hmem := List.mem_of_find?_eq_some hfind
+        have hsub := List.find?_some (p := fun (r : TypeConversionRule) => termCSubsumes dom r.sourceDomain) hfind
+        exact ⟨h ▸ r.effectiveTargets_ne_nil, r, hmem, h,
+          fun ρ t hsat => termCSubsumes_sound ρ t dom r.sourceDomain hsub hsat⟩
+
+/-- Match the first `TypeConversionRule` whose `sourceDomain` subsumes a non-trivial inferred
+    value domain `dom`. Returns `none` on unconstrained `.any` to preserve polymorphism. -/
+def matchTypeConversion (rules : List TypeConversionRule) (dom : TermConstraint) :
+    Option TermConstraint :=
+  if dom == .any then none
+  else
+    match rules.find? (fun r => termCSubsumes dom r.sourceDomain) with
+    | some r => some r.targetDomain
+    | none   => none
+
+/-- **Theorem 16 (`matchTypeConversion` Soundness)**:
+    Whenever `matchTypeConversion rules dom = some tgtDom`, there exists a declared rule
+    `r ∈ rules` with `r.targetDomain = tgtDom` such that EVERY model `(ρ, t)` satisfying
+    the inferred domain `dom` semantically satisfies `r.sourceDomain`. -/
+theorem matchTypeConversion_sound (rules : List TypeConversionRule) (dom tgtDom : TermConstraint)
+    (h : matchTypeConversion rules dom = some tgtDom) :
+    ∃ r ∈ rules, r.targetDomain = tgtDom ∧
+      ∀ ρ t, satTermC ρ t dom → satTermC ρ t r.sourceDomain := by
+  unfold matchTypeConversion at h
+  split at h
+  · cases h
+  · cases hfind : rules.find? (fun r => termCSubsumes dom r.sourceDomain) with
+    | none => rw [hfind] at h; cases h
+    | some r =>
+        rw [hfind] at h
+        simp only [Option.some.injEq] at h
+        have hmem := List.mem_of_find?_eq_some hfind
+        have hsub := List.find?_some (p := fun (r : TypeConversionRule) => termCSubsumes dom r.sourceDomain) hfind
+        exact ⟨r, hmem, h, fun ρ t hsat => termCSubsumes_sound ρ t dom r.sourceDomain hsub hsat⟩
+
+/-- **First-Class Declarative `TypeConverterSpec` (`τ`)**:
+    A single serializable, executable, and formally checkable type-conversion object shared
+    across `GraphMorphism`, `checkGraphMorphism`, `ConversionTargetSpec`, structural
+    signature conversion, and `UnrealizedConversionCast` materialization. -/
+structure TypeConverterSpec where
+  rules : List TypeConversionRule := []
+  deriving BEq, Repr
+
+/-- Identity `TypeConverterSpec` (`τ = id`, no rules). -/
+def TypeConverterSpec.id : TypeConverterSpec := { rules := [] }
+
+/-- Apply `τ` to a single source port domain `dom`, returning `(changed?, targetDomains)`:
+    - If a rule in `τ.rules` matches `dom`, returns `(true, tgtDoms)`;
+    - Otherwise keeps the port unchanged `(false, [dom])`. -/
+def TypeConverterSpec.convertDomain (τ : TypeConverterSpec) (dom : TermConstraint) :
+    Bool × List TermConstraint :=
+  match matchTypeConversionMany τ.rules dom with
+  | some tgtDoms => (true, tgtDoms)
+  | none         => (false, [dom])
+
+/-- Apply `τ` across a list of LHS operand or result port domains, inducing:
+    - per-port arities (`operandArities` / `resultArities`),
+    - per-port cast flags (`operandCastMask` / `resultCastMask`),
+    - flattened target domains (`targetOpDomains` / `targetResDomains`),
+    - whether any port changed type/arity (`anyChanged`). -/
+def TypeConverterSpec.induceSide (τ : TypeConverterSpec) (srcDoms : List TermConstraint) :
+    List Nat × List Bool × List TermConstraint × Bool :=
+  srcDoms.foldl (fun (arities, mask, tgts, changed) d =>
+    let (ch, tds) := τ.convertDomain d
+    let domEntries := if ch then tds else [.any]
+    (arities ++ [tds.length], mask ++ [ch], tgts ++ domEntries, changed || ch)) ([], [], [], false)
+
+/-- Derive a complete `BoundaryMorphism` from a first-class `TypeConverterSpec` `τ`
+    applied to the derived LHS operand/result port domains (`lhsOpDoms`, `lhsResDoms`). -/
+def TypeConverterSpec.induceBoundary (τ : TypeConverterSpec)
+    (lhsOpDoms lhsResDoms : List TermConstraint)
+    (allowedAddedEffects : List EffectKind := []) (allowWeakerSpec : Bool := false) :
+    BoundaryMorphism :=
+  let (opAr, opMask, opTgts, opCh) := τ.induceSide lhsOpDoms
+  let (resAr, resMask, resTgts, resCh) := τ.induceSide lhsResDoms
+  let anyCh := opCh || resCh
+  { operandArities      := opAr
+    resultArities       := resAr
+    changesTypes        := anyCh
+    operandCastMask     := if anyCh then opMask else []
+    resultCastMask      := if anyCh then resMask else []
+    targetOpDomains     := if anyCh then opTgts else []
+    targetResDomains    := if anyCh then resTgts else []
+    allowedAddedEffects := allowedAddedEffects
+    allowWeakerSpec     := allowWeakerSpec }
+
+/-- Check that a manually specified `BoundaryMorphism` is consistent with a first-class
+    `TypeConverterSpec` `τ` on every LHS operand/result port matched by `τ`. -/
+def TypeConverterSpec.checkBoundaryConsistent (τ : TypeConverterSpec)
+    (lhsOpDoms lhsResDoms : List TermConstraint) (b : BoundaryMorphism) :
+    List RefinementViolation :=
+  if τ.rules.isEmpty then []
+  else
+    let checkSide (kind : String) (srcDoms : List TermConstraint) (arities : List Nat) :
+        List RefinementViolation :=
+      (srcDoms.zip arities).zipIdx.filterMap fun ((d, ar), idx) =>
+        match matchTypeConversionMany τ.rules d with
+        | some tgtDoms =>
+            if ar == tgtDoms.length then none
+            else some { dimension := "type_converter",
+                        message := s!"{kind} port {idx} arity ({ar}) disagrees with τ target arity ({tgtDoms.length})" }
+        | none => none
+    checkSide "operand" lhsOpDoms b.operandArities ++
+    checkSide "result" lhsResDoms b.resultArities
+
+/-- **Theorem (`TypeConverterSpec.induceBoundary` Soundness)**:
+    Whenever `τ.rules = []` (`τ = id`) and no extra effects/spec-weakening are licensed,
+    `τ.induceBoundary lhsOpDoms lhsResDoms` is identically `BoundaryMorphism.identity`. -/
+theorem TypeConverterSpec.induceBoundary_id (lhsOpDoms lhsResDoms : List TermConstraint) :
+    TypeConverterSpec.id.induceBoundary lhsOpDoms lhsResDoms =
+      BoundaryMorphism.identity lhsOpDoms.length lhsResDoms.length := by
+  have hstep : ∀ d, TypeConverterSpec.id.convertDomain d = (false, [d]) := by
+    intro d; simp [TypeConverterSpec.convertDomain, TypeConverterSpec.id, matchTypeConversionMany]
+  have hfold : ∀ (ds : List TermConstraint) (a : List Nat) (m : List Bool) (t : List TermConstraint),
+      ds.foldl (fun (arities, mask, tgts, changed) d =>
+        let (ch, tds) := TypeConverterSpec.id.convertDomain d
+        let domEntries := if ch then tds else [.any]
+        (arities ++ [tds.length], mask ++ [ch], tgts ++ domEntries, changed || ch)) (a, m, t, false) =
+      (a ++ List.replicate ds.length 1, m ++ List.replicate ds.length false, t ++ List.replicate ds.length .any, false) := by
+    intro ds
+    induction ds with
+    | nil => intro a m t; simp
+    | cons d rest ih =>
+        intro a m t
+        rw [List.foldl_cons]
+        have h1 :
+            (let (ch, tds) := TypeConverterSpec.id.convertDomain d
+             let domEntries := if ch then tds else [.any]
+             (a ++ [tds.length], m ++ [ch], t ++ domEntries, false || ch)) =
+            (a ++ [1], m ++ [false], t ++ [.any], false) := by
+          rw [hstep d]; rfl
+        change rest.foldl _ (let (ch, tds) := TypeConverterSpec.id.convertDomain d
+             let domEntries := if ch then tds else [.any]
+             (a ++ [tds.length], m ++ [ch], t ++ domEntries, false || ch)) = _
+        rw [h1, ih]
+        simp [List.replicate_succ, List.append_assoc]
+  unfold TypeConverterSpec.induceBoundary TypeConverterSpec.induceSide BoundaryMorphism.identity
+  rw [hfold lhsOpDoms [] [] [], hfold lhsResDoms [] [] []]
+  simp
+
 /-- A unified `Graph₁ ⟹_τ Graph₂` morphism unifying:
     - `Op ↔ Graph` (mutual refinement with identity boundary),
     - `Graph ⟹ Graph` (local rewrite/canonicalization with identity boundary),
-    - `Graph ⟹_τ Graph` (multi-level Dialect/Type Conversion with `1:1`, `1:N`, or `0:1` expansion). -/
+    - `Graph ⟹_τ Graph` (multi-level Dialect/Type Conversion with `1:1`, `1:N`, or `0:1` expansion).
+    When `typeConverter? = some τ` is attached, `τ` directly drives boundary derivation
+    (if `boundary.operandArities`/`resultArities` are omitted) and consistency checking! -/
 structure GraphMorphism where
   name           : String
   lhs            : CompositeDef
   rhs            : CompositeDef
   boundary       : BoundaryMorphism
+  typeConverter? : Option TypeConverterSpec := none
   rounds         : Nat := 8
   propTransforms : List PropTransform := []
   deriving Repr
+
+/-- Resolve the effective `BoundaryMorphism` for `gm`: if `gm.typeConverter? = some τ`
+    and explicit arities were not manually provided, derive the boundary directly from `τ`
+    applied to `dL`'s derived operand/result port domains. -/
+def GraphMorphism.effectiveBoundary (gm : GraphMorphism) (dL : DerivedComposite) :
+    BoundaryMorphism :=
+  match gm.typeConverter? with
+  | some τ =>
+      if gm.boundary.operandArities.isEmpty && gm.boundary.resultArities.isEmpty && !τ.rules.isEmpty then
+        let lhsOpDoms  := dL.schema.operands.map fun s => (s.elemVar?.map (lookupPortDomain dL.schema.formula.core)).getD .any
+        let lhsResDoms := dL.schema.results.map  fun s => (s.elemVar?.map (lookupPortDomain dL.schema.formula.core)).getD .any
+        τ.induceBoundary lhsOpDoms lhsResDoms gm.boundary.allowedAddedEffects gm.boundary.allowWeakerSpec
+      else gm.boundary
+  | none => gm.boundary
 
 /-- Structured verification report for a `GraphMorphism`. -/
 structure GraphMorphismReport where
@@ -717,7 +920,7 @@ def checkTargetDomains (core : List Constraint) (slots : List PortSlot)
 
 /-- Certified checker for a general `GraphMorphism`:
     - When `boundary` is `1:1` same-type identity (`τ = id`), reduces identically to `checkGraphRewrite`
-      (full 6-family + port-domain + cross-port relational refinement).
+      (full 7-family + port-domain + cross-port relational refinement).
     - For general `1:1` cross-type, `1:N`, or `0:1` boundaries, enforces deep WF, satisfiability,
       boundary arity conservation (`sum operandArities = rhs.operands.length`,
       `sum resultArities = rhs.results.length`), `IsolatedFromAbove`, effect accounting
@@ -726,7 +929,8 @@ def checkTargetDomains (core : List Constraint) (slots : List PortSlot)
 def checkGraphMorphism (gm : GraphMorphism) : GraphMorphismReport :=
   let dL := deriveComposite gm.lhs gm.rounds
   let dR := deriveComposite gm.rhs gm.rounds
-  if gm.boundary.isIdentity dL.schema.operands.length dL.schema.results.length then
+  let effB := gm.effectiveBoundary dL
+  if effB.isIdentity dL.schema.operands.length dL.schema.results.length then
     let rep := checkGraphRewrite { name := gm.name, lhs := gm.lhs, rhs := gm.rhs, rounds := gm.rounds }
     { valid      := rep.valid
       isIdentity := true
@@ -738,17 +942,24 @@ def checkGraphMorphism (gm : GraphMorphism) : GraphMorphismReport :=
   else
     let lhsWF := checkCompositeWF gm.lhs
     let rhsWF := checkCompositeWF gm.rhs
-    let opLenOk  := gm.boundary.operandArities.length == dL.schema.operands.length
-    let opSumOk  := listNatSum gm.boundary.operandArities == dR.schema.operands.length
-    let resLenOk := gm.boundary.resultArities.length == dL.schema.results.length
-    let resSumOk := listNatSum gm.boundary.resultArities == dR.schema.results.length
+    let opLenOk  := effB.operandArities.length == dL.schema.operands.length
+    let opSumOk  := listNatSum effB.operandArities == dR.schema.operands.length
+    let resLenOk := effB.resultArities.length == dL.schema.results.length
+    let resSumOk := listNatSum effB.resultArities == dR.schema.results.length
     let isoOk    := !(dL.schema.mechanisms.placement.isolatedFromAbove && !dR.schema.mechanisms.placement.isolatedFromAbove)
     let effOk    := effectSetSubsumesWithAllowed dR.schema.mechanisms.effect.effects
-                      dL.schema.mechanisms.effect.effects gm.boundary.allowedAddedEffects
-    let specOk   := gm.boundary.allowWeakerSpec ||
+                      dL.schema.mechanisms.effect.effects effB.allowedAddedEffects
+    let specOk   := effB.allowWeakerSpec ||
                       specLe dL.schema.mechanisms.effect.speculatability dR.schema.mechanisms.effect.speculatability
-    let opDomViols  := checkTargetDomains dR.schema.formula.core dR.schema.operands gm.boundary.targetOpDomains "operand"
-    let resDomViols := checkTargetDomains dR.schema.formula.core dR.schema.results gm.boundary.targetResDomains "result"
+    let opDomViols  := checkTargetDomains dR.schema.formula.core dR.schema.operands effB.targetOpDomains "operand"
+    let resDomViols := checkTargetDomains dR.schema.formula.core dR.schema.results effB.targetResDomains "result"
+    let tcViols :=
+      match gm.typeConverter? with
+      | some τ =>
+          let lhsOpDoms  := dL.schema.operands.map fun s => (s.elemVar?.map (lookupPortDomain dL.schema.formula.core)).getD .any
+          let lhsResDoms := dL.schema.results.map  fun s => (s.elemVar?.map (lookupPortDomain dL.schema.formula.core)).getD .any
+          τ.checkBoundaryConsistent lhsOpDoms lhsResDoms effB
+      | none => []
     let viols : List RefinementViolation :=
       (if opLenOk then [] else [{ dimension := "boundary", message := "operandArities length mismatch with LHS" }]) ++
       (if opSumOk then [] else [{ dimension := "boundary", message := "sum(operandArities) mismatch with RHS operands" }]) ++
@@ -757,7 +968,7 @@ def checkGraphMorphism (gm : GraphMorphism) : GraphMorphismReport :=
       (if isoOk then [] else [{ dimension := "placement", message := "RHS loses IsolatedFromAbove" }]) ++
       (if effOk then [] else [{ dimension := "effect", message := "RHS introduces unlicensed memory effects beyond LHS" }]) ++
       (if specOk then [] else [{ dimension := "speculatability", message := "RHS weakens speculatability" }]) ++
-      opDomViols ++ resDomViols
+      opDomViols ++ resDomViols ++ tcViols
     let ok := lhsWF && rhsWF && !dL.unsat && !dR.unsat && viols.isEmpty
     { valid      := ok
       isIdentity := false
@@ -780,7 +991,7 @@ theorem graphMorphism_id_reduces_to_rewrite (rw : GraphRewrite) :
         rounds   := rw.rounds }
     (checkGraphMorphism gm).valid = (checkGraphRewrite rw).valid := by
   dsimp only
-  simp [checkGraphMorphism, BoundaryMorphism.isIdentity, BoundaryMorphism.identity, checkGraphRewrite]
+  simp [checkGraphMorphism, GraphMorphism.effectiveBoundary, BoundaryMorphism.isIdentity, BoundaryMorphism.identity, checkGraphRewrite]
 
 /-- **Theorem 9b (Unified `GraphMorphism` Soundness across `1:1`, `1:N`, and `0:1`)**:
     Whenever `checkGraphMorphism gm` succeeds, both `lhs` and `rhs` are deeply well-formed,
@@ -790,14 +1001,16 @@ theorem checkGraphMorphism_sound (gm : GraphMorphism)
     (hok : (checkGraphMorphism gm).valid = true) :
     let dL := deriveComposite gm.lhs gm.rounds
     let dR := deriveComposite gm.rhs gm.rounds
+    let effB := gm.effectiveBoundary dL
     (checkCompositeWF gm.lhs = true ∧ checkCompositeWF gm.rhs = true) ∧
-    (gm.boundary.allowedAddedEffects = [] → gm.boundary.allowWeakerSpec = false →
+    (effB.allowedAddedEffects = [] → effB.allowWeakerSpec = false →
       dL.schema.mechanisms.isPure = true → dR.schema.mechanisms.isPure = true) ∧
     (dL.schema.mechanisms.placement.isolatedFromAbove = true →
       dR.schema.mechanisms.placement.isolatedFromAbove = true) := by
   dsimp only
   unfold checkGraphMorphism at hok
-  cases hid : gm.boundary.isIdentity (deriveComposite gm.lhs gm.rounds).schema.operands.length
+  cases hid : (gm.effectiveBoundary (deriveComposite gm.lhs gm.rounds)).isIdentity
+      (deriveComposite gm.lhs gm.rounds).schema.operands.length
       (deriveComposite gm.lhs gm.rounds).schema.results.length with
   | true =>
       simp only [hid, ↓reduceIte] at hok
@@ -808,9 +1021,9 @@ theorem checkGraphMorphism_sound (gm : GraphMorphism)
       simp only [hid, Bool.false_eq_true, ↓reduceIte] at hok
       simp only [Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_iff, List.append_eq_nil_iff] at hok
       rcases hok with ⟨⟨⟨⟨hlhsWF, hrhsWF⟩, _⟩, _⟩, hviols⟩
-      have hiso := hviols.1.1.1.1.2
-      have heff := hviols.1.1.1.2
-      have hspec := hviols.1.1.2
+      have hiso := hviols.1.1.1.1.1.2
+      have heff := hviols.1.1.1.1.2
+      have hspec := hviols.1.1.1.2
       refine ⟨⟨hlhsWF, hrhsWF⟩, ?_, ?_⟩
       · intro hnoEff hnoSpec hup
         have heffT : effectSetSubsumes (deriveComposite gm.rhs gm.rounds).schema.mechanisms.effect.effects
@@ -848,16 +1061,17 @@ theorem checkGraphMorphism_sound (gm : GraphMorphism)
 /-- **Theorem 9c (Effect-Accounting Soundness for Dialect Conversions)**:
     Whenever `checkGraphMorphism gm` succeeds and both sides have known `EffectSet`s,
     EVERY effect `e` present in `derive(rhs)` is EITHER already present in `derive(lhs)`
-    OR explicitly licensed in `gm.boundary.allowedAddedEffects`. No unlicensed side effect
+    OR explicitly licensed in `(gm.effectiveBoundary dL).allowedAddedEffects`. No unlicensed side effect
     (e.g., an undeclared `MemWrite` or `MemFree`) can sneak past certification! -/
 theorem checkGraphMorphism_effects_sound (gm : GraphMorphism)
     (hok : (checkGraphMorphism gm).valid = true)
     (lEffs rEffs : List EffectInstance)
     (hL : (deriveComposite gm.lhs gm.rounds).schema.mechanisms.effect.effects = .known lEffs)
     (hR : (deriveComposite gm.rhs gm.rounds).schema.mechanisms.effect.effects = .known rEffs) :
-    ∀ e ∈ rEffs, e ∈ lEffs ∨ e.kind ∈ gm.boundary.allowedAddedEffects := by
+    ∀ e ∈ rEffs, e ∈ lEffs ∨ e.kind ∈ (gm.effectiveBoundary (deriveComposite gm.lhs gm.rounds)).allowedAddedEffects := by
   unfold checkGraphMorphism at hok
-  cases hid : gm.boundary.isIdentity (deriveComposite gm.lhs gm.rounds).schema.operands.length
+  cases hid : (gm.effectiveBoundary (deriveComposite gm.lhs gm.rounds)).isIdentity
+      (deriveComposite gm.lhs gm.rounds).schema.operands.length
       (deriveComposite gm.lhs gm.rounds).schema.results.length with
   | true =>
       simp only [hid, ↓reduceIte] at hok
@@ -872,9 +1086,10 @@ theorem checkGraphMorphism_effects_sound (gm : GraphMorphism)
   | false =>
       simp only [hid, Bool.false_eq_true, ↓reduceIte] at hok
       simp only [Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_iff, List.append_eq_nil_iff] at hok
-      have heff := hok.2.1.1.1.2
+      have heff := hok.2.1.1.1.1.2
       have heffT : effectSetSubsumesWithAllowed (deriveComposite gm.rhs gm.rounds).schema.mechanisms.effect.effects
-          (deriveComposite gm.lhs gm.rounds).schema.mechanisms.effect.effects gm.boundary.allowedAddedEffects = true := by
+          (deriveComposite gm.lhs gm.rounds).schema.mechanisms.effect.effects
+          (gm.effectiveBoundary (deriveComposite gm.lhs gm.rounds)).allowedAddedEffects = true := by
         cases hc : effectSetSubsumesWithAllowed _ _ _ <;> simp [hc] at heff ⊢
       rw [hR, hL] at heffT
       unfold effectSetSubsumesWithAllowed at heffT
@@ -940,33 +1155,36 @@ private theorem checkTargetDomains_nil_sound (core : List Constraint) (slots : L
     domain under EVERY model `ρ` of `derive(rhs)`! -/
 theorem checkGraphMorphism_targetDomains_sound (gm : GraphMorphism)
     (hok : (checkGraphMorphism gm).valid = true) :
+    let dL := deriveComposite gm.lhs gm.rounds
     let dR := deriveComposite gm.rhs gm.rounds
+    let effB := gm.effectiveBoundary dL
     (∀ slot tgtDom dv,
-      (slot, tgtDom) ∈ dR.schema.operands.zip gm.boundary.targetOpDomains →
+      (slot, tgtDom) ∈ dR.schema.operands.zip effB.targetOpDomains →
       slot.elemVar? = some dv →
       ∀ ρ, satCore ρ dR.schema.formula.core →
         ∃ ρ', ρ'.tVal = ρ.tVal ∧ ρ'.rVal = ρ.rVal ∧ satTermC ρ' (ρ.tVal dv) tgtDom) ∧
     (∀ slot tgtDom dv,
-      (slot, tgtDom) ∈ dR.schema.results.zip gm.boundary.targetResDomains →
+      (slot, tgtDom) ∈ dR.schema.results.zip effB.targetResDomains →
       slot.elemVar? = some dv →
       ∀ ρ, satCore ρ dR.schema.formula.core →
         ∃ ρ', ρ'.tVal = ρ.tVal ∧ ρ'.rVal = ρ.rVal ∧ satTermC ρ' (ρ.tVal dv) tgtDom) := by
   dsimp only
   unfold checkGraphMorphism at hok
-  cases hid : gm.boundary.isIdentity (deriveComposite gm.lhs gm.rounds).schema.operands.length
+  cases hid : (gm.effectiveBoundary (deriveComposite gm.lhs gm.rounds)).isIdentity
+      (deriveComposite gm.lhs gm.rounds).schema.operands.length
       (deriveComposite gm.lhs gm.rounds).schema.results.length with
   | true =>
       unfold BoundaryMorphism.isIdentity at hid
       simp only [Bool.and_eq_true, List.isEmpty_iff] at hid
-      have h1 : gm.boundary.targetOpDomains = [] := hid.1.1.1.1.1.2
-      have h2 : gm.boundary.targetResDomains = [] := hid.1.1.1.1.2
+      have h1 : (gm.effectiveBoundary (deriveComposite gm.lhs gm.rounds)).targetOpDomains = [] := hid.1.1.1.1.1.2
+      have h2 : (gm.effectiveBoundary (deriveComposite gm.lhs gm.rounds)).targetResDomains = [] := hid.1.1.1.1.2
       rw [h1, h2]
       constructor <;> (intro _ _ _ hm; simp at hm)
   | false =>
       simp only [hid, Bool.false_eq_true, ↓reduceIte] at hok
       simp only [Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_iff, List.append_eq_nil_iff] at hok
-      exact ⟨checkTargetDomains_nil_sound _ _ _ _ hok.2.1.2,
-             checkTargetDomains_nil_sound _ _ _ _ hok.2.2⟩
+      exact ⟨checkTargetDomains_nil_sound _ _ _ _ hok.2.1.1.2,
+             checkTargetDomains_nil_sound _ _ _ _ hok.2.1.2⟩
 
 -- ============================================================================
 -- 5. Outer-Context Refinement Composition (`C[LHS] ↦ C[RHS]`)

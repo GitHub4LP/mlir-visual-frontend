@@ -997,8 +997,8 @@ instance : ToJson GraphRewriteReport where
 
 instance : FromJson BoundaryMorphism where
   fromJson? j := do
-    let opArities ← j.getObjValAs? (List Nat) "operandArities"
-    let resArities ← j.getObjValAs? (List Nat) "resultArities"
+    let opArities ← getOpt j "operandArities" ([] : List Nat)
+    let resArities ← getOpt j "resultArities" ([] : List Nat)
     return
       { operandArities      := opArities
         resultArities       := resArities
@@ -1068,12 +1068,37 @@ instance : FromJson GraphRewrite where
     let propTransforms ← getOpt j "propTransforms" ([] : List PropTransform)
     return { name := name, lhs := lhs, rhs := rhs, rounds := rounds, propTransforms := propTransforms }
 
+instance : FromJson TypeConversionRule where
+  fromJson? j := do
+    let src ← j.getObjValAs? TermConstraint "sourceDomain"
+    let tgts ← getOpt j "targetDomains" ([] : List TermConstraint)
+    let tgt ← match j.getObjValAs? TermConstraint "targetDomain" with
+      | .ok t => pure t
+      | .error err =>
+          match tgts with
+          | t0 :: _ => pure t0
+          | [] => throw err
+    return { sourceDomain := src, targetDomain := tgt, targetDomains := tgts }
+
+instance : FromJson TypeConverterSpec where
+  fromJson? j := do
+    match j with
+    | Json.arr _ =>
+        let rs ← fromJson? (α := List TypeConversionRule) j
+        return { rules := rs }
+    | _ =>
+        let rs ← getOpt j "rules" ([] : List TypeConversionRule)
+        return { rules := rs }
+
 instance : FromJson GraphMorphism where
   fromJson? j := do
     let name := (j.getObjValAs? String "name").toOption.getD "morphism"
     let lhs ← j.getObjValAs? CompositeDef "lhs"
     let rhs ← j.getObjValAs? CompositeDef "rhs"
-    let boundary ← j.getObjValAs? BoundaryMorphism "boundary"
+    let boundary ← match j.getObjVal? "boundary" with
+      | .ok bj => fromJson? (α := BoundaryMorphism) bj
+      | .error _ => pure { operandArities := [], resultArities := [] }
+    let typeConverter? ← getOptOption (α := TypeConverterSpec) j "typeConverter"
     let rounds := (j.getObjValAs? Nat "rounds").toOption.getD 8
     let propTransforms ← getOpt j "propTransforms" ([] : List PropTransform)
     return
@@ -1081,6 +1106,7 @@ instance : FromJson GraphMorphism where
         lhs            := lhs
         rhs            := rhs
         boundary       := boundary
+        typeConverter? := typeConverter?
         rounds         := rounds
         propTransforms := propTransforms }
 
@@ -1115,20 +1141,14 @@ instance : FromJson DynamicLegalityRule where
     let pred ← j.getObjValAs? DynamicLegalityPred "pred"
     return { opName? := opName?, dialect? := dialect?, pred := pred }
 
-instance : FromJson TypeConversionRule where
-  fromJson? j := do
-    let src ← j.getObjValAs? TermConstraint "sourceDomain"
-    let tgts ← getOpt j "targetDomains" ([] : List TermConstraint)
-    let tgt ← match j.getObjValAs? TermConstraint "targetDomain" with
-      | .ok t => pure t
-      | .error err =>
-          match tgts with
-          | t0 :: _ => pure t0
-          | [] => throw err
-    return { sourceDomain := src, targetDomain := tgt, targetDomains := tgts }
-
 instance : FromJson ConversionTargetSpec where
   fromJson? j := do
+    let tcSpec? ← getOptOption (α := TypeConverterSpec) j "typeConverter"
+    let tcRules ← getOpt j "typeConversions" ([] : List TypeConversionRule)
+    let mergedRules :=
+      match tcSpec? with
+      | some tc => if tcRules.isEmpty then tc.rules else tcRules
+      | none    => tcRules
     return
       { legalDialects    := ← getOpt j "legalDialects" []
         illegalDialects  := ← getOpt j "illegalDialects" []
@@ -1136,7 +1156,7 @@ instance : FromJson ConversionTargetSpec where
         illegalOps       := ← getOpt j "illegalOps" []
         dynamicRules     := ← getOpt j "dynamicRules" []
         mode             := ← getOpt j "mode" .partialConv
-        typeConversions  := ← getOpt j "typeConversions" []
+        typeConversions  := mergedRules
         convertSignature := ← getOpt j "convertSignature" false
         atomic           := ← getOpt j "atomic" false }
 

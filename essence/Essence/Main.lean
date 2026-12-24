@@ -181,11 +181,8 @@ def runCheckMorphism (rounds : Nat := 8) : IO UInt32 := do
       return 1
   | .ok j =>
       let res : Except String GraphMorphismReport := do
-        let name := (j.getObjValAs? String "name").toOption.getD "morphism"
-        let lhs ← j.getObjValAs? CompositeDef "lhs"
-        let rhs ← j.getObjValAs? CompositeDef "rhs"
-        let boundary ← j.getObjValAs? BoundaryMorphism "boundary"
-        return checkGraphMorphism { name := name, lhs := lhs, rhs := rhs, boundary := boundary, rounds := rounds }
+        let gm ← fromJson? (α := GraphMorphism) j
+        return checkGraphMorphism { gm with rounds := if gm.rounds == 8 then rounds else gm.rounds }
       match res with
       | .error e =>
           IO.eprintln s!"check-morphism request decode error: {e}"

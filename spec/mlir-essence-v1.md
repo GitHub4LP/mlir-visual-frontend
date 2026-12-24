@@ -29,6 +29,7 @@ inductive IntExpr where
   | const (k : Int)
   | var   (v : VarId)
   | add   (a b : IntExpr)
+  | sub   (a b : IntExpr)
   | mul   (a b : IntExpr)           -- linear if one side const; nonlinear (e.g. reshape) kept as residual
   | floorDiv (a : IntExpr) (d : Nat)
   | ceilDiv  (a : IntExpr) (d : Nat)
@@ -37,7 +38,7 @@ inductive IntExpr where
 structure AffineMapTerm where
   numDims : Nat
   numSyms : Nat
-  results : List IntExpr            -- dim i as var "d_i", sym j as var "s_j"
+  results : List IntExpr            -- dim i as var "d0", "d1", ...; sym j as var "s0", "s1", ...
 
 structure IntegerSetTerm where
   numDims : Nat
@@ -170,9 +171,9 @@ structure SuccessorSlot where
   argRange : VarId          -- block argument types forwarded to target block (ρ_R)
 ```
 
-### 3.2 The 6 Orthogonal Mechanism Families (Unified Traits + Interfaces)
+### 3.2 The 7 Orthogonal Mechanism Families (Unified Traits + Interfaces)
 
-Stripping C++ CRTP/vtable distinctions, every MLIR Trait and OpInterface belongs to exactly one of 6 families attached to `OpSchema`:
+Stripping C++ CRTP/vtable distinctions, every modeled MLIR Trait and OpInterface belongs to one of 7 families attached to `OpSchema` (any unmodeled verifying trait/interface emits an explicit argument-bound `OpaquePred`):
 
 1. **Nesting & Scope (`PlacementMech`)**:
    - `hasParent : Option (List OpName)` (disjunction of allowed immediate parents)
@@ -203,6 +204,8 @@ Stripping C++ CRTP/vtable distinctions, every MLIR Trait and OpInterface belongs
    - `sameOperandsAndResultType : Bool` (`compatShp` + same element + same encoding across all operands & results)
    - `inferableResults : List (ResultSlot × TermExpr)` (directional derivation graph over `TermVar`/`IntVar`/`RangeVar`)
    - `commutative : Bool`, `idempotent : Bool`, `constantLike : Bool`
+7. **High-Level Interfaces (`InterfaceMech`)**:
+   - `isViewLike`, `isDestinationStyle`, `isBufferizable`, `isOffsetSizeStride`, `isLoopLike`, `isBranchOp`, `isInferShapedType`, `isValueBounds`, `isDataLayout` (openly extensible via `Essence/Interface.lean`).
 
 ### 3.3 The 8 Cross-Mechanism Interaction Laws (Intrinsic IR Well-Formedness)
 
@@ -217,11 +220,11 @@ An IR node/graph is **intrinsically well-formed (`WF`)** iff ALL 8 interaction l
 | **L5** | `SymbolTable` × Visibility × `SymbolUser` | Within any `isSymbolTable` op's region, all immediate child `symbolDef` names are unique. Symbol resolution walks up enclosing `SymbolTable`s without SSA dominance (allowing forward/mutual recursion) and follows nested `@a::@b` paths. A `private` symbol is resolvable **only** inside its defining `SymbolTable`; `nested` inside defining + ancestor tables; `public` everywhere. |
 | **L6** | `MemoryEffect` × `Recursive` × `Aliasing` × `Speculatability` | Effective effects of op `o` = `ownEffects(o)` ∪ (if `recursiveMemoryEffects` then `⋃_{c ∈ regions(o)} effectiveEffects(c)` else `∅`); if any constituent is `unknown`, result is `unknown`. Effective speculatability: `Recursive` resolves to `meet` of contained ops (`Always > Cond > Never`). A local `Alloc` target `%v` is **eliminable** iff `%v` does not escape to any boundary result (directly or through `aliasing`), is not stored into an escaping/global buffer, and all effects on `%v` are contained inside the composite (`Alloc`/`Read`/`Write`/`Free` on `%v` vanish externally). |
 | **L7** | `AffineMap` / `IntegerSet` × Symbolic `Dim` | Ranked shape dims are `Term.atom (.int n)` (static), `Term.atom .dyn` (`?`), or `TermVar`/`IntVar` (symbolic dim `M`). `AffineMap` dims/symbols bind directly to `IntVar`s, unifying broadcasting, permutation, concat (`dimSum`), slice offsets/sizes/strides, memref strided layouts, and linalg indexing maps in one `IntExpr` layer. |
-| **L8** | Isomorphic `Op = ⟨Schema, Impl?⟩` | A composite Op has the **exact same** `OpSchema` (all 6 slots + 6 mechanisms) as a native Op, plus an optional `Impl` (a structured graph/region with explicit boundary port/property/region/successor/symbol bindings). Multi-level nesting is closed: a composite Op may freely appear inside another composite Op's `Impl`, including carrying Regions, Variadics, Symbols, and Effects. |
+| **L8** | Isomorphic `Op = ⟨Schema, Impl?⟩` | A composite Op has the **exact same** `OpSchema` (all 5 slot families + 7 mechanism families) as a native Op, plus an optional `Impl` (a structured graph/region with explicit boundary port/property/region/successor/symbol bindings). Multi-level nesting is closed: a composite Op may freely appear inside another composite Op's `Impl`, including carrying Regions, Variadics, Symbols, and Effects. |
 
 ---
 
-## 4. Composite Op Principal-Signature Derivation & 6-Family Typeclass Synthesis
+## 4. Composite Op Principal-Signature Derivation & 7-Family Typeclass Synthesis
 
 Given a composite definition `C = (G, B)` where `G` is a well-formed internal IR graph/region (whose nodes are native OR already-derived composite Ops!) and `B` is its boundary interface (external operand/result/property/region/successor slots), `deriveComposite(C)` computes the **unique Principal `OpSchema`** in 4 deterministic phases:
 
@@ -263,7 +266,7 @@ Run the proven-terminating fixed-point simplifier `canonicalize(Φ, V_ext)`:
    - **Inter-Port Signature Relations**: all simplified constraints touching ≥ 2 external variables (e.g., `elem(in) = elem(out)`, `width(in) < width(out)`, `dim(a, 1) = dim(b, 0)`);
    - **Directional `InferType` Graph**: variables functionally determined by external operands + properties.
 
-### Phase D: 6-Family Typeclass Automatic Synthesis
+### Phase D: 7-Family Typeclass Automatic Synthesis
 From `(G, Φ_derived)`, automatically synthesize `C.mechanisms` by universal compositional laws:
 1. **Nesting**: `isolatedFromAbove` from Phase A; `hasAncestor` = union of internal `hasAncestor` requirements not already satisfied inside `G`; `hasParent` = none unless `G` delegates root context.
 2. **Flow**: If `B.regions ≠ ∅`, compose `RegionBranch` edges along boundary region slots and compute `InvocationBounds` via interval arithmetic (`+` for sequential, `×` for nested).
@@ -391,12 +394,12 @@ essence/
 │   ├── Query.lean       -- Certified schema refinement (IntVar/TermVar witnesses) & port connectability (10 #print axioms)
 │   ├── Interface.lean   -- Open ShapedTypeInterface, InterfaceRegistry, DLTI, Callable/LoopLike/DPS/Bufferizable (16 #print axioms)
 │   ├── Affine.lean      -- L7 AffineMap & IntegerSet evaluation, composition, rank consistency (5 #print axioms)
-│   ├── Morphism/        -- Modularized Graph <-> Graph algebra & executable engines (35 #print axioms):
-│   │   ├── Core.lean    -- PropTransform, GraphRewrite, TypeConverter, GraphMorphism algebra
-│   │   ├── Rewrite.lean -- Hygienic remapping, nested-region/DAG matcher, runGreedyRewrites + DCE
-│   │   ├── Legality.lean-- SSA value-domain inference, DynamicallyLegal, cast cancellation, splicing
-│   │   └── Convert.lean -- 1:1/1:N function/module/scf/cf conversion & transactional runDialectConversion
-│   ├── Morphism.lean    -- Thin umbrella re-export + 35 #print axioms guards
+│   ├── Morphism/        -- Modularized Graph <-> Graph algebra & executable engines (41 #print axioms):
+│   │   ├── Core.lean    -- PropTransform, GraphRewrite, TypeConverter, first-class TypeConverterSpec, GraphMorphism, BlockContext outer-context composition
+│   │   ├── Rewrite.lean -- Hygienic remapping, nested-region/DAG matcher, WF-backtracking runGreedyRewrites + DCE
+│   │   ├── Legality.lean-- SSA value-domain inference, DynamicallyLegal, unified materializeBoundaryCast, candidate-enumerating cast cancellation & splicing
+│   │   └── Convert.lean -- 1:1/1:N function/module/scf/cf conversion & WF-backtracking transactional runDialectConversion
+│   ├── Morphism.lean    -- Thin umbrella re-export + 41 #print axioms guards
 │   ├── Examples.lean    -- 8 executable cross-mechanism walkthroughs
 │   ├── Json.lean        -- Thin Lean.Data.Json wire codec (outside the proof kernel)
 │   └── Main.lean        -- Native CLI (`essence_cli`) for thin importers & external callers
@@ -422,6 +425,6 @@ No regex scraping over raw JSON dumps; every LLVM TableGen C++ object exposed by
 
 All milestones above are implemented and verified end-to-end (`bash scripts/check_all.sh`):
 
-1. **Pure Lean 4 Kernel (`essence/`)**: 11 modules, 0 external dependencies, 0 warnings, **85 `#print axioms`** checks depending only on `[propext, Classical.choice, Quot.sound]` (0 `sorryAx`).
-2. **Thin Bridge & Differential Oracle (`bridge/`)**: Zero-code `eudsl-tblgen` + `mlir.ir` bridge with unified `ImportStatus` auditing (`exact` / `opaque_boundary` / `fallback`, zero silent drops) and differential verification against upstream LLVM MLIR 22 C++ `Operation.verify()`.
+1. **Pure Lean 4 Kernel (`essence/`)**: 19 Lean 4 files (11 top-level modules + modularized `Unify/` and `Morphism/` submodules), 0 external dependencies, 0 warnings, **91 `#print axioms`** checks depending only on `[propext, Classical.choice, Quot.sound]` (0 `sorryAx`; full index in [`spec/THEOREMS.md`](THEOREMS.md)).
+2. **Thin Bridge & Differential Oracle (`bridge/`)**: Zero-code `eudsl-tblgen` + `mlir.ir` bridge with audited `ImportStatus` classification (`exact` / `opaque_boundary` / `fallback`, exhaustive ODS type/attr/region/pred/trait/verifier classification + lossless semi-affine preservation + live source-side vs. emitted inventory reconciliation) and differential verification against upstream LLVM MLIR 22 C++ `Operation.verify()`.
 3. **Guarantee Boundary**: The Lean 4 theorems establish **model-internal soundness** (constraint canonicalization, principal-signature maximality, 7-family mechanism synthesis, L1–L8 structural preservation, and static refinement). Import fidelity is guarded by `ImportStatus` + differential C++ verification; runtime program value equivalence is explicitly out of scope (`spec/REQUIREMENTS.md` §2.4).

@@ -278,6 +278,108 @@ module {
             {"kind": "known", "effects": []},
         )
 
+    def test_06_affine_and_integer_set_no_silent_mislowering(self) -> None:
+        """Affine/IntegerSet lowering never silently mutates semantics:
+        - IntegerSet preserves both `== 0` and `>= 0` flags and expressions;
+        - Semi-affine div/mod with symbolic divisor raises `UnsupportedAffineExprError`
+          and falls back losslessly to `builtin.affineMapAttr` + `opaque_boundary` status;
+        - Unknown IntExpr kinds raise ValueError in `_fmt_int_expr`."""
+        import mlir.ir as ir
+        from mlir_ir_bridge import (
+            UnsupportedAffineExprError,
+            _fmt_int_expr,
+            _fmt_term_attr,
+            affine_map_to_term,
+            integer_set_to_term,
+            mlir_attr_to_term,
+            parse_mlir_with_status,
+        )
+
+        with ir.Context():
+            iset = ir.IntegerSet.get(
+                2,
+                1,
+                [ir.AffineExpr.get_dim(0) - ir.AffineExpr.get_symbol(0), ir.AffineExpr.get_dim(1)],
+                [True, False],
+            )
+            term_iset = integer_set_to_term(iset)
+            self.assertEqual(term_iset["kind"], "intSet")
+            conds = term_iset["set"]["conds"]
+            self.assertEqual(len(conds), 2)
+            self.assertTrue(conds[0]["isEq"])
+            self.assertFalse(conds[1]["isEq"])
+            self.assertNotEqual(conds[0]["expr"], {"kind": "const", "value": 0})
+            rendered = _fmt_term_attr(term_iset)
+            self.assertIn("== 0", rendered)
+            self.assertIn(">= 0", rendered)
+            reparsed = ir.Attribute.parse(rendered)
+            self.assertIsInstance(reparsed, ir.IntegerSetAttr)
+
+            # Regression: newer MLIR bindings drop `.isinstance` while
+            # `IntegerSetConstraint.expr` still returns base `ir.AffineExpr`.
+            from mlir_ir_bridge import _as_affine
+
+            def _make_no_isinstance_cls(target_cls):
+                class _NoIsinstanceCls:
+                    def __new__(cls, expr):
+                        return target_cls(expr)
+
+                return _NoIsinstanceCls
+
+            raw_expr = list(iset.constraints)[0].expr
+            self.assertIsNone(_as_affine(raw_expr, _make_no_isinstance_cls(ir.AffineConstantExpr)))
+            casted = _as_affine(raw_expr, _make_no_isinstance_cls(ir.AffineAddExpr))
+            self.assertIsInstance(casted, ir.AffineAddExpr)
+
+            # Regression: `AffineMap.results` also returns base `ir.AffineExpr` without auto-downcast.
+            amap_attr = ir.Attribute.parse("affine_map<(d0)[s0] -> (d0 + s0, d0 * 2)>")
+            raw_map_expr = list(amap_attr.value.results)[0]
+            self.assertIsInstance(_as_affine(raw_map_expr, _make_no_isinstance_cls(ir.AffineAddExpr)), ir.AffineAddExpr)
+
+            # Regression: `ir.DictAttr` yields `NamedAttribute` on MLIR Python bindings (not `str` keys)
+            # and must lower + round-trip losslessly.
+            dict_attr = ir.Attribute.parse('{a = 1 : i64, b = "hi"}')
+            dict_term = mlir_attr_to_term(dict_attr)
+            self.assertEqual(dict_term["kind"], "dict")
+            self.assertEqual([e["key"] for e in dict_term["entries"]], ["a", "b"])
+            reparsed_dict = ir.Attribute.parse(_fmt_term_attr(dict_term))
+            self.assertIsInstance(reparsed_dict, ir.DictAttr)
+
+            semi_attr = ir.Attribute.parse("affine_map<(d0)[s0] -> (d0 floordiv s0, d0 ceildiv s0, d0 mod s0)>")
+            with self.assertRaises(UnsupportedAffineExprError):
+                affine_map_to_term(semi_attr.value)
+            preserved = mlir_attr_to_term(semi_attr)
+            self.assertEqual(preserved["kind"], "ctor")
+            self.assertEqual(preserved["dialect"], "builtin")
+            self.assertEqual(preserved["name"], "affineMapAttr")
+            self.assertEqual(_fmt_term_attr(preserved), str(semi_attr))
+
+        with self.assertRaises(ValueError):
+            _fmt_int_expr({"kind": "bogus_kind"})
+
+        # Semi-affine attr inside IR must surface `opaque_affine_attr` event and `opaque_boundary`
+        src_semi = """
+module {
+  func.func @semi(%x: i32) -> i32 {
+    %y = arith.addi %x, %x {semi = affine_map<(d0)[s0] -> (d0 floordiv s0)>} : i32
+    return %y : i32
+  }
+}
+"""
+        _, _, st = parse_mlir_with_status(src_semi, self.schemas, func_name="semi")
+        self.assertEqual(st["status"], "opaque_boundary")
+        self.assertTrue(any(e["kind"] == "opaque_affine_attr" and e["attr"] == "semi" for e in st["events"]))
+        self.assertTrue(st["reconciled"])
+        self.assertEqual(st["silentDrops"], 0)
+        inv = st["inventory"]
+        self.assertEqual(inv["sourceOps"], inv["emittedOps"])
+        self.assertEqual(inv["sourceOperands"], inv["emittedOperands"])
+        self.assertEqual(inv["sourceResults"], inv["emittedResults"])
+        self.assertEqual(inv["sourceAttrs"], inv["emittedAttrs"])
+        self.assertEqual(inv["sourceRegions"], inv["emittedRegions"])
+        self.assertEqual(inv["sourceSuccessors"], inv["emittedSuccessors"])
+        self.assertEqual(inv["unaccountedCount"], 0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

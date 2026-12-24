@@ -1967,6 +1967,285 @@ class TestGraphMorphism(unittest.TestCase):
             self.assertIn("call @add_c(%arg0, %arg1, %arg2, %arg3) : (f32, f32, f32, f32) -> (f32, f32)", mod_str)
             self.assertEqual(mod_str.count("arith.addf"), 2, mod_str)
 
+    def test_21_first_class_type_converter_tau_drives_checker_and_driver(self) -> None:
+        """A single first-class `TypeConverterSpec` (`τ`) drives `checkGraphMorphism`,
+        `runDialectConversion`, and cast materialization WITHOUT manually duplicating
+        `operandArities`/`resultArities`/`operandCastMask`/`targetOpDomains`:
+        - Positive: `complex<f32> ↦ (f32, f32)` specified ONCE on `target.typeConverter`
+          certifies & lowers `complex.add` with omitted boundary arities to clean, cast-free MLIR;
+        - Negative: a morphism whose RHS violates `τ`'s target domain or arity is rejected."""
+        lhs_add, _ = parse_mlir_func(
+            """
+            module {
+              func.func @lhs(%a: complex<f32>, %b: complex<f32>) -> complex<f32> {
+                %s = complex.add %a, %b : complex<f32>
+                return %s : complex<f32>
+              }
+            }
+            """,
+            self.schemas,
+        )
+        rhs_add, rhs_vt = parse_mlir_func(
+            """
+            module {
+              func.func @rhs(%ar: f32, %ai: f32, %br: f32, %bi: f32) -> (f32, f32) {
+                %sr = arith.addf %ar, %br : f32
+                %si = arith.addf %ai, %bi : f32
+                return %sr, %si : f32, f32
+              }
+            }
+            """,
+            self.schemas,
+            preserve_concrete_types=True,
+        )
+        rhs_wrong_dom, _ = parse_mlir_func(
+            """
+            module {
+              func.func @rhs_bad(%ar: i32, %ai: i32, %br: i32, %bi: i32) -> (i32, i32) {
+                %sr = arith.addi %ar, %br : i32
+                %si = arith.addi %ai, %bi : i32
+                return %sr, %si : i32, i32
+              }
+            }
+            """,
+            self.schemas,
+            preserve_concrete_types=True,
+        )
+        f32_tc = tc_base("builtin", "float")
+        tau = {
+            "rules": [
+                {
+                    "sourceDomain": tc_base("builtin", "complex"),
+                    "targetDomains": [f32_tc, f32_tc],
+                }
+            ]
+        }
+
+        # (a) Direct `checkGraphMorphism` with `typeConverter = τ` and NO manual arities
+        chk_ok = self.kernel.check_morphism(
+            lhs_add, rhs_add, name="tau_derived_ok", type_converter=tau
+        )
+        self.assertTrue(chk_ok["valid"], chk_ok)
+
+        # (b) Negative: RHS uses `i32` (`arith.addi`) while `τ` requires `float` -> REJECTED!
+        chk_bad_dom = self.kernel.check_morphism(
+            lhs_add, rhs_wrong_dom, name="tau_bad_dom", type_converter=tau
+        )
+        self.assertFalse(chk_bad_dom["valid"], chk_bad_dom)
+        self.assertTrue(
+            any(v["dimension"] == "target_domains" for v in chk_bad_dom["violations"]),
+            chk_bad_dom,
+        )
+
+        # (c) Negative: manual arities `[1, 1]` contradict `τ` (`1:2`) -> REJECTED!
+        chk_bad_arity = self.kernel.check_morphism(
+            lhs_add, rhs_add, operand_arities=[1, 1], result_arities=[1],
+            name="tau_bad_arity", type_converter=tau, changes_types=True,
+        )
+        self.assertFalse(chk_bad_arity["valid"], chk_bad_arity)
+        self.assertTrue(
+            any(v["dimension"] == "type_converter" for v in chk_bad_arity["violations"]),
+            chk_bad_arity,
+        )
+
+        # (d) End-to-end `runDialectConversion`: `τ` declared ONCE on `target.typeConverter`,
+        #     morphism omits manual boundary arities/masks/domains completely!
+        host, host_vt = parse_mlir_func(
+            """
+            module {
+              func.func @add_c(%a: complex<f32>, %b: complex<f32>) -> complex<f32> {
+                %s = complex.add %a, %b : complex<f32>
+                return %s : complex<f32>
+              }
+            }
+            """,
+            self.schemas,
+        )
+        target = {
+            "mode": "full",
+            "legalDialects": ["arith", "func"],
+            "illegalDialects": ["complex"],
+            "typeConverter": tau,
+            "convertSignature": True,
+            "atomic": True,
+        }
+        morph_no_boundary = {
+            "name": "complex_add_by_tau",
+            "lhs": lhs_add,
+            "rhs": rhs_add,
+        }
+        cast_schema = self.schemas["builtin.unrealized_conversion_cast"]
+        rep = self.kernel.dialect_convert(host, target, [morph_no_boundary], cast_schema, max_steps=16)
+        self.assertTrue(rep["converted"], rep)
+        self.assertTrue(rep["fullyLegal"], rep)
+        self.assertTrue(rep["castFree"], rep)
+        self.assertEqual(rep["rejectedMorphisms"], [])
+        self.assertIn("complex_add_by_tau", rep["appliedMorphisms"])
+        self.assertTrue(rep["wfReport"]["wellFormed"], rep["wfReport"])
+
+        with ir.Context():
+            f32_term = mlir_type_to_term(ir.F32Type.get())
+        merged_vt = dict(host_vt)
+        for entry in rep.get("convertedValues", []):
+            merged_vt[entry["newVal"]] = f32_term
+        for j in range(2):
+            merged_vt[f"%c0_complex_add_by_tau_tc_{j}"] = f32_term
+        for rv, rty in rhs_vt.items():
+            bare = rv[1:] if rv.startswith("%") else rv
+            merged_vt.setdefault(f"%c0_complex_add_by_tau_{bare}", rty)
+        mlir_out = composite_to_mlir_generic(rep["host"], merged_vt)
+        with ir.Context():
+            mod = ir.Module.parse(mlir_out)
+            self.assertTrue(mod.operation.verify(), mlir_out)
+            self.assertNotIn("complex", str(mod))
+            self.assertNotIn("unrealized_conversion_cast", str(mod))
+
+    def test_22_wf_backtracking_and_honest_converged_flag(self) -> None:
+        """WF failure MUST backtrack to remaining candidates and MUST NEVER report
+        a false-positive `converged = True`:
+        1. `runGreedyRewrites`: when candidate #1 matches an op inside a host whose
+           resulting splice fails global WF (e.g. `HasParent` violation), the loop
+           backtracks and applies candidate #2 instead of halting early!
+        2. `runGreedyRewrites`: when ONLY a WF-failing candidate matches, `converged`
+           MUST be `False` (never a false-positive fixed point!).
+        3. `runDialectConversion`: when morphism #1 produces a WF-violating splice,
+           the conversion loop backtracks and applies morphism #2 cleanly!"""
+        # Build a custom parent-restricted op schema (`custom.only_in_foo`) whose
+        # `HasParent = ["custom.foo"]` makes it WF-invalid inside a top-level function,
+        # while having identical type signature & effects to `arith.addi`.
+        import copy
+
+        addi_schema = self.schemas["arith.addi"]
+        bad_parent_schema = copy.deepcopy(addi_schema)
+        bad_parent_schema["dialect"] = "custom"
+        bad_parent_schema["name"] = "only_in_foo"
+        bad_parent_schema["mechanisms"]["placement"]["hasParent"] = ["custom.foo"]
+        # Strip `ods.trait:arith.addi:Elementwise` so LHS->RHS refinement passes cleanly
+        bad_parent_schema["formula"]["opaques"] = []
+        good_alt_schema = copy.deepcopy(bad_parent_schema)
+        good_alt_schema["name"] = "good_add"
+        good_alt_schema["mechanisms"]["placement"]["hasParent"] = None
+
+        src_schema = copy.deepcopy(good_alt_schema)
+        src_schema["name"] = "src_add"
+
+        def mk_single_op_comp(
+            op_schema: Dict[str, Any], name: str, enclosing_op: Optional[str] = None
+        ) -> Dict[str, Any]:
+            boundary: Dict[str, Any] = {
+                "operands": [
+                    {"slot": {"name": "a", "variadicity": "single", "rangeVar": "r_a", "elemVar": "e_a"}, "vals": ["%a"]},
+                    {"slot": {"name": "b", "variadicity": "single", "rangeVar": "r_b", "elemVar": "e_b"}, "vals": ["%b"]},
+                ],
+                "results": [
+                    {"slot": {"name": "c", "variadicity": "single", "rangeVar": "r_c", "elemVar": "e_c"}, "vals": ["%c"]},
+                ],
+                "isSymbolTable": False,
+                "regionKind": "ssaCFG",
+            }
+            if enclosing_op is not None:
+                boundary["enclosingOp"] = enclosing_op
+            return {
+                "dialect": "user",
+                "name": name,
+                "boundary": boundary,
+                "body": {
+                    "id": "r0",
+                    "kind": "ssaCFG",
+                    "blocks": [
+                        {
+                            "id": "bb0",
+                            "args": ["%a", "%b"],
+                            "nodes": [
+                                {
+                                    "id": "n0",
+                                    "schema": op_schema,
+                                    "operandVals": [["%a"], ["%b"]],
+                                    "resultVals": [["%c"]],
+                                    "propTerms": [],
+                                    "regions": [],
+                                    "successors": [],
+                                    "discardableAttrs": [],
+                                },
+                                {
+                                    "id": "n_ret",
+                                    "schema": self.schemas["func.return"],
+                                    "operandVals": [["%c"]],
+                                    "resultVals": [],
+                                    "propTerms": [],
+                                    "regions": [],
+                                    "successors": [],
+                                    "discardableAttrs": [],
+                                },
+                            ],
+                        }
+                    ],
+                },
+            }
+
+        host = mk_single_op_comp(src_schema, "host_fn", enclosing_op="func.func")
+        lhs_src = mk_single_op_comp(src_schema, "lhs_src")
+        rhs_bad_parent = mk_single_op_comp(bad_parent_schema, "rhs_bad_parent")
+        rhs_good_alt = mk_single_op_comp(good_alt_schema, "rhs_good_alt")
+
+        # (1) Only WF-failing rule matches -> MUST NOT claim `converged = True`!
+        rep_stuck = self.kernel.greedy_rewrite(
+            host,
+            rules=[{"name": "bad_parent_rule", "lhs": lhs_src, "rhs": rhs_bad_parent}],
+            enable_dce=False,
+            max_steps=4,
+        )
+        self.assertEqual(rep_stuck["rejectedRules"], [], rep_stuck)
+        self.assertEqual(rep_stuck["stepsApplied"], 0, rep_stuck)
+        self.assertFalse(
+            rep_stuck["converged"],
+            f"Must NOT report converged=True when a match failed global WF: {rep_stuck}",
+        )
+        self.assertTrue(rep_stuck["wfReport"]["wellFormed"])
+
+        # (2) WF-failing rule FIRST + valid rule SECOND -> MUST backtrack to rule #2 and converge!
+        rep_bt = self.kernel.greedy_rewrite(
+            host,
+            rules=[
+                {"name": "bad_parent_rule", "lhs": lhs_src, "rhs": rhs_bad_parent},
+                {"name": "good_alt_rule", "lhs": lhs_src, "rhs": rhs_good_alt},
+            ],
+            enable_dce=False,
+            max_steps=4,
+        )
+        self.assertEqual(rep_bt["rejectedRules"], [], rep_bt)
+        self.assertEqual(rep_bt["appliedRules"], ["good_alt_rule"], rep_bt)
+        self.assertTrue(rep_bt["converged"], rep_bt)
+        self.assertTrue(rep_bt["wfReport"]["wellFormed"], rep_bt)
+
+        # (3) `runDialectConversion`: WF-failing morphism FIRST + valid morphism SECOND -> backtracks!
+        target = {
+            "mode": "partial",
+            "illegalOps": ["custom.src_add"],
+            "legalOps": ["custom.good_add", "func.return"],
+        }
+        morphs = [
+            {
+                "name": "morph_bad_parent",
+                "lhs": lhs_src,
+                "rhs": rhs_bad_parent,
+                "boundary": {"operandArities": [1, 1], "resultArities": [1]},
+            },
+            {
+                "name": "morph_good_alt",
+                "lhs": lhs_src,
+                "rhs": rhs_good_alt,
+                "boundary": {"operandArities": [1, 1], "resultArities": [1]},
+            },
+        ]
+        cast_schema = self.schemas["builtin.unrealized_conversion_cast"]
+        rep_conv = self.kernel.dialect_convert(host, target, morphs, cast_schema, max_steps=4)
+        self.assertEqual(rep_conv["rejectedMorphisms"], [], rep_conv)
+        self.assertTrue(rep_conv["converted"], rep_conv)
+        self.assertTrue(rep_conv["fullyLegal"], rep_conv)
+        self.assertEqual(rep_conv["appliedMorphisms"], ["morph_good_alt"], rep_conv)
+        self.assertTrue(rep_conv["wfReport"]["wellFormed"], rep_conv)
+
 
 if __name__ == "__main__":
     unittest.main()

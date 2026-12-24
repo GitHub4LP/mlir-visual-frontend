@@ -296,8 +296,8 @@ class EssenceSession:
                 rhs_mlir = item["rhs"]
                 prop_transforms = item.get("propTransforms", [])
                 boundary: Dict[str, Any] = {
-                    "operandArities": item["operandArities"],
-                    "resultArities": item["resultArities"],
+                    "operandArities": item.get("operandArities", []),
+                    "resultArities": item.get("resultArities", []),
                 }
                 for opt_k in (
                     "changesTypes",
@@ -310,12 +310,14 @@ class EssenceSession:
                 ):
                     if opt_k in item and item[opt_k] is not None:
                         boundary[opt_k] = item[opt_k]
+                type_converter = item.get("typeConverter")
             else:
                 mname, lhs_mlir, rhs_mlir, op_arities, res_arities = item
                 boundary = {
                     "operandArities": op_arities,
                     "resultArities": res_arities,
                 }
+                type_converter = None
             lhs, _ = parse_mlir_func(lhs_mlir, schemas)
             rhs, r_vtypes = parse_mlir_func(rhs_mlir, schemas)
             rhs_op_flat = [v for o in rhs["boundary"]["operands"] for v in o["vals"]]
@@ -327,6 +329,8 @@ class EssenceSession:
                 "rhs": rhs,
                 "boundary": boundary,
             }
+            if type_converter is not None:
+                mobj["typeConverter"] = type_converter
             if prop_transforms:
                 mobj["propTransforms"] = prop_transforms
             morph_objs.append(mobj)
