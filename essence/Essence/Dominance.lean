@@ -1,6 +1,7 @@
 import Mathlib.Order.Lattice
 import Mathlib.Data.Finset.Card
 import Essence.IR
+import Essence.Verdict
 
 /-!
 # MLIR Essence — Propositional CFG Path Dominance, Completeness & Cross-Region Hierarchy (`Essence.Dominance`)
@@ -641,6 +642,61 @@ theorem DominatesAcrossRegions.trans_ssaCFG_left {domReg targetReg : IRRegion}
       rw [hk] at hdom ⊢
       exact BlockDominatesInSSACFG.trans hab hdom
 
+-- ============================================================================
+-- 7. Multi-Exit Block Boundary Output Visibility (Three-Valued Judgment)
+-- ============================================================================
+
+/-- Propositional multi-exit boundary output visibility:
+    `r` has at least one exit block, and `defBlk` dominates EVERY exit block of `r`. -/
+def BoundaryOutputVisibleAtAllExits (r : IRRegion) (defBlk : BlockId) : Prop :=
+  (∃ eb ∈ r.blocks, isExitBlock eb = true) ∧
+  ∀ eb ∈ r.blocks, isExitBlock eb = true → BlockDominatesInRegion r defBlk eb.id
+
+theorem checkBoundaryOutputVisibility_no_exit_unknown (r : IRRegion) (defBlk : BlockId)
+    (h : exitBlocks r = []) :
+    checkBoundaryOutputVisibility r defBlk = .unknown := by
+  simp [checkBoundaryOutputVisibility, h]
+
+/-- **Soundness of Multi-Exit Boundary Output Visibility**:
+    Under unique block IDs, whenever `checkBoundaryOutputVisibility r defBlk = .accept`,
+    `r` has at least one exit block and `defBlk` propositionally dominates every exit
+    block of `r`. -/
+theorem checkBoundaryOutputVisibility_accept_sound (r : IRRegion)
+    (hnd : (r.blocks.map (·.id)).Nodup) (defBlk : BlockId)
+    (h : checkBoundaryOutputVisibility r defBlk = .accept) :
+    BoundaryOutputVisibleAtAllExits r defBlk := by
+  unfold checkBoundaryOutputVisibility at h
+  dsimp only at h
+  cases hex : exitBlocks r with
+  | nil =>
+      rw [hex] at h
+      cases h
+  | cons e0 es =>
+      rw [hex] at h
+      dsimp only at h
+      cases hhasDef : r.blocks.any (fun b => b.id == defBlk) with
+      | false =>
+          simp [hhasDef] at h
+      | true =>
+          have ha : ∃ blk ∈ r.blocks, blk.id = defBlk := by
+            rcases List.any_eq_true.mp hhasDef with ⟨blk, hblk, heq⟩
+            exact ⟨blk, hblk, beq_iff_eq.mp heq⟩
+          constructor
+          · have he0 : e0 ∈ exitBlocks r := by rw [hex]; simp
+            simp only [exitBlocks, List.mem_filter] at he0
+            exact ⟨e0, he0.1, he0.2⟩
+          · intro eb heb hexit
+            apply blockDominates_region_sound r hnd defBlk eb.id ha ⟨eb, heb, rfl⟩
+            intro hkind
+            simp only [hhasDef, hkind, Bool.true_and] at h
+            cases hall : (e0 :: es).all (fun eb => blockDominates (computeDominators r) defBlk eb.id) with
+            | false => simp [hall] at h
+            | true =>
+                have hmem : eb ∈ e0 :: es := by
+                  rw [← hex]
+                  simp [exitBlocks, heb, hexit]
+                exact List.all_eq_true.mp hall eb hmem
+
 -- Axiom audit for Essence.Dominance (strictly [propext, Classical.choice, Quot.sound])
 #print axioms Speculatability.meet_eq_inf
 #print axioms BlockDominatesInSSACFG.refl
@@ -654,5 +710,7 @@ theorem DominatesAcrossRegions.trans_ssaCFG_left {domReg targetReg : IRRegion}
 #print axioms blockDominates_region_sound
 #print axioms DominatesAcrossRegions.refl
 #print axioms DominatesAcrossRegions.trans_ssaCFG_left
+#print axioms checkBoundaryOutputVisibility_no_exit_unknown
+#print axioms checkBoundaryOutputVisibility_accept_sound
 
 end Essence

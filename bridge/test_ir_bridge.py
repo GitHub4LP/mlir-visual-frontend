@@ -6,6 +6,7 @@ Feeds real `.mlir` assembly text through `mlir.ir.Module.parse` -> `mlir_ir_brid
 
 from __future__ import annotations
 
+import copy
 import unittest
 from typing import Dict, List
 
@@ -368,6 +369,8 @@ module {
 """
         _, _, st = parse_mlir_with_status(src_semi, self.schemas, func_name="semi")
         self.assertEqual(st["status"], "opaque_boundary")
+        self.assertTrue(st["declarationExact"])
+        self.assertFalse(st["bodyModeled"])
         self.assertTrue(any(e["kind"] == "opaque_affine_attr" and e["attr"] == "semi" for e in st["events"]))
         self.assertTrue(st["reconciled"])
         self.assertEqual(st["silentDrops"], 0)
@@ -379,6 +382,109 @@ module {
         self.assertEqual(inv["sourceRegions"], inv["emittedRegions"])
         self.assertEqual(inv["sourceSuccessors"], inv["emittedSuccessors"])
         self.assertEqual(inv["unaccountedCount"], 0)
+
+    def test_07_multi_exit_boundary_visibility_and_generic_callable(self) -> None:
+        """Multi-exit direct SSA boundary output not dominating all exits fails WF,
+        while custom CallableOpInterface ops parse without hardcoding `func.func`."""
+        # 1) Multi-exit CFG with non-ReturnLike exits where boundary output `%r1` is only in ^bb1
+        comp = {
+            "dialect": "custom",
+            "name": "bad_multi_exit",
+            "boundary": {
+                "operands": [
+                    {"slot": {"name": "c", "variadicity": "single", "rangeVar": "rc", "elemVar": "ec"}, "vals": ["%c"]},
+                    {"slot": {"name": "a", "variadicity": "single", "rangeVar": "ra", "elemVar": "ea"}, "vals": ["%a"]},
+                ],
+                "results": [
+                    {"slot": {"name": "out", "variadicity": "single", "rangeVar": "ro", "elemVar": "eo"}, "vals": ["%r1"]},
+                ],
+                "properties": [],
+                "regions": [],
+                "successors": [],
+                "isSymbolTable": False,
+                "regionKind": "ssaCFG",
+            },
+            "body": {
+                "id": "r0",
+                "kind": "ssaCFG",
+                "blocks": [
+                    {
+                        "id": "bb0",
+                        "args": ["%c", "%a"],
+                        "nodes": [{
+                            "id": "br0",
+                            "schema": self.schemas["cf.cond_br"],
+                            "operandVals": [["%c"], [], []],
+                            "resultVals": [],
+                            "propTerms": [],
+                            "regions": [],
+                            "successors": [
+                                {"blockId": "bb1", "args": []},
+                                {"blockId": "bb2", "args": []},
+                            ],
+                        }],
+                    },
+                    {
+                        "id": "bb1",
+                        "args": [],
+                        "nodes": [{
+                            "id": "add1",
+                            "schema": self.schemas["arith.addi"],
+                            "operandVals": [["%a"], ["%a"]],
+                            "resultVals": [["%r1"]],
+                            "propTerms": [],
+                            "regions": [],
+                            "successors": [],
+                        }],
+                    },
+                    {
+                        "id": "bb2",
+                        "args": [],
+                        "nodes": [{
+                            "id": "add2",
+                            "schema": self.schemas["arith.addi"],
+                            "operandVals": [["%a"], ["%a"]],
+                            "resultVals": [["%r2"]],
+                            "propTerms": [],
+                            "regions": [],
+                            "successors": [],
+                        }],
+                    },
+                ],
+            },
+        }
+        rep = self.kernel.derive(comp)
+        self.assertFalse(rep["wellFormed"])
+        self.assertTrue(
+            any("does not dominate all exit blocks" in d.get("message", "") for d in rep.get("wfDiagnostics", []))
+        )
+
+        # 2) Generic callable op + custom ReturnLike terminator parsed via modeled mechanisms
+        #    (no `func.func` / `func.return` op-name hardcoding)
+        custom_fn_schema = copy.deepcopy(self.schemas["func.func"])
+        custom_fn_schema["dialect"] = "my_lang"
+        custom_fn_schema["name"] = "def"
+        custom_ret_schema = copy.deepcopy(self.schemas["func.return"])
+        custom_ret_schema["dialect"] = "my_lang"
+        custom_ret_schema["name"] = "ret"
+        custom_ret_schema["mechanisms"]["placement"]["hasParent"] = None
+        ext_schemas = dict(self.schemas)
+        ext_schemas["my_lang.def"] = custom_fn_schema
+        ext_schemas["my_lang.ret"] = custom_ret_schema
+        custom_src = """
+module {
+  "my_lang.def"() ({
+  ^bb0(%x: i32):
+    %y = arith.addi %x, %x : i32
+    "my_lang.ret"(%y) : (i32) -> ()
+  }) {sym_name = "double_it", function_type = (i32) -> i32} : () -> ()
+}
+"""
+        parsed_comp, _ = parse_mlir_func(custom_src, ext_schemas, func_name="double_it")
+        self.assertEqual(parsed_comp["name"], "double_it")
+        parsed_rep = self.kernel.derive(parsed_comp)
+        self.assertTrue(parsed_rep["wellFormed"])
+        self.assertFalse(parsed_rep["unsat"])
 
 
 if __name__ == "__main__":

@@ -704,19 +704,76 @@ private def findRuleMatchesInBlock (rules : List GraphRewrite) (stepTag : String
           collectPos (idx + 1) fuel out'
     acc ++ collectPos 0 blkNodes.length []) []
 
+/-- Six-state honest engine classification:
+    - `converged`: certified fixed point / full target legality with zero cast residue;
+    - `blocked`: initial WF failed, or remaining candidates all failed WF / legality;
+    - `castResidue`: conversion finished with remaining `builtin.unrealized_conversion_cast`;
+    - `partialProgress`: step budget exhausted after applying at least one certified step;
+    - `fuelExhausted`: step budget exhausted before any step while candidates remained;
+    - `skipped`: no applicable rules / DCE enabled (vacuous run is not convergence). -/
+inductive EngineStatus where
+  | converged
+  | blocked
+  | castResidue
+  | partialProgress
+  | fuelExhausted
+  | skipped
+  deriving DecidableEq, Repr
+
+def EngineStatus.toString : EngineStatus → String
+  | .converged       => "converged"
+  | .blocked         => "blocked"
+  | .castResidue     => "castResidue"
+  | .partialProgress => "partialProgress"
+  | .fuelExhausted   => "fuelExhausted"
+  | .skipped         => "skipped"
+
+/-- Official MLIR Token discipline: token values carry synchronization identity as semantics,
+    so token-producing operations MUST NOT be constant-folded or eliminated by pure DCE. -/
+def isTokenTypeTerm : Term → Bool
+  | .ctor _ name _ => name == "token" || name.endsWith ".token"
+  | _              => false
+
+/-- Conservative check whether a `TermConstraint` may denote an MLIR token type. -/
+def isTokenTermConstraint : TermConstraint → Bool
+  | .eqConst t      => isTokenTypeTerm t
+  | .base _ name    => name == "token" || name.endsWith ".token"
+  | .allOf cs       => cs.any isTokenTermConstraint
+  | .anyOf cs       => cs.any isTokenTermConstraint
+  | _               => false
+
+/-- Whether any result slot of `n` is constrained to a token type. -/
+def nodeProducesToken (n : IRNode) : Bool :=
+  n.schema.results.any fun slot =>
+    match slot.elemVar? with
+    | none => false
+    | some ev =>
+        n.schema.formula.core.any fun c =>
+          match c with
+          | .termSat v tc => v == ev && isTokenTermConstraint tc
+          | _             => false
+
+/-- Predicate deciding whether node `n` is eligible for pure DCE in a block:
+    must be recursively pure, non-terminator, NOT a token producer, and have all results unused. -/
+def isDeadPureEligible (n : IRNode) (otherUses : List ValueId) : Bool :=
+  isNodeEffectivelyPure n &&
+  !n.schema.mechanisms.placement.isTerminator &&
+  !nodeProducesToken n &&
+  (nodeAllResults n).all (fun v => !otherUses.contains v)
+
+theorem isDeadPureEligible_false_of_token (n : IRNode) (otherUses : List ValueId)
+    (htok : nodeProducesToken n = true) :
+    isDeadPureEligible n otherUses = false := by
+  simp [isDeadPureEligible, htok]
+
 /-- Enumerate all dead `Pure` non-terminator eliminations in a block. -/
 private def collectDeadPureElimsInBlock (blkNodes : List IRNode) (outerUsedVals : List ValueId) :
     List (String × List IRNode) :=
   let rec go (prefixNodes : List IRNode) : List IRNode → List (String × List IRNode)
     | [] => []
     | n :: rest =>
-        let resVs := nodeAllResults n
         let otherUses := collectUsedValsNodes prefixNodes ++ collectUsedValsNodes rest ++ outerUsedVals
-        let isDeadPure :=
-          isNodeEffectivelyPure n &&
-          !n.schema.mechanisms.placement.isTerminator &&
-          resVs.all (fun v => !otherUses.contains v)
-        let here := if isDeadPure then [("dce", prefixNodes ++ rest)] else []
+        let here := if isDeadPureEligible n otherUses then [("dce", prefixNodes ++ rest)] else []
         here ++ go (prefixNodes ++ [n]) rest
   go [] blkNodes
 
@@ -806,6 +863,7 @@ private theorem pickFirstWFCandidate_wf (cur : CompositeDef) :
 
 /-- Structured report returned by the Lean 4 Greedy Pattern Rewrite Driver. -/
 structure GreedyRewriteReport where
+  status        : EngineStatus := .blocked
   converged     : Bool
   stepsApplied  : Nat
   appliedRules  : List String
@@ -818,14 +876,16 @@ private def greedyRewriteLoop (certified : List GraphRewrite) (enableDCE : Bool)
     (boundaryRes : List ValueId) (rejected : List String) :
     Nat → Nat → CompositeDef → WFReport → List String → GreedyRewriteReport
   | 0, step, cur, curWF, applied =>
-      { converged := false, stepsApplied := step, appliedRules := applied,
+      { status := if step > 0 then .partialProgress else .fuelExhausted
+        converged := false, stepsApplied := step, appliedRules := applied,
         rejectedRules := rejected, host := cur, wfReport := curWF }
   | fuel' + 1, step, cur, curWF, applied =>
       let cands := collectRewritesInRegion certified enableDCE s!"g{step}" boundaryRes cur.body
       match cands with
       | [] =>
           -- True fixed point: zero matching rule or DCE candidates remain.
-          { converged := true, stepsApplied := step, appliedRules := applied,
+          { status := .converged
+            converged := true, stepsApplied := step, appliedRules := applied,
             rejectedRules := rejected, host := cur, wfReport := curWF }
       | _ :: _ =>
           match pickFirstWFCandidate cur cands with
@@ -833,23 +893,27 @@ private def greedyRewriteLoop (certified : List GraphRewrite) (enableDCE : Bool)
               greedyRewriteLoop certified enableDCE boundaryRes rejected fuel' (step + 1) cand candWF (applied ++ [rname])
           | none =>
               -- All remaining candidates failed global WF: do NOT falsely report converged!
-              { converged := false, stepsApplied := step, appliedRules := applied,
+              { status := .blocked
+                converged := false, stepsApplied := step, appliedRules := applied,
                 rejectedRules := rejected, host := cur, wfReport := curWF }
 
 /-- **Pure Lean 4 Certified Greedy Fixed-Point Rewrite Driver (`runGreedyRewrites`)**:
     1. Pre-certifies every rule via `checkGraphRewrite` (rejecting any unsound rule);
     2. Iteratively matches & rewrites subgraphs across arbitrary nested regions (plus optional
-       certified `Pure` DCE) up to `maxSteps` until fixed-point convergence;
+       certified `Pure` non-token DCE) up to `maxSteps` until fixed-point convergence;
     3. Backtracks past any candidate that fails global `diagnoseCompositeWF`, and reports
-       `converged = true` ONLY when zero matching candidates remain. -/
+       `status = .converged` (`converged = true`) ONLY when zero matching candidates remain. -/
 def runGreedyRewrites (host : CompositeDef) (rules : List GraphRewrite)
     (enableDCE : Bool := true) (maxSteps : Nat := 16) : GreedyRewriteReport :=
   let certified := rules.filter (fun rw => (checkGraphRewrite rw).valid)
   let rejected  := (rules.filter (fun rw => !(checkGraphRewrite rw).valid)).map (·.name)
   let initWF := diagnoseCompositeWF host
   if !initWF.wellFormed then
-    { converged := false, stepsApplied := 0, appliedRules := [], rejectedRules := rejected,
-      host := host, wfReport := initWF }
+    { status := .blocked, converged := false, stepsApplied := 0, appliedRules := [],
+      rejectedRules := rejected, host := host, wfReport := initWF }
+  else if certified.isEmpty && !enableDCE then
+    { status := .skipped, converged := false, stepsApplied := 0, appliedRules := [],
+      rejectedRules := rejected, host := host, wfReport := initWF }
   else
     let boundaryRes := host.boundary.results.foldl (fun acc (_, vs) => acc ++ vs) []
     greedyRewriteLoop certified enableDCE boundaryRes rejected maxSteps 0 host initWF []
@@ -897,17 +961,24 @@ theorem runGreedyRewrites_sound (host : CompositeDef) (rules : List GraphRewrite
       simp only [List.mem_map, List.mem_filter, Bool.not_eq_true'] at hr
       rcases hr with ⟨rw, ⟨hmem, hbad⟩, rfl⟩
       exact ⟨rw, hmem, rfl, hbad⟩
-  · have hloop := greedyRewriteLoop_sound
-      (rules.filter (fun rw => (checkGraphRewrite rw).valid)) enableDCE
-      (host.boundary.results.foldl (fun acc (_, vs) => acc ++ vs) [])
-      ((rules.filter (fun rw => !(checkGraphRewrite rw).valid)).map (·.name))
-      maxSteps 0 host (diagnoseCompositeWF host) [] hwf
-    refine ⟨hloop.1, ?_⟩
-    intro rname hr
-    rw [hloop.2] at hr
-    simp only [List.mem_map, List.mem_filter, Bool.not_eq_true'] at hr
-    rcases hr with ⟨rw, ⟨hmem, hbad⟩, rfl⟩
-    exact ⟨rw, hmem, rfl, hbad⟩
+  · split
+    · constructor
+      · exact hwf
+      · intro rname hr
+        simp only [List.mem_map, List.mem_filter, Bool.not_eq_true'] at hr
+        rcases hr with ⟨rw, ⟨hmem, hbad⟩, rfl⟩
+        exact ⟨rw, hmem, rfl, hbad⟩
+    · have hloop := greedyRewriteLoop_sound
+        (rules.filter (fun rw => (checkGraphRewrite rw).valid)) enableDCE
+        (host.boundary.results.foldl (fun acc (_, vs) => acc ++ vs) [])
+        ((rules.filter (fun rw => !(checkGraphRewrite rw).valid)).map (·.name))
+        maxSteps 0 host (diagnoseCompositeWF host) [] hwf
+      refine ⟨hloop.1, ?_⟩
+      intro rname hr
+      rw [hloop.2] at hr
+      simp only [List.mem_map, List.mem_filter, Bool.not_eq_true'] at hr
+      rcases hr with ⟨rw, ⟨hmem, hbad⟩, rfl⟩
+      exact ⟨rw, hmem, rfl, hbad⟩
 
 private theorem greedyRewriteLoop_converged_no_matches
     (certified : List GraphRewrite) (enableDCE : Bool) (boundaryRes : List ValueId)
@@ -952,9 +1023,56 @@ theorem runGreedyRewrites_converged_no_matches (host : CompositeDef) (rules : Li
   split at hconv
   · simp at hconv
   · rename_i hwf
-    split
-    · exact absurd ‹_› hwf
-    · exact greedyRewriteLoop_converged_no_matches _ _ _ _ _ _ _ _ _ hconv
+    split at hconv
+    · simp at hconv
+    · rename_i hskip
+      simp only [hwf, hskip, ↓reduceIte]
+      exact greedyRewriteLoop_converged_no_matches _ _ _ _ _ _ _ _ _ hconv
 
+private theorem greedyRewriteLoop_status_converged_iff
+    (certified : List GraphRewrite) (enableDCE : Bool) (boundaryRes : List ValueId)
+    (rejected : List String) (fuel step : Nat) (cur : CompositeDef) (curWF : WFReport)
+    (applied : List String) :
+    (greedyRewriteLoop certified enableDCE boundaryRes rejected fuel step cur curWF applied).status = .converged ↔
+    (greedyRewriteLoop certified enableDCE boundaryRes rejected fuel step cur curWF applied).converged = true := by
+  induction fuel generalizing step cur curWF applied with
+  | zero =>
+      unfold greedyRewriteLoop
+      split <;> simp
+  | succ f' ih =>
+      unfold greedyRewriteLoop
+      dsimp only
+      cases collectRewritesInRegion certified enableDCE s!"g{step}" boundaryRes cur.body with
+      | nil => simp
+      | cons c cs =>
+          cases pickFirstWFCandidate cur (c :: cs) with
+          | none => simp
+          | some hit => exact ih _ _ _ _
+
+/-- **Honest 6-State Status Characterization for `runGreedyRewrites`**:
+    `rep.status = .converged` if and only if `rep.converged = true` (so `.blocked`,
+    `.skipped`, `.partialProgress`, and `.fuelExhausted` can never masquerade as converged). -/
+theorem runGreedyRewrites_status_converged_iff (host : CompositeDef) (rules : List GraphRewrite)
+    (enableDCE : Bool) (maxSteps : Nat) :
+    (runGreedyRewrites host rules enableDCE maxSteps).status = .converged ↔
+    (runGreedyRewrites host rules enableDCE maxSteps).converged = true := by
+  unfold runGreedyRewrites
+  dsimp only
+  split
+  · simp
+  · split
+    · simp
+    · exact greedyRewriteLoop_status_converged_iff _ _ _ _ _ _ _ _ _
+
+theorem runGreedyRewrites_blocked_not_converged (host : CompositeDef) (rules : List GraphRewrite)
+    (enableDCE : Bool) (maxSteps : Nat)
+    (hblk : (runGreedyRewrites host rules enableDCE maxSteps).status = .blocked) :
+    (runGreedyRewrites host rules enableDCE maxSteps).converged = false := by
+  cases hc : (runGreedyRewrites host rules enableDCE maxSteps).converged with
+  | false => rfl
+  | true =>
+      have hconv := (runGreedyRewrites_status_converged_iff host rules enableDCE maxSteps).mpr hc
+      rw [hblk] at hconv
+      cases hconv
 
 end Essence

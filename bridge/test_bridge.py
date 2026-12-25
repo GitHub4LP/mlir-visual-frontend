@@ -583,6 +583,13 @@ class TestOdsToEssenceBridge(unittest.TestCase):
         hc_audit = audit_schema_import(handcrafted)
         self.assertFalse(hc_audit["reconciled"])
 
+        # Two-axis exactness via Lean 4 kernel (`audit-import`): unrecognized reason fails closed onto `declaration`
+        unknown_opq = copy.deepcopy(schemas25["arith.addi"])
+        unknown_opq["formula"]["opaques"].append({"id": "unrecognized_kind:x", "args": []})
+        u_audit = audit_schema_import(unknown_opq)
+        self.assertFalse(u_audit["declarationExact"])
+        self.assertNotEqual(u_audit["status"], "exact")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

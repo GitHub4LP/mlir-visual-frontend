@@ -39,6 +39,7 @@ namespace Essence
 #print axioms runGreedyRewrites_sound
 #print axioms runGreedyRewrites_converged_no_matches
 #print axioms TypeConverterSpec.induceBoundary_id
+#print axioms BoundaryMorphism.toTau_identity_relEquiv
 #print axioms runDialectConversion_sound
 #print axioms isNodeEffectivelyPure_iff
 #print axioms matchSingleNode_extends
@@ -63,8 +64,18 @@ namespace Essence
 #print axioms context_plug_preserves_placement_deep
 #print axioms context_plug_preserves_L4_deep
 #print axioms context_plug_preserves_L3_placement_L4
+#print axioms checkRegionWF_L1_scope_congr
+#print axioms context_plug_preserves_L1_ssaCFG
+#print axioms context_plug_preserves_L1_graphRegion
+#print axioms context_plug_preserves_L1
 #print axioms context_plug_preserves_L1_singleBlock
+#print axioms context_plug_preserves_L5_deep
+#print axioms context_plug_preserves_checkCompositeWF
 #print axioms castRoundTripLegal_sound
+#print axioms isDeadPureEligible_false_of_token
+#print axioms runGreedyRewrites_status_converged_iff
+#print axioms runGreedyRewrites_blocked_not_converged
+#print axioms runDialectConversion_status_converged_sound
 
 
 end Essence

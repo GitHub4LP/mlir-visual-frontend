@@ -261,6 +261,34 @@ def runDialectConvertCLI : IO UInt32 := do
           IO.println (toJson rep).compress
           return 0
 
+def runAuditImport : IO UInt32 := do
+  let raw ← readAllStdin
+  match Json.parse raw with
+  | .error e =>
+      IO.eprintln s!"JSON parse error: {e}"
+      return 1
+  | .ok j =>
+      match j with
+      | .arr elems =>
+          let mut out : Array Json := #[]
+          for elem in elems do
+            match (fromJson? elem : Except String TwoAxisStatus) with
+            | .error e =>
+                IO.eprintln s!"TwoAxisStatus decode error: {e}"
+                return 1
+            | .ok st =>
+                out := out.push (toJson st)
+          IO.println (Json.arr out).compress
+          return 0
+      | _ =>
+          match (fromJson? j : Except String TwoAxisStatus) with
+          | .error e =>
+              IO.eprintln s!"TwoAxisStatus decode error: {e}"
+              return 1
+          | .ok st =>
+              IO.println (toJson st).compress
+              return 0
+
 def main (args : List String) : IO UInt32 := do
   match args with
   | [] | ["selftest"] => runSelftest
@@ -280,6 +308,7 @@ def main (args : List String) : IO UInt32 := do
   | ["apply-rewrite"] => runApplyRewrite 8
   | ["greedy-rewrite"] => runGreedyRewriteCLI
   | ["dialect-convert"] => runDialectConvertCLI
+  | ["audit-import"] => runAuditImport
   | _ =>
-      IO.eprintln "Usage: essence_cli [selftest | derive [--rounds N] | check-wf | inspect-schemas | refine | connectable | check-rewrite | check-morphism | apply-rewrite | greedy-rewrite | dialect-convert]"
+      IO.eprintln "Usage: essence_cli [selftest | derive [--rounds N] | check-wf | inspect-schemas | refine | connectable | check-rewrite | check-morphism | apply-rewrite | greedy-rewrite | dialect-convert | audit-import]"
       return 2

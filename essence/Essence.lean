@@ -1,5 +1,7 @@
 import Essence.Term
 import Essence.IR
+import Essence.Verdict
+import Essence.Tau
 import Essence.Dominance
 import Essence.Unify
 import Essence.MetaTheory

@@ -387,6 +387,7 @@ end
 
 /-- Structured report returned by the Lean 4 Executable Dialect Conversion Driver. -/
 structure DialectConversionReport where
+  status              : EngineStatus            := .blocked
   converted           : Bool
   fullyLegal          : Bool
   castFree            : Bool
@@ -1073,6 +1074,20 @@ private theorem initConversionState_wf_preserved (host : CompositeDef) (targetSp
       · exact hwf
   · exact hwf
 
+private def conversionEngineStatus (ok cfree legal atomic : Bool) (steps : Nat) : EngineStatus :=
+  if ok && cfree then .converged
+  else if ok && !cfree then .castResidue
+  else if !cfree && legal then .castResidue
+  else if steps > 0 && !atomic then .partialProgress
+  else .blocked
+
+private theorem conversionEngineStatus_converged (ok cfree legal atomic : Bool) (steps : Nat)
+    (h : conversionEngineStatus ok cfree legal atomic steps = .converged) :
+    ok = true ∧ cfree = true := by
+  unfold conversionEngineStatus at h
+  cases ok <;> cases cfree <;> cases legal <;> cases atomic <;> simp at h ⊢
+  all_goals (split at h <;> cases h)
+
 /-- **Pure Lean 4 Executable Dialect & Type Conversion Driver (`runDialectConversion`)**:
     1. Pre-certifies all `GraphMorphism` patterns via `checkGraphMorphism`;
     2. Optionally performs universal function/composite boundary signature conversion
@@ -1093,7 +1108,7 @@ def runDialectConversion (host : CompositeDef) (targetSpec : ConversionTargetSpe
   let initWF    := diagnoseCompositeWF host
   if !initWF.wellFormed then
     let initTgt := (targetForHost targetSpec host).1
-    { converted := false, fullyLegal := initTgt.isRegionFullyLegal host.body,
+    { status := .blocked, converted := false, fullyLegal := initTgt.isRegionFullyLegal host.body,
       castFree := countUnrealizedCastsRegion host.body == 0,
       rolledBack := targetSpec.atomic,
       stepsApplied := 0, castsCancelled := 0, appliedMorphisms := [],
@@ -1113,8 +1128,11 @@ def runDialectConversion (host : CompositeDef) (targetSpec : ConversionTargetSpe
     let cfree := countUnrealizedCastsRegion finalHost.body == 0
     let rem   := collectIllegalOpsRegion finalTgt finalHost.body
     let ok    := finalWF.wellFormed && legal
+    let finalStatus : EngineStatus :=
+      conversionEngineStatus ok cfree legal targetSpec.atomic convRes.2.2.1
     if targetSpec.atomic && !ok then
-      { converted           := false
+      { status              := .blocked
+        converted           := false
         fullyLegal          := legal
         castFree            := cfree
         rolledBack          := true
@@ -1127,7 +1145,8 @@ def runDialectConversion (host : CompositeDef) (targetSpec : ConversionTargetSpe
         host                := host
         wfReport            := initWF }
     else
-      { converted           := ok
+      { status              := finalStatus
+        converted           := ok
         fullyLegal          := legal
         castFree            := cfree
         rolledBack          := false
@@ -1310,5 +1329,36 @@ theorem convertOneCfgBlockInList_preserves_blocks_len (typeRules : List TypeConv
               (convertOneCfgBlockStep valDom castSchema pfx tbi tblk.id convArgs)
               ((b0 :: b1 :: rest').zipIdx) [] []
             simpa [List.length_zipIdx] using hlen
+
+/-- **Honest 6-State Convergence Soundness for `runDialectConversion`**:
+    Whenever `runDialectConversion` reports `status = .converged`, the result is
+    simultaneously converted, deeply well-formed, 100% target-legal, AND strictly
+    cast-free (`castFree = true`, so cast residue can never report `converged`). -/
+theorem runDialectConversion_status_converged_sound (host : CompositeDef)
+    (targetSpec : ConversionTargetSpec) (morphisms : List GraphMorphism)
+    (castSchema : OpSchema) (maxSteps : Nat)
+    (hconv : (runDialectConversion host targetSpec morphisms castSchema maxSteps).status = .converged) :
+    let rep := runDialectConversion host targetSpec morphisms castSchema maxSteps
+    rep.converted = true ∧ rep.castFree = true ∧
+    checkCompositeWF rep.host = true ∧
+    (targetForHost targetSpec rep.host).1.isRegionFullyLegal rep.host.body = true := by
+  dsimp only
+  have hok_cf : (runDialectConversion host targetSpec morphisms castSchema maxSteps).converted = true ∧
+      (runDialectConversion host targetSpec morphisms castSchema maxSteps).castFree = true := by
+    unfold runDialectConversion at hconv ⊢
+    dsimp only at hconv ⊢
+    split at hconv
+    · cases hconv
+    · rename_i hinit
+      split
+      · exact absurd ‹_› hinit
+      · split at hconv
+        · cases hconv
+        · rename_i hnoRb
+          split
+          · exact absurd ‹_› hnoRb
+          · exact conversionEngineStatus_converged _ _ _ _ _ hconv
+  have hsound := runDialectConversion_sound host targetSpec morphisms castSchema maxSteps hok_cf.1
+  exact ⟨hok_cf.1, hok_cf.2, hsound.1, hsound.2⟩
 
 end Essence

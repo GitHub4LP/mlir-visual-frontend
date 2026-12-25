@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import mlir.ir as ir
 
 from ods_to_essence import (
+    EssenceKernel,
     tc_eq_const,
     term_atom,
     term_ctor,
@@ -528,7 +529,8 @@ class _IRLowerer:
         self.emitted_successors: int = 0
 
     def import_status(self) -> Dict[str, Any]:
-        """Return unified IR import fidelity status with genuine source-vs-emitted reconciliation."""
+        """Return unified IR import fidelity status with genuine source-vs-emitted reconciliation,
+        delegating two-axis exactness (`declarationExact` vs `bodyModeled`) to the Lean 4 kernel."""
         unaccounted = (
             max(0, self.source_ops - self.emitted_ops)
             + max(0, self.source_operands - self.emitted_operands)
@@ -537,14 +539,26 @@ class _IRLowerer:
             + max(0, self.source_regions - self.emitted_regions)
             + max(0, self.source_successors - self.emitted_successors)
         )
-        if self.fallback_ops:
-            status = "fallback"
-        elif self.opaque_nodes > 0 or self.import_events:
-            status = "opaque_boundary"
-        else:
-            status = "exact"
+        downgrade_events: List[Dict[str, str]] = [
+            {"kind": str(ev.get("kind", "unknown")), "detail": str(ev.get("attr") or ev.get("op") or "")}
+            for ev in self.import_events
+        ]
+        if self.opaque_nodes > 0:
+            downgrade_events.append({
+                "kind": "opaque_verifier_body",
+                "detail": f"opaque_nodes={self.opaque_nodes}",
+            })
+        verdict = EssenceKernel().audit_import({
+            "events": downgrade_events,
+            "hasFallback": bool(self.fallback_ops),
+            "unaccountedCount": unaccounted,
+        })
         return {
-            "status": status,
+            "status": verdict["status"],
+            "declarationExact": verdict["declarationExact"],
+            "bodyModeled": verdict["bodyModeled"],
+            "declarationReasons": verdict["declarationReasons"],
+            "bodyReasons": verdict["bodyReasons"],
             "fallbackOps": list(dict.fromkeys(self.fallback_ops)),
             "opaqueNodeCount": self.opaque_nodes,
             "events": list(self.import_events),
@@ -858,6 +872,18 @@ def mlir_module_to_composite(
     return comp, lowerer.val_types
 
 
+def _is_callable_func_op(op: Any, schemas: Dict[str, Dict[str, Any]]) -> bool:
+    """Identify a callable function operation via its modeled `Callable`/`FunctionOpInterface`
+    mechanism (`mechanisms.symbol.callable`), falling back structurally to `sym_name` +
+    `function_type` + region when the op's schema is not in `schemas`."""
+    if len(op.operation.regions) == 0:
+        return False
+    sc = schemas.get(op.operation.name)
+    if sc is not None:
+        return sc.get("mechanisms", {}).get("symbol", {}).get("callable") is not None
+    return "sym_name" in op.operation.attributes and "function_type" in op.operation.attributes
+
+
 def parse_mlir_func(
     mlir_src: str,
     schemas: Dict[str, Dict[str, Any]],
@@ -865,18 +891,18 @@ def parse_mlir_func(
     *,
     preserve_concrete_types: bool = False,
 ) -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]]]:
-    """Parse MLIR assembly text and convert the selected `func.func` to an Essence `CompositeDef`."""
+    """Parse MLIR assembly text and convert the selected callable op to an Essence `CompositeDef`."""
     with ir.Context() as ctx:
         ctx.allow_unregistered_dialects = True
         mod = ir.Module.parse(mlir_src)
         for op in mod.body.operations:
-            if op.operation.name == "func.func":
-                sname = str(_downcast_ir(op.operation.attributes["sym_name"]).value)
+            if _is_callable_func_op(op, schemas):
+                sname = str(_downcast_ir(op.operation.attributes["sym_name"]).value) if "sym_name" in op.operation.attributes else "anon"
                 if func_name is None or sname == func_name:
                     return mlir_func_to_composite(
                         op, schemas, preserve_concrete_types=preserve_concrete_types
                     )
-        raise ValueError(f"func.func {func_name!r} not found in MLIR module")
+        raise ValueError(f"callable op {func_name!r} not found in MLIR module")
 
 
 def parse_mlir_module(
@@ -923,13 +949,13 @@ def parse_mlir_with_status(
             }
             return comp, lowerer.val_types, lowerer.import_status()
         for op in mod.body.operations:
-            if op.operation.name == "func.func":
-                sname = str(_downcast_ir(op.operation.attributes["sym_name"]).value)
+            if _is_callable_func_op(op, schemas):
+                sname = str(_downcast_ir(op.operation.attributes["sym_name"]).value) if "sym_name" in op.operation.attributes else "anon"
                 if func_name is None or sname == func_name:
                     return _mlir_func_to_composite_with_status(
                         op, schemas, preserve_concrete_types=preserve_concrete_types
                     )
-        raise ValueError(f"func.func {func_name!r} not found in MLIR module")
+        raise ValueError(f"callable op {func_name!r} not found in MLIR module")
 
 
 # ---------------------------------------------------------------------------
@@ -1086,7 +1112,7 @@ def composite_to_mlir_generic(
                         ):
                             prop_parts.append(f"{p['name']} = {p['term']['atom']['value']} : {aty}")
                         elif (
-                            full_op == "arith.constant"
+                            sc["mechanisms"]["algebraic"].get("constantLike")
                             and p["name"] == "value"
                             and p["term"].get("kind") == "atom"
                             and p["term"]["atom"].get("kind") == "int"

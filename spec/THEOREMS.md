@@ -145,8 +145,12 @@
 | 93 | `context_plug_preserves_placement_deep` | Core Metatheorem | **Constructive Placement preservation**: plugging locally Placement-valid `rhsNodes` (`HasParent`/`HasAncestor`) into *any* outer `BlockContext` `C[·]` algebraically preserves deep Placement without a runtime WF guard. |
 | 94 | `context_plug_preserves_L4_deep` | Core Metatheorem | **Constructive L4 preservation**: plugging terminator-preserving, mid-block-terminator-free `rhsNodes` into *any* outer `BlockContext` `C[·]` algebraically preserves deep L4 terminators and CFG successor arities. |
 | 95 | `context_plug_preserves_L3_placement_L4` | Core Metatheorem | **Combined constructive structural WF**: unifies L3, Placement, and L4 preservation for arbitrary outer contexts `C[LHS] ↦ C[RHS]`. |
-| 96 | `context_plug_preserves_L1_singleBlock` | Core Metatheorem | **Constructive L1 dominance preservation**: in any single-block `ssaCFG` `BlockContext`, substituting locally L1-valid, terminator- and direct-result-preserving `rhsNodes` algebraically preserves `checkRegionWF_L1` without a runtime WF guard. |
-| 97 | `castRoundTripLegal_sound` | Core Metatheorem | **Round-trip cast legality**: whenever `castRoundTripLegal c1 c2 = true`, every typed outer port of `c1` and `c2` is semantically domain-compatible (`d1 ⊑ d2 ∨ d2 ⊑ d1`), blocking disjoint type-changing cast cancellation. |
+| 96 | `checkRegionWF_L1_scope_congr` / `context_plug_preserves_L1_ssaCFG` / `context_plug_preserves_L1_graphRegion` / `context_plug_preserves_L1` | Core Metatheorem | **Constructive multi-block L1 dominance preservation**: proves `checkRegionWF_L1` scope-membership congruence and algebraically preserves `checkRegionWF_L1` across arbitrary multi-block `ssaCFG` (including cyclic CFGs) and `graphRegion` contexts without any runtime WF guard. |
+| 97 | `context_plug_preserves_L5_deep` / `context_plug_preserves_checkCompositeWF` | Core Metatheorem | **Full constructive outer-context WF preservation**: preserves deep L5 `SymbolTable` uniqueness and unifies L1 + L3 + Placement + L4 + L5 into a single constructive `checkCompositeWF (ctx.plug rhsNodes) = true` metatheorem. |
+| 98 | `castRoundTripLegal_sound` | Core Metatheorem | **Round-trip cast legality**: whenever `castRoundTripLegal c1 c2 = true`, every typed outer port of `c1` and `c2` is semantically domain-compatible (`d1 ⊑ d2 ∨ d2 ⊑ d1`), blocking disjoint type-changing cast cancellation. |
+| 99 | `isDeadPureEligible_false_of_token` | Core Metatheorem | **MLIR Token discipline**: any operation producing a token result is never eligible for pure DCE or constant folding. |
+| 100 | `runGreedyRewrites_status_converged_iff` / `runGreedyRewrites_blocked_not_converged` | Driver Guard Theorem | **6-state honest rewrite status**: `status = .converged ↔ converged = true`; `.blocked`, `.skipped`, `.partialProgress`, and `.fuelExhausted` never report converged. |
+| 101 | `runDialectConversion_status_converged_sound` | Driver Guard Theorem | **6-state honest conversion status**: `status = .converged` guarantees `converted = true`, `castFree = true`, deep WF, and full target legality (cast residue can never report converged). |
 
 ---
 
@@ -154,15 +158,29 @@
 
 | # | Theorem | Depth | What It Proves (Model-Internal) |
 | --- | --- | --- | --- |
-| 98 | `Speculatability.meet_eq_inf` | Core Metatheorem | `Speculatability.meet` coincides identically with Mathlib's `LinearOrder`/`BoundedOrder` lattice infimum `⊓` (`⊤ = .always`, `⊥ = .never`). |
-| 99 | `BlockDominatesInSSACFG.refl` | Core Metatheorem | Every block dominates itself along all CFG paths in an `ssaCFG` region. |
-| 100 | `BlockDominatesInSSACFG.trans` | Core Metatheorem | CFG path dominance in `ssaCFG` regions is transitive (forming a Mathlib `Preorder`). |
-| 101 | `BlockDominatesInSSACFG.entry_dom` | Core Metatheorem | The region entry block dominates every block in an `ssaCFG` region. |
-| 102 | `BlockDominatesInSSACFG.unreachable_dom` | Core Metatheorem | Every unreachable block is vacuously dominated by all blocks (matching MLIR / CompCertSSA / VeIR). |
-| 103 | `CFGPath.toSimple_bounded` | Core Metatheorem | Every `CFGPath` (even in arbitrary cyclic CFGs with backedges) contains a `Nodup` simple subpath of length `≤ r.blocks.length` (via Mathlib `Finset.card_le_card`). |
-| 104 | `computeDominators_sound` | Core Metatheorem | **Executable dataflow dominator soundness**: under unique block IDs, `blockDominates (computeDominators r) a b = true` implies mathematical `BlockDominatesInSSACFG r a b` along *every* CFG path from entry (including cyclic CFGs). |
-| 105 | `computeDominators_complete` | Core Metatheorem | **Executable dataflow dominator completeness**: on reachable regions with unique block IDs, every mathematical dominator is found by `computeDominators`. |
-| 106 | `computeDominators_iff` | Core Metatheorem | **Exact decision characterization**: on reachable regions with unique block IDs, `computeDominators` decides `BlockDominatesInSSACFG` iff. |
-| 107 | `blockDominates_region_sound` | Core Metatheorem | Unified region-level dominance soundness bridging `computeDominators` to `BlockDominatesInRegion` for both `ssaCFG` and `graphRegion`. |
-| 108 | `DominatesAcrossRegions.refl` | Core Metatheorem | Cross-region hierarchical dominance is reflexive for every block in a region. |
-| 109 | `DominatesAcrossRegions.trans_ssaCFG_left` | Core Metatheorem | Cross-region hierarchical dominance composes transitively on the left with outer `ssaCFG` dominance (respecting `IsolatedFromAbove` barriers). |
+| 102 | `Speculatability.meet_eq_inf` | Core Metatheorem | `Speculatability.meet` coincides identically with Mathlib's `LinearOrder`/`BoundedOrder` lattice infimum `⊓` (`⊤ = .always`, `⊥ = .never`). |
+| 103 | `BlockDominatesInSSACFG.refl` | Core Metatheorem | Every block dominates itself along all CFG paths in an `ssaCFG` region. |
+| 104 | `BlockDominatesInSSACFG.trans` | Core Metatheorem | CFG path dominance in `ssaCFG` regions is transitive (forming a Mathlib `Preorder`). |
+| 105 | `BlockDominatesInSSACFG.entry_dom` | Core Metatheorem | The region entry block dominates every block in an `ssaCFG` region. |
+| 106 | `BlockDominatesInSSACFG.unreachable_dom` | Core Metatheorem | Every unreachable block is vacuously dominated by all blocks (matching MLIR / CompCertSSA / VeIR). |
+| 107 | `CFGPath.toSimple_bounded` | Core Metatheorem | Every `CFGPath` (even in arbitrary cyclic CFGs with backedges) contains a `Nodup` simple subpath of length `≤ r.blocks.length` (via Mathlib `Finset.card_le_card`). |
+| 108 | `computeDominators_sound` | Core Metatheorem | **Executable dataflow dominator soundness**: under unique block IDs, `blockDominates (computeDominators r) a b = true` implies mathematical `BlockDominatesInSSACFG r a b` along *every* CFG path from entry (including cyclic CFGs). |
+| 109 | `computeDominators_complete` | Core Metatheorem | **Executable dataflow dominator completeness**: on reachable regions with unique block IDs, every mathematical dominator is found by `computeDominators`. |
+| 110 | `computeDominators_iff` | Core Metatheorem | **Exact decision characterization**: on reachable regions with unique block IDs, `computeDominators` decides `BlockDominatesInSSACFG` iff. |
+| 111 | `blockDominates_region_sound` | Core Metatheorem | Unified region-level dominance soundness bridging `computeDominators` to `BlockDominatesInRegion` for both `ssaCFG` and `graphRegion`. |
+| 112 | `DominatesAcrossRegions.refl` | Core Metatheorem | Cross-region hierarchical dominance is reflexive for every block in a region. |
+| 113 | `DominatesAcrossRegions.trans_ssaCFG_left` | Core Metatheorem | Cross-region hierarchical dominance composes transitively on the left with outer `ssaCFG` dominance (respecting `IsolatedFromAbove` barriers). |
+| 114 | `checkBoundaryOutputVisibility_no_exit_unknown` / `checkBoundaryOutputVisibility_accept_sound` | Core Metatheorem | **Multi-exit boundary output visibility**: a region with zero exits yields `.unknown`, and `.accept` soundly implies the defining block dominates every exit block. |
+
+---
+
+## 7. `Essence/Verdict.lean` & `Essence/Tau.lean` — Three-Valued Kleene Logic, Two-Axis Exactness & First-Class Relational `τ`
+
+| # | Theorem | Depth | What It Proves (Model-Internal) |
+| --- | --- | --- | --- |
+| 115 | `Verdict.and_comm` / `Verdict.and_assoc` / `Verdict.all_accept_iff` / `Verdict.all_reject_iff` | Core Metatheorem | Kleene three-valued conjunction algebraic laws and list-fold characterizations. |
+| 116 | `Verdict.consensus_conflict_unknown` | Core Metatheorem | Conflicting multi-channel claims (`accept` vs `reject`) always resolve to `.unknown` (never silently picked by order). |
+| 117 | `Verdict.agree_accept_iff` / `Verdict.agree_reject_iff` | Core Metatheorem | Exact unanimity characterization over non-empty feasible binding sets. |
+| 118 | `TwoAxisStatus.unknown_reason_fails_closed_on_declaration` / `TwoAxisStatus.overallTier_exact_iff` | Core Metatheorem | Unrecognized downgrade reasons fail closed onto the `declaration` axis; unqualified `.exact` holds iff BOTH `declarationExact` and `bodyModeled` hold. |
+| 119 | `Tau.verdict_accept_iff` / `Tau.id_verdict_accept` / `BoundaryMorphism.toTau_identity_relEquiv` | Core Metatheorem | Exact semantic characterization of accepted relational boundary correspondences `τ` (`links`/`dropped`/`created`), with `BoundaryMorphism.identity.toTau` relationally equivalent to `Tau.id` and enforced inside `checkGraphMorphism`. |
+| 120 | `Tau.compose_id_left` / `Tau.compose_id_right` / `Tau.compose_preserves_accept` / `Tau.compose_assoc` | Core Metatheorem | Relational composition of accepted boundary correspondences satisfies left/right identity, closure, and associativity up to `RelEquiv`. |

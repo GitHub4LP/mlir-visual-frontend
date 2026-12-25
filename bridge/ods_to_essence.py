@@ -1874,20 +1874,12 @@ def load_dialect_schemas(td_path: str, include_dirs: Optional[List[str]] = None)
     return schemas
 
 
-def audit_schema_import(schema: Dict[str, Any]) -> Dict[str, Any]:
-    """Classify a single Essence OpSchema's import fidelity status using live
-    source-side vs emitted inventory reconciliation (never hardcoded `silentDrops=0`).
-
-    Status values:
-      - `"exact"`: zero `OpaquePred`s and zero unaccounted drops — all ODS type/attr/trait/
-        verifier constraints were structurally compiled into exact Essence constraints.
-      - `"opaque_boundary"`: zero unaccounted drops; every uncompiled ODS/C++ constraint
-        is explicitly represented as an argument-bound `OpaquePred`.
-      - `"fallback"`: op was not present in loaded ODS schemas and was conservatively
-        wrapped via `_fallback_schema` (still with an explicit `OpaquePred`).
-    """
+def _extract_schema_audit_inputs(schema: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, int], bool, int]:
+    """Extract raw inventory reconciliation counts and downgrade events from an OpSchema
+    (pure data extraction — zero classification logic in Python)."""
     opaques = schema.get("formula", {}).get("opaques", [])
     categories: Dict[str, int] = {}
+    events: List[Dict[str, str]] = []
     is_fallback = False
     for opq in opaques:
         oid = str(opq.get("id", "unknown"))
@@ -1895,12 +1887,11 @@ def audit_schema_import(schema: Dict[str, Any]) -> Dict[str, Any]:
         categories[cat] = categories.get(cat, 0) + 1
         if cat in ("fallback", "unregistered") or oid.startswith("fallback."):
             is_fallback = True
+        events.append({"kind": cat, "detail": oid})
     inv = schema.get("_importInventory")
     reconciled = isinstance(inv, dict)
     silent_drops = 0
     if reconciled:
-        # Re-verify emitted counts against the live schema object in case the schema was mutated
-        # after lowering (e.g. an OpaquePred or slot was dropped downstream).
         emitted_type_opaques = categories.get("ods.type", 0)
         emitted_attr_opaques = categories.get("ods.attr", 0)
         emitted_verifier_opaques = (
@@ -1919,25 +1910,40 @@ def audit_schema_import(schema: Dict[str, Any]) -> Dict[str, Any]:
             + max(0, int(inv.get("sourceInexactAttrConstraints", 0)) - emitted_attr_opaques)
             + max(0, int(inv.get("sourceVerifiers", 0)) - emitted_verifier_opaques)
         )
-    if is_fallback:
-        status = "fallback"
-    elif opaques:
-        status = "opaque_boundary"
-    else:
-        status = "exact"
+    payload = {
+        "events": events,
+        "hasFallback": is_fallback,
+        "unaccountedCount": silent_drops,
+    }
+    return payload, categories, reconciled, silent_drops
+
+
+def audit_schema_import(schema: Dict[str, Any], kernel: Optional["EssenceKernel"] = None) -> Dict[str, Any]:
+    """Classify a single Essence OpSchema's import fidelity status by delegating two-axis
+    exactness (`declarationExact` vs `bodyModeled`, fail-closed) to the Lean 4 kernel
+    (`essence_cli audit-import`), with live source-vs-emitted inventory reconciliation."""
+    payload, categories, reconciled, silent_drops = _extract_schema_audit_inputs(schema)
+    k = kernel if kernel is not None else EssenceKernel()
+    verdict = k.audit_import(payload)
     return {
         "opName": f"{schema.get('dialect', '')}.{schema.get('name', '')}".lstrip("."),
-        "status": status,
-        "opaqueCount": len(opaques),
+        "status": verdict["status"],
+        "declarationExact": verdict["declarationExact"],
+        "bodyModeled": verdict["bodyModeled"],
+        "declarationReasons": verdict["declarationReasons"],
+        "bodyReasons": verdict["bodyReasons"],
+        "opaqueCount": len(payload["events"]),
         "opaqueByCategory": categories,
         "reconciled": reconciled,
         "silentDrops": silent_drops,
     }
 
 
-def audit_schemas_import(schemas: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+def audit_schemas_import(
+    schemas: Dict[str, Dict[str, Any]], kernel: Optional["EssenceKernel"] = None
+) -> Dict[str, Any]:
     """Aggregate unified `ImportStatus` across a loaded `{op_name: OpSchema}` registry,
-    computing `silentDrops` from genuine per-op source-vs-emitted inventory reconciliation."""
+    batching two-axis classification in one `essence_cli audit-import` call."""
     exact_ops: List[str] = []
     opaque_ops: List[str] = []
     fallback_ops: List[str] = []
@@ -1945,21 +1951,24 @@ def audit_schemas_import(schemas: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
     total_silent_drops = 0
     reconciled_count = 0
     unreconciled_count = 0
-    for name in sorted(schemas):
-        info = audit_schema_import(schemas[name])
-        st = info["status"]
+    names = sorted(schemas)
+    extracted = [_extract_schema_audit_inputs(schemas[name]) for name in names]
+    k = kernel if kernel is not None else EssenceKernel()
+    verdicts = k.audit_import([item[0] for item in extracted]) if names else []
+    for name, (_, categories, reconciled, silent_drops), verdict in zip(names, extracted, verdicts):
+        st = verdict["status"]
         if st == "exact":
             exact_ops.append(name)
         elif st == "fallback":
             fallback_ops.append(name)
         else:
             opaque_ops.append(name)
-        if info["reconciled"]:
+        if reconciled:
             reconciled_count += 1
         else:
             unreconciled_count += 1
-        total_silent_drops += int(info["silentDrops"])
-        for cat, cnt in info["opaqueByCategory"].items():
+        total_silent_drops += int(silent_drops)
+        for cat, cnt in categories.items():
             by_cat[cat] = by_cat.get(cat, 0) + cnt
     overall = (
         "fallback"
@@ -2062,6 +2071,9 @@ class EssenceKernel:
 
     def inspect_schemas(self, schemas: List[Dict[str, Any]]) -> Dict[str, Any]:
         return self._call(["inspect-schemas"], schemas)
+
+    def audit_import(self, payload: Any) -> Any:
+        return self._call(["audit-import"], payload)
 
     def derive(self, composite: Dict[str, Any], rounds: int = 8) -> Dict[str, Any]:
         return self._call(["derive", "--rounds", str(rounds)], composite)

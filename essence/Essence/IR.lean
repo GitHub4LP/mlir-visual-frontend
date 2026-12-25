@@ -1,4 +1,5 @@
 import Essence.Term
+import Essence.Verdict
 
 /-!
 # MLIR Essence Metamodel — Complete IR Ontology, Mechanism Families & Interaction Laws (`Essence.IR`)
@@ -1708,12 +1709,76 @@ def checkCompositeWF (c : CompositeDef) : Bool :=
   let l5 := checkRegionSymbols_L5_deep c.boundary.isSymbolTable c.body
   l1 && l3 && pl && l4 && l5
 
+/-- A block in `r` is an exit block iff it has no outgoing CFG successor edges. -/
+def isExitBlock (b : IRBlock) : Bool :=
+  (blockSuccIds b).isEmpty
+
+/-- All exit blocks of `r`. -/
+def exitBlocks (r : IRRegion) : List IRBlock :=
+  r.blocks.filter isExitBlock
+
+/-- Executable three-valued check for boundary output visibility across all exits:
+    - `.unknown` when `r` has NO exit block (nothing yields the boundary output);
+    - `.accept` when `r` has at least one exit block, `defBlk` exists in `r`, and
+      `defBlk` dominates every exit (trivially in `graphRegion`, via `computeDominators`
+      in `ssaCFG`);
+    - `.reject` otherwise. -/
+def checkBoundaryOutputVisibility (r : IRRegion) (defBlk : BlockId) : Verdict :=
+  let exits := exitBlocks r
+  match exits with
+  | [] => .unknown
+  | _ :: _ =>
+      let hasDef := r.blocks.any (fun b => b.id == defBlk)
+      let doms := computeDominators r
+      let domOk := match r.kind with
+        | .ssaCFG      => exits.all (fun eb => blockDominates doms defBlk eb.id)
+        | .graphRegion => true
+      if hasDef && domOk then .accept else .reject
+
+/-- True iff block `b` terminates with an explicit boundary-yielding terminator
+    (`ReturnLike` or `RegionBranchTerminator`) whose operand count matches `expectedArity`.
+    In a multi-exit CFG where every exit yields its own branch values (e.g. `func.return`
+    or `scf.yield`), each exit's operands are already dominance-checked at that exit by L1
+    rather than requiring a single cross-exit dominating SSA definition. -/
+def blockYieldsBoundary (b : IRBlock) (expectedArity : Nat) : Bool :=
+  match blockTerminator? b with
+  | some t =>
+      (t.schema.mechanisms.placement.returnLike ||
+       t.schema.mechanisms.flow.isRegionBranchTerminator) &&
+      (nodeAllOperands t).length == expectedArity
+  | none => false
+
+/-- Diagnose multi-exit boundary output visibility: when a region exposes `boundary.results`
+    directly as SSA values (not yielded per-exit via `ReturnLike`/`RegionBranchTerminator`),
+    every non-input boundary output's defining block must not fail
+    `checkBoundaryOutputVisibility c.body defBlk` (`.reject`). -/
+def diagBoundaryOutputExits (c : CompositeDef) : List WFDiagnostic :=
+  let boundInputs := c.boundary.operands.foldl (fun acc (_, vs) => acc ++ vs) []
+  let boundOutputs := c.boundary.results.foldl (fun acc (_, vs) => acc ++ vs) []
+  if boundOutputs.isEmpty then []
+  else
+    let exits := exitBlocks c.body
+    if !exits.isEmpty && exits.all (fun eb => blockYieldsBoundary eb boundOutputs.length) then []
+    else
+      boundOutputs.foldl (fun acc v =>
+        if boundInputs.contains v then acc
+        else
+          match findDefInRegion c.body v with
+          | none => acc
+          | some (defBlk, _) =>
+              match checkBoundaryOutputVisibility c.body defBlk with
+              | .reject =>
+                  acc ++ [{ law := "L1", blockId := some defBlk,
+                            message := s!"boundary output '{v}' defined in '{defBlk}' does not dominate all exit blocks" }]
+              | _ => acc) []
+
 /-- Structured well-formedness report with exact per-law, per-block, per-node diagnostics. -/
 def diagnoseCompositeWF (c : CompositeDef) : WFReport :=
   let boundInputs := c.boundary.operands.foldl (fun acc (_, vs) => acc ++ vs) []
   let initAnc := match c.boundary.enclosingOp? with | some p => [p] | none => []
   let diags :=
     diagRegionL1 boundInputs c.body ++
+    diagBoundaryOutputExits c ++
     diagRegionStruct c.boundary.enclosingOp? initAnc
       (c.boundary.regionKind == .graphRegion) c.boundary.isSymbolTable none c.body
   { wellFormed := checkCompositeWF c && diags.isEmpty

@@ -1,5 +1,6 @@
 import Essence.Term
 import Essence.IR
+import Essence.Tau
 import Essence.Unify
 import Essence.MetaTheory
 import Essence.Query
@@ -646,6 +647,64 @@ def BoundaryMorphism.identity (opCount resCount : Nat) : BoundaryMorphism :=
   { operandArities := List.replicate opCount 1
     resultArities  := List.replicate resCount 1 }
 
+/-- Convert a list of per-source-port arities on `side` into relational `Tau` links (`1:N`)
+    and explicit `dropped` ports (`1:0`). -/
+def BoundaryMorphism.sideLinksAndDrops (side : PortSide) :
+    Nat → Nat → List Nat → List (PortRef × PortRef) × List PortRef
+  | _, _, [] => ([], [])
+  | srcIdx, tgtOff, ar :: rest =>
+      let (restLinks, restDrops) := sideLinksAndDrops side (srcIdx + 1) (tgtOff + ar) rest
+      if ar == 0 then
+        (restLinks, ⟨side, srcIdx⟩ :: restDrops)
+      else
+        let hereLinks := (List.range ar).map fun j => (⟨side, srcIdx⟩, ⟨side, tgtOff + j⟩)
+        (hereLinks ++ restLinks, restDrops)
+
+/-- Project a `BoundaryMorphism` into a first-class relational `Tau src tgt` correspondence,
+    unifying `BoundaryMorphism` with `Essence.Tau` (zero two-skins). -/
+def BoundaryMorphism.toTau (m : BoundaryMorphism) (src tgt : CompositeBoundary) : Tau src tgt :=
+  let (inLinks, inDrops)   := BoundaryMorphism.sideLinksAndDrops .input 0 0 m.operandArities
+  let (outLinks, outDrops) := BoundaryMorphism.sideLinksAndDrops .output 0 0 m.resultArities
+  { links      := inLinks ++ outLinks
+    dropped    := inDrops ++ outDrops
+    created    := []
+    provenance := "BoundaryMorphism.toTau" }
+
+private theorem BoundaryMorphism.sideLinksAndDrops_replicate_one (side : PortSide) :
+    ∀ (n k : Nat),
+      BoundaryMorphism.sideLinksAndDrops side k k (List.replicate n 1) =
+        ((List.range n).map (fun i => (⟨side, k + i⟩, ⟨side, k + i⟩)), [])
+  | 0, k => by simp [BoundaryMorphism.sideLinksAndDrops]
+  | n + 1, k => by
+      simp only [List.replicate_succ, BoundaryMorphism.sideLinksAndDrops, ↓reduceIte,
+        List.range_one, List.map_singleton, Nat.add_zero, List.singleton_append]
+      rw [sideLinksAndDrops_replicate_one side n (k + 1)]
+      simp only [Prod.mk.injEq, and_true]
+      rw [List.range_succ_eq_map]
+      simp [List.map_map, Function.comp, Nat.add_assoc, Nat.add_comm]
+      intro a _
+      omega
+
+/-- **Fusion Theorem (`BoundaryMorphism.toTau_identity`)**:
+    Projecting `BoundaryMorphism.identity` onto `Tau` produces a correspondence
+    relationally equivalent (in fact identical) to `Tau.id b`, and always accepted. -/
+theorem BoundaryMorphism.toTau_identity_relEquiv (b : CompositeBoundary) :
+    Tau.RelEquiv
+      ((BoundaryMorphism.identity b.operands.length b.results.length).toTau b b)
+      (Tau.id b) := by
+  have hIn  := BoundaryMorphism.sideLinksAndDrops_replicate_one .input b.operands.length 0
+  have hOut := BoundaryMorphism.sideLinksAndDrops_replicate_one .output b.results.length 0
+  simp only [Nat.zero_add] at hIn hOut
+  refine ⟨?_, ?_, ?_⟩
+  · intro l
+    simp only [BoundaryMorphism.toTau, BoundaryMorphism.identity, hIn, hOut, Tau.id,
+      CompositeBoundary.ports, List.map_append, List.map_map, Function.comp]
+    rfl
+  · intro p
+    simp [BoundaryMorphism.toTau, BoundaryMorphism.identity, hIn, hOut, Tau.id]
+  · intro q
+    simp [BoundaryMorphism.toTau, BoundaryMorphism.identity, hIn, hOut, Tau.id]
+
 /-- Check whether `m` is the exact `1:1` same-type identity boundary mapping. -/
 def BoundaryMorphism.isIdentity (m : BoundaryMorphism) (opCount resCount : Nat) : Bool :=
   !m.changesTypes &&
@@ -946,6 +1005,7 @@ def checkGraphMorphism (gm : GraphMorphism) : GraphMorphismReport :=
     let opSumOk  := listNatSum effB.operandArities == dR.schema.operands.length
     let resLenOk := effB.resultArities.length == dL.schema.results.length
     let resSumOk := listNatSum effB.resultArities == dR.schema.results.length
+    let tauOk    := (effB.toTau gm.lhs.boundary gm.rhs.boundary).verdict == .accept
     let isoOk    := !(dL.schema.mechanisms.placement.isolatedFromAbove && !dR.schema.mechanisms.placement.isolatedFromAbove)
     let effOk    := effectSetSubsumesWithAllowed dR.schema.mechanisms.effect.effects
                       dL.schema.mechanisms.effect.effects effB.allowedAddedEffects
@@ -965,6 +1025,7 @@ def checkGraphMorphism (gm : GraphMorphism) : GraphMorphismReport :=
       (if opSumOk then [] else [{ dimension := "boundary", message := "sum(operandArities) mismatch with RHS operands" }]) ++
       (if resLenOk then [] else [{ dimension := "boundary", message := "resultArities length mismatch with LHS" }]) ++
       (if resSumOk then [] else [{ dimension := "boundary", message := "sum(resultArities) mismatch with RHS results" }]) ++
+      (if tauOk then [] else [{ dimension := "tau", message := "BoundaryMorphism does not induce an accepted relational Tau correspondence" }]) ++
       (if isoOk then [] else [{ dimension := "placement", message := "RHS loses IsolatedFromAbove" }]) ++
       (if effOk then [] else [{ dimension := "effect", message := "RHS introduces unlicensed memory effects beyond LHS" }]) ++
       (if specOk then [] else [{ dimension := "speculatability", message := "RHS weakens speculatability" }]) ++
@@ -1905,120 +1966,542 @@ def nodesDirectResults : List IRNode → List ValueId
   | [] => []
   | n :: ns => nodeAllResults n ++ nodesDirectResults ns
 
-private theorem findDefInBlockNodes_bid (bid : BlockId) (v : ValueId) :
-    ∀ (idx : Nat) (ns : List IRNode) (defBid : BlockId) (pos : Option Nat),
-      findDefInBlockNodes bid v idx ns = some (defBid, pos) → defBid = bid
-  | _, [], _, _, h => by cases h
-  | idx, n :: rest, defBid, pos, h => by
-      unfold findDefInBlockNodes at h
-      split at h
-      · injection h with hp; injection hp with h1; exact h1.symm
-      · exact findDefInBlockNodes_bid bid v (idx + 1) rest defBid pos h
+/-- Helper: membership equivalence on `s₁ ++ ext` and `s₂ ++ ext`. -/
+private theorem contains_append_congr {α : Type} [BEq α] [LawfulBEq α]
+    {a₁ a₂ b₁ b₂ : List α}
+    (ha : ∀ v, a₁.contains v = a₂.contains v)
+    (hb : ∀ v, b₁.contains v = b₂.contains v) :
+    ∀ v, (a₁ ++ b₁).contains v = (a₂ ++ b₂).contains v := by
+  intro v
+  rw [Bool.eq_iff_iff]
+  simp only [List.contains_iff_mem, List.mem_append]
+  have hva : v ∈ a₁ ↔ v ∈ a₂ := by rw [← List.contains_iff_mem, ← List.contains_iff_mem, ha v]
+  have hvb : v ∈ b₁ ↔ v ∈ b₂ := by rw [← List.contains_iff_mem, ← List.contains_iff_mem, hb v]
+  rw [hva, hvb]
 
-private theorem findDefInRegion_singleBlock_eq (r : IRRegion) (bid : BlockId)
-    (hr : ∀ b ∈ r.blocks, b.id = bid) (v : ValueId) (defBid : BlockId) (pos : Option Nat)
-    (hf : findDefInRegion r v = some (defBid, pos)) : defBid = bid := by
-  unfold findDefInRegion at hf
-  obtain ⟨blk, hblk_mem, hblk_some⟩ := List.exists_of_findSome?_eq_some hf
-  have hbid := hr blk hblk_mem
-  split at hblk_some
-  · injection hblk_some with hp; injection hp with h1; exact h1.symm.trans hbid
-  · exact (findDefInBlockNodes_bid blk.id v 0 blk.nodes defBid pos hblk_some).trans hbid
+mutual
+/-- **Scope-Membership Congruence for L1 (`checkRegionWF_L1_scope_congr`)**:
+    `checkRegionWF_L1` depends on `outerInScope` strictly up to set membership (`contains`),
+    eliminating any need for external congruence hypotheses. -/
+theorem checkRegionWF_L1_scope_congr (s₁ s₂ : List ValueId) (r : IRRegion)
+    (hs : ∀ v, s₁.contains v = s₂.contains v) :
+    checkRegionWF_L1 s₁ r = checkRegionWF_L1 s₂ r := by
+  cases r with
+  | mk id kind blocks =>
+      cases kind with
+      | graphRegion =>
+          simp only [checkRegionWF_L1]
+          exact checkBlocksChildrenL1_scope_congr _ _ blocks
+            (contains_append_congr hs (fun _ => rfl))
+      | ssaCFG =>
+          simp only [checkRegionWF_L1]
+          congr 1
+          exact checkBlocksDominanceL1_scope_congr s₁ s₂ ⟨id, .ssaCFG, blocks⟩
+            (computeDominators ⟨id, .ssaCFG, blocks⟩) blocks hs
+termination_by sizeOf r
 
-private theorem checkNodesDominanceL1_singleBlock_congr
+private theorem checkBlocksChildrenL1_scope_congr (s₁ s₂ : List ValueId) (bs : List IRBlock)
+    (hs : ∀ v, s₁.contains v = s₂.contains v) :
+    checkBlocksChildrenL1 s₁ bs = checkBlocksChildrenL1 s₂ bs := by
+  cases bs with
+  | nil => simp [checkBlocksChildrenL1]
+  | cons b rest =>
+      cases b with
+      | mk bid args nodes =>
+          simp only [checkBlocksChildrenL1]
+          rw [checkNodesChildrenL1_scope_congr s₁ s₂ nodes hs,
+              checkBlocksChildrenL1_scope_congr s₁ s₂ rest hs]
+termination_by sizeOf bs
+
+private theorem checkNodesChildrenL1_scope_congr (s₁ s₂ : List ValueId) (ns : List IRNode)
+    (hs : ∀ v, s₁.contains v = s₂.contains v) :
+    checkNodesChildrenL1 s₁ ns = checkNodesChildrenL1 s₂ ns := by
+  cases ns with
+  | nil => simp [checkNodesChildrenL1]
+  | cons n rest =>
+      have := n.sizeOf_regions_lt
+      simp only [checkNodesChildrenL1]
+      have hdir : (nodeAllOperands n).all (fun v => s₁.contains v) =
+                  (nodeAllOperands n).all (fun v => s₂.contains v) := by
+        congr 1; funext v; exact hs v
+      have hreg : checkRegionsWF_L1
+          (if n.schema.mechanisms.placement.isolatedFromAbove then [] else s₁) n.regions =
+          checkRegionsWF_L1
+          (if n.schema.mechanisms.placement.isolatedFromAbove then [] else s₂) n.regions := by
+        cases n.schema.mechanisms.placement.isolatedFromAbove
+        · exact checkRegionsWF_L1_scope_congr s₁ s₂ n.regions hs
+        · rfl
+      have htail := checkNodesChildrenL1_scope_congr s₁ s₂ rest hs
+      exact congr (congrArg (· && ·) (congr (congrArg (· && ·) hdir) hreg)) htail
+termination_by sizeOf ns
+
+private theorem checkBlocksDominanceL1_scope_congr (s₁ s₂ : List ValueId) (r : IRRegion)
+    (doms : List (BlockId × List BlockId)) (bs : List IRBlock)
+    (hs : ∀ v, s₁.contains v = s₂.contains v) :
+    checkBlocksDominanceL1 s₁ r doms bs = checkBlocksDominanceL1 s₂ r doms bs := by
+  cases bs with
+  | nil => simp [checkBlocksDominanceL1]
+  | cons b rest =>
+      cases b with
+      | mk bid args nodes =>
+          simp only [checkBlocksDominanceL1]
+          rw [checkNodesDominanceL1_scope_congr s₁ s₂ r doms bid 0 (s₁ ++ args) (s₂ ++ args) nodes
+                (contains_append_congr hs (fun _ => rfl)),
+              checkBlocksDominanceL1_scope_congr s₁ s₂ r doms rest hs]
+termination_by sizeOf bs
+
+private theorem checkNodesDominanceL1_scope_congr (o₁ o₂ : List ValueId) (r : IRRegion)
+    (doms : List (BlockId × List BlockId)) (bid : BlockId) (idx : Nat)
+    (s₁ s₂ : List ValueId) (ns : List IRNode)
+    (hs : ∀ v, s₁.contains v = s₂.contains v) :
+    checkNodesDominanceL1 o₁ r doms bid idx s₁ ns =
+    checkNodesDominanceL1 o₂ r doms bid idx s₂ ns := by
+  cases ns with
+  | nil => simp [checkNodesDominanceL1]
+  | cons n rest =>
+      have := n.sizeOf_regions_lt
+      simp only [checkNodesDominanceL1]
+      have hops : (nodeAllOperands n).all (fun v =>
+          if s₁.contains v then true
+          else match findDefInRegion r v with
+            | none => false
+            | some (defBid, _) => defBid != bid && blockDominates doms defBid bid) =
+          (nodeAllOperands n).all (fun v =>
+          if s₂.contains v then true
+          else match findDefInRegion r v with
+            | none => false
+            | some (defBid, _) => defBid != bid && blockDominates doms defBid bid) := by
+        congr 1; funext v; rw [hs v]
+      have hreg : checkRegionsWF_L1
+          (if n.schema.mechanisms.placement.isolatedFromAbove then []
+           else s₁ ++ r.blocks.foldl (fun acc b2 =>
+             if b2.id != bid && blockDominates doms b2.id bid then
+               acc ++ b2.args ++ b2.nodes.foldl (fun a2 m => a2 ++ nodeAllResults m) []
+             else acc) []) n.regions =
+          checkRegionsWF_L1
+          (if n.schema.mechanisms.placement.isolatedFromAbove then []
+           else s₂ ++ r.blocks.foldl (fun acc b2 =>
+             if b2.id != bid && blockDominates doms b2.id bid then
+               acc ++ b2.args ++ b2.nodes.foldl (fun a2 m => a2 ++ nodeAllResults m) []
+             else acc) []) n.regions := by
+        cases n.schema.mechanisms.placement.isolatedFromAbove
+        · exact checkRegionsWF_L1_scope_congr _ _ n.regions (contains_append_congr hs (fun _ => rfl))
+        · rfl
+      have htail := checkNodesDominanceL1_scope_congr o₁ o₂ r doms bid (idx + 1)
+        (s₁ ++ nodeAllResults n) (s₂ ++ nodeAllResults n) rest
+        (contains_append_congr hs (fun _ => rfl))
+      exact congr (congrArg (· && ·) (congr (congrArg (· && ·) hops) hreg)) htail
+termination_by sizeOf ns
+
+private theorem checkRegionsWF_L1_scope_congr (s₁ s₂ : List ValueId) (rs : List IRRegion)
+    (hs : ∀ v, s₁.contains v = s₂.contains v) :
+    checkRegionsWF_L1 s₁ rs = checkRegionsWF_L1 s₂ rs := by
+  cases rs with
+  | nil => simp [checkRegionsWF_L1]
+  | cons r rest =>
+      simp only [checkRegionsWF_L1]
+      rw [checkRegionWF_L1_scope_congr s₁ s₂ r hs,
+          checkRegionsWF_L1_scope_congr s₁ s₂ rest hs]
+termination_by sizeOf rs
+end
+
+private theorem nodesDirectResults_append (xs ys : List IRNode) :
+    nodesDirectResults (xs ++ ys) = nodesDirectResults xs ++ nodesDirectResults ys := by
+  induction xs with
+  | nil => rfl
+  | cons x rest ih => simp [nodesDirectResults, ih, List.append_assoc]
+
+private theorem foldl_nodeAllResults_eq_append (acc : List ValueId) (ns : List IRNode) :
+    ns.foldl (fun a m => a ++ nodeAllResults m) acc = acc ++ nodesDirectResults ns := by
+  induction ns generalizing acc with
+  | nil => simp [nodesDirectResults]
+  | cons n rest ih =>
+      simp only [List.foldl_cons, nodesDirectResults, ih, List.append_assoc]
+
+private theorem findDefInBlockNodes_map_fst (bid : BlockId) (v : ValueId) :
+    ∀ (idx : Nat) (ns : List IRNode),
+      (findDefInBlockNodes bid v idx ns).map Prod.fst =
+      if (nodesDirectResults ns).contains v then some bid else none
+  | _, [] => by simp [findDefInBlockNodes, nodesDirectResults]
+  | idx, n :: rest => by
+      simp only [findDefInBlockNodes, nodesDirectResults]
+      cases h : (nodeAllResults n).contains v with
+      | true =>
+          have hv : (nodeAllResults n ++ nodesDirectResults rest).contains v = true := by
+            rw [List.contains_iff_mem, List.mem_append]
+            exact Or.inl (List.contains_iff_mem.mp h)
+          simp only [↓reduceIte, hv, Option.map_some]
+      | false =>
+          have hv : (nodeAllResults n ++ nodesDirectResults rest).contains v =
+                    (nodesDirectResults rest).contains v := by
+            rw [Bool.eq_iff_iff]
+            simp only [List.contains_iff_mem, List.mem_append]
+            have hnot : v ∉ nodeAllResults n := by
+              intro hm
+              have hc : (nodeAllResults n).contains v = true := List.contains_iff_mem.mpr hm
+              rw [h] at hc; cases hc
+            simp [hnot]
+          simp only [Bool.false_eq_true, ↓reduceIte, hv]
+          exact findDefInBlockNodes_map_fst bid v (idx + 1) rest
+
+private theorem plug_blockPreds_eq (ctx : BlockContext) (lhsNodes rhsNodes : List IRNode)
+    (hterm :
+      blockTerminator? ⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ lhsNodes ++ ctx.postNodes⟩ =
+      blockTerminator? ⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ rhsNodes ++ ctx.postNodes⟩)
+    (bid : BlockId) :
+    blockPreds (ctx.plug lhsNodes).body bid = blockPreds (ctx.plug rhsNodes).body bid := by
+  have hsucc :
+      blockSuccIds ⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ lhsNodes ++ ctx.postNodes⟩ =
+      blockSuccIds ⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ rhsNodes ++ ctx.postNodes⟩ := by
+    unfold blockSuccIds; rw [hterm]
+  unfold blockPreds
+  simp only [BlockContext.plug, List.filter_append, List.filter_cons, List.filter_nil,
+    List.map_append, List.map_cons, List.map_nil, hsucc]
+  cases ((blockSuccIds ⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ rhsNodes ++ ctx.postNodes⟩).contains bid) <;>
+    simp
+
+private theorem plug_entryBlockHasNoPreds_eq (ctx : BlockContext) (lhsNodes rhsNodes : List IRNode)
+    (hterm :
+      blockTerminator? ⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ lhsNodes ++ ctx.postNodes⟩ =
+      blockTerminator? ⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ rhsNodes ++ ctx.postNodes⟩) :
+    entryBlockHasNoPreds (ctx.plug lhsNodes).body =
+    entryBlockHasNoPreds (ctx.plug rhsNodes).body := by
+  let rL := (ctx.plug lhsNodes).body
+  let rR := (ctx.plug rhsNodes).body
+  have hpred : ∀ bid, blockPreds rL bid = blockPreds rR bid :=
+    plug_blockPreds_eq ctx lhsNodes rhsNodes hterm
+  change entryBlockHasNoPreds rL = entryBlockHasNoPreds rR
+  unfold entryBlockHasNoPreds
+  cases hpre : ctx.preBlocks with
+  | nil =>
+      have hL : rL.blocks = ⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ lhsNodes ++ ctx.postNodes⟩ :: ctx.postBlocks := by
+        simp [rL, BlockContext.plug, hpre]
+      have hR : rR.blocks = ⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ rhsNodes ++ ctx.postNodes⟩ :: ctx.postBlocks := by
+        simp [rR, BlockContext.plug, hpre]
+      rw [hL, hR]
+      simp only []
+      exact congrArg List.isEmpty (hpred ctx.blockId)
+  | cons b0 rest =>
+      have hL : rL.blocks = b0 :: (rest ++ [⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ lhsNodes ++ ctx.postNodes⟩] ++ ctx.postBlocks) := by
+        simp [rL, BlockContext.plug, hpre]
+      have hR : rR.blocks = b0 :: (rest ++ [⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ rhsNodes ++ ctx.postNodes⟩] ++ ctx.postBlocks) := by
+        simp [rR, BlockContext.plug, hpre]
+      rw [hL, hR]
+      simp only []
+      exact congrArg List.isEmpty (hpred b0.id)
+
+private theorem plug_computeDominators_eq (ctx : BlockContext) (lhsNodes rhsNodes : List IRNode)
+    (hterm :
+      blockTerminator? ⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ lhsNodes ++ ctx.postNodes⟩ =
+      blockTerminator? ⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ rhsNodes ++ ctx.postNodes⟩) :
+    computeDominators (ctx.plug lhsNodes).body =
+    computeDominators (ctx.plug rhsNodes).body := by
+  let rL := (ctx.plug lhsNodes).body
+  let rR := (ctx.plug rhsNodes).body
+  have hpred : ∀ bid, blockPreds rL bid = blockPreds rR bid :=
+    plug_blockPreds_eq ctx lhsNodes rhsNodes hterm
+  have hblksL_eq : rL.blocks =
+      ctx.preBlocks ++ [⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ lhsNodes ++ ctx.postNodes⟩] ++ ctx.postBlocks := rfl
+  have hblksR_eq : rR.blocks =
+      ctx.preBlocks ++ [⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ rhsNodes ++ ctx.postNodes⟩] ++ ctx.postBlocks := rfl
+  have hstep : ∀ entryId doms, domStep rL entryId doms = domStep rR entryId doms := by
+    intro entryId doms
+    unfold domStep
+    rw [hblksL_eq, hblksR_eq]
+    simp only [hpred, List.map_append, List.map_cons, List.map_nil]
+  have hiter : ∀ entryId k d, domIter rL entryId k d = domIter rR entryId k d := by
+    intro entryId k
+    induction k with
+    | zero => intro d; rfl
+    | succ k ih =>
+        intro d
+        simp only [domIter, hstep, ih]
+  have hlen : rL.blocks.length = rR.blocks.length := by
+    simp [rL, rR, BlockContext.plug]
+  have hids : rL.blocks.map (·.id) = rR.blocks.map (·.id) := by
+    simp [rL, rR, BlockContext.plug]
+  have hinit : ∀ entryId,
+      rL.blocks.map (fun b => (b.id, if b.id == entryId then [entryId] else rL.blocks.map (·.id))) =
+      rR.blocks.map (fun b => (b.id, if b.id == entryId then [entryId] else rR.blocks.map (·.id))) := by
+    intro entryId
+    rw [hids, hblksL_eq, hblksR_eq]
+    simp only [List.map_append, List.map_cons, List.map_nil]
+  change computeDominators rL = computeDominators rR
+  unfold computeDominators
+  cases hpre : ctx.preBlocks with
+  | nil =>
+      have hblksL : rL.blocks = ⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ lhsNodes ++ ctx.postNodes⟩ :: ctx.postBlocks := by
+        simp [rL, BlockContext.plug, hpre]
+      have hblksR : rR.blocks = ⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ rhsNodes ++ ctx.postNodes⟩ :: ctx.postBlocks := by
+        simp [rR, BlockContext.plug, hpre]
+      rw [hblksL, hblksR]
+      simp only []
+      rw [← hblksL, ← hblksR, hlen, hinit ctx.blockId]
+      exact hiter ctx.blockId _ _
+  | cons b0 rest =>
+      have hblksL : rL.blocks = b0 :: (rest ++ [⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ lhsNodes ++ ctx.postNodes⟩] ++ ctx.postBlocks) := by
+        simp [rL, BlockContext.plug, hpre]
+      have hblksR : rR.blocks = b0 :: (rest ++ [⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ rhsNodes ++ ctx.postNodes⟩] ++ ctx.postBlocks) := by
+        simp [rR, BlockContext.plug, hpre]
+      rw [hblksL, hblksR]
+      simp only []
+      rw [← hblksL, ← hblksR, hlen, hinit b0.id]
+      exact hiter b0.id _ _
+
+private theorem plug_findDefInRegion_map_fst (ctx : BlockContext) (lhsNodes rhsNodes : List IRNode)
+    (hdefs : ∀ v, (nodesDirectResults lhsNodes).contains v = (nodesDirectResults rhsNodes).contains v)
+    (v : ValueId) :
+    (findDefInRegion (ctx.plug lhsNodes).body v).map Prod.fst =
+    (findDefInRegion (ctx.plug rhsNodes).body v).map Prod.fst := by
+  have hhole_defs :
+      (nodesDirectResults (ctx.preNodes ++ lhsNodes ++ ctx.postNodes)).contains v =
+      (nodesDirectResults (ctx.preNodes ++ rhsNodes ++ ctx.postNodes)).contains v := by
+    simp only [nodesDirectResults_append]
+    exact contains_append_congr (contains_append_congr (fun _ => rfl) hdefs) (fun _ => rfl) v
+  let f : IRBlock → Option (BlockId × Option Nat) := fun b =>
+    if b.args.contains v then some (b.id, none)
+    else findDefInBlockNodes b.id v 0 b.nodes
+  have hmap_append : ∀ (bs₁ bs₂ : List IRBlock),
+      ((bs₁ ++ bs₂).findSome? f).map Prod.fst =
+      ((bs₁.findSome? f).map Prod.fst).or ((bs₂.findSome? f).map Prod.fst) := by
+    intro bs₁ bs₂
+    rw [List.findSome?_append]
+    cases bs₁.findSome? f <;> rfl
+  let blkL : IRBlock := ⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ lhsNodes ++ ctx.postNodes⟩
+  let blkR : IRBlock := ⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ rhsNodes ++ ctx.postNodes⟩
+  change (((ctx.preBlocks ++ [blkL] ++ ctx.postBlocks).findSome? f).map Prod.fst) =
+         (((ctx.preBlocks ++ [blkR] ++ ctx.postBlocks).findSome? f).map Prod.fst)
+  rw [hmap_append, hmap_append, hmap_append, hmap_append]
+  have hmid :
+      (([blkL].findSome? f).map Prod.fst) = (([blkR].findSome? f).map Prod.fst) := by
+    simp only [List.findSome?_cons, List.findSome?_nil, f, blkL, blkR]
+    cases harg : ctx.blockArgs.contains v with
+    | true => simp
+    | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte]
+        have h1 := findDefInBlockNodes_map_fst ctx.blockId v 0 (ctx.preNodes ++ lhsNodes ++ ctx.postNodes)
+        have h2 := findDefInBlockNodes_map_fst ctx.blockId v 0 (ctx.preNodes ++ rhsNodes ++ ctx.postNodes)
+        cases hf1 : findDefInBlockNodes ctx.blockId v 0 (ctx.preNodes ++ lhsNodes ++ ctx.postNodes) with
+        | none =>
+            rw [hf1] at h1
+            have hfalse : (nodesDirectResults (ctx.preNodes ++ lhsNodes ++ ctx.postNodes)).contains v = false := by
+              cases hc : (nodesDirectResults (ctx.preNodes ++ lhsNodes ++ ctx.postNodes)).contains v <;> simp_all
+            rw [hhole_defs] at hfalse
+            rw [hfalse] at h2
+            cases hf2 : findDefInBlockNodes ctx.blockId v 0 (ctx.preNodes ++ rhsNodes ++ ctx.postNodes) with
+            | none => rfl
+            | some p => rw [hf2] at h2; simp at h2
+        | some p1 =>
+            rw [hf1] at h1
+            have htrueL : (nodesDirectResults (ctx.preNodes ++ lhsNodes ++ ctx.postNodes)).contains v = true := by
+              cases hc : (nodesDirectResults (ctx.preNodes ++ lhsNodes ++ ctx.postNodes)).contains v <;> simp_all
+            have htrueR : (nodesDirectResults (ctx.preNodes ++ rhsNodes ++ ctx.postNodes)).contains v = true := by
+              rw [← hhole_defs]; exact htrueL
+            rw [htrueR] at h2
+            cases hf2 : findDefInBlockNodes ctx.blockId v 0 (ctx.preNodes ++ rhsNodes ++ ctx.postNodes) with
+            | none => rw [hf2] at h2; simp at h2
+            | some p2 =>
+                rw [hf2] at h2
+                simp only [Option.map_some] at h1 h2 ⊢
+                rw [htrueL] at h1
+                simp_all
+  rw [hmid]
+
+private theorem foldl_domBlockDefs_append (doms : List (BlockId × List BlockId)) (bid : BlockId)
+    (acc : List ValueId) (bs : List IRBlock) :
+    bs.foldl (fun a b2 =>
+      if b2.id != bid && blockDominates doms b2.id bid then
+        a ++ b2.args ++ b2.nodes.foldl (fun a2 m => a2 ++ nodeAllResults m) []
+      else a) acc =
+    acc ++ bs.foldl (fun a b2 =>
+      if b2.id != bid && blockDominates doms b2.id bid then
+        a ++ b2.args ++ b2.nodes.foldl (fun a2 m => a2 ++ nodeAllResults m) []
+      else a) [] := by
+  induction bs generalizing acc with
+  | nil => simp
+  | cons b rest ih =>
+      simp only [List.foldl_cons]
+      split
+      · rw [ih (acc := acc ++ b.args ++ b.nodes.foldl (fun a2 m => a2 ++ nodeAllResults m) []),
+            ih (acc := [] ++ b.args ++ b.nodes.foldl (fun a2 m => a2 ++ nodeAllResults m) [])]
+        simp only [List.nil_append, List.append_assoc]
+      · rw [ih]
+
+private theorem plug_domBlockDefs_contains_eq (ctx : BlockContext) (lhsNodes rhsNodes : List IRNode)
+    (doms : List (BlockId × List BlockId)) (bid : BlockId)
+    (hdefs : ∀ v, (nodesDirectResults lhsNodes).contains v = (nodesDirectResults rhsNodes).contains v) :
+    ∀ v,
+      ((ctx.plug lhsNodes).body.blocks.foldl (fun acc b2 =>
+        if b2.id != bid && blockDominates doms b2.id bid then
+          acc ++ b2.args ++ b2.nodes.foldl (fun a2 m => a2 ++ nodeAllResults m) []
+        else acc) []).contains v =
+      ((ctx.plug rhsNodes).body.blocks.foldl (fun acc b2 =>
+        if b2.id != bid && blockDominates doms b2.id bid then
+          acc ++ b2.args ++ b2.nodes.foldl (fun a2 m => a2 ++ nodeAllResults m) []
+        else acc) []).contains v := by
+  intro v
+  let step : List ValueId → IRBlock → List ValueId := fun acc b2 =>
+    if b2.id != bid && blockDominates doms b2.id bid then
+      acc ++ b2.args ++ b2.nodes.foldl (fun a2 m => a2 ++ nodeAllResults m) []
+    else acc
+  let blkL : IRBlock := ⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ lhsNodes ++ ctx.postNodes⟩
+  let blkR : IRBlock := ⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ rhsNodes ++ ctx.postNodes⟩
+  change ((ctx.preBlocks ++ [blkL] ++ ctx.postBlocks).foldl step []).contains v =
+         ((ctx.preBlocks ++ [blkR] ++ ctx.postBlocks).foldl step []).contains v
+  simp only [List.foldl_append, List.foldl_cons, List.foldl_nil]
+  rw [foldl_domBlockDefs_append doms bid (step (ctx.preBlocks.foldl step []) blkL) ctx.postBlocks,
+      foldl_domBlockDefs_append doms bid (step (ctx.preBlocks.foldl step []) blkR) ctx.postBlocks]
+  apply contains_append_congr _ (fun _ => rfl)
+  intro w
+  dsimp only [step, blkL, blkR]
+  split
+  · rw [foldl_nodeAllResults_eq_append, foldl_nodeAllResults_eq_append,
+        List.nil_append, List.nil_append,
+        nodesDirectResults_append, nodesDirectResults_append,
+        nodesDirectResults_append, nodesDirectResults_append]
+    exact contains_append_congr (fun _ => rfl)
+      (contains_append_congr (contains_append_congr (fun _ => rfl) hdefs) (fun _ => rfl)) w
+  · rfl
+
+private theorem plug_regionTopLevelDefined_contains_eq (ctx : BlockContext) (lhsNodes rhsNodes : List IRNode)
+    (hdefs : ∀ v, (nodesDirectResults lhsNodes).contains v = (nodesDirectResults rhsNodes).contains v) :
+    ∀ v, (regionTopLevelDefined (ctx.plug lhsNodes).body).contains v =
+         (regionTopLevelDefined (ctx.plug rhsNodes).body).contains v := by
+  have hfold_app : ∀ (acc : List ValueId) (bs : List IRBlock),
+      bs.foldl (fun a b => a ++ b.args ++ b.nodes.foldl (fun a2 m => a2 ++ nodeAllResults m) []) acc =
+      acc ++ bs.foldl (fun a b => a ++ b.args ++ b.nodes.foldl (fun a2 m => a2 ++ nodeAllResults m) []) [] := by
+    intro acc bs
+    induction bs generalizing acc with
+    | nil => simp
+    | cons b rest ih =>
+        simp only [List.foldl_cons]
+        rw [ih (acc := acc ++ b.args ++ b.nodes.foldl (fun a2 m => a2 ++ nodeAllResults m) []),
+            ih (acc := [] ++ b.args ++ b.nodes.foldl (fun a2 m => a2 ++ nodeAllResults m) [])]
+        simp only [List.nil_append, List.append_assoc]
+  intro v
+  unfold regionTopLevelDefined
+  let step : List ValueId → IRBlock → List ValueId :=
+    fun a b => a ++ b.args ++ b.nodes.foldl (fun a2 m => a2 ++ nodeAllResults m) []
+  let blkL : IRBlock := ⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ lhsNodes ++ ctx.postNodes⟩
+  let blkR : IRBlock := ⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ rhsNodes ++ ctx.postNodes⟩
+  change ((ctx.preBlocks ++ [blkL] ++ ctx.postBlocks).foldl step []).contains v =
+         ((ctx.preBlocks ++ [blkR] ++ ctx.postBlocks).foldl step []).contains v
+  simp only [List.foldl_append, List.foldl_cons, List.foldl_nil]
+  rw [hfold_app (step (ctx.preBlocks.foldl step []) blkL) ctx.postBlocks,
+      hfold_app (step (ctx.preBlocks.foldl step []) blkR) ctx.postBlocks]
+  apply contains_append_congr _ (fun _ => rfl)
+  intro w
+  dsimp only [step, blkL, blkR]
+  rw [foldl_nodeAllResults_eq_append, foldl_nodeAllResults_eq_append,
+      List.nil_append, List.nil_append,
+      nodesDirectResults_append, nodesDirectResults_append,
+      nodesDirectResults_append, nodesDirectResults_append]
+  exact contains_append_congr (fun _ => rfl)
+    (contains_append_congr (contains_append_congr (fun _ => rfl) hdefs) (fun _ => rfl)) w
+
+private theorem checkNodesDominanceL1_region_congr
     (outerInScope : List ValueId) (r₁ r₂ : IRRegion)
-    (doms₁ doms₂ : List (BlockId × List BlockId)) (bid : BlockId)
-    (hr₁ : ∀ b ∈ r₁.blocks, b.id = bid) (hr₂ : ∀ b ∈ r₂.blocks, b.id = bid) :
+    (doms : List (BlockId × List BlockId)) (bid : BlockId)
+    (hfind : ∀ v, (findDefInRegion r₁ v).map Prod.fst = (findDefInRegion r₂ v).map Prod.fst)
+    (hdomDefs : ∀ v,
+      (r₁.blocks.foldl (fun acc b2 =>
+        if b2.id != bid && blockDominates doms b2.id bid then
+          acc ++ b2.args ++ b2.nodes.foldl (fun a2 m => a2 ++ nodeAllResults m) []
+        else acc) []).contains v =
+      (r₂.blocks.foldl (fun acc b2 =>
+        if b2.id != bid && blockDominates doms b2.id bid then
+          acc ++ b2.args ++ b2.nodes.foldl (fun a2 m => a2 ++ nodeAllResults m) []
+        else acc) []).contains v) :
     ∀ (ns : List IRNode) (idx₁ idx₂ : Nat) (s₁ s₂ : List ValueId),
       (∀ v, s₁.contains v = s₂.contains v) →
-      (∀ inS₁ inS₂, (∀ v, inS₁.contains v = inS₂.contains v) →
-        ∀ reg, checkRegionWF_L1 inS₁ reg = checkRegionWF_L1 inS₂ reg) →
-      checkNodesDominanceL1 outerInScope r₁ doms₁ bid idx₁ s₁ ns =
-      checkNodesDominanceL1 outerInScope r₂ doms₂ bid idx₂ s₂ ns
-  | [], _, _, _, _, _, _ => by simp [checkNodesDominanceL1]
-  | n :: rest, idx₁, idx₂, s₁, s₂, hscope, hreg_congr => by
-      have hdomOk_eq : ∀ (r : IRRegion) (hr : ∀ b ∈ r.blocks, b.id = bid)
-          (doms : List (BlockId × List BlockId)) (s : List ValueId) (v : ValueId),
-          (if s.contains v then true
-           else match findDefInRegion r v with
-             | none => false
-             | some (defBid, _) => defBid != bid && blockDominates doms defBid bid) = s.contains v := by
-        intro r hr doms s v
-        cases hs : s.contains v
-        · simp only [Bool.false_eq_true, ↓reduceIte]
-          cases hf : findDefInRegion r v with
-          | none => rfl
-          | some p =>
-              rcases p with ⟨defBid, pos⟩
-              have hdef_eq := findDefInRegion_singleBlock_eq r bid hr v defBid pos hf
-              simp [hdef_eq]
-        · rfl
-      have hfold_empty : ∀ (r : IRRegion) (hr : ∀ b ∈ r.blocks, b.id = bid)
-          (doms : List (BlockId × List BlockId)),
-          r.blocks.foldl (fun acc b2 =>
-            if b2.id != bid && blockDominates doms b2.id bid then
-              acc ++ b2.args ++ b2.nodes.foldl (fun a2 m => a2 ++ nodeAllResults m) []
-            else acc) [] = [] := by
-        intro r hr doms
-        suffices ∀ (bs : List IRBlock), (∀ b ∈ bs, b.id = bid) →
-            bs.foldl (fun acc b2 =>
-              if b2.id != bid && blockDominates doms b2.id bid then
-                acc ++ b2.args ++ b2.nodes.foldl (fun a2 m => a2 ++ nodeAllResults m) []
-              else acc) [] = [] from this r.blocks hr
-        intro bs hbs
-        induction bs with
-        | nil => rfl
-        | cons b rest ihb =>
-            have hb : b.id = bid := hbs b (by simp)
-            simp only [List.foldl_cons, hb, bne_self_eq_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-            exact ihb (fun x hx => hbs x (by simp [hx]))
+      checkNodesDominanceL1 outerInScope r₁ doms bid idx₁ s₁ ns =
+      checkNodesDominanceL1 outerInScope r₂ doms bid idx₂ s₂ ns
+  | [], _, _, _, _, _ => by simp [checkNodesDominanceL1]
+  | n :: rest, idx₁, idx₂, s₁, s₂, hscope => by
       simp only [checkNodesDominanceL1]
       have hops : (nodeAllOperands n).all (fun v =>
           if s₁.contains v then true
           else match findDefInRegion r₁ v with
             | none => false
-            | some (defBid, _) => defBid != bid && blockDominates doms₁ defBid bid) =
+            | some (defBid, _) => defBid != bid && blockDominates doms defBid bid) =
           (nodeAllOperands n).all (fun v =>
           if s₂.contains v then true
           else match findDefInRegion r₂ v with
             | none => false
-            | some (defBid, _) => defBid != bid && blockDominates doms₂ defBid bid) := by
+            | some (defBid, _) => defBid != bid && blockDominates doms defBid bid) := by
         congr 1; funext v
-        rw [hdomOk_eq r₁ hr₁ doms₁ s₁ v, hdomOk_eq r₂ hr₂ doms₂ s₂ v, hscope v]
-      have hdom₁ := hfold_empty r₁ hr₁ doms₁
-      have hdom₂ := hfold_empty r₂ hr₂ doms₂
+        rw [hscope v]
+        cases s₂.contains v with
+        | true => rfl
+        | false =>
+            have hf := hfind v
+            cases h1 : findDefInRegion r₁ v with
+            | none =>
+                cases h2 : findDefInRegion r₂ v with
+                | none => rfl
+                | some p2 => simp [h1, h2] at hf
+            | some p1 =>
+                cases h2 : findDefInRegion r₂ v with
+                | none => simp [h1, h2] at hf
+                | some p2 =>
+                    rcases p1 with ⟨b1, _⟩
+                    rcases p2 with ⟨b2, _⟩
+                    simp [h1, h2] at hf
+                    simp [hf]
       have hregs : checkRegionsWF_L1
-          (if n.schema.mechanisms.placement.isolatedFromAbove then [] else s₁ ++ []) n.regions =
+          (if n.schema.mechanisms.placement.isolatedFromAbove then []
+           else s₁ ++ r₁.blocks.foldl (fun acc b2 =>
+             if b2.id != bid && blockDominates doms b2.id bid then
+               acc ++ b2.args ++ b2.nodes.foldl (fun a2 m => a2 ++ nodeAllResults m) []
+             else acc) []) n.regions =
           checkRegionsWF_L1
-          (if n.schema.mechanisms.placement.isolatedFromAbove then [] else s₂ ++ []) n.regions := by
-        suffices ∀ (rs : List IRRegion),
-            checkRegionsWF_L1 (if n.schema.mechanisms.placement.isolatedFromAbove then [] else s₁) rs =
-            checkRegionsWF_L1 (if n.schema.mechanisms.placement.isolatedFromAbove then [] else s₂) rs by
-          simpa [List.append_nil] using this n.regions
-        intro rs
-        induction rs with
-        | nil => simp [checkRegionsWF_L1]
-        | cons r' rs' ihr =>
-            simp only [checkRegionsWF_L1]
-            have h1 : checkRegionWF_L1 (if n.schema.mechanisms.placement.isolatedFromAbove then [] else s₁) r' =
-                      checkRegionWF_L1 (if n.schema.mechanisms.placement.isolatedFromAbove then [] else s₂) r' := by
-              apply hreg_congr
-              intro v
-              cases n.schema.mechanisms.placement.isolatedFromAbove
-              · exact hscope v
-              · rfl
-            rw [h1, ihr]
-      have hscope_next : ∀ v, (s₁ ++ nodeAllResults n).contains v = (s₂ ++ nodeAllResults n).contains v := by
-        intro v
-        rw [Bool.eq_iff_iff]
-        simp only [List.contains_iff_mem, List.mem_append]
-        have hv : v ∈ s₁ ↔ v ∈ s₂ := by
-          rw [← List.contains_iff_mem, ← List.contains_iff_mem, hscope v]
-        rw [hv]
-      have htail := checkNodesDominanceL1_singleBlock_congr outerInScope r₁ r₂ doms₁ doms₂ bid hr₁ hr₂
-        rest (idx₁ + 1) (idx₂ + 1) (s₁ ++ nodeAllResults n) (s₂ ++ nodeAllResults n) hscope_next hreg_congr
-      rw [hdom₁, hdom₂]
+          (if n.schema.mechanisms.placement.isolatedFromAbove then []
+           else s₂ ++ r₂.blocks.foldl (fun acc b2 =>
+             if b2.id != bid && blockDominates doms b2.id bid then
+               acc ++ b2.args ++ b2.nodes.foldl (fun a2 m => a2 ++ nodeAllResults m) []
+             else acc) []) n.regions := by
+        cases n.schema.mechanisms.placement.isolatedFromAbove
+        · exact checkRegionsWF_L1_scope_congr _ _ n.regions (contains_append_congr hscope hdomDefs)
+        · rfl
+      have htail := checkNodesDominanceL1_region_congr outerInScope r₁ r₂ doms bid hfind hdomDefs
+        rest (idx₁ + 1) (idx₂ + 1) (s₁ ++ nodeAllResults n) (s₂ ++ nodeAllResults n)
+        (contains_append_congr hscope (fun _ => rfl))
       exact congr (congrArg (· && ·) (congr (congrArg (· && ·) hops) hregs)) htail
+
+private theorem checkBlocksDominanceL1_region_congr
+    (outerInScope : List ValueId) (r₁ r₂ : IRRegion)
+    (doms : List (BlockId × List BlockId))
+    (hfind : ∀ v, (findDefInRegion r₁ v).map Prod.fst = (findDefInRegion r₂ v).map Prod.fst)
+    (hdomDefs : ∀ bid v,
+      (r₁.blocks.foldl (fun acc b2 =>
+        if b2.id != bid && blockDominates doms b2.id bid then
+          acc ++ b2.args ++ b2.nodes.foldl (fun a2 m => a2 ++ nodeAllResults m) []
+        else acc) []).contains v =
+      (r₂.blocks.foldl (fun acc b2 =>
+        if b2.id != bid && blockDominates doms b2.id bid then
+          acc ++ b2.args ++ b2.nodes.foldl (fun a2 m => a2 ++ nodeAllResults m) []
+        else acc) []).contains v) :
+    ∀ (bs : List IRBlock),
+      checkBlocksDominanceL1 outerInScope r₁ doms bs =
+      checkBlocksDominanceL1 outerInScope r₂ doms bs
+  | [] => by simp [checkBlocksDominanceL1]
+  | ⟨bid, args, nodes⟩ :: rest => by
+      simp only [checkBlocksDominanceL1]
+      rw [checkNodesDominanceL1_region_congr outerInScope r₁ r₂ doms bid hfind (hdomDefs bid)
+            nodes 0 0 (outerInScope ++ args) (outerInScope ++ args) (fun _ => rfl),
+          checkBlocksDominanceL1_region_congr outerInScope r₁ r₂ doms hfind hdomDefs rest]
+
+private theorem checkBlocksDominanceL1_append
+    (outerInScope : List ValueId) (r : IRRegion) (doms : List (BlockId × List BlockId))
+    (bs₁ bs₂ : List IRBlock) :
+    checkBlocksDominanceL1 outerInScope r doms (bs₁ ++ bs₂) =
+      (checkBlocksDominanceL1 outerInScope r doms bs₁ &&
+       checkBlocksDominanceL1 outerInScope r doms bs₂) := by
+  induction bs₁ with
+  | nil => simp [checkBlocksDominanceL1]
+  | cons b rest ih =>
+      cases b
+      simp only [List.cons_append, checkBlocksDominanceL1, ih, Bool.and_assoc]
 
 private theorem checkNodesDominanceL1_append
     (outerInScope : List ValueId) (r : IRRegion) (doms : List (BlockId × List BlockId))
@@ -2035,17 +2518,31 @@ private theorem checkNodesDominanceL1_append
       rw [ih, hidx, List.append_assoc]
       simp only [Bool.and_assoc]
 
-/-- **Constructive Single-Block L1 Dominance Preservation (`context_plug_preserves_L1_singleBlock`)**:
-    In ANY single-block `ssaCFG` `BlockContext` `C[·]`, substituting locally L1-valid `rhsNodes`
-    that preserve the block terminator and define the same direct SSA results as `lhsNodes`
-    constructively preserves `checkRegionWF_L1` on `C[rhsNodes]` — with ZERO reliance on a
-    runtime WF guard. -/
-theorem context_plug_preserves_L1_singleBlock (ctx : BlockContext)
+private theorem checkBlocksChildrenL1_append (inScope : List ValueId) (bs₁ bs₂ : List IRBlock) :
+    checkBlocksChildrenL1 inScope (bs₁ ++ bs₂) =
+      (checkBlocksChildrenL1 inScope bs₁ && checkBlocksChildrenL1 inScope bs₂) := by
+  induction bs₁ with
+  | nil => simp [checkBlocksChildrenL1]
+  | cons b rest ih =>
+      cases b
+      simp only [List.cons_append, checkBlocksChildrenL1, ih, Bool.and_assoc]
+
+private theorem checkNodesChildrenL1_append (inScope : List ValueId) (xs ys : List IRNode) :
+    checkNodesChildrenL1 inScope (xs ++ ys) =
+      (checkNodesChildrenL1 inScope xs && checkNodesChildrenL1 inScope ys) := by
+  induction xs with
+  | nil => simp [checkNodesChildrenL1]
+  | cons x rest ih =>
+      simp only [List.cons_append, checkNodesChildrenL1, ih, Bool.and_assoc]
+
+/-- **Constructive Multi-Block `ssaCFG` L1 Dominance Preservation (`context_plug_preserves_L1_ssaCFG`)**:
+    In ANY arbitrary multi-block `ssaCFG` `BlockContext` `C[·]` (including cyclic CFGs with
+    arbitrary `preBlocks`/`postBlocks`), substituting locally L1-valid `rhsNodes` that preserve
+    the block terminator and direct SSA results constructively preserves `checkRegionWF_L1`
+    on `C[rhsNodes]` — with ZERO reliance on a runtime WF guard or congruence hypothesis. -/
+theorem context_plug_preserves_L1_ssaCFG (ctx : BlockContext)
     (outerInScope : List ValueId) (lhsNodes rhsNodes : List IRNode)
-    (hpre_empty : ctx.preBlocks = []) (hpost_empty : ctx.postBlocks = [])
     (hkind : ctx.host.body.kind = .ssaCFG)
-    (hreg_congr : ∀ inS₁ inS₂, (∀ v, inS₁.contains v = inS₂.contains v) →
-      ∀ reg, checkRegionWF_L1 inS₁ reg = checkRegionWF_L1 inS₂ reg)
     (hlhs : checkRegionWF_L1 outerInScope (ctx.plug lhsNodes).body = true)
     (hrhs : checkNodesDominanceL1 outerInScope (ctx.plug rhsNodes).body
               (computeDominators (ctx.plug rhsNodes).body) ctx.blockId ctx.preNodes.length
@@ -2057,14 +2554,20 @@ theorem context_plug_preserves_L1_singleBlock (ctx : BlockContext)
     checkRegionWF_L1 outerInScope (ctx.plug rhsNodes).body = true := by
   let rL := (ctx.plug lhsNodes).body
   let rR := (ctx.plug rhsNodes).body
-  have hrL_blks : rL.blocks = [⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ lhsNodes ++ ctx.postNodes⟩] := by
-    simp [rL, BlockContext.plug, hpre_empty, hpost_empty]
-  have hrR_blks : rR.blocks = [⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ rhsNodes ++ ctx.postNodes⟩] := by
-    simp [rR, BlockContext.plug, hpre_empty, hpost_empty]
-  have hrL_id : ∀ b ∈ rL.blocks, b.id = ctx.blockId := by
-    intro b hb; rw [hrL_blks] at hb; simp only [List.mem_singleton] at hb; subst hb; rfl
-  have hrR_id : ∀ b ∈ rR.blocks, b.id = ctx.blockId := by
-    intro b hb; rw [hrR_blks] at hb; simp only [List.mem_singleton] at hb; subst hb; rfl
+  have hdoms : computeDominators rL = computeDominators rR :=
+    plug_computeDominators_eq ctx lhsNodes rhsNodes hterm
+  have hfind : ∀ v, (findDefInRegion rL v).map Prod.fst = (findDefInRegion rR v).map Prod.fst :=
+    plug_findDefInRegion_map_fst ctx lhsNodes rhsNodes hdefs
+  have hdomDefs : ∀ bid v,
+      (rL.blocks.foldl (fun acc b2 =>
+        if b2.id != bid && blockDominates (computeDominators rR) b2.id bid then
+          acc ++ b2.args ++ b2.nodes.foldl (fun a2 m => a2 ++ nodeAllResults m) []
+        else acc) []).contains v =
+      (rR.blocks.foldl (fun acc b2 =>
+        if b2.id != bid && blockDominates (computeDominators rR) b2.id bid then
+          acc ++ b2.args ++ b2.nodes.foldl (fun a2 m => a2 ++ nodeAllResults m) []
+        else acc) []).contains v :=
+    fun bid => plug_domBlockDefs_contains_eq ctx lhsNodes rhsNodes (computeDominators rR) bid hdefs
   change checkRegionWF_L1 outerInScope rL = true at hlhs
   change checkRegionWF_L1 outerInScope rR = true
   unfold checkRegionWF_L1 at hlhs ⊢
@@ -2074,51 +2577,241 @@ theorem context_plug_preserves_L1_singleBlock (ctx : BlockContext)
   simp only [Bool.and_eq_true] at hlhs ⊢
   rcases hlhs with ⟨hentryL, hdomL⟩
   refine ⟨?_, ?_⟩
-  · -- Entry block has no predecessors: preserved since block terminator is unchanged
-    have hsucc :
-        blockSuccIds ⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ lhsNodes ++ ctx.postNodes⟩ =
-        blockSuccIds ⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ rhsNodes ++ ctx.postNodes⟩ := by
-      unfold blockSuccIds
-      rw [hterm]
-    unfold entryBlockHasNoPreds blockPreds at hentryL ⊢
-    rw [hrL_blks] at hentryL; rw [hrR_blks]
-    simp only [List.filter_cons, List.filter_nil] at hentryL ⊢
-    rw [← hsucc]
-    cases hc : (blockSuccIds ⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ lhsNodes ++ ctx.postNodes⟩).contains ctx.blockId with
-    | false => simp
-    | true  => rw [hc] at hentryL; simp at hentryL
-  · -- Single-block dominance splits cleanly across `preNodes ++ hole ++ postNodes`
-    rw [hrL_blks] at hdomL; rw [hrR_blks]
-    simp only [checkBlocksDominanceL1, Bool.and_true] at hdomL ⊢
-    rw [checkNodesDominanceL1_append, checkNodesDominanceL1_append, Bool.and_eq_true, Bool.and_eq_true] at hdomL ⊢
-    rcases hdomL with ⟨⟨hpreL, _⟩, hpostL⟩
+  · rw [← plug_entryBlockHasNoPreds_eq ctx lhsNodes rhsNodes hterm]
+    exact hentryL
+  · rw [hdoms] at hdomL
+    have hblksL : rL.blocks =
+        ctx.preBlocks ++ [⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ lhsNodes ++ ctx.postNodes⟩] ++ ctx.postBlocks := rfl
+    have hblksR : rR.blocks =
+        ctx.preBlocks ++ [⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ rhsNodes ++ ctx.postNodes⟩] ++ ctx.postBlocks := rfl
+    rw [hblksL] at hdomL; rw [hblksR]
+    simp only [checkBlocksDominanceL1_append, checkBlocksDominanceL1, Bool.and_true,
+      Bool.and_eq_true] at hdomL ⊢
+    rcases hdomL with ⟨⟨hpreBL, hmidL⟩, hpostBL⟩
     refine ⟨⟨?_, ?_⟩, ?_⟩
-    · have hcongr := checkNodesDominanceL1_singleBlock_congr outerInScope rL rR
-        (computeDominators rL) (computeDominators rR) ctx.blockId hrL_id hrR_id
-        ctx.preNodes 0 0 (outerInScope ++ ctx.blockArgs) (outerInScope ++ ctx.blockArgs)
-        (fun _ => rfl) hreg_congr
-      rw [← hcongr]; exact hpreL
-    · simpa [Nat.zero_add] using hrhs
-    · have hscope_post : ∀ v,
-          (outerInScope ++ ctx.blockArgs ++ nodesDirectResults (ctx.preNodes ++ lhsNodes)).contains v =
-          (outerInScope ++ ctx.blockArgs ++ nodesDirectResults (ctx.preNodes ++ rhsNodes)).contains v := by
-        intro v
-        have hdir_app : ∀ xs ys, nodesDirectResults (xs ++ ys) = nodesDirectResults xs ++ nodesDirectResults ys := by
-          intro xs ys; induction xs with
-          | nil => rfl
-          | cons x rest ih => simp [nodesDirectResults, ih, List.append_assoc]
-        rw [hdir_app, hdir_app, Bool.eq_iff_iff]
-        simp only [List.contains_iff_mem, List.mem_append]
-        have hv : v ∈ nodesDirectResults lhsNodes ↔ v ∈ nodesDirectResults rhsNodes := by
-          rw [← List.contains_iff_mem, ← List.contains_iff_mem, hdefs v]
-        rw [hv]
-      have hcongr := checkNodesDominanceL1_singleBlock_congr outerInScope rL rR
-        (computeDominators rL) (computeDominators rR) ctx.blockId hrL_id hrR_id
-        ctx.postNodes (0 + (ctx.preNodes ++ lhsNodes).length) (0 + (ctx.preNodes ++ rhsNodes).length)
-        (outerInScope ++ ctx.blockArgs ++ nodesDirectResults (ctx.preNodes ++ lhsNodes))
-        (outerInScope ++ ctx.blockArgs ++ nodesDirectResults (ctx.preNodes ++ rhsNodes))
-        hscope_post hreg_congr
-      rw [← hcongr]; exact hpostL
+    · rw [← checkBlocksDominanceL1_region_congr outerInScope rL rR (computeDominators rR)
+            hfind hdomDefs ctx.preBlocks]
+      exact hpreBL
+    · rw [checkNodesDominanceL1_append, checkNodesDominanceL1_append,
+          Bool.and_eq_true, Bool.and_eq_true] at hmidL ⊢
+      rcases hmidL with ⟨⟨hpreNL, _⟩, hpostNL⟩
+      refine ⟨⟨?_, ?_⟩, ?_⟩
+      · rw [← checkNodesDominanceL1_region_congr outerInScope rL rR (computeDominators rR)
+              ctx.blockId hfind (hdomDefs ctx.blockId) ctx.preNodes 0 0
+              (outerInScope ++ ctx.blockArgs) (outerInScope ++ ctx.blockArgs) (fun _ => rfl)]
+        exact hpreNL
+      · simpa [Nat.zero_add] using hrhs
+      · have hscope_post : ∀ v,
+            (outerInScope ++ ctx.blockArgs ++ nodesDirectResults (ctx.preNodes ++ lhsNodes)).contains v =
+            (outerInScope ++ ctx.blockArgs ++ nodesDirectResults (ctx.preNodes ++ rhsNodes)).contains v := by
+          intro v
+          simp only [nodesDirectResults_append]
+          exact contains_append_congr (fun _ => rfl) (contains_append_congr (fun _ => rfl) hdefs) v
+        rw [← checkNodesDominanceL1_region_congr outerInScope rL rR (computeDominators rR)
+              ctx.blockId hfind (hdomDefs ctx.blockId) ctx.postNodes
+              (0 + (ctx.preNodes ++ lhsNodes).length) (0 + (ctx.preNodes ++ rhsNodes).length)
+              (outerInScope ++ ctx.blockArgs ++ nodesDirectResults (ctx.preNodes ++ lhsNodes))
+              (outerInScope ++ ctx.blockArgs ++ nodesDirectResults (ctx.preNodes ++ rhsNodes))
+              hscope_post]
+        exact hpostNL
+    · rw [← checkBlocksDominanceL1_region_congr outerInScope rL rR (computeDominators rR)
+            hfind hdomDefs ctx.postBlocks]
+      exact hpostBL
+
+/-- **Constructive Multi-Block `graphRegion` L1 Preservation (`context_plug_preserves_L1_graphRegion`)**:
+    In ANY multi-block `graphRegion` `BlockContext` `C[·]`, substituting locally L1-valid
+    `rhsNodes` preserving direct SSA results constructively preserves `checkRegionWF_L1`. -/
+theorem context_plug_preserves_L1_graphRegion (ctx : BlockContext)
+    (outerInScope : List ValueId) (lhsNodes rhsNodes : List IRNode)
+    (hkind : ctx.host.body.kind = .graphRegion)
+    (hlhs : checkRegionWF_L1 outerInScope (ctx.plug lhsNodes).body = true)
+    (hrhs : checkNodesChildrenL1
+              (outerInScope ++ regionTopLevelDefined (ctx.plug rhsNodes).body) rhsNodes = true)
+    (hdefs : ∀ v, (nodesDirectResults lhsNodes).contains v = (nodesDirectResults rhsNodes).contains v) :
+    checkRegionWF_L1 outerInScope (ctx.plug rhsNodes).body = true := by
+  let rL := (ctx.plug lhsNodes).body
+  let rR := (ctx.plug rhsNodes).body
+  have hscope : ∀ v,
+      (outerInScope ++ regionTopLevelDefined rL).contains v =
+      (outerInScope ++ regionTopLevelDefined rR).contains v :=
+    contains_append_congr (fun _ => rfl) (plug_regionTopLevelDefined_contains_eq ctx lhsNodes rhsNodes hdefs)
+  change checkRegionWF_L1 outerInScope rL = true at hlhs
+  change checkRegionWF_L1 outerInScope rR = true
+  unfold checkRegionWF_L1 at hlhs ⊢
+  have hkL : rL.kind = .graphRegion := hkind
+  have hkR : rR.kind = .graphRegion := hkind
+  rw [hkL] at hlhs; rw [hkR]
+  have hblksL : rL.blocks =
+      ctx.preBlocks ++ [⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ lhsNodes ++ ctx.postNodes⟩] ++ ctx.postBlocks := rfl
+  have hblksR : rR.blocks =
+      ctx.preBlocks ++ [⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ rhsNodes ++ ctx.postNodes⟩] ++ ctx.postBlocks := rfl
+  rw [hblksL] at hlhs; rw [hblksR]
+  simp only [checkBlocksChildrenL1_append, checkBlocksChildrenL1, checkNodesChildrenL1_append,
+    Bool.and_true, Bool.and_eq_true] at hlhs ⊢
+  rcases hlhs with ⟨⟨hpreBL, ⟨hpreNL, _⟩, hpostNL⟩, hpostBL⟩
+  refine ⟨⟨?_, ⟨?_, hrhs⟩, ?_⟩, ?_⟩
+  · rw [← checkBlocksChildrenL1_scope_congr _ _ ctx.preBlocks hscope]; exact hpreBL
+  · rw [← checkNodesChildrenL1_scope_congr _ _ ctx.preNodes hscope]; exact hpreNL
+  · rw [← checkNodesChildrenL1_scope_congr _ _ ctx.postNodes hscope]; exact hpostNL
+  · rw [← checkBlocksChildrenL1_scope_congr _ _ ctx.postBlocks hscope]; exact hpostBL
+
+/-- **Unified Constructive Multi-Block L1 Preservation (`context_plug_preserves_L1`)**:
+    Works uniformly for BOTH `ssaCFG` and `graphRegion` regions of arbitrary block count. -/
+theorem context_plug_preserves_L1 (ctx : BlockContext)
+    (outerInScope : List ValueId) (lhsNodes rhsNodes : List IRNode)
+    (hlhs : checkRegionWF_L1 outerInScope (ctx.plug lhsNodes).body = true)
+    (hrhs_local :
+      match ctx.host.body.kind with
+      | .ssaCFG =>
+          checkNodesDominanceL1 outerInScope (ctx.plug rhsNodes).body
+            (computeDominators (ctx.plug rhsNodes).body) ctx.blockId ctx.preNodes.length
+            (outerInScope ++ ctx.blockArgs ++ nodesDirectResults ctx.preNodes) rhsNodes = true
+      | .graphRegion =>
+          checkNodesChildrenL1
+            (outerInScope ++ regionTopLevelDefined (ctx.plug rhsNodes).body) rhsNodes = true)
+    (hdefs : ∀ v, (nodesDirectResults lhsNodes).contains v = (nodesDirectResults rhsNodes).contains v)
+    (hterm :
+      blockTerminator? ⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ lhsNodes ++ ctx.postNodes⟩ =
+      blockTerminator? ⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ rhsNodes ++ ctx.postNodes⟩) :
+    checkRegionWF_L1 outerInScope (ctx.plug rhsNodes).body = true := by
+  cases hk : ctx.host.body.kind with
+  | ssaCFG =>
+      rw [hk] at hrhs_local
+      exact context_plug_preserves_L1_ssaCFG ctx outerInScope lhsNodes rhsNodes hk hlhs hrhs_local hdefs hterm
+  | graphRegion =>
+      rw [hk] at hrhs_local
+      exact context_plug_preserves_L1_graphRegion ctx outerInScope lhsNodes rhsNodes hk hlhs hrhs_local hdefs
+
+/-- **Constructive Single-Block L1 Dominance Preservation (`context_plug_preserves_L1_singleBlock`)**:
+    Direct specialization of `context_plug_preserves_L1_ssaCFG` retained for API compatibility. -/
+theorem context_plug_preserves_L1_singleBlock (ctx : BlockContext)
+    (outerInScope : List ValueId) (lhsNodes rhsNodes : List IRNode)
+    (_hpre_empty : ctx.preBlocks = []) (_hpost_empty : ctx.postBlocks = [])
+    (hkind : ctx.host.body.kind = .ssaCFG)
+    (_hreg_congr : ∀ inS₁ inS₂, (∀ v, inS₁.contains v = inS₂.contains v) →
+      ∀ reg, checkRegionWF_L1 inS₁ reg = checkRegionWF_L1 inS₂ reg)
+    (hlhs : checkRegionWF_L1 outerInScope (ctx.plug lhsNodes).body = true)
+    (hrhs : checkNodesDominanceL1 outerInScope (ctx.plug rhsNodes).body
+              (computeDominators (ctx.plug rhsNodes).body) ctx.blockId ctx.preNodes.length
+              (outerInScope ++ ctx.blockArgs ++ nodesDirectResults ctx.preNodes) rhsNodes = true)
+    (hdefs : ∀ v, (nodesDirectResults lhsNodes).contains v = (nodesDirectResults rhsNodes).contains v)
+    (hterm :
+      blockTerminator? ⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ lhsNodes ++ ctx.postNodes⟩ =
+      blockTerminator? ⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ rhsNodes ++ ctx.postNodes⟩) :
+    checkRegionWF_L1 outerInScope (ctx.plug rhsNodes).body = true :=
+  context_plug_preserves_L1_ssaCFG ctx outerInScope lhsNodes rhsNodes hkind hlhs hrhs hdefs hterm
+
+private theorem checkNodesSymbols_L5_deep_append (xs ys : List IRNode) :
+    checkNodesSymbols_L5_deep (xs ++ ys) =
+      (checkNodesSymbols_L5_deep xs && checkNodesSymbols_L5_deep ys) := by
+  induction xs with
+  | nil => simp [checkNodesSymbols_L5_deep]
+  | cons x rest ih =>
+      simp only [List.cons_append, checkNodesSymbols_L5_deep, ih, Bool.and_assoc]
+
+private theorem checkBlocksSymbols_L5_deep_append (bs₁ bs₂ : List IRBlock) :
+    checkBlocksSymbols_L5_deep (bs₁ ++ bs₂) =
+      (checkBlocksSymbols_L5_deep bs₁ && checkBlocksSymbols_L5_deep bs₂) := by
+  induction bs₁ with
+  | nil => simp [checkBlocksSymbols_L5_deep]
+  | cons b rest ih =>
+      cases b
+      simp only [List.cons_append, checkBlocksSymbols_L5_deep, ih, Bool.and_assoc]
+
+private theorem foldl_symEntries_append (acc : List SymbolEntry) (bs : List IRBlock) :
+    bs.foldl (fun a b => a ++ b.nodes.filterMap extractNodeSymbolDef?) acc =
+    acc ++ bs.foldl (fun a b => a ++ b.nodes.filterMap extractNodeSymbolDef?) [] := by
+  induction bs generalizing acc with
+  | nil => simp
+  | cons b rest ih =>
+      simp only [List.foldl_cons]
+      rw [ih (acc := acc ++ b.nodes.filterMap extractNodeSymbolDef?),
+          ih (acc := [] ++ b.nodes.filterMap extractNodeSymbolDef?),
+          List.nil_append, List.append_assoc]
+
+/-- **Constructive Deep L5 Symbol-Table Preservation (`context_plug_preserves_L5_deep`)**:
+    In ANY `BlockContext` `C[·]`, substituting `rhsNodes` with valid nested symbol tables
+    and the same top-level defined symbol names constructively preserves deep L5
+    (`checkRegionSymbols_L5_deep`). -/
+theorem context_plug_preserves_L5_deep (ctx : BlockContext) (isSymTab : Bool)
+    (lhsNodes rhsNodes : List IRNode)
+    (hlhs : checkRegionSymbols_L5_deep isSymTab (ctx.plug lhsNodes).body = true)
+    (hrhs : checkNodesSymbols_L5_deep rhsNodes = true)
+    (hsyms :
+      (lhsNodes.filterMap extractNodeSymbolDef?).map (·.name) =
+      (rhsNodes.filterMap extractNodeSymbolDef?).map (·.name)) :
+    checkRegionSymbols_L5_deep isSymTab (ctx.plug rhsNodes).body = true := by
+  unfold checkRegionSymbols_L5_deep at hlhs ⊢
+  simp only [Bool.and_eq_true] at hlhs ⊢
+  rcases hlhs with ⟨huniqL, hdeepL⟩
+  refine ⟨?_, ?_⟩
+  · have hnames :
+        ((collectSymbolTableEntries (ctx.plug lhsNodes).body).map (·.name)) =
+        ((collectSymbolTableEntries (ctx.plug rhsNodes).body).map (·.name)) := by
+      unfold collectSymbolTableEntries
+      simp only [BlockContext.plug, List.foldl_append, List.foldl_cons, List.foldl_nil]
+      let preS := ctx.preBlocks.foldl (fun acc b => acc ++ b.nodes.filterMap extractNodeSymbolDef?) []
+      have hL := foldl_symEntries_append (preS ++ (ctx.preNodes ++ lhsNodes ++ ctx.postNodes).filterMap extractNodeSymbolDef?) ctx.postBlocks
+      have hR := foldl_symEntries_append (preS ++ (ctx.preNodes ++ rhsNodes ++ ctx.postNodes).filterMap extractNodeSymbolDef?) ctx.postBlocks
+      change (ctx.postBlocks.foldl (fun a b => a ++ b.nodes.filterMap extractNodeSymbolDef?)
+                (preS ++ (ctx.preNodes ++ lhsNodes ++ ctx.postNodes).filterMap extractNodeSymbolDef?)).map (·.name) =
+             (ctx.postBlocks.foldl (fun a b => a ++ b.nodes.filterMap extractNodeSymbolDef?)
+                (preS ++ (ctx.preNodes ++ rhsNodes ++ ctx.postNodes).filterMap extractNodeSymbolDef?)).map (·.name)
+      rw [hL, hR]
+      simp only [List.filterMap_append, List.map_append, hsyms]
+    have huniq_eq :
+        checkSymbolTableUnique_L5 (ctx.plug lhsNodes).body =
+        checkSymbolTableUnique_L5 (ctx.plug rhsNodes).body := by
+      unfold checkSymbolTableUnique_L5; rw [hnames]
+    rw [← huniq_eq]; exact huniqL
+  · simp only [BlockContext.plug, checkBlocksSymbols_L5_deep_append, checkBlocksSymbols_L5_deep,
+      checkNodesSymbols_L5_deep_append, Bool.and_eq_true, Bool.and_true] at hdeepL ⊢
+    rcases hdeepL with ⟨⟨hpreB, ⟨hpreN, _⟩, hpostN⟩, hpostB⟩
+    exact ⟨⟨hpreB, ⟨hpreN, hrhs⟩, hpostN⟩, hpostB⟩
+
+/-- **Full Constructive Outer-Context WF Preservation (`context_plug_preserves_checkCompositeWF`)**:
+    In ANY arbitrary multi-block `ssaCFG` or `graphRegion` `BlockContext` `C[·]`, substituting
+    locally well-formed `rhsNodes` for `lhsNodes` constructively preserves the ENTIRE deep
+    `checkCompositeWF` predicate (L1 dominance/isolation + L3 segments + Placement +
+    L4 terminators/CFG arities + L5 symbol tables) — with ZERO reliance on a runtime WF guard. -/
+theorem context_plug_preserves_checkCompositeWF (ctx : BlockContext)
+    (lhsNodes rhsNodes : List IRNode)
+    (hlhs : checkCompositeWF (ctx.plug lhsNodes) = true)
+    (hrhs_L1 :
+      let boundInputs := ctx.host.boundary.operands.foldl (fun acc (_, vs) => acc ++ vs) []
+      match ctx.host.body.kind with
+      | .ssaCFG =>
+          checkNodesDominanceL1 boundInputs (ctx.plug rhsNodes).body
+            (computeDominators (ctx.plug rhsNodes).body) ctx.blockId ctx.preNodes.length
+            (boundInputs ++ ctx.blockArgs ++ nodesDirectResults ctx.preNodes) rhsNodes = true
+      | .graphRegion =>
+          checkNodesChildrenL1
+            (boundInputs ++ regionTopLevelDefined (ctx.plug rhsNodes).body) rhsNodes = true)
+    (hrhs_L3 : checkNodesSegments_L3_deep rhsNodes = true)
+    (hrhs_Pl :
+      let initAnc := match ctx.host.boundary.enclosingOp? with | some p => [p] | none => []
+      checkNodesPlacement_deep ctx.host.boundary.enclosingOp? initAnc rhsNodes = true)
+    (hrhs_L4 : checkNodesTermChildren_L4 rhsNodes = true)
+    (hrhs_L5 : checkNodesSymbols_L5_deep rhsNodes = true)
+    (hdefs : ∀ v, (nodesDirectResults lhsNodes).contains v = (nodesDirectResults rhsNodes).contains v)
+    (hterm :
+      blockTerminator? ⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ lhsNodes ++ ctx.postNodes⟩ =
+      blockTerminator? ⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ rhsNodes ++ ctx.postNodes⟩)
+    (hnoMid :
+      checkNoMidBlockTerminators_L4 (ctx.preNodes ++ rhsNodes ++ ctx.postNodes) = true)
+    (hsyms :
+      (lhsNodes.filterMap extractNodeSymbolDef?).map (·.name) =
+      (rhsNodes.filterMap extractNodeSymbolDef?).map (·.name)) :
+    checkCompositeWF (ctx.plug rhsNodes) = true := by
+  unfold checkCompositeWF at hlhs ⊢
+  simp only [BlockContext.plug, Bool.and_eq_true] at hlhs ⊢
+  rcases hlhs with ⟨⟨⟨⟨hL1, hL3⟩, hPl⟩, hL4⟩, hL5⟩
+  refine ⟨⟨⟨⟨?_, ?_⟩, ?_⟩, ?_⟩, ?_⟩
+  · exact context_plug_preserves_L1 ctx _ lhsNodes rhsNodes hL1 hrhs_L1 hdefs hterm
+  · exact context_plug_preserves_L3_deep ctx lhsNodes rhsNodes hL3 hrhs_L3
+  · exact context_plug_preserves_placement_deep ctx _ _ lhsNodes rhsNodes hPl hrhs_Pl
+  · exact context_plug_preserves_L4_deep ctx _ lhsNodes rhsNodes hL4 hrhs_L4 hterm hnoMid
+  · exact context_plug_preserves_L5_deep ctx _ lhsNodes rhsNodes hL5 hrhs_L5 hsyms
 
 
 end Essence

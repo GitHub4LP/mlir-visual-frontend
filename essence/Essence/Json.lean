@@ -1162,7 +1162,8 @@ instance : FromJson ConversionTargetSpec where
 
 instance : ToJson GreedyRewriteReport where
   toJson r := mkObj
-    [ ("converged", toJson r.converged)
+    [ ("status", toJson r.status.toString)
+    , ("converged", toJson r.converged)
     , ("stepsApplied", toJson r.stepsApplied)
     , ("appliedRules", toJson r.appliedRules)
     , ("rejectedRules", toJson r.rejectedRules)
@@ -1171,7 +1172,8 @@ instance : ToJson GreedyRewriteReport where
 
 instance : ToJson DialectConversionReport where
   toJson r := mkObj
-    [ ("converted", toJson r.converted)
+    [ ("status", toJson r.status.toString)
+    , ("converted", toJson r.converted)
     , ("fullyLegal", toJson r.fullyLegal)
     , ("castFree", toJson r.castFree)
     , ("rolledBack", toJson r.rolledBack)
@@ -1184,5 +1186,39 @@ instance : ToJson DialectConversionReport where
         mkObj [("newVal", toJson nv), ("origVal", toJson ov)]))
     , ("host", toJson r.host)
     , ("wfReport", toJson r.wfReport) ]
+
+instance : ToJson DowngradeEvent where
+  toJson e := mkObj
+    [ ("kind", toJson e.kind)
+    , ("detail", toJson e.detail) ]
+
+instance : FromJson DowngradeEvent where
+  fromJson? j := do
+    let kind   ← j.getObjValAs? String "kind"
+    let detail ← getOpt (α := String) j "detail" ""
+    return { kind, detail }
+
+def FidelityTier.toString : FidelityTier → String
+  | .exact          => "exact"
+  | .opaqueBoundary => "opaque_boundary"
+  | .fallback       => "fallback"
+
+instance : ToJson FidelityTier where
+  toJson t := toJson (FidelityTier.toString t)
+
+instance : FromJson TwoAxisStatus where
+  fromJson? j := do
+    let events           ← getOpt (α := List DowngradeEvent) j "events" []
+    let hasFallback      ← getOpt (α := Bool) j "hasFallback" false
+    let unaccountedCount ← getOpt (α := Nat)  j "unaccountedCount" 0
+    return { events, hasFallback, unaccountedCount }
+
+instance : ToJson TwoAxisStatus where
+  toJson s := mkObj
+    [ ("status", toJson s.overallTier)
+    , ("declarationExact", toJson s.declarationExact)
+    , ("bodyModeled", toJson s.bodyModeled)
+    , ("declarationReasons", toJson s.declarationReasons)
+    , ("bodyReasons", toJson s.bodyReasons) ]
 
 end Essence.JsonCodec
