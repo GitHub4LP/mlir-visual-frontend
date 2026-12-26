@@ -1468,6 +1468,7 @@ structure RefinementViolation where
 
 structure RefinementReport where
   refines    : Bool
+  verdict    : Verdict := .accept
   violations : List RefinementViolation
   deriving DecidableEq, Repr
 
@@ -1546,9 +1547,177 @@ private theorem checkCrossPortEqs_nil_sound (userCore derivedCore : List Constra
           | inr h2tl =>
               exact ih htl n₁ uv₁ dv₁ n₂ uv₂ dv₂ h1tl h2tl hdeq ρ hsat
 
+/-- Three-valued judgment of a `Formula` at `(𝒪, ρ)`:
+    - `.accept` iff `satCore ρ Φ.core ∧ evalOpaques 𝒪 ρ Φ.opaques = some true`;
+    - `.reject` iff `¬ satCore ρ Φ.core ∨ evalOpaques 𝒪 ρ Φ.opaques = some false`;
+    - `.unknown` iff `satCore ρ Φ.core ∧ evalOpaques 𝒪 ρ Φ.opaques = none`. -/
+noncomputable def Formula.verdict (𝒪 : ExtOracle) (ρ : Env) (Φ : Formula) : Verdict :=
+  letI := Classical.propDecidable (satCore ρ Φ.core)
+  if satCore ρ Φ.core then
+    Verdict.ofOptionBool (evalOpaques 𝒪 ρ Φ.opaques)
+  else
+    .reject
+
+theorem Formula.verdict_accept_iff (𝒪 : ExtOracle) (ρ : Env) (Φ : Formula) :
+    Φ.verdict 𝒪 ρ = .accept ↔ Φ.Accepts 𝒪 ρ := by
+  unfold Formula.verdict Formula.Accepts
+  by_cases hc : satCore ρ Φ.core
+  · simp only [hc, ↓reduceIte, true_and]
+    cases h : evalOpaques 𝒪 ρ Φ.opaques with
+    | none => simp [Verdict.ofOptionBool]
+    | some b => cases b <;> simp [Verdict.ofOptionBool]
+  · simp [hc]
+
+theorem Formula.verdict_reject_iff (𝒪 : ExtOracle) (ρ : Env) (Φ : Formula) :
+    Φ.verdict 𝒪 ρ = .reject ↔ Φ.Rejects 𝒪 ρ := by
+  unfold Formula.verdict Formula.Rejects
+  by_cases hc : satCore ρ Φ.core
+  · simp only [hc, ↓reduceIte, not_true_eq_false, false_or]
+    cases h : evalOpaques 𝒪 ρ Φ.opaques with
+    | none => simp [Verdict.ofOptionBool]
+    | some b => cases b <;> simp [Verdict.ofOptionBool]
+  · simp [hc]
+
+theorem Formula.verdict_append (𝒪 : ExtOracle) (ρ : Env) (f₁ f₂ : Formula) :
+    (f₁.append f₂).verdict 𝒪 ρ = Verdict.and (f₁.verdict 𝒪 ρ) (f₂.verdict 𝒪 ρ) := by
+  cases h : (f₁.append f₂).verdict 𝒪 ρ with
+  | accept =>
+      have ha := (Formula.verdict_accept_iff 𝒪 ρ (f₁.append f₂)).mp h
+      rw [Formula.append_accepts_iff] at ha
+      rw [(Formula.verdict_accept_iff 𝒪 ρ f₁).mpr ha.1,
+          (Formula.verdict_accept_iff 𝒪 ρ f₂).mpr ha.2]
+      rfl
+  | reject =>
+      have hr := (Formula.verdict_reject_iff 𝒪 ρ (f₁.append f₂)).mp h
+      rw [Formula.append_rejects_iff] at hr
+      symm
+      rw [Verdict.and_reject_iff, Formula.verdict_reject_iff, Formula.verdict_reject_iff]
+      exact hr
+  | unknown =>
+      have hna : ¬ (f₁.append f₂).Accepts 𝒪 ρ := by
+        intro ha; have := (Formula.verdict_accept_iff 𝒪 ρ _).mpr ha; rw [h] at this; cases this
+      have hnr : ¬ (f₁.append f₂).Rejects 𝒪 ρ := by
+        intro hr; have := (Formula.verdict_reject_iff 𝒪 ρ _).mpr hr; rw [h] at this; cases this
+      rw [Formula.append_accepts_iff] at hna
+      rw [Formula.append_rejects_iff] at hnr
+      cases h1 : f₁.verdict 𝒪 ρ <;> cases h2 : f₂.verdict 𝒪 ρ
+      · exact False.elim (hna ⟨(Formula.verdict_accept_iff _ _ _).mp h1,
+                               (Formula.verdict_accept_iff _ _ _).mp h2⟩)
+      · exact False.elim (hnr (Or.inr ((Formula.verdict_reject_iff _ _ _).mp h2)))
+      · rfl
+      · exact False.elim (hnr (Or.inl ((Formula.verdict_reject_iff _ _ _).mp h1)))
+      · exact False.elim (hnr (Or.inl ((Formula.verdict_reject_iff _ _ _).mp h1)))
+      · exact False.elim (hnr (Or.inl ((Formula.verdict_reject_iff _ _ _).mp h1)))
+      · rfl
+      · exact False.elim (hnr (Or.inr ((Formula.verdict_reject_iff _ _ _).mp h2)))
+      · rfl
+
+/-- Exact two-sided three-valued formula refinement over all oracles and environments:
+    `Refines3` holds pointwise on `(𝒪, ρ)` whenever `fR`'s core implies `fL`'s core AND
+    every opaque predicate of `fL` is already enforced by `fR`. -/
+theorem Formula.refines3_of_core_and_opaques (fL fR : Formula)
+    (hcore : ∀ ρ, satCore ρ fR.core → satCore ρ fL.core)
+    (hopq  : ∀ o ∈ fL.opaques, o ∈ fR.opaques) :
+    Verdict.Refines3 (fun p : ExtOracle × Env => fL.verdict p.1 p.2)
+                     (fun p : ExtOracle × Env => fR.verdict p.1 p.2) := by
+  have heval_true : ∀ (𝒪 : ExtOracle) (ρ : Env) (ls rs : List OpaquePred),
+      (∀ o ∈ ls, o ∈ rs) → evalOpaques 𝒪 ρ rs = some true → evalOpaques 𝒪 ρ ls = some true := by
+    intro 𝒪 ρ ls rs hsub hrt
+    have hmem_true : ∀ o ∈ rs, o.eval 𝒪 ρ = some true := by
+      clear hsub ls
+      induction rs with
+      | nil => intro _ h; cases h
+      | cons x xs ih =>
+          intro o ho
+          simp only [evalOpaques] at hrt
+          cases hx : x.eval 𝒪 ρ with
+          | none =>
+              cases hxs : evalOpaques 𝒪 ρ xs with
+              | none => simp [hx, hxs] at hrt
+              | some b => cases b <;> simp [hx, hxs] at hrt
+          | some b =>
+              cases b with
+              | false => simp [hx] at hrt
+              | true =>
+                  simp only [hx] at hrt
+                  rcases List.mem_cons.mp ho with rfl | hmem
+                  · exact hx
+                  · exact ih hrt o hmem
+    induction ls with
+    | nil => rfl
+    | cons x xs ih =>
+        have hx := hmem_true x (hsub x (by simp))
+        simp [evalOpaques, hx, ih (fun o ho => hsub o (by simp [ho]))]
+  have heval_false : ∀ (𝒪 : ExtOracle) (ρ : Env) (ls rs : List OpaquePred),
+      (∀ o ∈ ls, o ∈ rs) → evalOpaques 𝒪 ρ ls = some false → evalOpaques 𝒪 ρ rs = some false := by
+    intro 𝒪 ρ ls rs hsub hlf
+    have hex_false : ∃ o ∈ ls, o.eval 𝒪 ρ = some false := by
+      clear hsub rs
+      induction ls with
+      | nil => simp [evalOpaques] at hlf
+      | cons x xs ih =>
+          simp only [evalOpaques] at hlf
+          cases hx : x.eval 𝒪 ρ with
+          | none =>
+              cases hxs : evalOpaques 𝒪 ρ xs with
+              | none => simp [hx, hxs] at hlf
+              | some b =>
+                  cases b with
+                  | true => simp [hx, hxs] at hlf
+                  | false =>
+                      obtain ⟨o, ho, hof⟩ := ih hxs
+                      exact ⟨o, by simp [ho], hof⟩
+          | some b =>
+              cases b with
+              | false => exact ⟨x, by simp, hx⟩
+              | true =>
+                  simp only [hx] at hlf
+                  obtain ⟨o, ho, hof⟩ := ih hlf
+                  exact ⟨o, by simp [ho], hof⟩
+    obtain ⟨o, ho, hof⟩ := hex_false
+    have hor : o ∈ rs := hsub o ho
+    clear hsub ls hlf ho
+    induction rs with
+    | nil => cases hor
+    | cons x xs ih =>
+        rcases List.mem_cons.mp hor with rfl | htl
+        · simp [evalOpaques, hof]
+        · have hxs := ih htl
+          simp only [evalOpaques]
+          cases hx : x.eval 𝒪 ρ with
+          | none => simp [hxs]
+          | some b => cases b <;> simp [hxs]
+  constructor
+  · rintro ⟨𝒪, ρ⟩ hacc
+    rw [Formula.verdict_accept_iff] at hacc ⊢
+    exact ⟨hcore ρ hacc.1, heval_true 𝒪 ρ fL.opaques fR.opaques hopq hacc.2⟩
+  · rintro ⟨𝒪, ρ⟩ hrej
+    rw [Formula.verdict_reject_iff] at hrej ⊢
+    rcases hrej with hnc | hof
+    · exact Or.inl (fun hcr => hnc (hcore ρ hcr))
+    · exact Or.inr (heval_false 𝒪 ρ fL.opaques fR.opaques hopq hof)
+
+private def refinementVerdict (noViols noUnaccountedOpaques : Bool) : Verdict :=
+  if !noViols then .reject
+  else if !noUnaccountedOpaques then .unknown
+  else .accept
+
+private theorem refinementVerdict_accept_sound (v o : Bool)
+    (h : refinementVerdict v o = .accept) : v = true ∧ o = true := by
+  cases v <;> cases o <;> simp [refinementVerdict] at h ⊢
+
+private theorem refinementVerdict_reject_iff (v o : Bool) :
+    refinementVerdict v o = .reject ↔ v = false := by
+  cases v <;> cases o <;> simp [refinementVerdict]
+
 /-- Check whether `user` validly refines `derived` across all 6 orthogonal MLIR
     Mechanism families, port arities/variadicities, port type domains, AND
-    required cross-port type equalities. -/
+    required cross-port type equalities.
+    Also surfaces three-valued `verdict`:
+    - `.reject` when any definite structural/domain/mechanism violation exists;
+    - `.accept` when violation-free AND every opaque predicate of `derived` is accounted for in `user`;
+    - `.unknown` when violation-free on modeled constraints, but `derived` carries an unmodeled
+      `OpaquePred` absent from `user` (preventing an opaque boundary from silently passing as `.accept`). -/
 def checkSchemaRefinement (user derived : OpSchema) : RefinementReport :=
   let missingSyms := derived.mechanisms.symbol.symbolUses.filter fun du =>
     !(user.mechanisms.symbol.symbolUses.any fun uu => uu.symName? == du.symName?)
@@ -1607,7 +1776,10 @@ def checkSchemaRefinement (user derived : OpSchema) : RefinementReport :=
     checkCond (!badInfer.isEmpty)
       "algebraic" "user claims non-inferable result slot(s)" ++
     varViols ++ portViols ++ relViols
-  { refines := allViols.isEmpty, violations := allViols }
+  let unaccountedOpaques := derived.formula.opaques.filter (fun o => !user.formula.opaques.contains o)
+  { refines := allViols.isEmpty
+    verdict := refinementVerdict allViols.isEmpty unaccountedOpaques.isEmpty
+    violations := allViols }
 
 private theorem checkCond_eq_nil_iff (c : Bool) (d m : String) :
     checkCond c d m = [] ↔ c = false := by
@@ -1679,15 +1851,56 @@ theorem checkSchemaRefinement_crossPortEq_sound (user derived : OpSchema)
   simp only [checkSchemaRefinement, List.isEmpty_iff, List.append_eq_nil_iff] at href
   exact checkCrossPortEqs_nil_sound user.formula.core derived.formula.core _ href.2
 
+/-- Three-valued soundness of `checkSchemaRefinement`:
+    - `verdict = .accept` guarantees `refines = true` AND every opaque predicate of `derived`
+      is explicitly accounted for in `user`;
+    - `verdict = .reject` iff `refines = false` (definite violation). -/
+theorem checkSchemaRefinement_verdict_accept_sound (user derived : OpSchema)
+    (hacc : (checkSchemaRefinement user derived).verdict = .accept) :
+    (checkSchemaRefinement user derived).refines = true ∧
+    ∀ o ∈ derived.formula.opaques, o ∈ user.formula.opaques := by
+  unfold checkSchemaRefinement at hacc ⊢
+  dsimp only at hacc ⊢
+  have ⟨hviols, hopqs⟩ := refinementVerdict_accept_sound _ _ hacc
+  have hopqNil : derived.formula.opaques.filter (fun o => !user.formula.opaques.contains o) = [] :=
+    List.isEmpty_iff.mp hopqs
+  refine ⟨hviols, ?_⟩
+  intro o ho
+  cases hc : user.formula.opaques.contains o with
+  | true => exact List.contains_iff_mem.mp hc
+  | false =>
+      have hmem : o ∈ derived.formula.opaques.filter (fun o => !user.formula.opaques.contains o) := by
+        simp only [List.mem_filter, Bool.not_eq_true']
+        exact ⟨ho, hc⟩
+      rw [hopqNil] at hmem
+      cases hmem
+
+theorem checkSchemaRefinement_verdict_reject_iff (user derived : OpSchema) :
+    (checkSchemaRefinement user derived).verdict = .reject ↔
+    (checkSchemaRefinement user derived).refines = false := by
+  unfold checkSchemaRefinement
+  dsimp only
+  exact refinementVerdict_reject_iff _ _
+
 -- ============================================================================
 -- 3. Design-Time Port Connectability Query (`checkPortConnectable`)
 -- ============================================================================
 
 structure ConnectabilityReport where
   connectable  : Bool
+  verdict      : Verdict := .accept
   mergedDomain : TermConstraint
   hasOpaques   : Bool
   deriving Repr
+
+/-- Derive three-valued connectability verdict from canonicalizer result:
+    - `.reject` when definitely unsatisfiable (`unsat = true`);
+    - `.unknown` when core-satisfiable but opaque predicates remain (`!opaques.isEmpty`);
+    - `.accept` when core-satisfiable with zero opaque boundaries. -/
+private def connectabilityVerdict (unsat : Bool) (hasOpaques : Bool) : Verdict :=
+  if unsat then .reject
+  else if hasOpaques then .unknown
+  else .accept
 
 /-- Decide whether `srcSchema`'s result slot `srcIdx` can connect to `dstSchema`'s
     operand slot `dstIdx` (covering single↔single, single↔variadic/optional, and
@@ -1705,9 +1918,11 @@ def checkPortConnectable (srcSchema : OpSchema) (srcIdx : Nat)
           let combined := Formula.append (Formula.append fSrc fDst) ⟨[.termEq sVar dVar], []⟩
           let ext : ExtVars := { tVars := [sVar, dVar], iVars := [], rVars := [] }
           let canon := canonicalize ext combined rounds
+          let hasOpq := !canon.formula.opaques.isEmpty
           { connectable  := !canon.unsat
+            verdict      := connectabilityVerdict canon.unsat hasOpq
             mergedDomain := lookupPortDomain canon.formula.core sVar
-            hasOpaques   := !canon.formula.opaques.isEmpty }
+            hasOpaques   := hasOpq }
       | some sv, none =>
           -- Single result wired as an element of a variadic/optional operand slot!
           let sVar := nsVar "src" sv
@@ -1715,9 +1930,11 @@ def checkPortConnectable (srcSchema : OpSchema) (srcIdx : Nat)
           let combined := Formula.append (Formula.append fSrc fDst) ⟨[.rangeAt dR (.const 0) sVar], []⟩
           let ext : ExtVars := { tVars := [sVar], iVars := [], rVars := [dR] }
           let canon := canonicalize ext combined rounds
+          let hasOpq := !canon.formula.opaques.isEmpty
           { connectable  := !canon.unsat
+            verdict      := connectabilityVerdict canon.unsat hasOpq
             mergedDomain := lookupPortDomain canon.formula.core sVar
-            hasOpaques   := !canon.formula.opaques.isEmpty }
+            hasOpaques   := hasOpq }
       | none, some dv =>
           -- Element of a variadic/optional result slot wired into a single operand slot!
           let sR := nsVar "src" sSlot.rangeVar
@@ -1725,9 +1942,11 @@ def checkPortConnectable (srcSchema : OpSchema) (srcIdx : Nat)
           let combined := Formula.append (Formula.append fSrc fDst) ⟨[.rangeAt sR (.const 0) dVar], []⟩
           let ext : ExtVars := { tVars := [dVar], iVars := [], rVars := [sR] }
           let canon := canonicalize ext combined rounds
+          let hasOpq := !canon.formula.opaques.isEmpty
           { connectable  := !canon.unsat
+            verdict      := connectabilityVerdict canon.unsat hasOpq
             mergedDomain := lookupPortDomain canon.formula.core dVar
-            hasOpaques   := !canon.formula.opaques.isEmpty }
+            hasOpaques   := hasOpq }
       | none, none =>
           -- Element-level compatibility between two variadic/optional slots
           let sR := nsVar "src" sSlot.rangeVar
@@ -1737,11 +1956,52 @@ def checkPortConnectable (srcSchema : OpSchema) (srcIdx : Nat)
             ⟨[.rangeAt sR (.const 0) elemV, .rangeAt dR (.const 0) elemV], []⟩
           let ext : ExtVars := { tVars := [elemV], iVars := [], rVars := [sR, dR] }
           let canon := canonicalize ext combined rounds
+          let hasOpq := !canon.formula.opaques.isEmpty
           { connectable  := !canon.unsat
+            verdict      := connectabilityVerdict canon.unsat hasOpq
             mergedDomain := lookupPortDomain canon.formula.core elemV
-            hasOpaques   := !canon.formula.opaques.isEmpty }
+            hasOpaques   := hasOpq }
   | _, _ =>
-      { connectable := false, mergedDomain := .any, hasOpaques := false }
+      { connectable := false, verdict := .reject, mergedDomain := .any, hasOpaques := false }
+
+private theorem connectabilityVerdict_reject_iff (u o : Bool) :
+    connectabilityVerdict u o = .reject ↔ (!u) = false := by
+  cases u <;> cases o <;> simp [connectabilityVerdict]
+
+private theorem connectabilityVerdict_accept_sound (u o : Bool)
+    (h : connectabilityVerdict u o = .accept) : (!u) = true ∧ o = false := by
+  cases u <;> cases o <;> simp [connectabilityVerdict] at h ⊢
+
+theorem checkPortConnectable_verdict_reject_iff (srcSchema dstSchema : OpSchema)
+    (srcIdx dstIdx : Nat) (rounds : Nat := 8) :
+    (checkPortConnectable srcSchema srcIdx dstSchema dstIdx rounds).verdict = .reject ↔
+    (checkPortConnectable srcSchema srcIdx dstSchema dstIdx rounds).connectable = false := by
+  unfold checkPortConnectable
+  cases hs : srcSchema.results[srcIdx]? with
+  | none => simp
+  | some sSlot =>
+      cases hd : dstSchema.operands[dstIdx]? with
+      | none => simp
+      | some dSlot =>
+          cases hsv : sSlot.elemVar? <;> cases hdv : dSlot.elemVar? <;>
+          · simp only [hsv, hdv]
+            exact connectabilityVerdict_reject_iff _ _
+
+theorem checkPortConnectable_verdict_accept_no_opaques (srcSchema dstSchema : OpSchema)
+    (srcIdx dstIdx : Nat) (rounds : Nat := 8)
+    (hacc : (checkPortConnectable srcSchema srcIdx dstSchema dstIdx rounds).verdict = .accept) :
+    (checkPortConnectable srcSchema srcIdx dstSchema dstIdx rounds).connectable = true ∧
+    (checkPortConnectable srcSchema srcIdx dstSchema dstIdx rounds).hasOpaques = false := by
+  unfold checkPortConnectable at hacc ⊢
+  cases hs : srcSchema.results[srcIdx]? with
+  | none => simp [hs] at hacc
+  | some sSlot =>
+      cases hd : dstSchema.operands[dstIdx]? with
+      | none => simp [hs, hd] at hacc
+      | some dSlot =>
+          cases hsv : sSlot.elemVar? <;> cases hdv : dSlot.elemVar? <;>
+          · simp only [hs, hd, hsv, hdv] at hacc ⊢
+            exact connectabilityVerdict_accept_sound _ _ hacc
 
 /-- Soundness of `checkPortConnectable` (0 false rejections, single↔single):
     Whenever `checkPortConnectable` reports `connectable = false` for valid single-slot
@@ -1819,6 +2079,14 @@ theorem checkPortConnectable_single_to_range_unsat_sound (srcSchema dstSchema : 
 #print axioms checkSchemaRefinement_iso_sound
 #print axioms checkSchemaRefinement_crossPortEq_sound
 #print axioms checkPortConnectable_unsat_sound
+#print axioms Formula.verdict_accept_iff
+#print axioms Formula.verdict_reject_iff
+#print axioms Formula.verdict_append
+#print axioms Formula.refines3_of_core_and_opaques
+#print axioms checkSchemaRefinement_verdict_accept_sound
+#print axioms checkSchemaRefinement_verdict_reject_iff
+#print axioms checkPortConnectable_verdict_reject_iff
+#print axioms checkPortConnectable_verdict_accept_no_opaques
 #print axioms checkPortConnectable_single_to_range_unsat_sound
 
 end Essence

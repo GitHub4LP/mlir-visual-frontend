@@ -135,9 +135,6 @@ theorem pairwiseIntEqs_sound (ρ : Env) (t : Term) (es : List IntExpr)
       injection h2 with ha
       injection ha
 
-def listIntersectC (a b : List Constraint) : List Constraint :=
-  a.filter fun c => b.contains c
-
 -- Extract sound logical consequences from a `TermConstraint`, including across `anyOf`
 -- branches via exact intersection (enabling polymorphic container unification such as
 -- `arith.extsi → arith.addi` without any ad-hoc rules!).
@@ -169,12 +166,8 @@ def implicationsOfTermCAll : List TermConstraint → List Constraint
 
 def implicationsOfTermCAny (acc : List Constraint) : List TermConstraint → List Constraint
   | [] => acc
-  | c :: cs => implicationsOfTermCAny (listIntersectC acc (implicationsOfTermC c)) cs
+  | c :: cs => implicationsOfTermCAny (acc ∩ implicationsOfTermC c) cs
 end
-
-theorem mem_listIntersectC {c : Constraint} {a b : List Constraint} :
-    c ∈ listIntersectC a b ↔ c ∈ a ∧ c ∈ b := by
-  simp only [listIntersectC, List.mem_filter, List.contains_iff_mem]
 
 theorem implicationsOfTermCAny_subset_acc (acc : List Constraint) (cs : List TermConstraint) :
     ∀ ic ∈ implicationsOfTermCAny acc cs, ic ∈ acc := by
@@ -182,8 +175,8 @@ theorem implicationsOfTermCAny_subset_acc (acc : List Constraint) (cs : List Ter
   | nil => intro ic h; exact h
   | cons c rest ih =>
       intro ic h
-      have h1 := ih (listIntersectC acc (implicationsOfTermC c)) ic h
-      exact (mem_listIntersectC.mp h1).1
+      have h1 := ih (acc ∩ implicationsOfTermC c) ic h
+      exact (List.mem_inter_iff.mp h1).1
 
 theorem implicationsOfTermCAny_subset_mem (acc : List Constraint) (cs : List TermConstraint)
     (c : TermConstraint) (hc : c ∈ cs) :
@@ -196,10 +189,10 @@ theorem implicationsOfTermCAny_subset_mem (acc : List Constraint) (cs : List Ter
       cases hc with
       | inl heq =>
           subst heq
-          have h1 := implicationsOfTermCAny_subset_acc (listIntersectC acc (implicationsOfTermC c)) tl ic hic
-          exact (mem_listIntersectC.mp h1).2
+          have h1 := implicationsOfTermCAny_subset_acc (acc ∩ implicationsOfTermC c) tl ic hic
+          exact (List.mem_inter_iff.mp h1).2
       | inr htl =>
-          exact ih (listIntersectC acc (implicationsOfTermC hd)) htl ic hic
+          exact ih (acc ∩ implicationsOfTermC hd) htl ic hic
 
 -- (`satTermCAny_iff_exists` proved in Section 2 above)
 

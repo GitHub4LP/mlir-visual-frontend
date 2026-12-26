@@ -977,18 +977,31 @@ instance : ToJson DerivedComposite where
 instance : ToJson RefinementViolation where
   toJson v := mkObj [("dimension", toJson v.dimension), ("message", toJson v.message)]
 
+def Verdict.toString : Verdict → String
+  | .accept  => "accept"
+  | .reject  => "reject"
+  | .unknown => "unknown"
+
+instance : ToJson Verdict where
+  toJson v := toJson (Verdict.toString v)
+
 instance : ToJson RefinementReport where
-  toJson r := mkObj [("refines", toJson r.refines), ("violations", toJson r.violations)]
+  toJson r := mkObj
+    [ ("refines", toJson r.refines)
+    , ("verdict", toJson r.verdict)
+    , ("violations", toJson r.violations) ]
 
 instance : ToJson ConnectabilityReport where
   toJson c := mkObj
     [ ("connectable", toJson c.connectable)
+    , ("verdict", toJson c.verdict)
     , ("mergedDomain", toJson c.mergedDomain)
     , ("hasOpaques", toJson c.hasOpaques) ]
 
 instance : ToJson GraphRewriteReport where
   toJson r := mkObj
     [ ("valid", toJson r.valid)
+    , ("verdict", toJson r.verdict)
     , ("lhsWF", toJson r.lhsWF)
     , ("rhsWF", toJson r.rhsWF)
     , ("lhsUnsat", toJson r.lhsUnsat)
@@ -1013,6 +1026,7 @@ instance : FromJson BoundaryMorphism where
 instance : ToJson GraphMorphismReport where
   toJson r := mkObj
     [ ("valid", toJson r.valid)
+    , ("verdict", toJson r.verdict)
     , ("isIdentity", toJson r.isIdentity)
     , ("lhsWF", toJson r.lhsWF)
     , ("rhsWF", toJson r.rhsWF)
@@ -1173,6 +1187,7 @@ instance : ToJson GreedyRewriteReport where
 instance : ToJson DialectConversionReport where
   toJson r := mkObj
     [ ("status", toJson r.status.toString)
+    , ("legalityVerdict", toJson r.legalityVerdict)
     , ("converted", toJson r.converted)
     , ("fullyLegal", toJson r.fullyLegal)
     , ("castFree", toJson r.castFree)

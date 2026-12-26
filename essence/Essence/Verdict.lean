@@ -206,6 +206,54 @@ theorem agree_reject_iff {vs : List Verdict} :
           intro hallR
           exact hnotR (List.all_eq_true.mpr fun x hx => beq_iff_eq.mpr (hallR x hx))
 
+-- ============================================================================
+-- 1b. Two-Sided Three-Valued Refinement Relation (`Refines3`)
+-- ============================================================================
+
+/-- **Two-Sided Three-Valued Refinement** between Kleene verdicts:
+    `Refines3 lhs rhs` (`rhs` refines `lhs` across all instances `x : α`) holds iff:
+    1. Every instance accepted by `rhs` is accepted by `lhs` (`accept(rhs) ⊆ accept(lhs)`), AND
+    2. Every instance rejected by `lhs` is rejected by `rhs` (`reject(lhs) ⊆ reject(rhs)`).
+    Neither clause is redundant under 3 values: acceptance inclusion alone could let
+    `unknown` absorb a definite rejection, and rejection inclusion alone could let
+    `unknown` absorb a definite acceptance. -/
+def Refines3 {α : Type u} (lhs rhs : α → Verdict) : Prop :=
+  (∀ x, rhs x = .accept → lhs x = .accept) ∧
+  (∀ x, lhs x = .reject → rhs x = .reject)
+
+theorem Refines3.refl {α : Type u} (p : α → Verdict) : Refines3 p p :=
+  ⟨fun _ h => h, fun _ h => h⟩
+
+theorem Refines3.trans {α : Type u} {p q r : α → Verdict}
+    (hpq : Refines3 p q) (hqr : Refines3 q r) : Refines3 p r :=
+  ⟨fun x h => hpq.1 x (hqr.1 x h),
+   fun x h => hqr.2 x (hpq.2 x h)⟩
+
+theorem Refines3.and_mono {α : Type u} {p₁ p₂ q₁ q₂ : α → Verdict}
+    (h1 : Refines3 p₁ q₁) (h2 : Refines3 p₂ q₂) :
+    Refines3 (fun x => Verdict.and (p₁ x) (p₂ x)) (fun x => Verdict.and (q₁ x) (q₂ x)) := by
+  constructor
+  · intro x h
+    rw [and_accept_iff] at h ⊢
+    exact ⟨h1.1 x h.1, h2.1 x h.2⟩
+  · intro x h
+    rw [and_reject_iff] at h ⊢
+    exact h.elim (fun h1r => Or.inl (h1.2 x h1r)) (fun h2r => Or.inr (h2.2 x h2r))
+
+/-- A definite `accept` on `rhs` can NEVER refine a definite `reject` on `lhs`. -/
+theorem Refines3.no_accept_of_reject {α : Type u} {lhs rhs : α → Verdict}
+    (href : Refines3 lhs rhs) {x : α} (hrej : lhs x = .reject) :
+    rhs x ≠ .accept := by
+  have hr := href.2 x hrej
+  rw [hr]; decide
+
+/-- `unknown` on `rhs` can NEVER absorb a definite `reject` on `lhs`. -/
+theorem Refines3.no_unknown_of_reject {α : Type u} {lhs rhs : α → Verdict}
+    (href : Refines3 lhs rhs) {x : α} (hrej : lhs x = .reject) :
+    rhs x ≠ .unknown := by
+  have hr := href.2 x hrej
+  rw [hr]; decide
+
 end Verdict
 
 -- ============================================================================
@@ -311,6 +359,11 @@ end TwoAxisStatus
 #print axioms Verdict.consensus_conflict_unknown
 #print axioms Verdict.agree_accept_iff
 #print axioms Verdict.agree_reject_iff
+#print axioms Verdict.Refines3.refl
+#print axioms Verdict.Refines3.trans
+#print axioms Verdict.Refines3.and_mono
+#print axioms Verdict.Refines3.no_accept_of_reject
+#print axioms Verdict.Refines3.no_unknown_of_reject
 #print axioms TwoAxisStatus.unknown_reason_fails_closed_on_declaration
 #print axioms TwoAxisStatus.overallTier_exact_iff
 

@@ -96,16 +96,6 @@ def AffineMapTerm.compose (f g : AffineMapTerm) : AffineMapTerm where
       | none   => .var v
     f.results.map (fun e => e.substMap σ)
 
-/-- Helper: `getD` on `List.map` equals applying the function to `getD` when the default matches. -/
-private theorem list_getD_map {α β : Type} (f : α → β) (xs : List α) (i : Nat) (d : α) :
-    (xs.map f).getD i (f d) = f (xs.getD i d) := by
-  induction xs generalizing i with
-  | nil => rfl
-  | cons hd tl ih =>
-      cases i with
-      | zero => rfl
-      | succ k => exact ih k
-
 /-- **Theorem (L7 AffineMap Composition Soundness)**:
     For any `AffineMapTerm`s `f, g` and any coordinate/symbol assignment `(dims, syms)`,
     evaluating the composed map `f.compose g` equals evaluating `g` first and feeding its
@@ -126,9 +116,8 @@ theorem affineMap_compose_eval (f g : AffineMapTerm) (dims syms : List Int) :
   | none =>
       simp only [IntExpr.eval, affineEnv, hdim]
   | some i =>
-      have hget := list_getD_map (fun expr : IntExpr => expr.eval (affineEnv dims syms))
-        g.results i (.const 0)
-      simpa [IntExpr.eval] using hget.symm
+      simp only [List.getD_eq_getElem?_getD, List.getElem?_map]
+      cases g.results[i]? <;> simp [IntExpr.eval]
 
 /-- Composition preserves the outer map's output rank (`results.length`). -/
 theorem affineMap_compose_results_len (f g : AffineMapTerm) :

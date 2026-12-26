@@ -1026,7 +1026,7 @@ theorem runGreedyRewrites_converged_no_matches (host : CompositeDef) (rules : Li
     split at hconv
     · simp at hconv
     · rename_i hskip
-      simp only [hwf, hskip, ↓reduceIte]
+      simp only [hwf, hskip]
       exact greedyRewriteLoop_converged_no_matches _ _ _ _ _ _ _ _ _ hconv
 
 private theorem greedyRewriteLoop_status_converged_iff

@@ -235,6 +235,50 @@ class QueryEndToEndTests(unittest.TestCase):
         self.assertIn(("Placement", "illegal_ret"), laws)
         self.assertIn(("L3", "nested_if"), laws)
 
+    def test_07_three_valued_verdict_connectability_and_refinement(self) -> None:
+        """Three-valued `verdict` (`accept` / `reject` / `unknown`) on
+        `checkPortConnectable` and `checkSchemaRefinement` distinguishes
+        definite rejection, definite acceptance, and opaque-boundary unknown."""
+        # (a) Connectability: definite reject (int -> float)
+        r_rej = self.kernel.connectable(
+            self.schemas["arith.addi"], 0, self.schemas["arith.addf"], 0
+        )
+        self.assertFalse(r_rej["connectable"])
+        self.assertEqual(r_rej["verdict"], "reject")
+
+        # (b) Connectability: definite accept (zero opaques, clean integer schemas)
+        s_int_a = dict(self.schemas["arith.addi"])
+        s_int_a["formula"] = {"core": self.schemas["arith.addi"]["formula"]["core"], "opaques": []}
+        s_int_b = dict(self.schemas["arith.muli"])
+        s_int_b["formula"] = {"core": self.schemas["arith.muli"]["formula"]["core"], "opaques": []}
+        r_acc = self.kernel.connectable(s_int_a, 0, s_int_b, 0)
+        self.assertTrue(r_acc["connectable"])
+        self.assertFalse(r_acc["hasOpaques"])
+        self.assertEqual(r_acc["verdict"], "accept")
+
+        # (c) Connectability: unknown when core-compatible but OpaquePred remains
+        r_unk = self.kernel.connectable(
+            self.schemas["arith.addi"], 0, self.schemas["arith.muli"], 0
+        )
+        self.assertTrue(r_unk["connectable"])
+        if r_unk["hasOpaques"]:
+            self.assertEqual(r_unk["verdict"], "unknown")
+        else:
+            self.assertEqual(r_unk["verdict"], "accept")
+
+        # (d) Schema refinement: unaccounted OpaquePred in derived yields `unknown`
+        derived_with_opq = dict(s_int_a)
+        derived_with_opq["formula"] = {
+            "core": s_int_a["formula"]["core"],
+            "opaques": [{"id": "ods.cpp_verifier:custom", "termDeps": [], "intDeps": [], "rangeDeps": []}],
+        }
+        ref_unk = self.kernel.refine(s_int_a, derived_with_opq)
+        self.assertTrue(ref_unk["refines"])
+        self.assertEqual(ref_unk["verdict"], "unknown")
+        ref_acc = self.kernel.refine(derived_with_opq, derived_with_opq)
+        self.assertTrue(ref_acc["refines"])
+        self.assertEqual(ref_acc["verdict"], "accept")
+
 
 if __name__ == "__main__":
     unittest.main()

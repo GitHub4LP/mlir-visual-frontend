@@ -2344,6 +2344,20 @@ class TestGraphMorphism(unittest.TestCase):
         self.assertTrue(rep_ok["castFree"], rep_ok)
         self.assertTrue(rep_ok["wfReport"]["wellFormed"], rep_ok)
 
+        # (3) Three-valued `legalityVerdict`: partial mode with unlisted op -> `unknown`,
+        #     full mode with all ops legal -> `accept`, illegal op -> `reject`.
+        self.assertEqual(rep_ok["legalityVerdict"], "accept", rep_ok)
+        self.assertEqual(rep_bad["legalityVerdict"], "unknown", rep_bad)
+        rep_full_rej = self.kernel.dialect_convert(
+            host_bad,
+            {"mode": "full", "legalDialects": ["func"], "illegalDialects": []},
+            [],
+            cast_schema,
+            max_steps=4,
+        )
+        self.assertEqual(rep_full_rej["legalityVerdict"], "reject", rep_full_rej)
+        self.assertFalse(rep_full_rej["converted"], rep_full_rej)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -404,16 +404,6 @@ theorem synth_sameOperandsAndResultType_sound (c : CompositeDef) (rounds : Nat :
   simp only [deriveComposite, Bool.and_eq_true] at hsame
   exact allVarsTermEq_sound ρ _ _ hsat hsame.2
 
-private theorem mem_of_mem_zipIdx {α : Type} (xs : List α) (k : Nat) (x : α) (i : Nat)
-    (h : (x, i) ∈ xs.zipIdx k) : x ∈ xs := by
-  induction xs generalizing k with
-  | nil => simp [List.zipIdx] at h
-  | cons hd tl ih =>
-      simp only [List.zipIdx, List.mem_cons, Prod.mk.injEq] at h
-      rcases h with ⟨rfl, _⟩ | htl
-      · exact List.mem_cons_self
-      · exact List.mem_cons_of_mem hd (ih (k + 1) htl)
-
 private theorem if_bool_some_eq_some {α : Type} {b : Bool} {a x : α}
     (h : (if b = true then some a else none) = some x) : b = true := by
   cases b
@@ -436,7 +426,9 @@ theorem synth_inferableResultSlots_functional (c : CompositeDef) (rounds : Nat :
         ρ₁.tVal rv = ρ₂.tVal rv := by
   simp only [deriveComposite, detectInferableResults, List.mem_filterMap] at hidx
   rcases hidx with ⟨⟨pair, i⟩, hmemZip, hopt⟩
-  have hmemRes : pair ∈ c.boundary.results := mem_of_mem_zipIdx c.boundary.results 0 pair i hmemZip
+  have hmemRes : pair ∈ c.boundary.results := by
+    obtain ⟨_, hlt, heq⟩ := List.mem_zipIdx hmemZip
+    rw [heq]; exact List.getElem_mem (by omega)
   cases hev : pair.1.elemVar? with
   | none => rw [hev] at hopt; simp at hopt
   | some rv =>
@@ -533,8 +525,8 @@ theorem derived_node_L1_encapsulation (node : IRNode)
       v ∈ nodeAllOperands node ∧ !defined.contains v := by
   intro v hv
   unfold collectFreeCapturesNodes at hv
-  simp only [hleaf, collectFreeCapturesRegions, collectFreeCapturesNodes, listUnion,
-    List.filter_nil, List.append_nil, List.mem_filter] at hv
+  simp only [hleaf, collectFreeCapturesRegions, collectFreeCapturesNodes,
+    List.mem_union_iff, List.not_mem_nil, or_false, List.mem_filter] at hv
   exact hv
 
 /-- **Theorem 4d (Multi-Level Nesting — L4 Non-Terminator Safety)**:

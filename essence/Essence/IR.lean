@@ -1,3 +1,4 @@
+import Batteries.Data.List.Lemmas
 import Essence.Term
 import Essence.Verdict
 
@@ -442,12 +443,6 @@ def entryBlockHasNoPreds (r : IRRegion) : Bool :=
   | []       => true
   | entry :: _ => (blockPreds r entry.id).isEmpty
 
-def listInter (a b : List BlockId) : List BlockId :=
-  a.filter (fun x => b.contains x)
-
-def listUnion (a b : List BlockId) : List BlockId :=
-  a ++ b.filter (fun x => !a.contains x)
-
 def lookupDom (doms : List (BlockId × List BlockId)) (b : BlockId) : List BlockId :=
   match doms.find? (fun p => p.1 == b) with
   | some (_, ds) => ds
@@ -463,8 +458,8 @@ def domStep (r : IRRegion) (entryId : BlockId)
       match ps with
       | [] => (b.id, [b.id])
       | p0 :: prest =>
-          let common := prest.foldl (fun acc p => listInter acc (lookupDom doms p)) (lookupDom doms p0)
-          (b.id, listUnion [b.id] common)
+          let common := prest.foldl (fun acc p => acc ∩ lookupDom doms p) (lookupDom doms p0)
+          (b.id, [b.id] ∪ common)
 
 /-- Iterative dataflow dominator fixed-point loop (`k` steps of `domStep`). -/
 def domIter (r : IRRegion) (entryId : BlockId) :
@@ -538,13 +533,13 @@ def collectFreeCapturesNodes (inScope : List ValueId) : List IRNode → List Val
       let directFree := (nodeAllOperands n).filter (fun v => !inScope.contains v)
       let childScope := if n.schema.mechanisms.placement.isolatedFromAbove then [] else inScope
       let childFree := collectFreeCapturesRegions childScope n.regions
-      listUnion (listUnion directFree childFree) (collectFreeCapturesNodes inScope ns)
+      (directFree ∪ childFree) ∪ collectFreeCapturesNodes inScope ns
 termination_by ns => sizeOf ns
 
 def collectFreeCapturesRegions (inScope : List ValueId) : List IRRegion → List ValueId
   | [] => []
   | r :: rs =>
-      listUnion (collectFreeCapturesRegion inScope r) (collectFreeCapturesRegions inScope rs)
+      collectFreeCapturesRegion inScope r ∪ collectFreeCapturesRegions inScope rs
 termination_by rs => sizeOf rs
 end
 

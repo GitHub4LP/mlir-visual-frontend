@@ -293,6 +293,7 @@ structure GraphRewrite where
 /-- Structured result of checking a `GraphRewrite` in the Lean 4 kernel. -/
 structure GraphRewriteReport where
   valid       : Bool
+  verdict     : Verdict := .accept
   lhsWF       : Bool
   rhsWF       : Bool
   lhsUnsat    : Bool
@@ -303,7 +304,12 @@ structure GraphRewriteReport where
 /-- Certified checker for a `Graph₁ ⟹ Graph₂` rewrite rule:
     both sides must be deeply well-formed (L1/Placement/L3/L4/L5) and satisfiable,
     and `derive(rhs)` must refine `derive(lhs)` across all 7 mechanism families,
-    port domains, and cross-port relational equalities. -/
+    port domains, and cross-port relational equalities.
+    Three-valued `verdict`:
+    - `.reject` on any WF failure, unsatisfiability, or refinement violation;
+    - `.unknown` when all modeled checks pass but `derive(rhs)` carries unmodeled
+      `OpaquePred`s absent from `derive(lhs)`;
+    - `.accept` when all checks pass with zero unaccounted opaque boundaries. -/
 def checkGraphRewrite (rw : GraphRewrite) : GraphRewriteReport :=
   let lhsWF := checkCompositeWF rw.lhs
   let rhsWF := checkCompositeWF rw.rhs
@@ -311,12 +317,44 @@ def checkGraphRewrite (rw : GraphRewrite) : GraphRewriteReport :=
   let dR    := deriveComposite rw.rhs rw.rounds
   let ref   := checkSchemaRefinement dL.schema dR.schema
   let ok    := lhsWF && rhsWF && !dL.unsat && !dR.unsat && ref.refines
+  let verd  := Verdict.and (Verdict.ofBool (lhsWF && rhsWF && !dL.unsat && !dR.unsat)) ref.verdict
   { valid      := ok
+    verdict    := verd
     lhsWF      := lhsWF
     rhsWF      := rhsWF
     lhsUnsat   := dL.unsat
     rhsUnsat   := dR.unsat
     refinement := ref }
+
+theorem checkGraphRewrite_verdict_accept_sound (rw : GraphRewrite)
+    (hacc : (checkGraphRewrite rw).verdict = .accept) :
+    (checkGraphRewrite rw).valid = true ∧
+    ∀ o ∈ (deriveComposite rw.rhs rw.rounds).schema.formula.opaques,
+      o ∈ (deriveComposite rw.lhs rw.rounds).schema.formula.opaques := by
+  unfold checkGraphRewrite at hacc ⊢
+  dsimp only at hacc ⊢
+  rw [Verdict.and_accept_iff] at hacc
+  rcases hacc with ⟨hpre, href⟩
+  have hpreT : (checkCompositeWF rw.lhs && checkCompositeWF rw.rhs &&
+      !(deriveComposite rw.lhs rw.rounds).unsat &&
+      !(deriveComposite rw.rhs rw.rounds).unsat) = true := by
+    cases hb : (checkCompositeWF rw.lhs && checkCompositeWF rw.rhs &&
+        !(deriveComposite rw.lhs rw.rounds).unsat &&
+        !(deriveComposite rw.rhs rw.rounds).unsat) <;> simp [hb, Verdict.ofBool] at hpre ⊢
+  have ⟨hrefT, hopq⟩ := checkSchemaRefinement_verdict_accept_sound _ _ href
+  exact ⟨by simp [hpreT, hrefT], hopq⟩
+
+theorem checkGraphRewrite_verdict_reject_iff (rw : GraphRewrite) :
+    (checkGraphRewrite rw).verdict = .reject ↔ (checkGraphRewrite rw).valid = false := by
+  unfold checkGraphRewrite
+  dsimp only
+  rw [Verdict.and_reject_iff, checkSchemaRefinement_verdict_reject_iff]
+  cases hb : (checkCompositeWF rw.lhs && checkCompositeWF rw.rhs &&
+      !(deriveComposite rw.lhs rw.rounds).unsat &&
+      !(deriveComposite rw.rhs rw.rounds).unsat) <;>
+  cases hr : (checkSchemaRefinement (deriveComposite rw.lhs rw.rounds).schema
+      (deriveComposite rw.rhs rw.rounds).schema).refines <;>
+  simp [Verdict.ofBool]
 
 /-- **Theorem 6a (Graph-to-Graph Rewrite Soundness)**:
     If `checkGraphRewrite rw` succeeds (`derive(rhs)` refines `derive(lhs)`), then:
@@ -676,12 +714,11 @@ private theorem BoundaryMorphism.sideLinksAndDrops_replicate_one (side : PortSid
         ((List.range n).map (fun i => (⟨side, k + i⟩, ⟨side, k + i⟩)), [])
   | 0, k => by simp [BoundaryMorphism.sideLinksAndDrops]
   | n + 1, k => by
-      simp only [List.replicate_succ, BoundaryMorphism.sideLinksAndDrops, ↓reduceIte,
+      simp only [List.replicate_succ, BoundaryMorphism.sideLinksAndDrops,
         List.range_one, List.map_singleton, Nat.add_zero, List.singleton_append]
       rw [sideLinksAndDrops_replicate_one side n (k + 1)]
-      simp only [Prod.mk.injEq, and_true]
       rw [List.range_succ_eq_map]
-      simp [List.map_map, Function.comp, Nat.add_assoc, Nat.add_comm]
+      simp [List.map_map, Function.comp, Nat.add_comm]
       intro a _
       omega
 
@@ -698,7 +735,7 @@ theorem BoundaryMorphism.toTau_identity_relEquiv (b : CompositeBoundary) :
   refine ⟨?_, ?_, ?_⟩
   · intro l
     simp only [BoundaryMorphism.toTau, BoundaryMorphism.identity, hIn, hOut, Tau.id,
-      CompositeBoundary.ports, List.map_append, List.map_map, Function.comp]
+      CompositeBoundary.ports, List.map_append, List.map_map]
     rfl
   · intro p
     simp [BoundaryMorphism.toTau, BoundaryMorphism.identity, hIn, hOut, Tau.id]
@@ -934,6 +971,7 @@ def GraphMorphism.effectiveBoundary (gm : GraphMorphism) (dL : DerivedComposite)
 /-- Structured verification report for a `GraphMorphism`. -/
 structure GraphMorphismReport where
   valid       : Bool
+  verdict     : Verdict := .accept
   isIdentity  : Bool
   lhsWF       : Bool
   rhsWF       : Bool
@@ -941,10 +979,6 @@ structure GraphMorphismReport where
   rhsUnsat    : Bool
   violations  : List RefinementViolation
   deriving Repr
-
-private def listNatSum : List Nat → Nat
-  | [] => 0
-  | x :: xs => x + listNatSum xs
 
 /-- Effect subsumption allowing explicitly licensed `EffectKind`s (e.g., `[.alloc]` or `[.read]`
     for bufferization morphisms). When `allowed = []`, reduces identically to `effectSetSubsumes`. -/
@@ -992,6 +1026,7 @@ def checkGraphMorphism (gm : GraphMorphism) : GraphMorphismReport :=
   if effB.isIdentity dL.schema.operands.length dL.schema.results.length then
     let rep := checkGraphRewrite { name := gm.name, lhs := gm.lhs, rhs := gm.rhs, rounds := gm.rounds }
     { valid      := rep.valid
+      verdict    := rep.verdict
       isIdentity := true
       lhsWF      := rep.lhsWF
       rhsWF      := rep.rhsWF
@@ -1002,10 +1037,11 @@ def checkGraphMorphism (gm : GraphMorphism) : GraphMorphismReport :=
     let lhsWF := checkCompositeWF gm.lhs
     let rhsWF := checkCompositeWF gm.rhs
     let opLenOk  := effB.operandArities.length == dL.schema.operands.length
-    let opSumOk  := listNatSum effB.operandArities == dR.schema.operands.length
+    let opSumOk  := effB.operandArities.sum == dR.schema.operands.length
     let resLenOk := effB.resultArities.length == dL.schema.results.length
-    let resSumOk := listNatSum effB.resultArities == dR.schema.results.length
-    let tauOk    := (effB.toTau gm.lhs.boundary gm.rhs.boundary).verdict == .accept
+    let resSumOk := effB.resultArities.sum == dR.schema.results.length
+    let tauVerd  := (effB.toTau gm.lhs.boundary gm.rhs.boundary).verdict
+    let tauOk    := tauVerd == .accept
     let isoOk    := !(dL.schema.mechanisms.placement.isolatedFromAbove && !dR.schema.mechanisms.placement.isolatedFromAbove)
     let effOk    := effectSetSubsumesWithAllowed dR.schema.mechanisms.effect.effects
                       dL.schema.mechanisms.effect.effects effB.allowedAddedEffects
@@ -1031,13 +1067,42 @@ def checkGraphMorphism (gm : GraphMorphism) : GraphMorphismReport :=
       (if specOk then [] else [{ dimension := "speculatability", message := "RHS weakens speculatability" }]) ++
       opDomViols ++ resDomViols ++ tcViols
     let ok := lhsWF && rhsWF && !dL.unsat && !dR.unsat && viols.isEmpty
+    let unaccountedOpaques := dR.schema.formula.opaques.filter (fun o => !dL.schema.formula.opaques.contains o)
+    let verd : Verdict :=
+      if !ok then .reject
+      else if !unaccountedOpaques.isEmpty then .unknown
+      else .accept
     { valid      := ok
+      verdict    := verd
       isIdentity := false
       lhsWF      := lhsWF
       rhsWF      := rhsWF
       lhsUnsat   := dL.unsat
       rhsUnsat   := dR.unsat
       violations := viols }
+
+theorem checkGraphMorphism_verdict_reject_iff (gm : GraphMorphism) :
+    (checkGraphMorphism gm).verdict = .reject ↔ (checkGraphMorphism gm).valid = false := by
+  unfold checkGraphMorphism
+  dsimp only
+  split
+  · exact checkGraphRewrite_verdict_reject_iff _
+  · dsimp only
+    cases hok : (checkCompositeWF gm.lhs && checkCompositeWF gm.rhs &&
+        !(deriveComposite gm.lhs gm.rounds).unsat &&
+        !(deriveComposite gm.rhs gm.rounds).unsat && _) <;>
+    simp
+    split <;> simp
+
+theorem checkGraphMorphism_verdict_accept_valid (gm : GraphMorphism)
+    (hacc : (checkGraphMorphism gm).verdict = .accept) :
+    (checkGraphMorphism gm).valid = true := by
+  cases hv : (checkGraphMorphism gm).valid with
+  | true => rfl
+  | false =>
+      have hrej := (checkGraphMorphism_verdict_reject_iff gm).mpr hv
+      rw [hacc] at hrej
+      cases hrej
 
 /-- **Theorem 9a (Identity Boundary Reduction)**:
     When a `GraphMorphism` uses the `1:1` identity boundary (`τ = id`), `checkGraphMorphism`
@@ -1369,17 +1434,22 @@ theorem context_plug_preserves_pure (ctx : BlockContext)
       eliminateLocalEffects, EffectSet.isEmpty]
 
 private theorem listUnion_eq_nil_iff (a b : List ValueId) :
-    listUnion a b = [] ↔ a = [] ∧ b = [] := by
-  unfold listUnion
-  rw [List.append_eq_nil_iff]
+    a ∪ b = [] ↔ a = [] ∧ b = [] := by
   constructor
-  · rintro ⟨rfl, hb⟩
-    refine ⟨rfl, ?_⟩
-    cases b with
-    | nil => rfl
-    | cons x xs => simp at hb
+  · intro h
+    constructor
+    · cases a with
+      | nil => rfl
+      | cons x xs =>
+          have : x ∈ (x :: xs) ∪ b := List.mem_union_iff.mpr (Or.inl (by simp))
+          rw [h] at this; cases this
+    · cases b with
+      | nil => rfl
+      | cons y ys =>
+          have : y ∈ a ∪ (y :: ys) := List.mem_union_iff.mpr (Or.inr (by simp))
+          rw [h] at this; cases this
   · rintro ⟨rfl, rfl⟩
-    simp
+    rfl
 
 private theorem collectFreeCapturesNodes_append_nil_iff (inScope : List ValueId)
     (xs ys : List IRNode) :
@@ -2155,8 +2225,8 @@ private theorem plug_blockPreds_eq (ctx : BlockContext) (lhsNodes rhsNodes : Lis
       blockSuccIds ⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ rhsNodes ++ ctx.postNodes⟩ := by
     unfold blockSuccIds; rw [hterm]
   unfold blockPreds
-  simp only [BlockContext.plug, List.filter_append, List.filter_cons, List.filter_nil,
-    List.map_append, List.map_cons, List.map_nil, hsucc]
+  simp only [BlockContext.plug, List.filter_append, List.filter_cons,
+    List.map_append, hsucc]
   cases ((blockSuccIds ⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ rhsNodes ++ ctx.postNodes⟩).contains bid) <;>
     simp
 

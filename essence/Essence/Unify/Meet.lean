@@ -256,22 +256,6 @@ theorem satTermCAny_iff_exists (ρ : Env) (t : Term) (cs : List TermConstraint) 
   | cons x xs ih =>
       simp only [satTermCAny, List.mem_cons, exists_eq_or_imp, ih]
 
-def dedupTC : List TermConstraint → List TermConstraint
-  | [] => []
-  | c :: cs => if cs.contains c then dedupTC cs else c :: dedupTC cs
-
-theorem mem_dedupTC (x : TermConstraint) (cs : List TermConstraint) :
-    x ∈ dedupTC cs ↔ x ∈ cs := by
-  induction cs with
-  | nil => simp [dedupTC]
-  | cons c rest ih =>
-      simp only [dedupTC]
-      by_cases h : rest.contains c
-      · simp only [h, ↓reduceIte, ih, List.mem_cons]
-        have hmem : c ∈ rest := List.contains_iff_mem.mp h
-        exact ⟨Or.inr, fun hx => hx.elim (fun heq => heq ▸ hmem) id⟩
-      · simp only [h, Bool.false_eq_true, ↓reduceIte, List.mem_cons, ih]
-
 def flattenAllOf : List TermConstraint → List TermConstraint
   | [] => []
   | .any :: cs => flattenAllOf cs
@@ -319,18 +303,18 @@ theorem satTermCAny_flattenAnyOf (ρ : Env) (t : Term) (cs : List TermConstraint
           simp only [flattenAnyOf, satTermCAny, ih]
 
 def mkAllOf (cs : List TermConstraint) : TermConstraint :=
-  match dedupTC (flattenAllOf cs) with
+  match (flattenAllOf cs).eraseDups with
   | []  => .any
   | [c] => c
   | ds  => .allOf ds
 
 theorem satTermC_mkAllOf (ρ : Env) (t : Term) (cs : List TermConstraint) :
     satTermC ρ t (mkAllOf cs) ↔ satTermCAll ρ t cs := by
-  have hdd : satTermCAll ρ t (dedupTC (flattenAllOf cs)) ↔ satTermCAll ρ t cs := by
+  have hdd : satTermCAll ρ t (flattenAllOf cs).eraseDups ↔ satTermCAll ρ t cs := by
     rw [← satTermCAll_flattenAllOf ρ t cs]
-    simp only [satTermCAll_iff_forall, mem_dedupTC]
+    simp only [satTermCAll_iff_forall, List.mem_eraseDups]
   simp only [mkAllOf]
-  cases h : dedupTC (flattenAllOf cs) with
+  cases h : (flattenAllOf cs).eraseDups with
   | nil => rw [h] at hdd; simpa [satTermC, satTermCAll] using hdd
   | cons c rest =>
       cases rest with
@@ -338,7 +322,7 @@ theorem satTermC_mkAllOf (ρ : Env) (t : Term) (cs : List TermConstraint) :
       | cons c2 rest2 => rw [h] at hdd; simpa [satTermC] using hdd
 
 def mkAnyOf (cs : List TermConstraint) : Option TermConstraint :=
-  match dedupTC (flattenAnyOf cs) with
+  match (flattenAnyOf cs).eraseDups with
   | []  => none
   | [c] => some c
   | ds  => some (.anyOf ds)
@@ -348,11 +332,11 @@ theorem satTermC_mkAnyOf (ρ : Env) (t : Term) (cs : List TermConstraint) :
     match mkAnyOf cs with
     | some m => satTermC ρ t m
     | none   => False := by
-  have hdd : satTermCAny ρ t cs ↔ satTermCAny ρ t (dedupTC (flattenAnyOf cs)) := by
+  have hdd : satTermCAny ρ t cs ↔ satTermCAny ρ t (flattenAnyOf cs).eraseDups := by
     rw [← satTermCAny_flattenAnyOf ρ t cs]
-    simp only [satTermCAny_iff_exists, mem_dedupTC]
+    simp only [satTermCAny_iff_exists, List.mem_eraseDups]
   simp only [mkAnyOf]
-  cases h : dedupTC (flattenAnyOf cs) with
+  cases h : (flattenAnyOf cs).eraseDups with
   | nil => rw [h] at hdd; simpa [satTermCAny] using hdd
   | cons c rest =>
       cases rest with
@@ -375,7 +359,7 @@ def simplifyTC : TermConstraint → TermConstraint
       | other => .var v other
   | .allOf cs => mkAllOf (simplifyTCList cs)
   | .anyOf cs =>
-      match dedupTC (flattenAnyOf (simplifyTCList cs)) with
+      match (flattenAnyOf (simplifyTCList cs)).eraseDups with
       | [c] => c
       | ds  => .anyOf ds
 
@@ -428,14 +412,14 @@ theorem satTermC_simplifyTC (ρ : Env) :
       simp only [simplifyTC, satTermC_mkAllOf, satTermC]
       exact satTermCAll_simplifyTCList ρ t cs
   | t, .anyOf cs => by
-      have hdd : satTermCAny ρ t (dedupTC (flattenAnyOf (simplifyTCList cs))) ↔ satTermCAny ρ t cs := by
-        calc satTermCAny ρ t (dedupTC (flattenAnyOf (simplifyTCList cs)))
+      have hdd : satTermCAny ρ t (flattenAnyOf (simplifyTCList cs)).eraseDups ↔ satTermCAny ρ t cs := by
+        calc satTermCAny ρ t (flattenAnyOf (simplifyTCList cs)).eraseDups
           _ ↔ satTermCAny ρ t (flattenAnyOf (simplifyTCList cs)) := by
-                simp only [satTermCAny_iff_exists, mem_dedupTC]
+                simp only [satTermCAny_iff_exists, List.mem_eraseDups]
           _ ↔ satTermCAny ρ t (simplifyTCList cs) := satTermCAny_flattenAnyOf ρ t _
           _ ↔ satTermCAny ρ t cs := satTermCAny_simplifyTCList ρ t cs
       simp only [simplifyTC, satTermC]
-      cases h : dedupTC (flattenAnyOf (simplifyTCList cs)) with
+      cases h : (flattenAnyOf (simplifyTCList cs)).eraseDups with
       | nil => rw [h] at hdd; simpa [satTermC, satTermCAny] using hdd
       | cons c rest =>
           cases rest with

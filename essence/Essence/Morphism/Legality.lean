@@ -178,6 +178,118 @@ theorem evalDynamicPred_sound (valDom : ValueId → TermConstraint) (n : IRNode)
     simp only [evalDynamicPred] at h
     exact (isNodeEffectivelyPure_iff n).mp h
 
+mutual
+/-- Three-valued Kleene evaluation of a `DynamicLegalityPred` against `(valDom, n)`:
+    - `forbidPortDomain forbidden`:
+      - `.reject` if some boundary port domain is subsumed by `forbidden` (definitely forbidden);
+      - `.accept` if EVERY boundary port domain is provably disjoint from `forbidden`
+        (`(meetTermC (valDom v) forbidden).isNone`, backed by `meetTermC_spec`);
+      - `.unknown` otherwise (e.g. unconstrained `.any` or overlapping union `anyOf [tensor, i32]`).
+    - `requirePortDomain allowed`:
+      - `.accept` if EVERY boundary port domain is subsumed by `allowed`;
+      - `.reject` if some boundary port domain is provably disjoint from `allowed`;
+      - `.unknown` otherwise.
+    - `requirePure`:
+      - `.accept` if `isNodeEffectivelyPure n`;
+      - `.unknown` if `effectiveEffectsNode n == .unknown` (unmodeled effects);
+      - `.reject` otherwise (known non-empty effects or weaker speculatability).
+    - `allOf preds`: Kleene conjunction (`Verdict.and`). -/
+def evalDynamicPredVerdict (valDom : ValueId → TermConstraint) (n : IRNode) :
+    DynamicLegalityPred → Verdict
+  | .forbidPortDomain forbidden =>
+      Verdict.all ((nodeBoundaryVals n).map fun v =>
+        let vd := valDom v
+        if termCSubsumes vd forbidden then .reject
+        else if (meetTermC vd forbidden).isNone then .accept
+        else .unknown)
+  | .requirePortDomain allowed =>
+      Verdict.all ((nodeBoundaryVals n).map fun v =>
+        let vd := valDom v
+        if termCSubsumes vd allowed then .accept
+        else if (meetTermC vd allowed).isNone then .reject
+        else .unknown)
+  | .requirePure =>
+      if isNodeEffectivelyPure n then .accept
+      else if effectiveEffectsNode n == .unknown then .unknown
+      else .reject
+  | .allOf preds =>
+      evalDynamicPredVerdictList valDom n preds
+termination_by p => sizeOf p
+
+def evalDynamicPredVerdictList (valDom : ValueId → TermConstraint) (n : IRNode) :
+    List DynamicLegalityPred → Verdict
+  | [] => .accept
+  | p :: ps => Verdict.and (evalDynamicPredVerdict valDom n p) (evalDynamicPredVerdictList valDom n ps)
+termination_by ps => sizeOf ps
+end
+
+/-- **Theorem 14b (`evalDynamicPredVerdict` Three-Valued Semantic Soundness)**:
+    1. `forbidPortDomain forbidden = .accept` → EVERY boundary port `v` of `n` is semantically
+       DISJOINT from `forbidden` (`∀ ρ t, satTermC ρ t (valDom v) → ¬ satTermC ρ t forbidden`);
+    2. `forbidPortDomain forbidden = .reject` → SOME boundary port `v` of `n` semantically
+       satisfies `forbidden` on every model of `valDom v`;
+    3. `requirePortDomain allowed = .accept` → EVERY boundary port `v` of `n` semantically
+       satisfies `allowed`;
+    4. `requirePortDomain allowed = .reject` → SOME boundary port `v` of `n` is semantically
+       DISJOINT from `allowed`;
+    5. `requirePure = .accept` → `n` is recursively `Pure` (`NoMemoryEffect ∧ AlwaysSpeculatable`). -/
+theorem evalDynamicPredVerdict_sound (valDom : ValueId → TermConstraint) (n : IRNode) :
+    (∀ forbidden, evalDynamicPredVerdict valDom n (.forbidPortDomain forbidden) = .accept →
+      ∀ v ∈ nodeBoundaryVals n, ∀ ρ t, satTermC ρ t (valDom v) → ¬ satTermC ρ t forbidden) ∧
+    (∀ forbidden, evalDynamicPredVerdict valDom n (.forbidPortDomain forbidden) = .reject →
+      ∃ v ∈ nodeBoundaryVals n, ∀ ρ t, satTermC ρ t (valDom v) → satTermC ρ t forbidden) ∧
+    (∀ allowed, evalDynamicPredVerdict valDom n (.requirePortDomain allowed) = .accept →
+      ∀ v ∈ nodeBoundaryVals n, ∀ ρ t, satTermC ρ t (valDom v) → satTermC ρ t allowed) ∧
+    (∀ allowed, evalDynamicPredVerdict valDom n (.requirePortDomain allowed) = .reject →
+      ∃ v ∈ nodeBoundaryVals n, ∀ ρ t, satTermC ρ t (valDom v) → ¬ satTermC ρ t allowed) ∧
+    (evalDynamicPredVerdict valDom n .requirePure = .accept →
+      effectiveEffectsNode n = .known [] ∧ effectiveSpecNode n = .always) := by
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  · intro forbidden hacc v hv ρ t hsat hforb
+    simp only [evalDynamicPredVerdict, Verdict.all_accept_iff, List.mem_map] at hacc
+    have h1 := hacc _ ⟨v, hv, rfl⟩
+    split at h1
+    · cases h1
+    · split at h1
+      · rename_i hnone
+        have hm := (meetTermC_spec ρ t (valDom v) forbidden).mp ⟨hsat, hforb⟩
+        cases hmeet : meetTermC (valDom v) forbidden with
+        | none => rw [hmeet] at hm; exact hm
+        | some m => rw [hmeet] at hnone; cases hnone
+      · cases h1
+  · intro forbidden hrej
+    simp only [evalDynamicPredVerdict, Verdict.all_reject_iff, List.mem_map] at hrej
+    rcases hrej with ⟨_, ⟨v, hv, rfl⟩, h1⟩
+    split at h1
+    · rename_i hsub
+      exact ⟨v, hv, fun ρ t hsat => termCSubsumes_sound ρ t (valDom v) forbidden hsub hsat⟩
+    · split at h1 <;> cases h1
+  · intro allowed hacc v hv ρ t hsat
+    simp only [evalDynamicPredVerdict, Verdict.all_accept_iff, List.mem_map] at hacc
+    have h1 := hacc _ ⟨v, hv, rfl⟩
+    split at h1
+    · rename_i hsub
+      exact termCSubsumes_sound ρ t (valDom v) allowed hsub hsat
+    · split at h1 <;> cases h1
+  · intro allowed hrej
+    simp only [evalDynamicPredVerdict, Verdict.all_reject_iff, List.mem_map] at hrej
+    rcases hrej with ⟨_, ⟨v, hv, rfl⟩, h1⟩
+    split at h1
+    · cases h1
+    · split at h1
+      · rename_i hnone
+        refine ⟨v, hv, fun ρ t hsat hall => ?_⟩
+        have hm := (meetTermC_spec ρ t (valDom v) allowed).mp ⟨hsat, hall⟩
+        cases hmeet : meetTermC (valDom v) allowed with
+        | none => rw [hmeet] at hm; exact hm
+        | some m => rw [hmeet] at hnone; cases hnone
+      · cases h1
+  · intro hacc
+    simp only [evalDynamicPredVerdict] at hacc
+    split at hacc
+    · rename_i hp; exact (isNodeEffectivelyPure_iff n).mp hp
+    · split at hacc <;> cases hacc
+
 /-- Declarative JSON-serializable `ConversionTarget` specification supporting
     static Legal/Illegal ops & dialects, `DynamicallyLegal` rules, Full/Partial mode,
     universal structural type conversions (via the first-class `TypeConverterSpec` `τ`),
@@ -223,6 +335,70 @@ def ConversionTargetSpec.toConversionTargetWithDoms (spec : ConversionTargetSpec
                   match spec.mode with
                   | .partialConv => .legal
                   | .fullConv    => .illegal }
+
+/-- Three-valued legality verdict for a single `IRNode` under `spec` and `valDom`:
+    - Explicitly `illegalOps` / `illegalDialects` → `.reject`;
+    - Explicitly `legalOps` / `legalDialects` → `.accept`;
+    - Matching `dynamicRules` → `evalDynamicPredVerdict valDom n rule.pred` (`.accept | .reject | .unknown`);
+    - Unlisted op:
+      - under `.partialConv` → `.unknown` (not illegal; partial conversion allows unconverted unknown ops);
+      - under `.fullConv` → `.reject` (closed-world full conversion forbids unlisted ops). -/
+def ConversionTargetSpec.nodeLegalityVerdict (spec : ConversionTargetSpec)
+    (valDom : ValueId → TermConstraint) (n : IRNode) : Verdict :=
+  let fullName := n.schema.fullName
+  if spec.illegalOps.contains fullName then .reject
+  else if spec.legalOps.contains fullName then .accept
+  else
+    match spec.dynamicRules.find? (fun r => r.opName? == some fullName) with
+    | some rule => evalDynamicPredVerdict valDom n rule.pred
+    | none =>
+        let dialect := (fullName.splitOn ".").headD ""
+        if spec.illegalDialects.contains dialect then .reject
+        else if spec.legalDialects.contains dialect then .accept
+        else
+          match spec.dynamicRules.find? (fun r => r.opName?.isNone && r.dialect? == some dialect) with
+          | some rule => evalDynamicPredVerdict valDom n rule.pred
+          | none =>
+              match spec.mode with
+              | .partialConv => .unknown
+              | .fullConv    => .reject
+
+mutual
+/-- Three-valued region legality verdict (Kleene conjunction over all nodes in `r` and its
+    nested regions):
+    - `.accept`: EVERY op is definitely legal (required by `fullConv`);
+    - `.reject`: SOME op is definitely illegal (blocks BOTH `partialConv` and `fullConv`);
+    - `.unknown`: NO op is definitely illegal, but at least one op is `unknown`
+      (allowed in `partialConv`, blocks `fullConv`). -/
+def ConversionTargetSpec.regionLegalityVerdict (spec : ConversionTargetSpec)
+    (valDom : ValueId → TermConstraint) (r : IRRegion) : Verdict :=
+  spec.blocksLegalityVerdict valDom r.blocks
+termination_by sizeOf r
+
+def ConversionTargetSpec.blocksLegalityVerdict (spec : ConversionTargetSpec)
+    (valDom : ValueId → TermConstraint) : List IRBlock → Verdict
+  | [] => .accept
+  | ⟨_, _, nodes⟩ :: bs =>
+      Verdict.and (spec.nodesLegalityVerdict valDom nodes) (spec.blocksLegalityVerdict valDom bs)
+termination_by bs => sizeOf bs
+
+def ConversionTargetSpec.nodesLegalityVerdict (spec : ConversionTargetSpec)
+    (valDom : ValueId → TermConstraint) : List IRNode → Verdict
+  | [] => .accept
+  | n :: ns =>
+      have := n.sizeOf_regions_lt
+      Verdict.and (spec.nodeLegalityVerdict valDom n)
+        (Verdict.and (spec.regionsLegalityVerdict valDom n.regions)
+                     (spec.nodesLegalityVerdict valDom ns))
+termination_by ns => sizeOf ns
+
+def ConversionTargetSpec.regionsLegalityVerdict (spec : ConversionTargetSpec)
+    (valDom : ValueId → TermConstraint) : List IRRegion → Verdict
+  | [] => .accept
+  | r :: rs =>
+      Verdict.and (spec.regionLegalityVerdict valDom r) (spec.regionsLegalityVerdict valDom rs)
+termination_by rs => sizeOf rs
+end
 
 /-- Backwards-compatible static compilation (with unconstrained `valDom := fun _ => .any`). -/
 def ConversionTargetSpec.toConversionTarget (spec : ConversionTargetSpec) : ConversionTarget :=
@@ -330,6 +506,36 @@ def countUnrealizedCastsRegions : List IRRegion → Nat
   | r :: rs => countUnrealizedCastsRegion r + countUnrealizedCastsRegions rs
 termination_by rs => sizeOf rs
 end
+
+/-- Honest Partial vs Full Dialect Conversion failure contract over 3-valued legality:
+    - `.fullConv`: succeeds iff `regionLegalityVerdict = .accept` (zero illegal AND zero unknown ops)
+      AND zero residual casts;
+    - `.partialConv`: succeeds iff `regionLegalityVerdict ≠ .reject` (zero definitely illegal ops;
+      unknown ops and boundary casts may remain). -/
+def ConversionTargetSpec.satisfiesModeContract (spec : ConversionTargetSpec)
+    (valDom : ValueId → TermConstraint) (r : IRRegion) : Bool :=
+  match spec.mode with
+  | .fullConv    => spec.regionLegalityVerdict valDom r == .accept && countUnrealizedCastsRegion r == 0
+  | .partialConv => spec.regionLegalityVerdict valDom r != .reject
+
+/-- **Theorem 15b (Full vs Partial Conversion Contract Soundness)**:
+    1. Under `mode = .fullConv`, `satisfiesModeContract = true` guarantees BOTH
+       `regionLegalityVerdict = .accept` (no illegal AND no unknown op) AND zero residual casts.
+    2. Under `mode = .partialConv`, `satisfiesModeContract = true` guarantees
+       `regionLegalityVerdict ≠ .reject` (zero definitely illegal ops). -/
+theorem satisfiesModeContract_sound (spec : ConversionTargetSpec)
+    (valDom : ValueId → TermConstraint) (r : IRRegion) :
+    (spec.mode = .fullConv → spec.satisfiesModeContract valDom r = true →
+      spec.regionLegalityVerdict valDom r = .accept ∧ countUnrealizedCastsRegion r = 0) ∧
+    (spec.mode = .partialConv → spec.satisfiesModeContract valDom r = true →
+      spec.regionLegalityVerdict valDom r ≠ .reject) := by
+  constructor
+  · intro hfull hok
+    simp only [ConversionTargetSpec.satisfiesModeContract, hfull, Bool.and_eq_true, beq_iff_eq] at hok
+    exact hok
+  · intro hpart hok
+    simp only [ConversionTargetSpec.satisfiesModeContract, hpart, bne_iff_ne] at hok
+    exact hok
 
 mutual
 /-- Substitute SSA value uses across a region (`v → repl` for `(v, repl) ∈ subst`). -/

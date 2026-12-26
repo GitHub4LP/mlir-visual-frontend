@@ -58,6 +58,9 @@
 | 27 | `checkSchemaRefinement_crossPortEq_sound` | Core Metatheorem | Every cross-port equality required by refined schema `s₂` holds in every model of `s₁`. |
 | 28 | `checkPortConnectable_unsat_sound` | Core Metatheorem | When `checkPortConnectable` rejects two single ports, no model can connect them. |
 | 29 | `checkPortConnectable_single_to_range_unsat_sound` | Core Metatheorem | When `checkPortConnectable` rejects a single-to-variadic connection, no model can connect them. |
+| 30 | `Formula.verdict_accept_iff` / `Formula.verdict_reject_iff` / `Formula.verdict_append` / `Formula.refines3_of_core_and_opaques` | Core Metatheorem | Exact three-valued `Formula.verdict` characterization and compositional `Verdict.Refines3` refinement from core entailment + opaque containment. |
+| 31 | `checkSchemaRefinement_verdict_accept_sound` / `checkSchemaRefinement_verdict_reject_iff` | Core Metatheorem | Three-valued `RefinementReport.verdict` soundness: `.accept` certifies full schema refinement without unmodeled opaques; `.reject` iff `refines = false`. |
+| 32 | `checkPortConnectable_verdict_reject_iff` / `checkPortConnectable_verdict_accept_no_opaques` | Core Metatheorem | Three-valued `ConnectabilityReport.verdict` soundness: `.reject` iff `connectable = false`; `.accept` guarantees zero unmodeled opaque predicates on the connection. |
 
 ---
 
@@ -151,6 +154,10 @@
 | 99 | `isDeadPureEligible_false_of_token` | Core Metatheorem | **MLIR Token discipline**: any operation producing a token result is never eligible for pure DCE or constant folding. |
 | 100 | `runGreedyRewrites_status_converged_iff` / `runGreedyRewrites_blocked_not_converged` | Driver Guard Theorem | **6-state honest rewrite status**: `status = .converged ↔ converged = true`; `.blocked`, `.skipped`, `.partialProgress`, and `.fuelExhausted` never report converged. |
 | 101 | `runDialectConversion_status_converged_sound` | Driver Guard Theorem | **6-state honest conversion status**: `status = .converged` guarantees `converted = true`, `castFree = true`, deep WF, and full target legality (cast residue can never report converged). |
+| 102 | `checkGraphRewrite_verdict_accept_sound` / `checkGraphRewrite_verdict_reject_iff` | Core Metatheorem | Three-valued `GraphRewriteReport.verdict`: `.accept` certifies valid rewrite without opaque boundaries; `.reject` iff `valid = false`. |
+| 103 | `checkGraphMorphism_verdict_reject_iff` / `checkGraphMorphism_verdict_accept_valid` | Core Metatheorem | Three-valued `GraphMorphismReport.verdict`: `.reject` iff `valid = false`; `.accept` guarantees valid morphism and non-opaque `τ`. |
+| 104 | `evalDynamicPredVerdict_sound` | Core Metatheorem | Three-valued `DynamicallyLegal` evaluation (via `meetTermC_spec` semantic disjointness): `.accept` proves satisfaction, `.reject` proves violation, and overlapping/unconstrained domains honestly yield `.unknown`. |
+| 105 | `satisfiesModeContract_sound` | Core Metatheorem | Honest Partial vs Full Dialect Conversion mode contract: `.full` requires `.accept` legality and zero unrealized casts; `.partialConv` rejects explicit `.reject` illegality while tolerating `.unknown` boundaries. |
 
 ---
 
@@ -179,6 +186,7 @@
 | # | Theorem | Depth | What It Proves (Model-Internal) |
 | --- | --- | --- | --- |
 | 115 | `Verdict.and_comm` / `Verdict.and_assoc` / `Verdict.all_accept_iff` / `Verdict.all_reject_iff` | Core Metatheorem | Kleene three-valued conjunction algebraic laws and list-fold characterizations. |
+| 115b | `Verdict.Refines3.refl` / `Verdict.Refines3.trans` / `Verdict.Refines3.and_mono` / `Verdict.Refines3.no_accept_of_reject` / `Verdict.Refines3.no_unknown_of_reject` | Core Metatheorem | Two-sided three-valued Kleene refinement preorder (`reject ≤ unknown ≤ accept` conservation laws) and monotonicity under conjunction. |
 | 116 | `Verdict.consensus_conflict_unknown` | Core Metatheorem | Conflicting multi-channel claims (`accept` vs `reject`) always resolve to `.unknown` (never silently picked by order). |
 | 117 | `Verdict.agree_accept_iff` / `Verdict.agree_reject_iff` | Core Metatheorem | Exact unanimity characterization over non-empty feasible binding sets. |
 | 118 | `TwoAxisStatus.unknown_reason_fails_closed_on_declaration` / `TwoAxisStatus.overallTier_exact_iff` | Core Metatheorem | Unrecognized downgrade reasons fail closed onto the `declaration` axis; unqualified `.exact` holds iff BOTH `declarationExact` and `bodyModeled` hold. |

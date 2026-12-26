@@ -388,6 +388,7 @@ end
 /-- Structured report returned by the Lean 4 Executable Dialect Conversion Driver. -/
 structure DialectConversionReport where
   status              : EngineStatus            := .blocked
+  legalityVerdict     : Verdict                 := .unknown
   converted           : Bool
   fullyLegal          : Bool
   castFree            : Bool
@@ -1107,8 +1108,12 @@ def runDialectConversion (host : CompositeDef) (targetSpec : ConversionTargetSpe
   let rejected  := (morphisms.filter (fun gm => !(checkGraphMorphism (bindTargetTypeConverter targetSpec gm)).valid)).map (·.name)
   let initWF    := diagnoseCompositeWF host
   if !initWF.wellFormed then
-    let initTgt := (targetForHost targetSpec host).1
-    { status := .blocked, converted := false, fullyLegal := initTgt.isRegionFullyLegal host.body,
+    let initPair := targetForHost targetSpec host
+    let initTgt  := initPair.1
+    let initDom  := initPair.2
+    { status := .blocked,
+      legalityVerdict := targetSpec.regionLegalityVerdict initDom host.body,
+      converted := false, fullyLegal := initTgt.isRegionFullyLegal host.body,
       castFree := countUnrealizedCastsRegion host.body == 0,
       rolledBack := targetSpec.atomic,
       stepsApplied := 0, castsCancelled := 0, appliedMorphisms := [],
@@ -1123,7 +1128,10 @@ def runDialectConversion (host : CompositeDef) (targetSpec : ConversionTargetSpe
     let cancelRes := castCancelLoop maxSteps 0 convRes.1 convRes.2.1
     let finalHost := cancelRes.1
     let finalWF   := cancelRes.2.1
-    let finalTgt  := (targetForHost targetSpec finalHost).1
+    let finalPair := targetForHost targetSpec finalHost
+    let finalTgt  := finalPair.1
+    let finalDom  := finalPair.2
+    let finalVerd := targetSpec.regionLegalityVerdict finalDom finalHost.body
     let legal := finalTgt.isRegionFullyLegal finalHost.body
     let cfree := countUnrealizedCastsRegion finalHost.body == 0
     let rem   := collectIllegalOpsRegion finalTgt finalHost.body
@@ -1132,6 +1140,7 @@ def runDialectConversion (host : CompositeDef) (targetSpec : ConversionTargetSpe
       conversionEngineStatus ok cfree legal targetSpec.atomic convRes.2.2.1
     if targetSpec.atomic && !ok then
       { status              := .blocked
+        legalityVerdict     := finalVerd
         converted           := false
         fullyLegal          := legal
         castFree            := cfree
@@ -1146,6 +1155,7 @@ def runDialectConversion (host : CompositeDef) (targetSpec : ConversionTargetSpe
         wfReport            := initWF }
     else
       { status              := finalStatus
+        legalityVerdict     := finalVerd
         converted           := ok
         fullyLegal          := legal
         castFree            := cfree

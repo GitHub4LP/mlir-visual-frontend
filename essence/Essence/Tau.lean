@@ -77,6 +77,14 @@ theorem RelEquiv.trans {src tgt : CompositeBoundary} {a b c : Tau src tgt}
    fun p => (h1.dropped_iff p).trans (h2.dropped_iff p),
    fun q => (h1.created_iff q).trans (h2.created_iff q)⟩
 
+theorem RelEquiv.equivalence (src tgt : CompositeBoundary) :
+    Equivalence (@RelEquiv src tgt) :=
+  ⟨RelEquiv.refl, RelEquiv.symm, RelEquiv.trans⟩
+
+instance (src tgt : CompositeBoundary) : Setoid (Tau src tgt) where
+  r := RelEquiv
+  iseqv := RelEquiv.equivalence src tgt
+
 /-- Identity boundary correspondence: every port links diagonally to itself. -/
 def id (b : CompositeBoundary) : Tau b b where
   links      := b.ports.map (fun p => (p, p))
@@ -150,36 +158,36 @@ theorem verdict_accept_iff {src tgt : CompositeBoundary} (τ : Tau src tgt) :
     refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · intro p q hmem
       have h1 := hbadL (p, q) hmem
-      simp only [Bool.or_eq_true, Bool.not_eq_true', decide_eq_false_iff_not, bne_iff_ne, not_or,
+      simp only [Bool.not_eq_true', decide_eq_false_iff_not, bne_iff_ne, not_or,
         Classical.not_not] at h1
       exact h1.1.1
     · intro p q hmem
       have h1 := hbadL (p, q) hmem
-      simp only [Bool.or_eq_true, Bool.not_eq_true', decide_eq_false_iff_not, bne_iff_ne, not_or,
+      simp only [Bool.not_eq_true', decide_eq_false_iff_not, bne_iff_ne, not_or,
         Classical.not_not] at h1
       exact h1.1.2
     · intro p q hmem
       have h1 := hbadL (p, q) hmem
-      simp only [Bool.or_eq_true, Bool.not_eq_true', decide_eq_false_iff_not, bne_iff_ne, not_or,
+      simp only [Bool.not_eq_true', decide_eq_false_iff_not, bne_iff_ne, not_or,
         Classical.not_not] at h1
       exact h1.2
     · intro p hmem
       have h1 := hbadD p hmem
-      simp only [Bool.or_eq_true, Bool.not_eq_true', decide_eq_false_iff_not, not_or,
+      simp only [Bool.not_eq_true', decide_eq_false_iff_not, not_or,
         Classical.not_not] at h1
       exact h1.1
     · intro p q hmem hlink
       have h1 := hbadD p hmem
-      simp only [Bool.or_eq_true, List.any_eq_true, beq_iff_eq, not_or, not_exists, not_and] at h1
+      simp only [not_or, not_exists, not_and] at h1
       exact h1.2 (p, q) hlink rfl
     · intro q hmem
       have h1 := hbadC q hmem
-      simp only [Bool.or_eq_true, Bool.not_eq_true', decide_eq_false_iff_not, not_or,
+      simp only [Bool.not_eq_true', decide_eq_false_iff_not, not_or,
         Classical.not_not] at h1
       exact h1.1
     · intro p q hmem hlink
       have h1 := hbadC q hmem
-      simp only [Bool.or_eq_true, List.any_eq_true, beq_iff_eq, not_or, not_exists, not_and] at h1
+      simp only [not_or, not_exists, not_and] at h1
       exact h1.2 (p, q) hlink rfl
     · intro p hmem
       rcases hsrcC p hmem with hd | ⟨⟨p', q⟩, hl, rfl⟩

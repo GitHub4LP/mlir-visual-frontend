@@ -249,29 +249,14 @@ theorem CFGPath.toSimple_bounded {r : IRRegion} {src dst : BlockId} {path : List
 -- 5. Soundness & Completeness of Executable Iterative Dataflow `computeDominators`
 -- ============================================================================
 
-private theorem mem_listInter_iff {a b : List BlockId} {x : BlockId} :
-    x ∈ listInter a b ↔ x ∈ a ∧ x ∈ b := by
-  simp [listInter]
-
-private theorem mem_listUnion_iff {a b : List BlockId} {x : BlockId} :
-    x ∈ listUnion a b ↔ x ∈ a ∨ x ∈ b := by
-  simp only [listUnion, List.mem_append, List.mem_filter, Bool.not_eq_true']
-  by_cases ha : x ∈ a
-  · simp [ha]
-  · have hfa : a.contains x = false := by
-      cases hc : a.contains x
-      · rfl
-      · exact False.elim (ha (List.contains_iff_mem.mp hc))
-    simp only [ha, hfa, Bool.false_eq_true, false_or, and_true]
-
-private theorem mem_foldl_listInter_iff (doms : List (BlockId × List BlockId))
+private theorem mem_foldl_inter_iff (doms : List (BlockId × List BlockId))
     (ps : List BlockId) (acc : List BlockId) (x : BlockId) :
-    x ∈ ps.foldl (fun a p => listInter a (lookupDom doms p)) acc ↔
+    x ∈ ps.foldl (fun a p => a ∩ lookupDom doms p) acc ↔
       x ∈ acc ∧ ∀ p ∈ ps, x ∈ lookupDom doms p := by
   induction ps generalizing acc with
   | nil => simp
   | cons p rest ih =>
-      simp only [List.foldl_cons, ih, mem_listInter_iff, List.mem_cons]
+      simp only [List.foldl_cons, ih, List.mem_inter_iff, List.mem_cons]
       constructor
       · rintro ⟨⟨ha, hp⟩, hrest⟩
         refine ⟨ha, fun q hq => ?_⟩
@@ -317,8 +302,8 @@ private def domStepVal (r : IRRegion) (entryId : BlockId)
   else match blockPreds r b.id with
     | [] => [b.id]
     | p0 :: prest =>
-        listUnion [b.id]
-          (prest.foldl (fun acc p => listInter acc (lookupDom doms p)) (lookupDom doms p0))
+        [b.id] ∪
+          (prest.foldl (fun acc p => acc ∩ lookupDom doms p) (lookupDom doms p0))
 
 private theorem domStep_eq_map_val (r : IRRegion) (entryId : BlockId)
     (doms : List (BlockId × List BlockId)) :
@@ -387,10 +372,11 @@ private theorem domSoundUpTo_step {r : IRRegion} (hnd : (r.blocks.map (·.id)).N
         | nil => rw [hps] at hmid_pred; cases hmid_pred
         | cons p0 prest =>
             rw [hps] at ha hmid_pred
-            rw [mem_listUnion_iff] at ha
+            dsimp only at ha
+            rw [List.mem_union_iff] at ha
             rcases ha with hself | hcommon
             · simp only [List.mem_singleton] at hself; subst hself; simp
-            · rw [mem_foldl_listInter_iff] at hcommon
+            · rw [mem_foldl_inter_iff] at hcommon
               have ha_mid : a ∈ lookupDom doms mid := by
                 simp only [List.mem_cons] at hmid_pred
                 rcases hmid_pred with rfl | hrest
@@ -497,11 +483,12 @@ private theorem domComplete_step {r : IRRegion} (hnd : (r.blocks.map (·.id)).No
         rcases hpred_nonempty with ⟨u, hu⟩
         rw [hps] at hu; cases hu
     | cons p0 prest =>
-        rw [mem_listUnion_iff]
+        dsimp only
+        rw [List.mem_union_iff]
         by_cases hab : a = b.id
         · exact Or.inl (by simp [hab])
         · right
-          rw [mem_foldl_listInter_iff]
+          rw [mem_foldl_inter_iff]
           have hpred_dom : ∀ q ∈ blockPreds r b.id, a ∈ lookupDom doms q := by
             intro q hq
             have hedge : CFGEdge r q b.id := cfgEdge_iff_mem_blockPreds.mpr hq

@@ -19,6 +19,8 @@ namespace Essence
 
 -- Axiom audit for Morphism.lean (all must depend ONLY on [propext, Classical.choice, Quot.sound])
 #print axioms checkGraphRewrite_sound
+#print axioms checkGraphRewrite_verdict_accept_sound
+#print axioms checkGraphRewrite_verdict_reject_iff
 #print axioms checkGraphRewrite_mutual_equiv
 #print axioms dce_pure_subgraph_sound
 #print axioms nomem_conditional_not_pure
@@ -33,6 +35,8 @@ namespace Essence
 #print axioms partial_conversion_preserves_boundary_cast
 #print axioms graphMorphism_id_reduces_to_rewrite
 #print axioms checkGraphMorphism_sound
+#print axioms checkGraphMorphism_verdict_reject_iff
+#print axioms checkGraphMorphism_verdict_accept_valid
 #print axioms checkGraphMorphism_effects_sound
 #print axioms checkGraphMorphism_targetDomains_sound
 #print axioms applyGraphRewrite_sound
@@ -46,7 +50,9 @@ namespace Essence
 #print axioms matchNodeSubseq_only_skips_pure
 #print axioms inferHostValueDomains_sound
 #print axioms evalDynamicPred_sound
+#print axioms evalDynamicPredVerdict_sound
 #print axioms fullConv_closed_world_sound
+#print axioms satisfiesModeContract_sound
 #print axioms matchTypeConversion_sound
 #print axioms runDialectConversion_transactional_sound
 #print axioms runDialectConversion_wf_preserved
