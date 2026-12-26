@@ -1190,11 +1190,19 @@ instance : ToJson GreedyRewriteReport where
     , ("host", toJson r.host)
     , ("wfReport", toJson r.wfReport) ]
 
+instance : ToJson CoConversionReport where
+  toJson c := mkObj
+    [ ("verdict", toJson c.verdict)
+    , ("callSiteVerdict", toJson c.callSiteVerdict)
+    , ("regionVerdict", toJson c.regionVerdict)
+    , ("successorVerdict", toJson c.successorVerdict) ]
+
 instance : ToJson DialectConversionReport where
   toJson r := mkObj
     [ ("pathVerdict", toJson r.pathVerdict)
     , ("status", toJson r.status.toString)
     , ("legalityVerdict", toJson r.legalityVerdict)
+    , ("coConversion", toJson r.coConversion)
     , ("converted", toJson r.converted)
     , ("fullyLegal", toJson r.fullyLegal)
     , ("castFree", toJson r.castFree)

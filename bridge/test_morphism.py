@@ -2358,6 +2358,49 @@ class TestGraphMorphism(unittest.TestCase):
         self.assertEqual(rep_full_rej["legalityVerdict"], "reject", rep_full_rej)
         self.assertFalse(rep_full_rej["converted"], rep_full_rej)
 
+        # (4) Unified three-valued `coConversion` report is surfaced on DialectConversionReport
+        self.assertIn("coConversion", rep_ok)
+        self.assertEqual(rep_ok["coConversion"]["verdict"], "accept", rep_ok["coConversion"])
+        self.assertEqual(rep_ok["coConversion"]["callSiteVerdict"], "accept")
+        self.assertEqual(rep_ok["coConversion"]["regionVerdict"], "accept")
+        self.assertEqual(rep_ok["coConversion"]["successorVerdict"], "accept")
+
+        # (5) Broken CFG successor arity (branch forwards 1 val to 0-arg target block) ->
+        #     `coConversion.successorVerdict == "reject"` and overall `verdict == "reject"`!
+        br_mlir = """
+        module {
+          func.func @cfg_ok(%a: i32) -> i32 {
+            cf.br ^bb1(%a : i32)
+          ^bb1(%x: i32):
+            return %x : i32
+          }
+        }
+        """
+        cfg_host, cfg_vt = parse_mlir_func(br_mlir, self.schemas)
+        rep_cfg_ok = self.kernel.dialect_convert(
+            cfg_host,
+            {"mode": "partial", "legalDialects": ["cf", "func"], "illegalDialects": []},
+            [],
+            cast_schema,
+            max_steps=2,
+            value_types=cfg_vt,
+        )
+        self.assertIn(rep_cfg_ok["coConversion"]["successorVerdict"], ("accept", "unknown"))
+        self.assertNotEqual(rep_cfg_ok["coConversion"]["successorVerdict"], "reject")
+
+        cfg_broken = copy.deepcopy(cfg_host)
+        cfg_broken["body"]["blocks"][1]["args"] = []  # drop target block arg -> arity mismatch!
+        rep_cfg_bad = self.kernel.dialect_convert(
+            cfg_broken,
+            {"mode": "partial", "legalDialects": ["cf", "func"], "illegalDialects": []},
+            [],
+            cast_schema,
+            max_steps=2,
+            value_types=cfg_vt,
+        )
+        self.assertEqual(rep_cfg_bad["coConversion"]["successorVerdict"], "reject")
+        self.assertEqual(rep_cfg_bad["coConversion"]["verdict"], "reject")
+
 
 if __name__ == "__main__":
     unittest.main()

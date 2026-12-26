@@ -392,6 +392,7 @@ structure DialectConversionReport where
   pathVerdict         : Verdict
   status              : EngineStatus            := .blocked
   legalityVerdict     : Verdict                 := .unknown
+  coConversion        : CoConversionReport      := {}
   converted           : Bool
   fullyLegal          : Bool
   castFree            : Bool
@@ -1120,6 +1121,7 @@ def runDialectConversion (host : CompositeDef) (targetSpec : ConversionTargetSpe
     { status := .blocked,
       pathVerdict := initWF.verdict,
       legalityVerdict := targetSpec.regionLegalityVerdict initDom host.body,
+      coConversion := checkCoConversionObligations host initDom,
       converted := false, fullyLegal := initTgt.isRegionFullyLegal host.body,
       castFree := countUnrealizedCastsRegion host.body == 0,
       rolledBack := targetSpec.atomic,
@@ -1139,6 +1141,7 @@ def runDialectConversion (host : CompositeDef) (targetSpec : ConversionTargetSpe
     let finalTgt  := finalPair.1
     let finalDom  := finalPair.2
     let finalVerd := targetSpec.regionLegalityVerdict finalDom finalHost.body
+    let finalCoConv := checkCoConversionObligations finalHost finalDom
     let legal := finalTgt.isRegionFullyLegal finalHost.body
     let cfree := countUnrealizedCastsRegion finalHost.body == 0
     let rem   := collectIllegalOpsRegion finalTgt finalHost.body
@@ -1148,6 +1151,7 @@ def runDialectConversion (host : CompositeDef) (targetSpec : ConversionTargetSpe
     if targetSpec.atomic && !ok then
       { status              := .blocked
         legalityVerdict     := finalVerd
+        coConversion        := finalCoConv
         converted           := false
         fullyLegal          := legal
         castFree            := cfree
@@ -1164,6 +1168,7 @@ def runDialectConversion (host : CompositeDef) (targetSpec : ConversionTargetSpe
     else
       { status              := finalStatus
         legalityVerdict     := finalVerd
+        coConversion        := finalCoConv
         converted           := ok
         fullyLegal          := legal
         castFree            := cfree

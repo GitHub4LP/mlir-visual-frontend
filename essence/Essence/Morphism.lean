@@ -54,6 +54,11 @@ namespace Essence
 #print axioms evalDynamicPredVerdict_sound
 #print axioms fullConv_closed_world_sound
 #print axioms satisfiesModeContract_sound
+#print axioms domainAgreementVerdict_sound
+#print axioms callSiteCoConvVerdictNode_accept_sound
+#print axioms successorCoConvVerdictBlock_accept_sound
+#print axioms checkCoConversionObligations_accept_iff
+#print axioms checkCoConversionObligations_reject_iff
 #print axioms matchTypeConversion_sound
 #print axioms runDialectConversion_transactional_sound
 #print axioms runDialectConversion_wf_preserved

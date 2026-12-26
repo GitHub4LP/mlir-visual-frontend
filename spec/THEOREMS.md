@@ -159,6 +159,7 @@
 | 103 | `checkGraphMorphism_verdict_reject_iff` / `checkGraphMorphism_verdict_accept_valid` | Core Metatheorem | `.accept` implies `valid = true`. `.reject` iff `valid = false`. |
 | 104 | `evalDynamicPredVerdict_sound` | Core Metatheorem | Three-valued `DynamicallyLegal` evaluation (via `meetTermC_spec` semantic disjointness): `.accept` proves satisfaction, `.reject` proves violation, and overlapping/unconstrained domains honestly yield `.unknown`. |
 | 105 | `satisfiesModeContract_sound` | Core Metatheorem | Honest Partial vs Full Dialect Conversion mode contract: `.full` requires `.accept` legality and zero unrealized casts; `.partialConv` rejects explicit `.reject` illegality while tolerating `.unknown` boundaries. |
+| 106 | `domainAgreementVerdict_sound` / `callSiteCoConvVerdictNode_accept_sound` / `successorCoConvVerdictBlock_accept_sound` / `checkCoConversionObligations_accept_iff` / `checkCoConversionObligations_reject_iff` | Core Metatheorem | Unified three-valued Co-Conversion Obligations across call-sites, region-branch/loop yields, and CFG successors: `.accept` certifies exact arity and semantic domain refinement across every synchronized boundary; `.reject` certifies definite arity or disjoint-domain violation. |
 
 ---
 
