@@ -301,60 +301,55 @@ structure GraphRewriteReport where
   refinement  : RefinementReport
   deriving Repr
 
+/-- Reuse both complete WF reports. Definite failure overrides either unknown. -/
+private def graphPairVerdict (lhs rhs : DerivedComposite) : Verdict :=
+  Verdict.and (Verdict.and lhs.wfVerdict rhs.wfVerdict)
+    (Verdict.ofBool (!lhs.unsat && !rhs.unsat))
+
+private theorem graphPairVerdict_reject_iff (lhs rhs : CompositeDef) (rounds : Nat) :
+    let l := deriveComposite lhs rounds
+    let r := deriveComposite rhs rounds
+    graphPairVerdict l r = .reject ↔
+      (l.wellFormed && r.wellFormed && !l.unsat && !r.unsat) = false := by
+  have wf (c : CompositeDef) : (deriveComposite c rounds).wfVerdict = .reject ↔
+      (deriveComposite c rounds).wellFormed = false := diagnoseCompositeWF_verdict_reject_iff c
+  simp only [graphPairVerdict, Verdict.and_reject_iff, wf]
+  grind [Verdict.ofBool]
+
 /-- Certified checker for a `Graph₁ ⟹ Graph₂` rewrite rule:
     both sides must be deeply well-formed (L1/Placement/L3/L4/L5) and satisfiable,
     and `derive(rhs)` must refine `derive(lhs)` across all 7 mechanism families,
     port domains, and cross-port relational equalities.
-    Three-valued `verdict`:
-    - `.reject` on any WF failure, unsatisfiability, or refinement violation;
-    - `.unknown` when all modeled checks pass but `derive(rhs)` carries unmodeled
-      `OpaquePred`s absent from `derive(lhs)`;
-    - `.accept` when all checks pass with zero unaccounted opaque boundaries. -/
+    Acceptance requires definite WF on both sides and a definite refinement. -/
 def checkGraphRewrite (rw : GraphRewrite) : GraphRewriteReport :=
-  let lhsWF := checkCompositeWF rw.lhs
-  let rhsWF := checkCompositeWF rw.rhs
   let dL    := deriveComposite rw.lhs rw.rounds
   let dR    := deriveComposite rw.rhs rw.rounds
   let ref   := checkSchemaRefinement dL.schema dR.schema
-  let ok    := lhsWF && rhsWF && !dL.unsat && !dR.unsat && ref.refines
-  let verd  := Verdict.and (Verdict.ofBool (lhsWF && rhsWF && !dL.unsat && !dR.unsat)) ref.verdict
+  let ok    := dL.wellFormed && dR.wellFormed && !dL.unsat && !dR.unsat && ref.refines
   { valid      := ok
-    verdict    := verd
-    lhsWF      := lhsWF
-    rhsWF      := rhsWF
+    verdict    := Verdict.and (graphPairVerdict dL dR) ref.verdict
+    lhsWF      := dL.wellFormed
+    rhsWF      := dR.wellFormed
     lhsUnsat   := dL.unsat
     rhsUnsat   := dR.unsat
     refinement := ref }
+
+theorem checkGraphRewrite_verdict_reject_iff (rw : GraphRewrite) :
+    (checkGraphRewrite rw).verdict = .reject ↔ (checkGraphRewrite rw).valid = false := by
+  simp only [checkGraphRewrite, Verdict.and_reject_iff, graphPairVerdict_reject_iff,
+    checkSchemaRefinement_verdict_reject_iff]
+  exact Bool.and_eq_false_iff.symm
 
 theorem checkGraphRewrite_verdict_accept_sound (rw : GraphRewrite)
     (hacc : (checkGraphRewrite rw).verdict = .accept) :
     (checkGraphRewrite rw).valid = true ∧
     ∀ o ∈ (deriveComposite rw.rhs rw.rounds).schema.formula.opaques,
       o ∈ (deriveComposite rw.lhs rw.rounds).schema.formula.opaques := by
-  unfold checkGraphRewrite at hacc ⊢
-  dsimp only at hacc ⊢
-  rw [Verdict.and_accept_iff] at hacc
-  rcases hacc with ⟨hpre, href⟩
-  have hpreT : (checkCompositeWF rw.lhs && checkCompositeWF rw.rhs &&
-      !(deriveComposite rw.lhs rw.rounds).unsat &&
-      !(deriveComposite rw.rhs rw.rounds).unsat) = true := by
-    cases hb : (checkCompositeWF rw.lhs && checkCompositeWF rw.rhs &&
-        !(deriveComposite rw.lhs rw.rounds).unsat &&
-        !(deriveComposite rw.rhs rw.rounds).unsat) <;> simp [hb, Verdict.ofBool] at hpre ⊢
-  have ⟨hrefT, hopq⟩ := checkSchemaRefinement_verdict_accept_sound _ _ href
-  exact ⟨by simp [hpreT, hrefT], hopq⟩
-
-theorem checkGraphRewrite_verdict_reject_iff (rw : GraphRewrite) :
-    (checkGraphRewrite rw).verdict = .reject ↔ (checkGraphRewrite rw).valid = false := by
-  unfold checkGraphRewrite
-  dsimp only
-  rw [Verdict.and_reject_iff, checkSchemaRefinement_verdict_reject_iff]
-  cases hb : (checkCompositeWF rw.lhs && checkCompositeWF rw.rhs &&
-      !(deriveComposite rw.lhs rw.rounds).unsat &&
-      !(deriveComposite rw.rhs rw.rounds).unsat) <;>
-  cases hr : (checkSchemaRefinement (deriveComposite rw.lhs rw.rounds).schema
-      (deriveComposite rw.rhs rw.rounds).schema).refines <;>
-  simp [Verdict.ofBool]
+  constructor
+  · have := checkGraphRewrite_verdict_reject_iff rw
+    grind
+  · simp only [checkGraphRewrite, Verdict.and_accept_iff] at hacc
+    exact (checkSchemaRefinement_verdict_accept_sound _ _ hacc.2).2
 
 /-- **Theorem 6a (Graph-to-Graph Rewrite Soundness)**:
     If `checkGraphRewrite rw` succeeds (`derive(rhs)` refines `derive(lhs)`), then:
@@ -385,7 +380,7 @@ theorem checkGraphRewrite_sound (rw : GraphRewrite)
   unfold checkGraphRewrite at hok
   simp only [Bool.and_eq_true, Bool.not_eq_true'] at hok
   rcases hok with ⟨⟨⟨⟨hlhsWF, hrhsWF⟩, _⟩, _⟩, href⟩
-  refine ⟨⟨hlhsWF, hrhsWF⟩, ?_, ?_, ?_⟩
+  refine ⟨⟨(diagnoseCompositeWF_sound _ hlhsWF).1, (diagnoseCompositeWF_sound _ hrhsWF).1⟩, ?_, ?_, ?_⟩
   · exact checkSchemaRefinement_pure_sound _ _ href
   · exact checkSchemaRefinement_iso_sound _ _ href
   · exact checkSchemaRefinement_crossPortEq_sound _ _ href
@@ -1034,8 +1029,6 @@ def checkGraphMorphism (gm : GraphMorphism) : GraphMorphismReport :=
       rhsUnsat   := rep.rhsUnsat
       violations := rep.refinement.violations }
   else
-    let lhsWF := checkCompositeWF gm.lhs
-    let rhsWF := checkCompositeWF gm.rhs
     let opLenOk  := effB.operandArities.length == dL.schema.operands.length
     let opSumOk  := effB.operandArities.sum == dR.schema.operands.length
     let resLenOk := effB.resultArities.length == dL.schema.results.length
@@ -1066,17 +1059,14 @@ def checkGraphMorphism (gm : GraphMorphism) : GraphMorphismReport :=
       (if effOk then [] else [{ dimension := "effect", message := "RHS introduces unlicensed memory effects beyond LHS" }]) ++
       (if specOk then [] else [{ dimension := "speculatability", message := "RHS weakens speculatability" }]) ++
       opDomViols ++ resDomViols ++ tcViols
-    let ok := lhsWF && rhsWF && !dL.unsat && !dR.unsat && viols.isEmpty
+    let ok := dL.wellFormed && dR.wellFormed && !dL.unsat && !dR.unsat && viols.isEmpty
     let unaccountedOpaques := dR.schema.formula.opaques.filter (fun o => !dL.schema.formula.opaques.contains o)
-    let verd : Verdict :=
-      if !ok then .reject
-      else if !unaccountedOpaques.isEmpty then .unknown
-      else .accept
+    let checks := refinementVerdict viols.isEmpty unaccountedOpaques.isEmpty
     { valid      := ok
-      verdict    := verd
+      verdict    := Verdict.and (graphPairVerdict dL dR) checks
       isIdentity := false
-      lhsWF      := lhsWF
-      rhsWF      := rhsWF
+      lhsWF      := dL.wellFormed
+      rhsWF      := dR.wellFormed
       lhsUnsat   := dL.unsat
       rhsUnsat   := dR.unsat
       violations := viols }
@@ -1087,12 +1077,8 @@ theorem checkGraphMorphism_verdict_reject_iff (gm : GraphMorphism) :
   dsimp only
   split
   · exact checkGraphRewrite_verdict_reject_iff _
-  · dsimp only
-    cases hok : (checkCompositeWF gm.lhs && checkCompositeWF gm.rhs &&
-        !(deriveComposite gm.lhs gm.rounds).unsat &&
-        !(deriveComposite gm.rhs gm.rounds).unsat && _) <;>
-    simp
-    split <;> simp
+  · simp only [Verdict.and_reject_iff, graphPairVerdict_reject_iff, refinementVerdict_reject_iff]
+    exact Bool.and_eq_false_iff.symm
 
 theorem checkGraphMorphism_verdict_accept_valid (gm : GraphMorphism)
     (hacc : (checkGraphMorphism gm).verdict = .accept) :
@@ -1150,7 +1136,7 @@ theorem checkGraphMorphism_sound (gm : GraphMorphism)
       have hiso := hviols.1.1.1.1.1.2
       have heff := hviols.1.1.1.1.2
       have hspec := hviols.1.1.1.2
-      refine ⟨⟨hlhsWF, hrhsWF⟩, ?_, ?_⟩
+      refine ⟨⟨(diagnoseCompositeWF_sound _ hlhsWF).1, (diagnoseCompositeWF_sound _ hrhsWF).1⟩, ?_, ?_⟩
       · intro hnoEff hnoSpec hup
         have heffT : effectSetSubsumes (deriveComposite gm.rhs gm.rounds).schema.mechanisms.effect.effects
             (deriveComposite gm.lhs gm.rounds).schema.mechanisms.effect.effects = true := by

@@ -231,9 +231,50 @@ class QueryEndToEndTests(unittest.TestCase):
         }
         rep = self.kernel.diagnose_wf(bad_comp)
         self.assertFalse(rep["wellFormed"])
+        self.assertEqual(rep["verdict"], "reject")
         laws = {(d["law"], d["nodeId"]) for d in rep["diagnostics"]}
         self.assertIn(("Placement", "illegal_ret"), laws)
         self.assertIn(("L3", "nested_if"), laws)
+
+    def test_09_three_valued_wf_verdict(self) -> None:
+        src = """
+        module {
+          func.func @nested(%c: i1, %a: i32) -> i32 {
+            %v = scf.if %c -> (i32) {
+              %b = arith.addi %a, %a : i32
+              scf.yield %b : i32
+            } else { scf.yield %a : i32 }
+            return %v : i32
+          }
+        }
+        """
+        # Isolate the predicate under test without mutating shared ODS schemas.
+        schemas = {name: copy.deepcopy(self.schemas[name]) for name in
+                   ("func.func", "func.return", "scf.if", "scf.yield", "arith.addi")}
+        for schema in schemas.values():
+            schema["formula"]["opaques"] = []
+        comp, _ = parse_mlir_func(src, schemas)
+        branch = comp["body"]["blocks"][0]["nodes"][0]
+        add = branch["regions"][0]["blocks"][0]["nodes"][0]
+
+        def check(expected: str, well_formed: bool) -> None:
+            rep = self.kernel.diagnose_wf(comp)
+            derived = self.kernel.derive(comp)
+            self.assertEqual(rep["verdict"], expected)
+            self.assertEqual(rep["wellFormed"], well_formed)
+            self.assertEqual(bool(rep["diagnostics"]), not well_formed)
+            self.assertEqual(derived["wfVerdict"], expected)
+            self.assertEqual(derived["wellFormed"], well_formed)
+            self.assertEqual(derived["wfDiagnostics"], rep["diagnostics"])
+
+        check("accept", True)
+        add["schema"]["formula"]["opaques"] = [
+            {"id": "custom", "termDeps": [], "intDeps": [], "rangeDeps": []}
+        ]
+        check("unknown", True)
+        self.assertEqual(self.kernel.check_rewrite(comp, comp)["verdict"], "unknown")
+        add["operandVals"][0] = ["%undef"]
+        check("reject", False)
 
     def test_07_three_valued_verdict_connectability_and_refinement(self) -> None:
         """Three-valued `verdict` (`accept` / `reject` / `unknown`) on

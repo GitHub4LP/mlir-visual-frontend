@@ -1046,7 +1046,7 @@ class TestGraphMorphism(unittest.TestCase):
         ]:
             with self.subTest(order=order_name):
                 rep = self.kernel.dialect_convert(
-                    host, target, morph_list, cast_schema, max_steps=16
+                    host, target, morph_list, cast_schema, max_steps=16, value_types=host_vt
                 )
                 self.assertTrue(rep["converted"], rep)
                 self.assertTrue(rep["fullyLegal"], rep)
@@ -1319,7 +1319,7 @@ class TestGraphMorphism(unittest.TestCase):
         }
         rep = self.kernel.dialect_convert(
             host_loop, target_spec, morphisms,
-            self.schemas["builtin.unrealized_conversion_cast"], max_steps=32,
+            self.schemas["builtin.unrealized_conversion_cast"], max_steps=32, value_types=host_vt,
         )
         self.assertTrue(rep["converted"], rep)
         self.assertTrue(rep["fullyLegal"], rep)

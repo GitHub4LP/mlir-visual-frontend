@@ -825,6 +825,7 @@ structure DerivedComposite where
   schema        : OpSchema
   unsat         : Bool
   wellFormed    : Bool
+  wfVerdict     : Verdict
   wfDiagnostics : List WFDiagnostic := []
   portDomains   : List PortProjection
   interPortEqs  : List InterPortEq
@@ -933,6 +934,7 @@ def deriveComposite (c : CompositeDef) (rounds : Nat := 8) : DerivedComposite :=
   { schema        := derivedSchema
     unsat         := canon.unsat
     wellFormed    := wfRep.wellFormed
+    wfVerdict     := wfRep.verdict
     wfDiagnostics := wfRep.diagnostics
     portDomains   := opProjs ++ resProjs ++ propProjs
     interPortEqs  := extractInterPortEqs ext canon.formula.core

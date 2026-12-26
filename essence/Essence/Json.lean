@@ -866,6 +866,7 @@ instance : ToJson CompositeBoundary where
     , ("regions", Json.arr (b.regions.toArray.map fun (s, rid?) =>
         mkObj [("slot", toJson s), ("regionId", optJson rid?)]))
     , ("successors", toJson b.successors)
+    , ("inputTypes", toJson b.inputTypes)
     , ("isSymbolTable", toJson b.isSymbolTable)
     , ("symbolDef", match b.symbolDef? with
         | none => Json.null
@@ -908,6 +909,7 @@ instance : FromJson CompositeBoundary where
         properties    := properties
         regions       := regions
         successors    := ← getOpt j "successors" []
+        inputTypes    := ← getOpt j "inputTypes" []
         isSymbolTable := ← getOpt j "isSymbolTable" false
         symbolDef?    := symbolDef?
         regionKind    := ← getOpt j "regionKind" RegionKind.ssaCFG
@@ -956,9 +958,18 @@ instance : ToJson WFDiagnostic where
     , ("blockId", optJson d.blockId)
     , ("message", toJson d.message) ]
 
+def Verdict.toString : Verdict → String
+  | .accept  => "accept"
+  | .reject  => "reject"
+  | .unknown => "unknown"
+
+instance : ToJson Verdict where
+  toJson v := toJson (Verdict.toString v)
+
 instance : ToJson WFReport where
   toJson r := mkObj
     [ ("wellFormed", toJson r.wellFormed)
+    , ("verdict", toJson r.verdict)
     , ("diagnostics", toJson r.diagnostics) ]
 
 instance : ToJson DerivedComposite where
@@ -966,6 +977,7 @@ instance : ToJson DerivedComposite where
     [ ("schema", toJson d.schema)
     , ("unsat", toJson d.unsat)
     , ("wellFormed", toJson d.wellFormed)
+    , ("wfVerdict", toJson d.wfVerdict)
     , ("wfDiagnostics", toJson d.wfDiagnostics)
     , ("portDomains", toJson d.portDomains)
     , ("interPortEqs", toJson d.interPortEqs)
@@ -976,14 +988,6 @@ instance : ToJson DerivedComposite where
 
 instance : ToJson RefinementViolation where
   toJson v := mkObj [("dimension", toJson v.dimension), ("message", toJson v.message)]
-
-def Verdict.toString : Verdict → String
-  | .accept  => "accept"
-  | .reject  => "reject"
-  | .unknown => "unknown"
-
-instance : ToJson Verdict where
-  toJson v := toJson (Verdict.toString v)
 
 instance : ToJson RefinementReport where
   toJson r := mkObj
@@ -1036,7 +1040,8 @@ instance : ToJson GraphMorphismReport where
 
 instance : ToJson ApplyRewriteReport where
   toJson r := mkObj
-    [ ("applied", toJson r.applied)
+    [ ("pathVerdict", toJson r.pathVerdict)
+    , ("applied", toJson r.applied)
     , ("rewrittenHost", optJson r.rewrittenHost)
     , ("rewriteReport", toJson r.rewriteReport)
     , ("wfReport", optJson r.wfReport)
@@ -1176,7 +1181,8 @@ instance : FromJson ConversionTargetSpec where
 
 instance : ToJson GreedyRewriteReport where
   toJson r := mkObj
-    [ ("status", toJson r.status.toString)
+    [ ("pathVerdict", toJson r.pathVerdict)
+    , ("status", toJson r.status.toString)
     , ("converged", toJson r.converged)
     , ("stepsApplied", toJson r.stepsApplied)
     , ("appliedRules", toJson r.appliedRules)
@@ -1186,7 +1192,8 @@ instance : ToJson GreedyRewriteReport where
 
 instance : ToJson DialectConversionReport where
   toJson r := mkObj
-    [ ("status", toJson r.status.toString)
+    [ ("pathVerdict", toJson r.pathVerdict)
+    , ("status", toJson r.status.toString)
     , ("legalityVerdict", toJson r.legalityVerdict)
     , ("converted", toJson r.converted)
     , ("fullyLegal", toJson r.fullyLegal)

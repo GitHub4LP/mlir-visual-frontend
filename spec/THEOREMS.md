@@ -34,8 +34,9 @@
 | 10 | `synth_pure_iff` | Core Metatheorem | Synthesized `Pure = true` iff net effects are empty and effective speculatability is `.always`. |
 | 11 | `synth_sameOperandsAndResultType_sound` | Core Metatheorem | Synthesized `SameOperandsAndResultType` implies all single operand/result ports are equal in every model. |
 | 12 | `synth_inferableResultSlots_functional` | Core Metatheorem | Every slot in `inferableResultSlots` is functionally determined by operands/properties in every model. |
-| 13 | `wellformedness_implies_L1_L3_L4_L5` | Core Metatheorem | `checkCompositeWF = true` implies L1 (SSA/dominance), Placement, L3 (symbols), L4 (CFG/terminators), and L5 (segments). |
-| 14 | `diagnoseCompositeWF_sound` | Core Metatheorem | `diagnoseCompositeWF` agrees with `checkCompositeWF` and reports zero diagnostics iff well-formed. |
+| 13 | `wellformedness_implies_L1_L3_L4_L5` | Core Metatheorem | A true `checkCompositeWF` implies L1 (SSA/dominance), Placement, L3 (segments), L4 (CFG/terminators), and L5 (symbols). |
+| 14 | `diagnoseCompositeWF_sound` | Core Metatheorem | A true `wellFormed` implies `checkCompositeWF` and empty diagnostics. |
+| 14b | `diagnoseCompositeWF_verdict_accept_iff` / `diagnoseCompositeWF_verdict_reject_iff` / `diagnoseCompositeWF_verdict_unknown_iff` | Core Metatheorem | Failed modeled checks reject. Otherwise unresolved boundary visibility or a nested or top-level opaque predicate gives `unknown`. All other cases accept. |
 | 15 | `lookupSymbolPath_nested_private_hidden` | Core Metatheorem | Nested private symbols in inner symbol tables are invisible to outer symbol lookups (L3 visibility law). |
 | 16 | `derived_node_preserves_L3` | Core Metatheorem | Replacing a composite body with a single derived-schema node preserves L3 symbol-scoping soundness. |
 | 17 | `synth_bufferizable_no_external_effects` | Core Metatheorem | Synthesized `isBufferizable = true` implies zero escaping external memory effects. |
@@ -59,7 +60,7 @@
 | 28 | `checkPortConnectable_unsat_sound` | Core Metatheorem | When `checkPortConnectable` rejects two single ports, no model can connect them. |
 | 29 | `checkPortConnectable_single_to_range_unsat_sound` | Core Metatheorem | When `checkPortConnectable` rejects a single-to-variadic connection, no model can connect them. |
 | 30 | `Formula.verdict_accept_iff` / `Formula.verdict_reject_iff` / `Formula.verdict_append` / `Formula.refines3_of_core_and_opaques` | Core Metatheorem | Exact three-valued `Formula.verdict` characterization and compositional `Verdict.Refines3` refinement from core entailment + opaque containment. |
-| 31 | `checkSchemaRefinement_verdict_accept_sound` / `checkSchemaRefinement_verdict_reject_iff` | Core Metatheorem | Three-valued `RefinementReport.verdict` soundness: `.accept` certifies full schema refinement without unmodeled opaques; `.reject` iff `refines = false`. |
+| 31 | `checkSchemaRefinement_verdict_accept_sound` / `checkSchemaRefinement_verdict_reject_iff` | Core Metatheorem | `.accept` implies `refines = true` and every opaque predicate in the derived formula occurs in the user formula. `.reject` iff `refines = false`. |
 | 32 | `checkPortConnectable_verdict_reject_iff` / `checkPortConnectable_verdict_accept_no_opaques` | Core Metatheorem | Three-valued `ConnectabilityReport.verdict` soundness: `.reject` iff `connectable = false`; `.accept` guarantees zero unmodeled opaque predicates on the connection. |
 
 ---
@@ -154,8 +155,8 @@
 | 99 | `isDeadPureEligible_false_of_token` | Core Metatheorem | **MLIR Token discipline**: any operation producing a token result is never eligible for pure DCE or constant folding. |
 | 100 | `runGreedyRewrites_status_converged_iff` / `runGreedyRewrites_blocked_not_converged` | Driver Guard Theorem | **6-state honest rewrite status**: `status = .converged ↔ converged = true`; `.blocked`, `.skipped`, `.partialProgress`, and `.fuelExhausted` never report converged. |
 | 101 | `runDialectConversion_status_converged_sound` | Driver Guard Theorem | **6-state honest conversion status**: `status = .converged` guarantees `converted = true`, `castFree = true`, deep WF, and full target legality (cast residue can never report converged). |
-| 102 | `checkGraphRewrite_verdict_accept_sound` / `checkGraphRewrite_verdict_reject_iff` | Core Metatheorem | Three-valued `GraphRewriteReport.verdict`: `.accept` certifies valid rewrite without opaque boundaries; `.reject` iff `valid = false`. |
-| 103 | `checkGraphMorphism_verdict_reject_iff` / `checkGraphMorphism_verdict_accept_valid` | Core Metatheorem | Three-valued `GraphMorphismReport.verdict`: `.reject` iff `valid = false`; `.accept` guarantees valid morphism and non-opaque `τ`. |
+| 102 | `checkGraphRewrite_verdict_accept_sound` / `checkGraphRewrite_verdict_reject_iff` | Core Metatheorem | `.accept` implies `valid = true` and every RHS opaque predicate occurs in the LHS formula. `.reject` iff `valid = false`. |
+| 103 | `checkGraphMorphism_verdict_reject_iff` / `checkGraphMorphism_verdict_accept_valid` | Core Metatheorem | `.accept` implies `valid = true`. `.reject` iff `valid = false`. |
 | 104 | `evalDynamicPredVerdict_sound` | Core Metatheorem | Three-valued `DynamicallyLegal` evaluation (via `meetTermC_spec` semantic disjointness): `.accept` proves satisfaction, `.reject` proves violation, and overlapping/unconstrained domains honestly yield `.unknown`. |
 | 105 | `satisfiesModeContract_sound` | Core Metatheorem | Honest Partial vs Full Dialect Conversion mode contract: `.full` requires `.accept` legality and zero unrealized casts; `.partialConv` rejects explicit `.reject` illegality while tolerating `.unknown` boundaries. |
 

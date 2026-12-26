@@ -39,6 +39,7 @@ namespace Essence
 #print axioms checkGraphMorphism_verdict_accept_valid
 #print axioms checkGraphMorphism_effects_sound
 #print axioms checkGraphMorphism_targetDomains_sound
+#print axioms ExecutionTrace.record_accept_iff
 #print axioms applyGraphRewrite_sound
 #print axioms runGreedyRewrites_sound
 #print axioms runGreedyRewrites_converged_no_matches

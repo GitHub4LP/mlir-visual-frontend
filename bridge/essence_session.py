@@ -336,7 +336,7 @@ class EssenceSession:
             morph_objs.append(mobj)
         cast_schema = schemas["builtin.unrealized_conversion_cast"]
         rep = self.kernel.dialect_convert(
-            host, target, morph_objs, cast_schema, max_steps=max_steps
+            host, target, morph_objs, cast_schema, max_steps=max_steps, value_types=vtypes
         )
         # Preserve syntactic MLIR types for materialized cast SSA values, internal RHS values,
         # and structurally converted SSA values reported by Lean 4 `convertedValues`.

@@ -454,6 +454,7 @@ module {
             },
         }
         rep = self.kernel.derive(comp)
+        self.assertEqual(rep["wfVerdict"], "reject")
         self.assertFalse(rep["wellFormed"])
         self.assertTrue(
             any("does not dominate all exit blocks" in d.get("message", "") for d in rep.get("wfDiagnostics", []))
@@ -485,6 +486,59 @@ module {
         parsed_rep = self.kernel.derive(parsed_comp)
         self.assertTrue(parsed_rep["wellFormed"])
         self.assertFalse(parsed_rep["unsat"])
+
+    def test_08_boundary_output_verdict(self) -> None:
+        schemas = {name: copy.deepcopy(self.schemas[name]) for name in
+                   ("func.func", "func.return", "cf.br", "cf.cond_br", "arith.addi")}
+        for schema in schemas.values():
+            schema["formula"]["opaques"] = []
+        src = """
+        module {
+          func.func @split(%c: i1, %a: i32) -> i32 {
+            cf.cond_br %c, ^left, ^right
+          ^left:
+            %v = arith.addi %a, %a : i32
+            return %v : i32
+          ^right:
+            return %a : i32
+          }
+          func.func @loop(%a: i32) {
+            %v = arith.addi %a, %a : i32
+            cf.br ^loop
+          ^loop:
+            cf.br ^loop
+          }
+        }
+        """
+        def check_rule(graph: dict, expected: str) -> None:
+            rewrite = self.kernel.check_rewrite(graph, graph)
+            morphism = self.kernel.check_morphism(
+                graph, graph, [1] * len(graph["boundary"]["operands"]), [1], changes_types=True
+            )
+            self.assertFalse(morphism["isIdentity"])
+            for report in (rewrite, morphism):
+                self.assertEqual(report["verdict"], expected)
+                self.assertEqual(report["valid"], expected != "reject")
+
+        split, _ = parse_mlir_func(src, schemas, "split")
+        self.assertEqual(self.kernel.diagnose_wf(split)["verdict"], "accept")
+        check_rule(split, "accept")
+        output = split["boundary"]["results"][0]
+        output["vals"] = ["%missing"]
+        bad = self.kernel.diagnose_wf(split)
+        self.assertEqual(bad["verdict"], "reject")
+        self.assertEqual(bad["diagnostics"][0]["law"], "L1")
+        check_rule(split, "reject")
+
+        loop, _ = parse_mlir_func(src, schemas, "loop")
+        self.assertEqual(self.kernel.diagnose_wf(loop)["verdict"], "accept")
+        entry = loop["body"]["blocks"][0]
+        loop["boundary"]["results"] = [{"slot": output["slot"], "vals": entry["args"]}]
+        self.assertEqual(self.kernel.diagnose_wf(loop)["verdict"], "accept")
+        loop["boundary"]["results"][0]["vals"] = entry["nodes"][0]["resultVals"][0]
+        self.assertEqual(self.kernel.diagnose_wf(loop)["verdict"], "unknown")
+        self.assertEqual(self.kernel.derive(loop)["wfVerdict"], "unknown")
+        check_rule(loop, "unknown")
 
 
 if __name__ == "__main__":

@@ -133,7 +133,9 @@ def convertCompositeBoundary (typeRules : List TypeConversionRule)
         else
           let newComp : CompositeDef :=
             { c with
-              boundary := { c.boundary with operands := newBoundOps, results := newBoundRes }
+              boundary := { c.boundary with
+                operands := newBoundOps, results := newBoundRes
+                inputTypes := c.boundary.inputTypes.filter fun (v, _) => !argRepl.any (·.1 == v) }
               body     := { c.body with blocks := blksAfterOut } }
           (newComp, convAll)
 
@@ -387,6 +389,7 @@ end
 
 /-- Structured report returned by the Lean 4 Executable Dialect Conversion Driver. -/
 structure DialectConversionReport where
+  pathVerdict         : Verdict
   status              : EngineStatus            := .blocked
   legalityVerdict     : Verdict                 := .unknown
   converted           : Bool
@@ -415,7 +418,7 @@ def targetForHost (targetSpec : ConversionTargetSpec) (cur : CompositeDef) :
 
 private def collectDialectConvSteps (targetSpec : ConversionTargetSpec)
     (certified : List CertifiedMorphism) (castSchema : OpSchema) (step : Nat)
-    (cur : CompositeDef) : List (String × IRRegion × List (ValueId × ValueId)) :=
+    (cur : CompositeDef) : List (CheckedStep × IRRegion × List (ValueId × ValueId)) :=
   let (tgt, valDom) := targetForHost targetSpec cur
   let boundaryRes := cur.boundary.results.foldl (fun acc (_, vs) => acc ++ vs) []
   let stepTag := s!"c{step}"
@@ -427,18 +430,18 @@ private def collectDialectConvSteps (targetSpec : ConversionTargetSpec)
     else
       let regCands :=
         (collectRegionOpConversionsInRegion tgt targetSpec.typeConversions valDom castSchema stepTag cur.body).map
-          fun (newBody, cv) => ("structural:region_sig", newBody, cv)
+          fun (newBody, cv) => (CheckedStep.mk "structural:region_sig" .accept, newBody, cv)
       let cfgCands :=
         (collectCfgConversionsInRegion targetSpec.typeConversions valDom castSchema stepTag cur.body).map
-          fun (newBody, cv) => ("structural:cfg_block_args", newBody, cv)
+          fun (newBody, cv) => (CheckedStep.mk "structural:cfg_block_args" .accept, newBody, cv)
       regCands ++ cfgCands
   morphCands ++ structCands
 
 /-- Pick the first conversion candidate whose resulting `CompositeDef` passes `diagnoseCompositeWF`,
     backtracking past any WF-failing candidate. -/
 private def pickFirstWFConvCandidate (cur : CompositeDef) :
-    List (String × IRRegion × List (ValueId × ValueId)) →
-    Option (String × CompositeDef × WFReport × List (ValueId × ValueId))
+    List (CheckedStep × IRRegion × List (ValueId × ValueId)) →
+    Option (CheckedStep × CompositeDef × WFReport × List (ValueId × ValueId))
   | [] => none
   | (mname, newBody, newCv) :: rest =>
       let cand : CompositeDef := { cur with body := newBody }
@@ -449,8 +452,8 @@ private def pickFirstWFConvCandidate (cur : CompositeDef) :
         pickFirstWFConvCandidate cur rest
 
 private theorem pickFirstWFConvCandidate_wf (cur : CompositeDef)
-    (cands : List (String × IRRegion × List (ValueId × ValueId)))
-    (mname : String) (cand : CompositeDef) (candWF : WFReport) (newCv : List (ValueId × ValueId))
+    (cands : List (CheckedStep × IRRegion × List (ValueId × ValueId)))
+    (mname : CheckedStep) (cand : CompositeDef) (candWF : WFReport) (newCv : List (ValueId × ValueId))
     (h : pickFirstWFConvCandidate cur cands = some (mname, cand, candWF, newCv)) :
     candWF = diagnoseCompositeWF cand ∧ candWF.wellFormed = true := by
   induction cands with
@@ -467,8 +470,8 @@ private theorem pickFirstWFConvCandidate_wf (cur : CompositeDef)
 
 private def dialectConvLoop (targetSpec : ConversionTargetSpec) (certified : List CertifiedMorphism)
     (castSchema : OpSchema) :
-    Nat → Nat → CompositeDef → WFReport → List String → List (ValueId × ValueId) →
-    CompositeDef × WFReport × Nat × List String × List (ValueId × ValueId)
+    Nat → Nat → CompositeDef → WFReport → ExecutionTrace → List (ValueId × ValueId) →
+    CompositeDef × WFReport × Nat × ExecutionTrace × List (ValueId × ValueId)
   | 0, step, cur, curWF, applied, convVals => (cur, curWF, step, applied, convVals)
   | fuel' + 1, step, cur, curWF, applied, convVals =>
       let cands := collectDialectConvSteps targetSpec certified castSchema step cur
@@ -476,7 +479,7 @@ private def dialectConvLoop (targetSpec : ConversionTargetSpec) (certified : Lis
       | none => (cur, curWF, step, applied, convVals)
       | some (mname, cand, candWF, newCv) =>
           dialectConvLoop targetSpec certified castSchema fuel' (step + 1) cand candWF
-            (applied ++ [mname]) (convVals ++ newCv)
+            (applied.record mname candWF) (convVals ++ newCv)
 
 /-- Pick the first cast-cancellation candidate whose resulting `CompositeDef` passes
     `diagnoseCompositeWF`, backtracking past any WF-failing cast cancellation. -/
@@ -513,7 +516,7 @@ private theorem pickFirstWFCastCandidate_wf (cur : CompositeDef)
       · exact ih h
 
 private def castCancelLoop :
-    Nat → Nat → CompositeDef → WFReport → CompositeDef × WFReport × Nat
+    Nat → Nat × Verdict → CompositeDef → WFReport → CompositeDef × WFReport × Nat × Verdict
   | 0, cancelled, cur, curWF => (cur, curWF, cancelled)
   | fuel' + 1, cancelled, cur, curWF =>
       let boundaryRes := cur.boundary.results.foldl (fun acc (_, vs) => acc ++ vs) []
@@ -521,12 +524,12 @@ private def castCancelLoop :
       match pickFirstWFCastCandidate cur cands with
       | none => (cur, curWF, cancelled)
       | some (cand, candWF) =>
-          castCancelLoop fuel' (cancelled + 1) cand candWF
+          castCancelLoop fuel' (cancelled.1 + 1, Verdict.and cancelled.2 candWF.verdict) cand candWF
 
 private theorem dialectConvLoop_wf_eq (targetSpec : ConversionTargetSpec)
     (certified : List CertifiedMorphism) (castSchema : OpSchema)
     (fuel step : Nat) (cur : CompositeDef) (curWF : WFReport)
-    (applied : List String) (convVals : List (ValueId × ValueId))
+    (applied : ExecutionTrace) (convVals : List (ValueId × ValueId))
     (heq : curWF = diagnoseCompositeWF cur) :
     let r := dialectConvLoop targetSpec certified castSchema fuel step cur curWF applied convVals
     r.2.1 = diagnoseCompositeWF r.1 := by
@@ -540,12 +543,12 @@ private theorem dialectConvLoop_wf_eq (targetSpec : ConversionTargetSpec)
       | some hit =>
           rcases hit with ⟨mname, cand, candWF, newCv⟩
           have ⟨hceq, _⟩ := pickFirstWFConvCandidate_wf cur _ mname cand candWF newCv hpick
-          exact ih (step + 1) cand candWF (applied ++ [mname]) (convVals ++ newCv) hceq
+          exact ih (step + 1) cand candWF (applied.record mname candWF) (convVals ++ newCv) hceq
 
 private theorem dialectConvLoop_wf_preserved (targetSpec : ConversionTargetSpec)
     (certified : List CertifiedMorphism) (castSchema : OpSchema)
     (fuel step : Nat) (cur : CompositeDef) (curWF : WFReport)
-    (applied : List String) (convVals : List (ValueId × ValueId))
+    (applied : ExecutionTrace) (convVals : List (ValueId × ValueId))
     (hwf : checkCompositeWF cur = true) :
     checkCompositeWF (dialectConvLoop targetSpec certified castSchema fuel step cur curWF applied convVals).1 = true := by
   induction fuel generalizing step cur curWF applied convVals with
@@ -559,11 +562,11 @@ private theorem dialectConvLoop_wf_preserved (targetSpec : ConversionTargetSpec)
           rcases hit with ⟨mname, cand, candWF, newCv⟩
           have ⟨hceq, hcand⟩ := pickFirstWFConvCandidate_wf cur _ mname cand candWF newCv hpick
           rw [hceq] at hcand
-          exact ih (step + 1) cand candWF (applied ++ [mname]) (convVals ++ newCv)
+          exact ih (step + 1) cand candWF (applied.record mname candWF) (convVals ++ newCv)
             (diagnoseCompositeWF_sound cand hcand).1
 
 private theorem castCancelLoop_wf_eq
-    (fuel cancelled : Nat) (cur : CompositeDef) (curWF : WFReport)
+    (fuel : Nat) (cancelled : Nat × Verdict) (cur : CompositeDef) (curWF : WFReport)
     (heq : curWF = diagnoseCompositeWF cur) :
     let r := castCancelLoop fuel cancelled cur curWF
     r.2.1 = diagnoseCompositeWF r.1 := by
@@ -578,10 +581,10 @@ private theorem castCancelLoop_wf_eq
       | some hit =>
           rcases hit with ⟨cand, candWF⟩
           have ⟨hceq, _⟩ := pickFirstWFCastCandidate_wf cur _ cand candWF hpick
-          exact ih (cancelled + 1) cand candWF hceq
+          exact ih (cancelled.1 + 1, Verdict.and cancelled.2 candWF.verdict) cand candWF hceq
 
 private theorem castCancelLoop_wf_preserved
-    (fuel cancelled : Nat) (cur : CompositeDef) (curWF : WFReport)
+    (fuel : Nat) (cancelled : Nat × Verdict) (cur : CompositeDef) (curWF : WFReport)
     (hwf : checkCompositeWF cur = true) :
     checkCompositeWF (castCancelLoop fuel cancelled cur curWF).1 = true := by
   induction fuel generalizing cancelled cur curWF with
@@ -596,7 +599,7 @@ private theorem castCancelLoop_wf_preserved
           rcases hit with ⟨cand, candWF⟩
           have ⟨hceq, hcand⟩ := pickFirstWFCastCandidate_wf cur _ cand candWF hpick
           rw [hceq] at hcand
-          exact ih (cancelled + 1) cand candWF (diagnoseCompositeWF_sound cand hcand).1
+          exact ih (cancelled.1 + 1, Verdict.and cancelled.2 candWF.verdict) cand candWF (diagnoseCompositeWF_sound cand hcand).1
 
 /-- Bind the target's first-class `TypeConverterSpec` (`τ`) onto any `GraphMorphism`
     that did not override its own `typeConverter?`, so checker, driver, and materializer
@@ -613,10 +616,12 @@ private def certifyMorphisms (targetSpec : ConversionTargetSpec) (morphisms : Li
     List CertifiedMorphism :=
   morphisms.filterMap fun rawGm =>
     let gm := bindTargetTypeConverter targetSpec rawGm
-    if (checkGraphMorphism gm).valid then
+    let report := checkGraphMorphism gm
+    if report.valid then
       let dL := deriveComposite gm.lhs gm.rounds
       let dR := deriveComposite gm.rhs gm.rounds
-      some { gm          := gm
+      some { verdict     := report.verdict
+             gm          := gm
              effBoundary := gm.effectiveBoundary dL
              lhsOpDom    := flatSlotDomains dL.schema.formula.core dL.schema.operands
              lhsResDom   := flatSlotDomains dL.schema.formula.core dL.schema.results
@@ -1039,16 +1044,17 @@ private def runBoundaryOrModuleSig (host : CompositeDef) (targetSpec : Conversio
 
 private def initConversionState (host : CompositeDef) (targetSpec : ConversionTargetSpec)
     (castSchema : OpSchema) (initWF : WFReport) :
-    CompositeDef × WFReport × List String × List (ValueId × ValueId) :=
+    CompositeDef × WFReport × ExecutionTrace × List (ValueId × ValueId) :=
   if targetSpec.convertSignature && !targetSpec.typeConversions.isEmpty then
     let initValDom := (targetForHost targetSpec host).2
     let sigRes := runBoundaryOrModuleSig host targetSpec initValDom castSchema
-    if sigRes.2.1.isEmpty then (host, initWF, [], [])
+    if sigRes.2.1.isEmpty then (host, initWF, { verdict := initWF.verdict }, [])
     else
       let sigWF := diagnoseCompositeWF sigRes.1
-      if sigWF.wellFormed then (sigRes.1, sigWF, [sigRes.2.2], sigRes.2.1)
-      else (host, initWF, [], [])
-  else (host, initWF, [], [])
+      if sigWF.wellFormed then
+        (sigRes.1, sigWF, { names := [sigRes.2.2], verdict := Verdict.and initWF.verdict sigWF.verdict }, sigRes.2.1)
+      else (host, initWF, { verdict := initWF.verdict }, [])
+  else (host, initWF, { verdict := initWF.verdict }, [])
 
 private theorem initConversionState_wf_eq (host : CompositeDef) (targetSpec : ConversionTargetSpec)
     (castSchema : OpSchema) (initWF : WFReport) (heq : initWF = diagnoseCompositeWF host) :
@@ -1112,6 +1118,7 @@ def runDialectConversion (host : CompositeDef) (targetSpec : ConversionTargetSpe
     let initTgt  := initPair.1
     let initDom  := initPair.2
     { status := .blocked,
+      pathVerdict := initWF.verdict,
       legalityVerdict := targetSpec.regionLegalityVerdict initDom host.body,
       converted := false, fullyLegal := initTgt.isRegionFullyLegal host.body,
       castFree := countUnrealizedCastsRegion host.body == 0,
@@ -1125,7 +1132,7 @@ def runDialectConversion (host : CompositeDef) (targetSpec : ConversionTargetSpe
     let startSt := initConversionState host targetSpec castSchema initWF
     let convRes := dialectConvLoop targetSpec certified castSchema maxSteps 0
       startSt.1 startSt.2.1 startSt.2.2.1 startSt.2.2.2
-    let cancelRes := castCancelLoop maxSteps 0 convRes.1 convRes.2.1
+    let cancelRes := castCancelLoop maxSteps (0, convRes.2.2.2.1.verdict) convRes.1 convRes.2.1
     let finalHost := cancelRes.1
     let finalWF   := cancelRes.2.1
     let finalPair := targetForHost targetSpec finalHost
@@ -1146,8 +1153,9 @@ def runDialectConversion (host : CompositeDef) (targetSpec : ConversionTargetSpe
         castFree            := cfree
         rolledBack          := true
         stepsApplied        := convRes.2.2.1
-        castsCancelled      := cancelRes.2.2
-        appliedMorphisms    := convRes.2.2.2.1
+        castsCancelled      := cancelRes.2.2.1
+        pathVerdict         := cancelRes.2.2.2
+        appliedMorphisms    := convRes.2.2.2.1.names
         rejectedMorphisms   := rejected
         remainingIllegalOps := rem
         convertedValues     := []
@@ -1161,8 +1169,9 @@ def runDialectConversion (host : CompositeDef) (targetSpec : ConversionTargetSpe
         castFree            := cfree
         rolledBack          := false
         stepsApplied        := convRes.2.2.1
-        castsCancelled      := cancelRes.2.2
-        appliedMorphisms    := convRes.2.2.2.1
+        castsCancelled      := cancelRes.2.2.1
+        pathVerdict         := cancelRes.2.2.2
+        appliedMorphisms    := convRes.2.2.2.1.names
         rejectedMorphisms   := rejected
         remainingIllegalOps := rem
         convertedValues     := convRes.2.2.2.2
@@ -1196,7 +1205,7 @@ theorem runDialectConversion_sound (host : CompositeDef) (targetSpec : Conversio
       have h1 : c.2.1 = diagnoseCompositeWF c.1 :=
         dialectConvLoop_wf_eq targetSpec (certifyMorphisms targetSpec morphisms) castSchema
           maxSteps 0 s.1 s.2.1 s.2.2.1 s.2.2.2 h0
-      have h2 := castCancelLoop_wf_eq maxSteps 0 c.1 c.2.1 h1
+      have h2 := castCancelLoop_wf_eq maxSteps (0, c.2.2.2.1.verdict) c.1 c.2.1 h1
       split at hok
       · simp at hok
       · rename_i hnoRb
@@ -1204,7 +1213,7 @@ theorem runDialectConversion_sound (host : CompositeDef) (targetSpec : Conversio
         · exact absurd ‹_› hnoRb
         · simp only [Bool.and_eq_true] at hok
           rcases hok with ⟨hwfB, hleg⟩
-          change (castCancelLoop maxSteps 0 c.1 c.2.1).2.1.wellFormed = true at hwfB
+          change (castCancelLoop maxSteps (0, c.2.2.2.1.verdict) c.1 c.2.1).2.1.wellFormed = true at hwfB
           rw [h2] at hwfB
           exact ⟨(diagnoseCompositeWF_sound _ hwfB).1, hleg⟩
 
@@ -1235,16 +1244,16 @@ theorem runDialectConversion_transactional_sound (host : CompositeDef)
     have h1 : c.2.1 = diagnoseCompositeWF c.1 :=
       dialectConvLoop_wf_eq targetSpec (certifyMorphisms targetSpec morphisms) castSchema
         maxSteps 0 s.1 s.2.1 s.2.2.1 s.2.2.2 h0
-    have h2 := castCancelLoop_wf_eq maxSteps 0 c.1 c.2.1 h1
+    have h2 := castCancelLoop_wf_eq maxSteps (0, c.2.2.2.1.verdict) c.1 c.2.1 h1
     split
     · exact Or.inr ⟨rfl, rfl, rfl⟩
     · rename_i hnoRb
-      have hok : (castCancelLoop maxSteps 0 c.1 c.2.1).2.1.wellFormed = true ∧
-          (targetForHost targetSpec (castCancelLoop maxSteps 0 c.1 c.2.1).1).1.isRegionFullyLegal
-            (castCancelLoop maxSteps 0 c.1 c.2.1).1.body = true := by
-        cases hwfB : (castCancelLoop maxSteps 0 c.1 c.2.1).2.1.wellFormed <;>
-        cases hleg : (targetForHost targetSpec (castCancelLoop maxSteps 0 c.1 c.2.1).1).1.isRegionFullyLegal
-          (castCancelLoop maxSteps 0 c.1 c.2.1).1.body <;>
+      have hok : (castCancelLoop maxSteps (0, c.2.2.2.1.verdict) c.1 c.2.1).2.1.wellFormed = true ∧
+          (targetForHost targetSpec (castCancelLoop maxSteps (0, c.2.2.2.1.verdict) c.1 c.2.1).1).1.isRegionFullyLegal
+            (castCancelLoop maxSteps (0, c.2.2.2.1.verdict) c.1 c.2.1).1.body = true := by
+        cases hwfB : (castCancelLoop maxSteps (0, c.2.2.2.1.verdict) c.1 c.2.1).2.1.wellFormed <;>
+        cases hleg : (targetForHost targetSpec (castCancelLoop maxSteps (0, c.2.2.2.1.verdict) c.1 c.2.1).1).1.isRegionFullyLegal
+          (castCancelLoop maxSteps (0, c.2.2.2.1.verdict) c.1 c.2.1).1.body <;>
         simp_all [c, s]
       refine Or.inl ⟨?_, rfl, ?_, hok.2⟩
       · simp [c, s, hok.1, hok.2]
@@ -1275,7 +1284,7 @@ theorem runDialectConversion_wf_preserved (host : CompositeDef)
         maxSteps 0 s.1 s.2.1 s.2.2.1 s.2.2.2 h0
     split
     · exact hwf
-    · exact castCancelLoop_wf_preserved maxSteps 0 c.1 c.2.1 h1
+    · exact castCancelLoop_wf_preserved maxSteps (0, c.2.2.2.1.verdict) c.1 c.2.1 h1
 
 private theorem foldl_cfg_step_len
     (step : IRBlock → Nat → IRBlock × List (ValueId × ValueId)) :

@@ -2218,8 +2218,15 @@ class EssenceKernel:
         cast_schema: Dict[str, Any],
         *,
         max_steps: int = 16,
+        value_types: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Execute pure Lean 4 `runDialectConversion` (certify + 1:1/1:N convert + cast cancel + legality)."""
+        """Specialize only the host inputs. Results and rule patterns remain inferred."""
+        if value_types:
+            boundary = host["boundary"]
+            inputs = [v for slot in boundary.get("operands", []) for v in slot["vals"]]
+            typed = [[v, value_types[v]] for v in inputs if v in value_types]
+            if typed:
+                host = {**host, "boundary": {**boundary, "inputTypes": [*boundary.get("inputTypes", []), *typed]}}
         return self._call(
             ["dialect-convert"],
             {

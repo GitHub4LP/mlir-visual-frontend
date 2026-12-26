@@ -852,6 +852,7 @@ def flatSlotDomains (core : List Constraint) (slots : List PortSlot) : List Term
 /-- A pre-certified `GraphMorphism` paired with its resolved `effBoundary` (induced by `τ` when
     `typeConverter?` is attached) and its derived LHS/RHS port domains. -/
 structure CertifiedMorphism where
+  verdict     : Verdict
   gm          : GraphMorphism
   effBoundary : BoundaryMorphism
   lhsOpDom    : List TermConstraint
@@ -945,12 +946,12 @@ private def spliceMatchedMorphism (cm : CertifiedMorphism) (valDom : ValueId →
 private def collectMorphismMatchesInBlock (tgt : ConversionTarget) (valDom : ValueId → TermConstraint)
     (morphisms : List CertifiedMorphism) (castSchema : OpSchema) (stepTag : String)
     (blkNodes : List IRNode) (outerUsed : List ValueId) :
-    List (String × List IRNode) :=
-  let rec tryMorphs : List CertifiedMorphism → List (String × List IRNode)
+    List (CheckedStep × List IRNode) :=
+  let rec tryMorphs : List CertifiedMorphism → List (CheckedStep × List IRNode)
     | [] => []
     | cm :: rest =>
         let gm := cm.gm
-        let rec tryPos (idx : Nat) : Nat → List (String × List IRNode)
+        let rec tryPos (idx : Nat) : Nat → List (CheckedStep × List IRNode)
           | 0 => []
           | fuel + 1 =>
               let here :=
@@ -959,7 +960,7 @@ private def collectMorphismMatchesInBlock (tgt : ConversionTarget) (valDom : Val
                     let matchedNodes := (blkNodes.zipIdx.filter (fun (_, i) => matchedIdxs.contains i)).map Prod.fst
                     if matchedNodes.any (fun n => !tgt.isNodeLegal n) then
                       match spliceMatchedMorphism cm valDom castSchema (stepTag ++ "_" ++ gm.name) blkNodes matchedIdxs hOps hRes with
-                      | some newNodes => [(gm.name, newNodes)]
+                      | some newNodes => [(⟨gm.name, cm.verdict⟩, newNodes)]
                       | none => []
                     else []
                 | none => []
@@ -972,7 +973,7 @@ mutual
     subgraphs in a region so the driver can backtrack past WF-failing candidates. -/
 def collectConversionsInRegion (tgt : ConversionTarget) (valDom : ValueId → TermConstraint)
     (morphisms : List CertifiedMorphism) (castSchema : OpSchema) (stepTag : String)
-    (outerUsed : List ValueId) (r : IRRegion) : List (String × IRRegion) :=
+    (outerUsed : List ValueId) (r : IRRegion) : List (CheckedStep × IRRegion) :=
   (collectConversionsInBlocks tgt valDom morphisms castSchema stepTag outerUsed r.blocks []).map
     fun (mname, newBlocks) => (mname, { r with blocks := newBlocks })
 termination_by sizeOf r
@@ -980,7 +981,7 @@ termination_by sizeOf r
 def collectConversionsInBlocks (tgt : ConversionTarget) (valDom : ValueId → TermConstraint)
     (morphisms : List CertifiedMorphism) (castSchema : OpSchema) (stepTag : String)
     (outerUsed : List ValueId) :
-    List IRBlock → List IRBlock → List (String × List IRBlock)
+    List IRBlock → List IRBlock → List (CheckedStep × List IRBlock)
   | [], _ => []
   | b :: bs, prev =>
       have := b.sizeOf_nodes_lt
@@ -997,7 +998,7 @@ termination_by bs => sizeOf bs
 def collectConversionsInNodes (tgt : ConversionTarget) (valDom : ValueId → TermConstraint)
     (morphisms : List CertifiedMorphism) (castSchema : OpSchema) (stepTag : String)
     (outerUsed : List ValueId) :
-    List IRNode → List IRNode → List (String × List IRNode)
+    List IRNode → List IRNode → List (CheckedStep × List IRNode)
   | [], _ => []
   | n :: ns, prev =>
       have := n.sizeOf_regions_lt
@@ -1011,7 +1012,7 @@ termination_by ns => sizeOf ns
 def collectConversionsInRegions (tgt : ConversionTarget) (valDom : ValueId → TermConstraint)
     (morphisms : List CertifiedMorphism) (castSchema : OpSchema) (stepTag : String)
     (outerUsed : List ValueId) :
-    List IRRegion → List IRRegion → List (String × List IRRegion)
+    List IRRegion → List IRRegion → List (CheckedStep × List IRRegion)
   | [], _ => []
   | r :: rs, prev =>
       let here :=
@@ -1025,7 +1026,8 @@ end
 def convertOnceInRegion (tgt : ConversionTarget) (valDom : ValueId → TermConstraint)
     (morphisms : List CertifiedMorphism) (castSchema : OpSchema) (stepTag : String)
     (outerUsed : List ValueId) (r : IRRegion) : Option (String × IRRegion) :=
-  (collectConversionsInRegion tgt valDom morphisms castSchema stepTag outerUsed r).head?
+  (collectConversionsInRegion tgt valDom morphisms castSchema stepTag outerUsed r).head?.map
+    fun (step, region) => (step.name, region)
 
 /-- Substitute SSA value IDs in `CompositeBoundary.results` after inverse cast cancellation. -/
 def substBoundaryResults (subst : List (ValueId × ValueId)) (b : CompositeBoundary) :

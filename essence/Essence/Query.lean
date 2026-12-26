@@ -1697,7 +1697,7 @@ theorem Formula.refines3_of_core_and_opaques (fL fR : Formula)
     · exact Or.inl (fun hcr => hnc (hcore ρ hcr))
     · exact Or.inr (heval_false 𝒪 ρ fL.opaques fR.opaques hopq hof)
 
-private def refinementVerdict (noViols noUnaccountedOpaques : Bool) : Verdict :=
+def refinementVerdict (noViols noUnaccountedOpaques : Bool) : Verdict :=
   if !noViols then .reject
   else if !noUnaccountedOpaques then .unknown
   else .accept
@@ -1706,7 +1706,7 @@ private theorem refinementVerdict_accept_sound (v o : Bool)
     (h : refinementVerdict v o = .accept) : v = true ∧ o = true := by
   cases v <;> cases o <;> simp [refinementVerdict] at h ⊢
 
-private theorem refinementVerdict_reject_iff (v o : Bool) :
+theorem refinementVerdict_reject_iff (v o : Bool) :
     refinementVerdict v o = .reject ↔ v = false := by
   cases v <;> cases o <;> simp [refinementVerdict]
 

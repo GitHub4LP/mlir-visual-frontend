@@ -396,6 +396,8 @@ end
 
 /-- Explicit boundary interface of a composite Op. -/
 structure CompositeBoundary where
+  /-- Optional type evidence for concrete invocations. Generic signatures leave it empty. -/
+  inputTypes    : List (ValueId × Term) := []
   operands      : List (PortSlot × List ValueId)   := []
   results       : List (PortSlot × List ValueId)   := []
   properties    : List (PropertySlot × Option (NodeId × String)) := []
@@ -1395,7 +1397,10 @@ def boundaryBindings (b : CompositeBoundary) : List Constraint :=
     match target? with
     | some (nid, innerVar) => some (.termEq pslot.termVar (nsVar nid innerVar))
     | none => none
-  bindSide b.operands ++ bindSide b.results ++ propCs
+  let inputs := b.operands.flatMap Prod.snd
+  let typed := b.inputTypes.filterMap fun (v, t) =>
+    if inputs.contains v then some (Constraint.termSat (valTVar v) (.eqConst t)) else none
+  bindSide b.operands ++ bindSide b.results ++ propCs ++ typed
 
 /-- Exact inlined formula of a composite definition `c`. -/
 def compositeInlinedFormula (c : CompositeDef) : Formula :=
@@ -1440,6 +1445,7 @@ structure WFDiagnostic where
 
 structure WFReport where
   wellFormed  : Bool
+  verdict     : Verdict
   diagnostics : List WFDiagnostic
   deriving DecidableEq, Repr
 
@@ -1743,40 +1749,67 @@ def blockYieldsBoundary (b : IRBlock) (expectedArity : Nat) : Bool :=
       (nodeAllOperands t).length == expectedArity
   | none => false
 
-/-- Diagnose multi-exit boundary output visibility: when a region exposes `boundary.results`
-    directly as SSA values (not yielded per-exit via `ReturnLike`/`RegionBranchTerminator`),
-    every non-input boundary output's defining block must not fail
-    `checkBoundaryOutputVisibility c.body defBlk` (`.reject`). -/
-def diagBoundaryOutputExits (c : CompositeDef) : List WFDiagnostic :=
-  let boundInputs := c.boundary.operands.foldl (fun acc (_, vs) => acc ++ vs) []
-  let boundOutputs := c.boundary.results.foldl (fun acc (_, vs) => acc ++ vs) []
-  if boundOutputs.isEmpty then []
-  else
-    let exits := exitBlocks c.body
-    if !exits.isEmpty && exits.all (fun eb => blockYieldsBoundary eb boundOutputs.length) then []
-    else
-      boundOutputs.foldl (fun acc v =>
-        if boundInputs.contains v then acc
-        else
-          match findDefInRegion c.body v with
-          | none => acc
-          | some (defBlk, _) =>
-              match checkBoundaryOutputVisibility c.body defBlk with
-              | .reject =>
-                  acc ++ [{ law := "L1", blockId := some defBlk,
-                            message := s!"boundary output '{v}' defined in '{defBlk}' does not dominate all exit blocks" }]
-              | _ => acc) []
+/-- Short-circuit on the first opaque predicate, including in nested regions. -/
+def regionHasOpaques (r : IRRegion) : Bool :=
+  r.blocks.any fun b => b.nodes.any fun n =>
+    !n.schema.formula.opaques.isEmpty || n.regions.any fun child => regionHasOpaques child
+termination_by sizeOf r
+decreasing_by
+  have := r.sizeOf_blocks_lt
+  have := b.sizeOf_nodes_lt
+  have := n.sizeOf_regions_lt
+  grind [→ List.sizeOf_lt_of_mem]
 
-/-- Structured well-formedness report with exact per-law, per-block, per-node diagnostics. -/
+structure BoundaryOutputReport where
+  diagnostics : List WFDiagnostic := []
+  unresolved  : Bool := false
+
+/-- Every output must name a boundary input or a top-level definition.
+    Per-exit yields need only local dominance, already checked by L1. -/
+def checkBoundaryOutputs (c : CompositeDef) : BoundaryOutputReport :=
+  let outputs := c.boundary.results.flatMap Prod.snd
+  if outputs.isEmpty then {} else
+  let inputs := c.boundary.operands.flatMap Prod.snd
+  let exits := exitBlocks c.body
+  let yielded := !exits.isEmpty && exits.all (fun b => blockYieldsBoundary b outputs.length)
+  outputs.foldr (fun v acc =>
+    if inputs.contains v then acc else
+    match findDefInRegion c.body v with
+    | none =>
+      let diag : WFDiagnostic :=
+        { law := "L1", message := s!"undefined boundary output '{v}'" }
+      { acc with diagnostics := diag :: acc.diagnostics }
+    | some (defBlk, _) =>
+      if yielded then acc else
+      match checkBoundaryOutputVisibility c.body defBlk with
+      | .accept => acc
+      | .unknown => { acc with unresolved := true }
+      | .reject =>
+        let diag : WFDiagnostic :=
+          { law := "L1", blockId := some defBlk,
+            message := s!"boundary output '{v}' defined in '{defBlk}' does not dominate all exit blocks" }
+        { acc with diagnostics := diag :: acc.diagnostics }) {}
+
+def diagBoundaryOutputExits (c : CompositeDef) : List WFDiagnostic :=
+  (checkBoundaryOutputs c).diagnostics
+
+/-- Structural failure takes precedence over unresolved visibility or predicates.
+    The Boolean remains the result of the modeled checks alone. -/
 def diagnoseCompositeWF (c : CompositeDef) : WFReport :=
-  let boundInputs := c.boundary.operands.foldl (fun acc (_, vs) => acc ++ vs) []
+  let boundInputs := c.boundary.operands.flatMap Prod.snd
   let initAnc := match c.boundary.enclosingOp? with | some p => [p] | none => []
+  let boundary := checkBoundaryOutputs c
   let diags :=
-    diagRegionL1 boundInputs c.body ++
-    diagBoundaryOutputExits c ++
+    diagRegionL1 boundInputs c.body ++ boundary.diagnostics ++
     diagRegionStruct c.boundary.enclosingOp? initAnc
       (c.boundary.regionKind == .graphRegion) c.boundary.isSymbolTable none c.body
-  { wellFormed := checkCompositeWF c && diags.isEmpty
-    diagnostics := diags }
+  let wf := checkCompositeWF c && diags.isEmpty
+  let verdict := if !wf then Verdict.reject
+                 else if boundary.unresolved || regionHasOpaques c.body then .unknown
+                 else .accept
+  { wellFormed := wf, verdict, diagnostics := diags }
+
+def checkCompositeWFVerdict (c : CompositeDef) : Verdict :=
+  (diagnoseCompositeWF c).verdict
 
 end Essence

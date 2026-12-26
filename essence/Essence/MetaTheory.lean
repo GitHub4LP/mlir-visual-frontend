@@ -495,6 +495,25 @@ theorem diagnoseCompositeWF_sound (c : CompositeDef)
   simp only [diagnoseCompositeWF, Bool.and_eq_true, List.isEmpty_iff] at h
   exact h
 
+theorem diagnoseCompositeWF_verdict_reject_iff (c : CompositeDef) :
+    (diagnoseCompositeWF c).verdict = .reject ↔ (diagnoseCompositeWF c).wellFormed = false := by
+  simp only [diagnoseCompositeWF]
+  grind
+
+theorem diagnoseCompositeWF_verdict_unknown_iff (c : CompositeDef) :
+    (diagnoseCompositeWF c).verdict = .unknown ↔
+    (diagnoseCompositeWF c).wellFormed = true ∧
+      ((checkBoundaryOutputs c).unresolved = true ∨ regionHasOpaques c.body = true) := by
+  simp only [diagnoseCompositeWF]
+  grind
+
+theorem diagnoseCompositeWF_verdict_accept_iff (c : CompositeDef) :
+    (diagnoseCompositeWF c).verdict = .accept ↔
+    checkCompositeWF c = true ∧ (diagnoseCompositeWF c).diagnostics = [] ∧
+      (checkBoundaryOutputs c).unresolved = false ∧ regionHasOpaques c.body = false := by
+  simp only [diagnoseCompositeWF, ← List.isEmpty_iff]
+  grind
+
 /-- **Theorem 4b (Multi-Level Nesting — L3 Segment Preservation)**:
     Instantiating any derived composite schema `S := (deriveComposite c).schema`
     as an `IRNode` inside an outer MLIR region with arity-conforming operands
@@ -616,6 +635,9 @@ theorem synth_inferShapedType_sound (c : CompositeDef) (rounds : Nat := 8)
 #print axioms synth_inferableResultSlots_functional
 #print axioms wellformedness_implies_L1_L3_L4_L5
 #print axioms diagnoseCompositeWF_sound
+#print axioms diagnoseCompositeWF_verdict_accept_iff
+#print axioms diagnoseCompositeWF_verdict_reject_iff
+#print axioms diagnoseCompositeWF_verdict_unknown_iff
 #print axioms lookupSymbolPath_nested_private_hidden
 #print axioms derived_node_preserves_L3
 #print axioms synth_bufferizable_no_external_effects

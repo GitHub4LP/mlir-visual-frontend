@@ -67,8 +67,27 @@ private def updateBlockAt (idx : Nat) (f : IRBlock → IRBlock) : List IRBlock �
       | 0     => f b :: bs
       | k + 1 => b :: updateBlockAt k f bs
 
-/-- Structured result of applying a certified `GraphRewrite` inside a host `CompositeDef`. -/
+/-- Evidence for a selected rule travels with its name, which need not be unique. -/
+structure CheckedStep where
+  name : String
+  verdict : Verdict
+
+/-- Only committed candidates contribute to the path judgment. -/
+structure ExecutionTrace where
+  names : List String := []
+  verdict : Verdict
+
+def ExecutionTrace.record (t : ExecutionTrace) (step : CheckedStep) (wf : WFReport) : ExecutionTrace :=
+  { names := t.names ++ [step.name]
+    verdict := Verdict.and t.verdict (Verdict.and step.verdict wf.verdict) }
+
+theorem ExecutionTrace.record_accept_iff (t : ExecutionTrace) (step : CheckedStep) (wf : WFReport) :
+    (t.record step wf).verdict = .accept ↔
+      t.verdict = .accept ∧ step.verdict = .accept ∧ wf.verdict = .accept := by
+  simp only [ExecutionTrace.record, Verdict.and_accept_iff]
+
 structure ApplyRewriteReport where
+  pathVerdict   : Verdict := .reject
   applied       : Bool
   rewrittenHost : Option CompositeDef
   rewriteReport : GraphRewriteReport
@@ -111,7 +130,9 @@ def applyGraphRewrite (host : CompositeDef) (rw : GraphRewrite)
               { host with body := { host.body with blocks := newBlocks } }
             let wfRep := diagnoseCompositeWF newHost
             if wfRep.wellFormed then
-              { applied := true, rewrittenHost := some newHost, rewriteReport := rwRep,
+              { pathVerdict := Verdict.and (diagnoseCompositeWF host).verdict
+                  (Verdict.and rwRep.verdict wfRep.verdict)
+                applied := true, rewrittenHost := some newHost, rewriteReport := rwRep,
                 wfReport := some wfRep, error? := none }
             else
               { applied := false, rewrittenHost := none, rewriteReport := rwRep,
@@ -686,19 +707,24 @@ private def spliceMatchedRHS (rhs : CompositeDef) (pfx : String)
         | none => none
   | _ => none
 
+private def checkedRewrites (rules : List GraphRewrite) : List (GraphRewrite × Verdict) :=
+  rules.filterMap fun rw =>
+    let report := checkGraphRewrite rw
+    if report.valid then some (rw, report.verdict) else none
+
 /-- Enumerate all candidate single-step rule matches in a block (preserving rule-then-position order). -/
-private def findRuleMatchesInBlock (rules : List GraphRewrite) (stepTag : String)
+private def findRuleMatchesInBlock (rules : List (GraphRewrite × Verdict)) (stepTag : String)
     (blkNodes : List IRNode) (outerUsedVals : List ValueId) :
-    List (String × List IRNode) :=
-  rules.foldl (fun acc rw =>
-    let rec collectPos (idx : Nat) : Nat → List (String × List IRNode) → List (String × List IRNode)
+    List (CheckedStep × List IRNode) :=
+  rules.foldl (fun acc (rw, verdict) =>
+    let rec collectPos (idx : Nat) : Nat → List (CheckedStep × List IRNode) → List (CheckedStep × List IRNode)
       | 0, out => out
       | fuel + 1, out =>
           let out' :=
             match matchPatternAt rw.lhs blkNodes idx outerUsedVals rw.propTransforms with
             | some (hOps, hRes, matchedIdxs) =>
                 match spliceMatchedRHS rw.rhs (stepTag ++ "_" ++ rw.name) blkNodes matchedIdxs hOps hRes rw.propTransforms with
-                | some newNodes => out ++ [(rw.name, newNodes)]
+                | some newNodes => out ++ [(⟨rw.name, verdict⟩, newNodes)]
                 | none => out
             | none => out
           collectPos (idx + 1) fuel out'
@@ -768,12 +794,12 @@ theorem isDeadPureEligible_false_of_token (n : IRNode) (otherUses : List ValueId
 
 /-- Enumerate all dead `Pure` non-terminator eliminations in a block. -/
 private def collectDeadPureElimsInBlock (blkNodes : List IRNode) (outerUsedVals : List ValueId) :
-    List (String × List IRNode) :=
-  let rec go (prefixNodes : List IRNode) : List IRNode → List (String × List IRNode)
+    List (CheckedStep × List IRNode) :=
+  let rec go (prefixNodes : List IRNode) : List IRNode → List (CheckedStep × List IRNode)
     | [] => []
     | n :: rest =>
         let otherUses := collectUsedValsNodes prefixNodes ++ collectUsedValsNodes rest ++ outerUsedVals
-        let here := if isDeadPureEligible n otherUses then [("dce", prefixNodes ++ rest)] else []
+        let here := if isDeadPureEligible n otherUses then [(⟨"dce", .accept⟩, prefixNodes ++ rest)] else []
         here ++ go (prefixNodes ++ [n]) rest
   go [] blkNodes
 
@@ -782,16 +808,16 @@ mutual
     eliminations) across a region and all nested regions, so `greedyRewriteLoop` can
     backtrack past any candidate that fails global `diagnoseCompositeWF` instead of
     halting prematurely. -/
-private def collectRewritesInRegion (rules : List GraphRewrite) (enableDCE : Bool)
+private def collectRewritesInRegion (rules : List (GraphRewrite × Verdict)) (enableDCE : Bool)
     (stepTag : String) (outerUsed : List ValueId) (r : IRRegion) :
-    List (String × IRRegion) :=
+    List (CheckedStep × IRRegion) :=
   (collectRewritesInBlocks rules enableDCE stepTag outerUsed r.blocks []).map
     fun (rname, newBlocks) => (rname, { r with blocks := newBlocks })
 termination_by sizeOf r
 
-private def collectRewritesInBlocks (rules : List GraphRewrite) (enableDCE : Bool)
+private def collectRewritesInBlocks (rules : List (GraphRewrite × Verdict)) (enableDCE : Bool)
     (stepTag : String) (outerUsed : List ValueId) :
-    List IRBlock → List IRBlock → List (String × List IRBlock)
+    List IRBlock → List IRBlock → List (CheckedStep × List IRBlock)
   | [], _ => []
   | b :: bs, prev =>
       have := b.sizeOf_nodes_lt
@@ -811,9 +837,9 @@ private def collectRewritesInBlocks (rules : List GraphRewrite) (enableDCE : Boo
         collectRewritesInBlocks rules enableDCE stepTag outerUsed bs (prev ++ [b])
 termination_by bs => sizeOf bs
 
-private def collectRewritesInNodes (rules : List GraphRewrite) (enableDCE : Bool)
+private def collectRewritesInNodes (rules : List (GraphRewrite × Verdict)) (enableDCE : Bool)
     (stepTag : String) (outerUsed : List ValueId) :
-    List IRNode → List IRNode → List (String × List IRNode)
+    List IRNode → List IRNode → List (CheckedStep × List IRNode)
   | [], _ => []
   | n :: ns, prev =>
       have := n.sizeOf_regions_lt
@@ -824,9 +850,9 @@ private def collectRewritesInNodes (rules : List GraphRewrite) (enableDCE : Bool
       nestedHits ++ collectRewritesInNodes rules enableDCE stepTag outerUsed ns (prev ++ [n])
 termination_by ns => sizeOf ns
 
-private def collectRewritesInRegions (rules : List GraphRewrite) (enableDCE : Bool)
+private def collectRewritesInRegions (rules : List (GraphRewrite × Verdict)) (enableDCE : Bool)
     (stepTag : String) (outerUsed : List ValueId) :
-    List IRRegion → List IRRegion → List (String × List IRRegion)
+    List IRRegion → List IRRegion → List (CheckedStep × List IRRegion)
   | [], _ => []
   | r :: rs, prev =>
       let hereHits :=
@@ -839,7 +865,7 @@ end
 /-- Pick the first candidate rewrite in `cands` whose resulting `CompositeDef` passes
     global `diagnoseCompositeWF`, backtracking past any WF-failing candidate. -/
 private def pickFirstWFCandidate (cur : CompositeDef) :
-    List (String × IRRegion) → Option (String × CompositeDef × WFReport)
+    List (CheckedStep × IRRegion) → Option (CheckedStep × CompositeDef × WFReport)
   | [] => none
   | (rname, newBody) :: rest =>
       let cand : CompositeDef := { cur with body := newBody }
@@ -848,7 +874,7 @@ private def pickFirstWFCandidate (cur : CompositeDef) :
       else pickFirstWFCandidate cur rest
 
 private theorem pickFirstWFCandidate_wf (cur : CompositeDef) :
-    ∀ (cands : List (String × IRRegion)) (rname : String) (cand : CompositeDef) (candWF : WFReport),
+    ∀ (cands : List (CheckedStep × IRRegion)) (rname : CheckedStep) (cand : CompositeDef) (candWF : WFReport),
       pickFirstWFCandidate cur cands = some (rname, cand, candWF) →
       candWF = diagnoseCompositeWF cand ∧ candWF.wellFormed = true
   | [], _, _, _, h => by simp [pickFirstWFCandidate] at h
@@ -863,6 +889,7 @@ private theorem pickFirstWFCandidate_wf (cur : CompositeDef) :
 
 /-- Structured report returned by the Lean 4 Greedy Pattern Rewrite Driver. -/
 structure GreedyRewriteReport where
+  pathVerdict   : Verdict
   status        : EngineStatus := .blocked
   converged     : Bool
   stepsApplied  : Nat
@@ -872,12 +899,12 @@ structure GreedyRewriteReport where
   wfReport      : WFReport
   deriving Repr
 
-private def greedyRewriteLoop (certified : List GraphRewrite) (enableDCE : Bool)
+private def greedyRewriteLoop (certified : List (GraphRewrite × Verdict)) (enableDCE : Bool)
     (boundaryRes : List ValueId) (rejected : List String) :
-    Nat → Nat → CompositeDef → WFReport → List String → GreedyRewriteReport
+    Nat → Nat → CompositeDef → WFReport → ExecutionTrace → GreedyRewriteReport
   | 0, step, cur, curWF, applied =>
       { status := if step > 0 then .partialProgress else .fuelExhausted
-        converged := false, stepsApplied := step, appliedRules := applied,
+        converged := false, stepsApplied := step, appliedRules := applied.names, pathVerdict := applied.verdict,
         rejectedRules := rejected, host := cur, wfReport := curWF }
   | fuel' + 1, step, cur, curWF, applied =>
       let cands := collectRewritesInRegion certified enableDCE s!"g{step}" boundaryRes cur.body
@@ -885,43 +912,43 @@ private def greedyRewriteLoop (certified : List GraphRewrite) (enableDCE : Bool)
       | [] =>
           -- True fixed point: zero matching rule or DCE candidates remain.
           { status := .converged
-            converged := true, stepsApplied := step, appliedRules := applied,
+            converged := true, stepsApplied := step, appliedRules := applied.names, pathVerdict := applied.verdict,
             rejectedRules := rejected, host := cur, wfReport := curWF }
       | _ :: _ =>
           match pickFirstWFCandidate cur cands with
           | some (rname, cand, candWF) =>
-              greedyRewriteLoop certified enableDCE boundaryRes rejected fuel' (step + 1) cand candWF (applied ++ [rname])
+              greedyRewriteLoop certified enableDCE boundaryRes rejected fuel' (step + 1) cand candWF (applied.record rname candWF)
           | none =>
               -- All remaining candidates failed global WF: do NOT falsely report converged!
               { status := .blocked
-                converged := false, stepsApplied := step, appliedRules := applied,
+                converged := false, stepsApplied := step, appliedRules := applied.names, pathVerdict := applied.verdict,
                 rejectedRules := rejected, host := cur, wfReport := curWF }
 
 /-- **Pure Lean 4 Certified Greedy Fixed-Point Rewrite Driver (`runGreedyRewrites`)**:
-    1. Pre-certifies every rule via `checkGraphRewrite` (rejecting any unsound rule);
+    1. Checks each rule, excluding rejects and retaining uncertainty on applied steps;
     2. Iteratively matches & rewrites subgraphs across arbitrary nested regions (plus optional
        certified `Pure` non-token DCE) up to `maxSteps` until fixed-point convergence;
     3. Backtracks past any candidate that fails global `diagnoseCompositeWF`, and reports
        `status = .converged` (`converged = true`) ONLY when zero matching candidates remain. -/
 def runGreedyRewrites (host : CompositeDef) (rules : List GraphRewrite)
     (enableDCE : Bool := true) (maxSteps : Nat := 16) : GreedyRewriteReport :=
-  let certified := rules.filter (fun rw => (checkGraphRewrite rw).valid)
+  let certified := checkedRewrites rules
   let rejected  := (rules.filter (fun rw => !(checkGraphRewrite rw).valid)).map (·.name)
   let initWF := diagnoseCompositeWF host
   if !initWF.wellFormed then
     { status := .blocked, converged := false, stepsApplied := 0, appliedRules := [],
-      rejectedRules := rejected, host := host, wfReport := initWF }
+      rejectedRules := rejected, host := host, wfReport := initWF, pathVerdict := initWF.verdict }
   else if certified.isEmpty && !enableDCE then
     { status := .skipped, converged := false, stepsApplied := 0, appliedRules := [],
-      rejectedRules := rejected, host := host, wfReport := initWF }
+      rejectedRules := rejected, host := host, wfReport := initWF, pathVerdict := initWF.verdict }
   else
     let boundaryRes := host.boundary.results.foldl (fun acc (_, vs) => acc ++ vs) []
-    greedyRewriteLoop certified enableDCE boundaryRes rejected maxSteps 0 host initWF []
+    greedyRewriteLoop certified enableDCE boundaryRes rejected maxSteps 0 host initWF { verdict := initWF.verdict }
 
 private theorem greedyRewriteLoop_sound
-    (certified : List GraphRewrite) (enableDCE : Bool) (boundaryRes : List ValueId)
+    (certified : List (GraphRewrite × Verdict)) (enableDCE : Bool) (boundaryRes : List ValueId)
     (rejected : List String) (fuel step : Nat) (cur : CompositeDef) (curWF : WFReport)
-    (applied : List String) (hwf : checkCompositeWF cur = true) :
+    (applied : ExecutionTrace) (hwf : checkCompositeWF cur = true) :
     checkCompositeWF (greedyRewriteLoop certified enableDCE boundaryRes rejected fuel step cur curWF applied).host = true ∧
     (greedyRewriteLoop certified enableDCE boundaryRes rejected fuel step cur curWF applied).rejectedRules = rejected := by
   induction fuel generalizing step cur curWF applied with
@@ -938,7 +965,7 @@ private theorem greedyRewriteLoop_sound
               rcases hit with ⟨rname, cand, candWF⟩
               have ⟨heqWF, hwfB⟩ := pickFirstWFCandidate_wf cur (c :: cs) rname cand candWF hpick
               rw [heqWF] at hwfB
-              exact ih (step + 1) cand candWF (applied ++ [rname])
+              exact ih (step + 1) cand candWF (applied.record rname candWF)
                 (diagnoseCompositeWF_sound cand hwfB).1
 
 /-- **Theorem 10 (`runGreedyRewrites` Global Soundness)**:
@@ -969,10 +996,10 @@ theorem runGreedyRewrites_sound (host : CompositeDef) (rules : List GraphRewrite
         rcases hr with ⟨rw, ⟨hmem, hbad⟩, rfl⟩
         exact ⟨rw, hmem, rfl, hbad⟩
     · have hloop := greedyRewriteLoop_sound
-        (rules.filter (fun rw => (checkGraphRewrite rw).valid)) enableDCE
+        (checkedRewrites rules) enableDCE
         (host.boundary.results.foldl (fun acc (_, vs) => acc ++ vs) [])
         ((rules.filter (fun rw => !(checkGraphRewrite rw).valid)).map (·.name))
-        maxSteps 0 host (diagnoseCompositeWF host) [] hwf
+        maxSteps 0 host (diagnoseCompositeWF host) { verdict := (diagnoseCompositeWF host).verdict } hwf
       refine ⟨hloop.1, ?_⟩
       intro rname hr
       rw [hloop.2] at hr
@@ -981,9 +1008,9 @@ theorem runGreedyRewrites_sound (host : CompositeDef) (rules : List GraphRewrite
       exact ⟨rw, hmem, rfl, hbad⟩
 
 private theorem greedyRewriteLoop_converged_no_matches
-    (certified : List GraphRewrite) (enableDCE : Bool) (boundaryRes : List ValueId)
+    (certified : List (GraphRewrite × Verdict)) (enableDCE : Bool) (boundaryRes : List ValueId)
     (rejected : List String) (fuel step : Nat) (cur : CompositeDef) (curWF : WFReport)
-    (applied : List String)
+    (applied : ExecutionTrace)
     (hconv : (greedyRewriteLoop certified enableDCE boundaryRes rejected fuel step cur curWF applied).converged = true) :
     let rep := greedyRewriteLoop certified enableDCE boundaryRes rejected fuel step cur curWF applied
     collectRewritesInRegion certified enableDCE s!"g{rep.stepsApplied}" boundaryRes rep.host.body = [] := by
@@ -1004,7 +1031,7 @@ private theorem greedyRewriteLoop_converged_no_matches
           | some hit =>
               rcases hit with ⟨rname, cand, candWF⟩
               simp only [hpick] at hconv ⊢
-              exact ih (step + 1) cand candWF (applied ++ [rname]) hconv
+              exact ih (step + 1) cand candWF (applied.record rname candWF) hconv
 
 /-- **Theorem 10b (`runGreedyRewrites` Honest Fixed-Point Convergence)**:
     Whenever `runGreedyRewrites` reports `converged = true`, ZERO matching certified rewrite
@@ -1014,7 +1041,7 @@ theorem runGreedyRewrites_converged_no_matches (host : CompositeDef) (rules : Li
     (enableDCE : Bool) (maxSteps : Nat)
     (hconv : (runGreedyRewrites host rules enableDCE maxSteps).converged = true) :
     let rep := runGreedyRewrites host rules enableDCE maxSteps
-    let certified := rules.filter (fun rw => (checkGraphRewrite rw).valid)
+    let certified := checkedRewrites rules
     let boundaryRes := host.boundary.results.foldl (fun acc (_, vs) => acc ++ vs) []
     collectRewritesInRegion certified enableDCE s!"g{rep.stepsApplied}" boundaryRes rep.host.body = [] := by
   dsimp only
@@ -1030,9 +1057,9 @@ theorem runGreedyRewrites_converged_no_matches (host : CompositeDef) (rules : Li
       exact greedyRewriteLoop_converged_no_matches _ _ _ _ _ _ _ _ _ hconv
 
 private theorem greedyRewriteLoop_status_converged_iff
-    (certified : List GraphRewrite) (enableDCE : Bool) (boundaryRes : List ValueId)
+    (certified : List (GraphRewrite × Verdict)) (enableDCE : Bool) (boundaryRes : List ValueId)
     (rejected : List String) (fuel step : Nat) (cur : CompositeDef) (curWF : WFReport)
-    (applied : List String) :
+    (applied : ExecutionTrace) :
     (greedyRewriteLoop certified enableDCE boundaryRes rejected fuel step cur curWF applied).status = .converged ↔
     (greedyRewriteLoop certified enableDCE boundaryRes rejected fuel step cur curWF applied).converged = true := by
   induction fuel generalizing step cur curWF applied with
