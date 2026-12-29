@@ -1596,7 +1596,7 @@ def collectUnresolvedSymUsesRegions (scope : List String) (table : Option NodeId
 termination_by rs => sizeOf rs
 end
 
-private def bindNodeSymUses (n : IRNode) (scope : List String) : List Constraint :=
+def bindNodeSymUses (n : IRNode) (scope : List String) : List Constraint :=
   n.schema.mechanisms.symbol.symbolUses.flatMap fun u =>
     match resolveNodeSymUsePath? n u with
     | none => []
@@ -1618,7 +1618,7 @@ def bindPortSlot (pfx : String) (slot : PortSlot) (vals : List ValueId) : List C
   bindValues (nsVar pfx slot.rangeVar) vals ++ singleC
 
 /-- Bind concrete `PropertySlot` terms into node constraints (L2). -/
-private def bindNodeProps (n : IRNode) : List Constraint :=
+def bindNodeProps (n : IRNode) : List Constraint :=
   n.schema.properties.filterMap fun pslot =>
     match n.propTerms.find? (fun kv => kv.1 == pslot.name) with
     | some (_, some t) => some (.termSat (nsVar n.id pslot.termVar) (.eqConst t))

@@ -6,6 +6,7 @@ import Essence.Morphism.Nesting
 import Essence.Morphism.Diagnostics
 import Essence.Morphism.Legality
 import Essence.Morphism.Inline
+import Essence.Morphism.Splice
 import Essence.Morphism.Convert
 
 /-!
@@ -18,7 +19,7 @@ Thin umbrella module re-exporting:
 - `Essence.Morphism.{Instantiation,Abstraction,Substitution,Nesting}`: schema use and nested substitution
 - `Essence.Morphism.{SSA,Port,Redirect}`: simultaneous use redirection, constraints and effect targets
 - `Essence.Morphism.{Visibility,Diagnostics}`: output visibility and WF preservation
-- `Essence.Morphism.Binding`: typed SSA argument and result bindings at a graph use
+- `Essence.Morphism.{Binding,Renaming,Splice}`: physical bindings and single-block formula equivalence
 - `Essence.Morphism.Inline`: recursive expansion of graph definitions and concrete type recovery
 - `Essence.Morphism.Legality`: value-domain inference, `DynamicallyLegal`, cast cancellation, morphism splicing
 - `Essence.Morphism.Convert`: `1:1`/`1:N` function/module/`scf`/`cf` conversion and transactional `runDialectConversion`
@@ -35,6 +36,11 @@ namespace Essence
 #print axioms Inline.realizes
 #print axioms Inline.splice_values
 #print axioms Inline.Realizes.splice_formula
+#print axioms Inline.bindResults_normalized
+#print axioms Inline.Renaming.formula
+#print axioms Inline.Realizes.push
+#print axioms Inline.pull
+#print axioms Inline.Splice.equiv
 #print axioms Inline.inferTypes_forced
 #print axioms Inline.run_checked
 #print axioms Inline.run_core_equiv

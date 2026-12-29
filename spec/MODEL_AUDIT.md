@@ -1,6 +1,6 @@
 # MLIR mechanism audit
 
-**Status.** [Abstraction](../essence/Essence/Morphism/Abstraction.lean) relates both formula decisions at a block use. [Physical bindings](../essence/Essence/Morphism/Binding.lean) connect its witnesses to the single-block inliner. [Schema refinement](../essence/Essence/Morphism/Instantiation.lean), [region lifting](../essence/Essence/Morphism/Nesting.lean) and [SSA redirection](../essence/Essence/Morphism/Diagnostics.lean) establish conditional substitution.
+**Status.** [Abstraction](../essence/Essence/Morphism/Abstraction.lean) relates both formula decisions at a block use. [Physical bindings](../essence/Essence/Morphism/Binding.lean) and [private witnesses](../essence/Essence/Morphism/Renaming.lean) connect that result to the single-block inliner. [Schema refinement](../essence/Essence/Morphism/Instantiation.lean), [region lifting](../essence/Essence/Morphism/Nesting.lean) and [SSA redirection](../essence/Essence/Morphism/Diagnostics.lean) establish conditional substitution.
 
 [Requirements](REQUIREMENTS.md) govern scope. **No per-op models, special cases or proofs.** Trust primitive declarations. Prove laws for arbitrary declarations, graphs, environments and admissible contexts. Keep Lean as the sole semantic authority. Cover builtin, high- and mid-level dialects and user extensions. Exclude low-level targets and UI.
 
@@ -12,7 +12,9 @@ For each admissible host `C`, compare `C[G]` with `C[use(derive(G))]` under the 
 
 **Abstraction boundary.** Require a matching derived declaration, legal segments and separate private names. The caller and definition share external assignments and agree on every group’s ordered types. Under one oracle, a host accepts for some witness exactly when both sides accept for a compatible pair. It rejects for all witnesses exactly when every pair rejects on at least one side.
 
-**[Inlining][inline].** Given compatible witnesses, successful bindings, typed prior redirects and distinct fresh result IDs, each ordered result group follows its actual provider. Later redirects preserve earlier equalities. Recursive reads follow both maps. Definitions follow renaming alone. With stable frame and delegated formulas, the expanded formula splits into the renamed nodes and original frame at that witness. The driver still checks both directions. Transporting private witnesses through renaming, removing terminators and splicing multiple blocks remain open.
+**[Inlining][inline].** [Splice.equiv](../essence/Essence/Morphism/Splice.lean) preserves both formula decisions for a single use with matching declaration and groups. Each redirect reaches its final provider. The proof transports private SSA types, node variables, properties and opaque arguments in both directions without a refinement verdict.
+
+The splice retains one flat block with value ports, no concrete input pins, no symbol table or uses, and no region or successor attachments. It starts with no prior redirects. Require distinct result IDs, consistent slot bindings, fresh namespaces, unobserved redirected names, and stable frame, delegation and external variables. This formula law does not certify the recursive driver. The driver still checks both directions. Dropped terminators, nested regions and multi-block splices remain open.
 
 **Substitution boundary.** Apply an accepted schema comparison at the two node IDs. Check actual SSA groups, properties and defaults, scoped signatures, branch constraints, pending hooks and child formulas with the shared terms and ranges fixed. The binding check excludes the schema formula. Failure to separate witnesses leaves the joint problem open. Opaque arguments count as reads. Prefixing alone cannot prevent a parent and child from sharing a private name.
 

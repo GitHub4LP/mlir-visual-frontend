@@ -19,7 +19,7 @@ private theorem boundValues {ρ : Env} {r : VarId} {vs : List ValueId}
     (List.mem_cons_of_mem _ (List.mem_map.mpr ⟨_, mem, rfl⟩))
   simpa [satConstraint, IntExpr.eval, List.getElem?_eq_getElem hj] using eq.2.symm
 
-private theorem foldBindings {α : Type} (ρ : Env) (f : α → List Constraint) (xs : List α)
+theorem satCore_foldBindings {α : Type} (ρ : Env) (f : α → List Constraint) (xs : List α)
     (a : List Constraint) : satCore ρ (xs.foldl (fun cs x => cs ++ f x) a) ↔
       satCore ρ a ∧ ∀ x ∈ xs, satCore ρ (f x) := by
   induction xs generalizing a with
@@ -62,8 +62,8 @@ theorem IRNode.bound_groups {n : IRNode} {d : CompositeDef} {k : Nat} {ρ η : E
   have ops : n.schema.operands = d.boundary.operands.map Prod.fst := by rw [decl]; rfl
   have res : n.schema.results = d.boundary.results.map Prod.fst := by rw [decl]; rfl
   simp only [checkNodeSegments_L3, ops, res, List.length_map, Bool.and_eq_true, beq_iff_eq] at shape
-  simp only [bindingFormula, ops, res, satCore_append, foldBindings] at site
-  simp only [CompositeDef.bindingFormula, boundaryBindings, satCore_append, foldBindings] at body
+  simp only [bindingFormula, ops, res, satCore_append, satCore_foldBindings] at site
+  simp only [CompositeDef.bindingFormula, boundaryBindings, satCore_append, satCore_foldBindings] at body
   obtain ⟨⟨_, a⟩, _, b⟩ := body.1.1.1
   obtain ⟨⟨⟨⟨opLen, _⟩, resLen, _⟩, _⟩, _⟩ := shape
   obtain ⟨⟨_, opGroups⟩, _, resGroups⟩ := site.1.1.1

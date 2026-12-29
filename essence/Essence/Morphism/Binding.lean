@@ -106,6 +106,49 @@ private theorem reroute_free {src dst v} (neq : v ≠ src) (free : σ.lookup v =
   simp only [reroute, List.lookup_eq_none_iff, List.forall_mem_cons, List.forall_mem_map, bne_iff_ne] at *
   exact ⟨neq, free⟩
 
+/-- Each redirect names its final provider, even after a previously selected
+    provider itself becomes a redirected result. -/
+def Normalized (σ : SSAMap) : Prop :=
+  ∀ a b, (a, b) ∈ σ → redirected σ a = b ∧ redirected σ b = b
+
+private theorem Normalized.reroute {v w} (norm : Normalized σ) (free : σ.lookup v = none)
+    (ok : (v == redirected σ w) = false) : Normalized (Inline.reroute σ v (redirected σ w)) := by
+  have fixed : redirected σ (redirected σ w) = redirected σ w := by
+    rcases SSA.redirected_mem (σ := σ) w with e | mem
+    · rw [e, e]
+    · exact (norm _ _ mem).2
+  have ne := (beq_eq_false_iff_ne.mp ok).symm
+  intro a b hab
+  rcases List.mem_cons.mp hab with eq | mem
+  · cases eq
+    simp [reroute_apply free, fixed, show redirected σ v = v by simp [redirected, free], ne]
+  · obtain ⟨⟨x, y⟩, xy, eq⟩ := List.mem_map.mp mem
+    cases eq
+    obtain ⟨hx, hy⟩ := norm _ _ xy
+    simp only [reroute_apply free, hx]
+    split <;> simp_all
+
+theorem bindResults_normalized {xs ys : List ValueId} (ok : bindResults m σ (xs.zip ys) = .ok (m', τ))
+    (norm : Normalized σ) (unique : ys.Nodup) (fresh : ∀ y ∈ ys, σ.lookup y = none) :
+    Normalized τ := by
+  induction xs generalizing m σ ys with
+  | nil => simp [bindResults] at ok; exact ok.2 ▸ norm
+  | cons x xs ih =>
+    cases ys with
+    | nil => simp [bindResults] at ok; exact ok.2 ▸ norm
+    | cons y ys =>
+      rw [List.nodup_cons] at unique
+      rw [List.forall_mem_cons] at fresh
+      rw [List.zip_cons_cons, bindResults] at ok
+      split at ok
+      · exact ih ok norm unique.2 fresh.2
+      · dsimp only at ok
+        split at ok
+        · contradiction
+        rename_i ne
+        exact ih ok (norm.reroute fresh.1 (Bool.eq_false_iff.mpr ne)) unique.2
+          (fun v hv => reroute_free (fun e => unique.1 (e ▸ hv)) (fresh.2 v hv))
+
 /-- A result substitution preserves the equations established by earlier sites. -/
 private theorem results {xs ys : List ValueId} (ok : bindResults m σ (xs.zip ys) = .ok (m', τ))
     (types : xs.map f = ys.map g) (hm : Typed f g m) (hs : Typed g g σ)

@@ -3,7 +3,7 @@
 import unittest
 from copy import deepcopy
 
-from ods_to_essence import EssenceKernel, tc_eq_const, tc_var, term_atom, term_int
+from ods_to_essence import EssenceKernel, ie_var, tc_eq_const, tc_var, term_atom, term_int
 
 
 def port(name):
@@ -156,6 +156,36 @@ class TestBoundary(unittest.TestCase):
         self.assertEqual(len({"%a", *results}), 9)
         self.assertEqual(results[3::4], ["%b", "%c"])
         self.assertEqual([n["operandVals"][0][0] for n in nodes], ["%a", *results[:-1]])
+
+    def test_inline_keeps_private_verifier_arguments(self):
+        op = declaration("checked")
+        op["properties"] = [dict(name="field", termVar="p", required=False, defaultVal=term_int(8))]
+        hook = dict(id="check", termDeps=["p", "i", "o"], intDeps=[ie_var("width")], rangeDeps=["ri", "ro"])
+        op["formula"] = dict(core=[], opaques=[hook])
+        first = node("first", op, "%x", "%t")
+        last = node("last", op, "%t", "%y")
+        last["propTerms"] = [dict(name="field", term=term_int(16))]
+        body = graph("chain", [first, last], ["%x"], ["%y", "%y", "%x"])
+        call = dict(id="use", schema=self.derive(body)["schema"], operandVals=[["%a"]],
+                    resultVals=[["%b"], ["%c"], ["%d"]])
+        host = graph("caller", [call], ["%a"], ["%d", "%c", "%b"])
+        report = self.kernel.inline(host, [(body, [])], None)
+        self.assertEqual(report["pathVerdict"], "unknown")
+        out = report["host"]
+        self.assertEqual([r["vals"] for r in out["boundary"]["results"]], [["%a"], ["%b"], ["%b"]])
+        for g in (host, out):
+            formula = self.derive(g)["schema"]["formula"]
+            a, b = formula["opaques"]
+            self.assertEqual(a["termDeps"][2], b["termDeps"][1])  # shared private SSA value
+            self.assertNotEqual(a["intDeps"], b["intDeps"])
+            for pred, width in ((a, 8), (b, 16)):
+                prop = pred["termDeps"][0]
+                scope = prop.removesuffix(".p")
+                self.assertEqual(pred["id"], hook["id"])
+                self.assertEqual(pred["intDeps"], [ie_var(scope + ".width")])
+                self.assertEqual(pred["rangeDeps"], [scope + ".ri", scope + ".ro"])
+                self.assertIn(dict(kind="termSat", var=prop, constraint=tc_eq_const(term_int(width))),
+                              formula["core"])
 
     def test_shared_and_variadic_aliases(self):
         pair = graph("pair", [], ["%x"], ["%x", "%x"])

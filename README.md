@@ -53,7 +53,7 @@ Every `#print axioms` check depends solely on standard Lean axioms `[propext, Cl
   - `Essence/Environment.lean` — Open interface registrations and scoped layout requirements checked at each use.
   - `Essence/Interface.lean` — Open `ShapedTypeInterface`, `Callable`/`Call`, `RegionBranch`, `DestinationStyle`/`Bufferizable`/`OffsetSizeStride`, `LoopLike`/`Branch`, and `ValueBounds`.
   - `Essence/Affine.lean` — L7 `AffineMap` & `IntegerSet` evaluation, composition, and indexing-map rank consistency.
-  - `Essence/Morphism.lean` + `Essence/Morphism/{SSA,Core,Port,Redirect,DRR,Instance,Context,Instantiation,Abstraction,Substitution,Nesting,Visibility,Diagnostics,Rewrite,Binding,Inline,Legality,Convert}.lean` — Graph morphisms, declarative rules, instance evidence, [nested substitution](spec/MODEL_AUDIT.md), rewriting, inlining and dialect conversion.
+  - `Essence/Morphism.lean` + `Essence/Morphism/{SSA,Core,Port,Redirect,DRR,Instance,Context,Instantiation,Abstraction,Substitution,Nesting,Visibility,Diagnostics,Rewrite,Binding,Renaming,Splice,Inline,Legality,Convert}.lean` — Graph morphisms, declarative rules, instance evidence, [nested substitution](spec/MODEL_AUDIT.md), rewriting, inlining and dialect conversion.
   - `Essence/Examples.lean` — Executable cross-mechanism walkthroughs (`arith`, `tensor`, `scf`, `memref`, `func`, `builtin.module`).
   - `Essence/Json.lean` — Thin `Lean.Data.Json` wire codec (kept strictly outside the proof kernel).
   - `Essence/Main.lean` — `essence_cli` (`selftest | derive [--rounds N] | inline | check-wf | inspect-schemas | audit-import | refine | connectable | check-rewrite | check-morphism | apply-rewrite | greedy-rewrite | dialect-convert`).
