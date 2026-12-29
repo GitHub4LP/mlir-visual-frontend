@@ -7,7 +7,7 @@ import Essence.Morphism.Diagnostics
 import Essence.Morphism.Legality
 import Essence.Morphism.Inline
 import Essence.Morphism.Splice
-import Essence.Morphism.CFGSplice
+import Essence.Morphism.CFGEquiv
 import Essence.Morphism.Convert
 
 /-!
@@ -21,7 +21,7 @@ Thin umbrella module re-exporting:
 - `Essence.Morphism.{SSA,Port,Redirect}`: simultaneous use redirection, constraints and effect targets
 - `Essence.Morphism.{Visibility,Diagnostics}`: output visibility and WF preservation
 - `Essence.Morphism.{Binding,Renaming,Splice}`: physical bindings and single-block formula equivalence
-- `Essence.Morphism.{Exit,Continuation,CFGSplice}`: return obligations, continuation wiring and caller context
+- `Essence.Morphism.{Exit,Continuation,CFGSplice,CFGEquiv}`: exit obligations and multi-block equivalence
 - `Essence.Morphism.Inline`: recursive expansion of graph definitions and concrete type recovery
 - `Essence.Morphism.Legality`: value-domain inference, `DynamicallyLegal`, cast cancellation, morphism splicing
 - `Essence.Morphism.Convert`: `1:1`/`1:N` function/module/`scf`/`cf` conversion and transactional `runDialectConversion`
@@ -40,14 +40,19 @@ namespace Essence
 #print axioms Inline.Realizes.splice_formula
 #print axioms Inline.bindResults_normalized
 #print axioms Inline.Renaming.formula
+#print axioms Inline.Renaming.flat_formula
 #print axioms Inline.Realizes.push
+#print axioms Inline.Fresh.push
 #print axioms Inline.pull
 #print axioms Inline.checkTransfer_sound
 #print axioms Inline.checkExits_restore
+#print axioms Inline.checkExits_equiv
 #print axioms Inline.cfgExits_equiv
 #print axioms Inline.splitCFG_connections
 #print axioms Inline.splitCFG_forwarding
+#print axioms Inline.splitCFG_types
 #print axioms Inline.splitCFG_layout
+#print axioms Inline.splitCFG_nodes
 #print axioms Inline.CFGSplice.connections
 #print axioms Inline.CFGSplice.returns
 #print axioms Inline.CFGSplice.escape_edges
@@ -56,6 +61,9 @@ namespace Essence
 #print axioms Inline.CFGSplice.dominates
 #print axioms Inline.trim_sound
 #print axioms Inline.Splice.equiv
+#print axioms Inline.CFGExpansion.parts
+#print axioms Inline.CFGExpansion.frame_equiv
+#print axioms Inline.CFGExpansion.equiv
 #print axioms Inline.inferTypes_forced
 #print axioms Inline.run_checked
 #print axioms Inline.run_core_equiv

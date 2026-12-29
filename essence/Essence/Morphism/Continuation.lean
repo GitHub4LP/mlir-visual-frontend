@@ -5,8 +5,11 @@ import Essence.Morphism.Exit
 
 namespace Essence.Inline
 
+private def branchNode (schema : OpSchema) (id dst : String) (vs : List ValueId) : IRNode :=
+  { id, schema, operandVals := [vs], successors := [(dst, vs)] }
+
 private def branchTo (schema : OpSchema) (id dst : String) (vs : List ValueId) : Except Failure IRNode := do
-  let t : IRNode := { id, schema, operandVals := [vs], successors := [(dst, vs)] }
+  let t := branchNode schema id dst vs
   if schema.mechanisms.placement.returnLike then
     throw (.reject, s!"return-like branch to {dst}")
   checkTransfer t
@@ -36,7 +39,7 @@ def splitCFG (br : OpSchema) (tag : String) (body : IRRegion)
 variable {br : OpSchema} {join : BlockId} {arity : Nat} {b c : IRBlock}
 
 private theorem branch_ok {id dst vs t} (h : branchTo br id dst vs = .ok t) :
-    t.successors = [(dst, vs)] ∧ t.operandVals = [vs] ∧ checkTransfer t = .ok () ∧
+    t = branchNode br id dst vs ∧
     t.schema.mechanisms.placement.returnLike = false := by
   unfold branchTo at h
   dsimp only at h
@@ -44,9 +47,13 @@ private theorem branch_ok {id dst vs t} (h : branchTo br id dst vs = .ok t) :
   simp only [bind, Except.bind, pure, Except.pure] at h
   split at h <;> try contradiction
   cases h
-  exact ⟨rfl, rfl, by assumption, by simpa using ‹¬br.mechanisms.placement.returnLike = true›⟩
+  exact ⟨rfl, by simpa [branchNode] using ‹¬br.mechanisms.placement.returnLike = true›⟩
+
+private def toJoin (br : OpSchema) (join : BlockId) (t : IRNode) :=
+  branchNode br t.id join (nodeAllOperands t)
 
 private theorem route_ok (h : route br join arity b = .ok c) :
+    c.nodes = (partitionBlock b.nodes).1 ++ (partitionBlock b.nodes).2.map (toJoin br join) ∧
     c.id = b.id ∧ c.args = b.args ∧
     c.forwarded = b.forwarded ++ b.returned?.toList.map (join, ·) ∧
     (∀ vs ∈ b.returned?, vs.length = arity) ∧ c.returned? = none := by
@@ -56,7 +63,7 @@ private theorem route_ok (h : route br join arity b = .ok c) :
   split at h
   · rename_i succ
     cases h
-    simp [IRBlock.returned?, blockTerminator?, last, guard, show t.successors ≠ [] by simpa using succ]
+    simp [partitionBlock, IRBlock.returned?, blockTerminator?, last, guard, show t.successors ≠ [] by simpa using succ]
     intro vs eq; contradiction
   rename_i succ
   have nil : t.successors = [] := by simpa using succ
@@ -71,6 +78,7 @@ private theorem route_ok (h : route br join arity b = .ok c) :
   cases h
   have yes : t.schema.mechanisms.placement.returnLike = true := by simpa using ret
   simp [IRBlock.forwarded, IRBlock.returned?, blockTerminator?, last, (branch_ok hx).1, nil,
+    partitionBlock, toJoin, branchNode,
     yes, nodeAllOperands, guard] at shape ⊢
   exact shape.1
 
@@ -93,7 +101,7 @@ private theorem routes {bs cs} (h : List.mapM (route br join arity) bs = .ok cs)
     split at h <;> try contradiction
     rename_i tail ht
     cases h
-    obtain ⟨id, args, fwd, len, closed⟩ := route_ok hc
+    obtain ⟨_, id, args, fwd, len, closed⟩ := route_ok hc
     obtain ⟨empty, ps, lens, edges⟩ := ih ht
     simp only [ports, List.map_cons, id, args] at ps ⊢
     simp only [wires, List.flatMap_cons, List.mem_append, fwd] at edges ⊢
@@ -118,9 +126,9 @@ private theorem shape {entry rest} (bs : r.blocks = entry :: rest)
   obtain ⟨closed, p, len, edges⟩ := routes hcs
   have args : ports cs = (entry.id, []) :: ports rest := p
   have start : (IRBlock.mk tag [] [enter]).forwarded = [(entry.id, [])] := by
-    simp [IRBlock.forwarded, blockTerminator?, (branch_ok he).1]
+    simp [IRBlock.forwarded, blockTerminator?, (branch_ok he).1, branchNode]
   have last : (IRBlock.mk (tag ++ "_join") results []).forwarded = [] := rfl
-  refine ⟨⟨enter, cs, rfl, (branch_ok he).2.2.2, closed⟩, ?_, by rw [bs]; exact len, ?_⟩
+  refine ⟨⟨enter, cs, rfl, (branch_ok he).2, closed⟩, ?_, by rw [bs]; exact len, ?_⟩
   · simp only [ports, List.map_append, List.map_cons, List.map_nil] at args ⊢
     rw [args]
   · intro edge
@@ -201,22 +209,22 @@ private theorem renamedBlocks (r : IRRegion) : (remapRegionHygienic m p r).block
 private theorem renamedTransfers (b : IRBlock) :
     (renamedBlock m p b).forwarded = b.forwarded.map (Prod.map (p ++ "_" ++ ·) (List.map (mapHygienicVal m p))) ∧
     (renamedBlock m p b).returned? = b.returned?.map (List.map (mapHygienicVal m p)) := by
-  have aux (ns : List IRNode) : remapNodesHygienic m p ns = ns.map fun n =>
-      { n with id := p ++ "_" ++ n.id
-               operandVals := n.operandVals.map (List.map (mapHygienicVal m p))
-               resultVals := n.resultVals.map (List.map (mapHygienicVal m p))
-               successors := n.successors.map (Prod.map (p ++ "_" ++ ·) (List.map (mapHygienicVal m p)))
-               regions := remapRegionsHygienic m p n.regions } := by
-    induction ns with
-    | nil => simp [remapNodesHygienic]
-    | cons n ns ih => rw [remapNodesHygienic, ih]; rfl
-  simp only [IRBlock.forwarded, IRBlock.returned?, blockTerminator?, renamedBlock, aux, List.getLast?_map]
+  simp only [IRBlock.forwarded, IRBlock.returned?, blockTerminator?, renamedBlock, renamedNodes, List.getLast?_map]
   cases b.nodes.getLast? with
   | none => exact ⟨rfl, rfl⟩
   | some t =>
     refine ⟨rfl, ?_⟩
     cases a : t.schema.mechanisms.placement.returnLike <;> cases b : t.successors <;>
-      simp [guard, a, b, List.map_flatten] <;> rfl
+      simp [rename, guard, a, b, List.map_flatten] <;> rfl
+
+private theorem renamedRetained (r : IRRegion) :
+    retainedNodes (remapRegionHygienic m p r).blocks = remapNodesHygienic m p (retainedNodes r.blocks) := by
+  simp only [retainedNodes, renamedBlocks, List.flatMap_map, renamedBlock, renamedNodes,
+    List.map_flatMap]
+  congr 1
+  funext b
+  simp only [partitionBlock, List.getLast?_map]
+  cases b.nodes.getLast? <;> simp [rename, List.isEmpty_map] <;> split <;> simp
 
 private theorem renamedRows (r : IRRegion) :
     (remapRegionHygienic m p r).blocks.filterMap IRBlock.returned? =
@@ -304,33 +312,25 @@ theorem splitCFG_connections (kind : r.kind = .ssaCFG) (many : r.blocks.length >
   simp only [List.mem_map]
   grind
 
-/-- At a bound call, the forwarding core of the physical splice is
-    equivalent to the definition's CFG and return equations together.
-    Other constraints of the inserted branches are separate obligations. -/
-theorem splitCFG_forwarding (kind : d.body.kind = .ssaCFG) (many : d.body.blocks.length > 1)
+/-- Keep the continuation types independent of the source result bindings.
+    In reverse, the representative exit recovers those bindings. -/
+theorem splitCFG_types (kind : d.body.kind = .ssaCFG) (many : d.body.blocks.length > 1)
     (entry : entryBlockHasNoPreds d.body = true)
     (ok : splitCFG br tag (remapRegionHygienic m (tag ++ "_body") d.body) (nodeAllResults n) = .ok out)
-    (bound : n.BoundTo d ρ η)
     (vals : ∀ v, ρ.tVal (valTVar (mapHygienicVal m (tag ++ "_body") v)) = η.tVal (valTVar v)) :
     satCore ρ out.forwardingFormula.core ↔ satCore η d.body.forwardingFormula.core ∧
-      satCore η (returnBindings (d.boundary.results.flatMap Prod.snd) d.body.returnRows) := by
+      ∀ row ∈ d.body.returnRows, row.map (η.tVal ∘ valTVar) = (nodeAllResults n).map (ρ.tVal ∘ valTVar) := by
   let f := mapHygienicVal m (tag ++ "_body")
   obtain ⟨sizes, eq⟩ := splitCFG_connections kind many entry ok
-  have types : (nodeAllResults n).map (ρ.tVal ∘ valTVar) =
-      (d.boundary.results.flatMap Prod.snd).map (η.tVal ∘ valTVar) := by
-    rw [nodeAllResults, List.flatMap_def, List.map_flatten, List.map_flatten, List.map_map]
-    exact congrArg List.flatten bound.2.2
   have original (e : ValueId × ValueId) :
       satConstraint ρ (forwardingEq (Prod.map f f e)) ↔ satConstraint η (forwardingEq e) := by
     simp only [satConstraint, forwardingEq, Prod.map, f, vals]
   have exits (row) (h : row ∈ d.body.returnRows) :
       satCore ρ (((nodeAllResults n).zip (row.map f)).map forwardingEq) ↔
-        row.map (η.tVal ∘ valTVar) = (d.boundary.results.flatMap Prod.snd).map (η.tVal ∘ valTVar) := by
+        row.map (η.tVal ∘ valTVar) = (nodeAllResults n).map (ρ.tVal ∘ valTVar) := by
     have len : (nodeAllResults n).length = (row.map f).length := by rw [List.length_map, sizes _ h]
-    rw [← types]
     simpa only [len, true_and, List.map_map, Function.comp_def, vals, f] using
       forwardingEq_iff ρ (nodeAllResults n) (row.map f)
-  rw [returnBindings_iff]
   simp only [IRRegion.forwardingFormula, satCore, List.forall_mem_map]
   constructor
   · intro h
@@ -344,6 +344,79 @@ theorem splitCFG_forwarding (kind : d.body.kind = .ssaCFG) (many : d.body.blocks
     · obtain ⟨u, hu, rfl⟩ := List.mem_map.mp prev
       exact (original u).mpr (old _ hu)
     · exact (exits row hr).mpr (ret row hr) _ (List.mem_map.mpr ⟨_, edge, rfl⟩)
+
+/-- At a bound call, the forwarding core of the physical splice is
+    equivalent to the definition's CFG and return equations together.
+    Other constraints of the inserted branches are separate obligations. -/
+theorem splitCFG_forwarding (kind : d.body.kind = .ssaCFG) (many : d.body.blocks.length > 1)
+    (entry : entryBlockHasNoPreds d.body = true)
+    (ok : splitCFG br tag (remapRegionHygienic m (tag ++ "_body") d.body) (nodeAllResults n) = .ok out)
+    (bound : n.BoundTo d ρ η)
+    (vals : ∀ v, ρ.tVal (valTVar (mapHygienicVal m (tag ++ "_body") v)) = η.tVal (valTVar v)) :
+    satCore ρ out.forwardingFormula.core ↔ satCore η d.body.forwardingFormula.core ∧
+      satCore η (returnBindings (d.boundary.results.flatMap Prod.snd) d.body.returnRows) := by
+  have types : (nodeAllResults n).map (ρ.tVal ∘ valTVar) =
+      (d.boundary.results.flatMap Prod.snd).map (η.tVal ∘ valTVar) := by
+    rw [nodeAllResults, List.flatMap_def, List.map_flatten, List.map_flatten, List.map_map]
+    exact congrArg List.flatten bound.2.2
+  rw [splitCFG_types kind many entry ok vals, returnBindings_iff, types]
+
+/-- The new obligations include the empty entry jump and one branch for
+    each removed return, with its actual renamed operands. -/
+def insertedBranches (br : OpSchema) (tag : String) (r : IRRegion) : List IRNode :=
+  match r.blocks with
+  | [] => []
+  | entry :: _ => branchNode br (tag ++ "_enter") entry.id [] ::
+      (partitionExits r.blocks).2.map (toJoin br (tag ++ "_join"))
+
+private theorem routes_nodes {bs cs} (ok : List.mapM (route br join arity) bs = .ok cs)
+    (strict : Bool) (o : ExtOracle) (ρ : Env) :
+    Holds strict o ρ (blocksFormula cs) ↔ Holds strict o ρ (nodesFormula (retainedNodes bs)) ∧
+      Holds strict o ρ (nodesFormula ((partitionExits bs).2.map (toJoin br join))) := by
+  induction bs generalizing cs with
+  | nil => cases ok; simp [partitionExits, retainedNodes, blocksFormula, nodesFormula]
+  | cons b bs ih =>
+    rw [List.mapM_cons] at ok
+    simp only [bind, Except.bind, pure, Except.pure] at ok
+    split at ok <;> try contradiction
+    rename_i c hc
+    split at ok <;> try contradiction
+    rename_i tail ht
+    cases ok
+    have front := (route_ok hc).1
+    have rest := ih ht
+    cases c
+    simp only [blocksFormula, partitionExits, retainedNodes, List.flatMap_cons, List.map_append,
+      BlockContext.nodes_append, Holds.append] at rest ⊢
+    dsimp only at front
+    rw [front, BlockContext.nodes_append, Holds.append]
+    exact (and_congr Iff.rfl rest).trans and_and_and_comm
+
+theorem splitCFG_nodes {p : String} (ok : splitCFG br tag (remapRegionHygienic m p r) results = .ok out)
+    (strict : Bool) (o : ExtOracle) (ρ : Env) :
+    Holds strict o ρ (blocksFormula out.blocks) ↔
+      Holds strict o ρ (nodesFormula (remapNodesHygienic m p (retainedNodes r.blocks))) ∧
+      Holds strict o ρ (nodesFormula (insertedBranches br tag (remapRegionHygienic m p r))) := by
+  rw [← renamedRetained]
+  generalize remapRegionHygienic m p r = body at ok ⊢
+  unfold splitCFG at ok
+  split at ok <;> try contradiction
+  rename_i entry rest bs
+  simp only [bind, Except.bind, pure, Except.pure] at ok
+  split at ok <;> try contradiction
+  rename_i enter he
+  split at ok <;> try contradiction
+  rename_i cs hcs
+  cases ok
+  have routed := routes_nodes hcs strict o ρ
+  have empty : Holds strict o ρ Formula.empty := by
+    cases strict <;> simp [Holds, Formula.Accepts, Formula.Rejects, Formula.empty, satCore, evalOpaques]
+  simp only [insertedBranches, bs, List.cons_append, blocksFormula, BlockContext.blocks_append,
+    show nodesFormula [] = Formula.empty by rw [nodesFormula], Holds.append, empty, and_true, routed, (branch_ok he).1]
+  have cons (x : IRNode) (xs : List IRNode) : nodesFormula (x :: xs) =
+      (nodesFormula [x]).append (nodesFormula xs) := BlockContext.nodes_append [x] xs []
+  rw [cons _ (List.map _ _), Holds.append]
+  exact and_left_comm
 
 /-- Append a nonempty expansion at the current cursor. Only completed blocks
     are emitted. Remaining caller nodes go into the last block of the piece. -/

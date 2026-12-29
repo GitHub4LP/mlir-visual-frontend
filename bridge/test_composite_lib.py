@@ -214,6 +214,40 @@ class TestCompositeLibrary(unittest.TestCase):
         with ir.Context():
             self.assertTrue(ir.Module.parse(lib.emit_native_mlir(host, types)).operation.verify())
 
+    def test_unused_cfg_result_keeps_types_and_successor_obligations(self):
+        lib = CompositeLibrary(self.schemas, self.kernel)
+        lib.define_from_mlir("""module { func.func @pick(%c: i1, %x: i8, %y: i8) -> i8 {
+            cf.cond_br %c, ^left(%x : i8), ^right(%y : i8)
+          ^left(%v: i8):
+            return %v : i8
+          ^right(%w: i8):
+            return %w : i8
+          }}""")
+        host, types = parse_mlir_func("""module { func.func @caller(%c: i1, %a: i16, %b: i16) -> i16 {
+            %unused = "custom.pick"(%c, %a, %b) : (i1, i16, i16) -> i16
+            return %a : i16
+          }}""", lib.schema_map())
+        report = lib.inline_report(host, types)
+        self.assertEqual(report["pathVerdict"], "unknown")
+        out = report["host"]
+        blocks = out["body"]["blocks"]
+        result = host["body"]["blocks"][0]["nodes"][0]["resultVals"][0][0]
+        self.assertEqual(blocks[-1]["args"], [result])
+        for block in blocks[-3:]:
+            self.assertEqual(dict(report["valueTypes"])[block["args"][0]], term_int(16))
+
+        def hook(g):
+            predicates = self.kernel.derive(g)["schema"]["formula"]["opaques"]
+            return next(p for p in predicates if "getSuccessorOperands" in p["id"])
+
+        before, after = hook(host), hook(out)
+        fork = blocks[1]["nodes"][-1]
+        slots = fork["schema"]["operands"] + fork["schema"]["successors"]
+        expected = [fork["id"] + "." + (s.get("rangeVar") or s["argRange"]) for s in slots]
+        self.assertEqual(after, dict(before, rangeDeps=expected))
+        with ir.Context():
+            self.assertTrue(ir.Module.parse(lib.emit_native_mlir(host, types)).operation.verify())
+
     def test_returned_inputs_and_shared_results(self):
         lib = CompositeLibrary(self.schemas, self.kernel)
         lib.define_from_mlir("""module { func.func @id(%x: i8) -> i8 {

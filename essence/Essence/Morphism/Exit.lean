@@ -53,7 +53,7 @@ theorem Holds.congr {f g : Formula}
     (h : (f.Accepts o ρ ↔ g.Accepts o η) ∧ (f.Rejects o ρ ↔ g.Rejects o η)) :
     Holds strict o ρ f ↔ Holds strict o η g := by simp only [Holds, h.1, h.2]
 
-private theorem Holds.transport {g : Formula} (eq : Formula.ExtEquiv e f g)
+theorem Holds.transport {g : Formula} (eq : Formula.ExtEquiv e f g)
     (w : Holds strict o ρ f) : ∃ η, Env.agreeOnExt e ρ η ∧ Holds strict o η g := by
   cases strict
   · classical
@@ -147,18 +147,17 @@ theorem trim_sound {d : CompositeDef} {xs ns : List IRNode} (ok : trim d xs = .o
   obtain ⟨ys, rfl⟩ := List.getLast?_eq_some_iff.mp last
   exact .inr ⟨t, by simp, shape.1.1, good, dischargeExits_ok hg⟩
 
-/-- Separate the exit nodes from the retained block constraints, before
-    introducing any continuation branches or renaming SSA values. -/
-def partitionExits : List IRBlock → Formula × List IRNode
-  | [] => (Formula.empty, [])
-  | b :: bs =>
-    let (rest, exits) := partitionExits bs
-    match b.nodes.getLast? with
-    | some t =>
-      if t.schema.mechanisms.placement.returnLike && t.successors.isEmpty then
-        ((nodesFormula b.nodes.dropLast).append rest, t :: exits)
-      else ((nodesFormula b.nodes).append rest, exits)
-    | none => (rest, exits)
+/-- Partition on the actual terminator, including empty returns. -/
+def partitionBlock (ns : List IRNode) : List IRNode × List IRNode :=
+  match ns.getLast? with
+  | some t => if t.schema.mechanisms.placement.returnLike && t.successors.isEmpty then
+      (ns.dropLast, [t]) else (ns, [])
+  | none => (ns, [])
+
+def retainedNodes (bs : List IRBlock) := bs.flatMap fun b => (partitionBlock b.nodes).1
+
+def partitionExits (bs : List IRBlock) : Formula × List IRNode :=
+  (nodesFormula (retainedNodes bs), bs.flatMap fun b => (partitionBlock b.nodes).2)
 
 def cfgFrame (d : CompositeDef) (retained : Formula) :=
   (retained.append d.body.forwardingFormula).append d.bindingFormula
@@ -172,29 +171,50 @@ def dischargeCFGExits (d : CompositeDef) : Except Failure Unit :=
   let (retained, ts) := partitionExits d.body.blocks
   dischargeExits ts (cfgFrame d retained) (exitVars d ts)
 
-private theorem Holds.partition (bs : List IRBlock) :
+theorem Holds.partition (bs : List IRBlock) :
     Holds strict o ρ (blocksFormula bs) ↔ Holds strict o ρ (partitionExits bs).1 ∧
       Holds strict o ρ (nodesFormula (partitionExits bs).2) := by
+  have one (ns : List IRNode) : Holds strict o ρ (nodesFormula ns) ↔
+      Holds strict o ρ (nodesFormula (partitionBlock ns).1) ∧
+      Holds strict o ρ (nodesFormula (partitionBlock ns).2) := by
+    have empty : Holds strict o ρ (nodesFormula []) := by
+      cases strict <;> simp [Holds, nodesFormula, Formula.Accepts, Formula.Rejects, Formula.empty, satCore, evalOpaques]
+    unfold partitionBlock
+    split
+    · rename_i t last
+      split
+      · obtain ⟨xs, rfl⟩ := List.getLast?_eq_some_iff.mp last
+        simp [BlockContext.nodes_append, Holds.append]
+      · simp [empty]
+    · simp [empty]
   induction bs with
-  | nil => simp [partitionExits, blocksFormula, nodesFormula]
+  | nil => simp [partitionExits, retainedNodes, blocksFormula, nodesFormula]
   | cons b bs ih =>
     cases b with | mk id args ns =>
-    rw [blocksFormula, partitionExits]
-    dsimp only
-    cases h : ns.getLast? with
-    | none =>
-      have eq : ns = [] := List.getLast?_eq_none_iff.mp h
-      simp [eq, nodesFormula, Formula.empty, Formula.append, ih]
-    | some t =>
-      dsimp only
-      split
-      · obtain ⟨xs, rfl⟩ := List.getLast?_eq_some_iff.mp h
-        dsimp only
-        rw [BlockContext.nodes_append, show nodesFormula (t :: (partitionExits bs).2) = _ from
-          BlockContext.nodes_append [t] (partitionExits bs).2 []]
-        simp only [show (xs ++ [t]).dropLast = xs by simp, Holds.append, ih]
-        exact and_and_and_comm
-      · simp only [Holds.append, ih, and_assoc]
+    simp only [partitionExits, retainedNodes, List.flatMap_cons, BlockContext.nodes_append,
+      blocksFormula, Holds.append] at ih ⊢
+    exact (and_congr (one ns) ih).trans and_and_and_comm
+
+/-- A joint witness can recover transfers removed from a definition or
+    introduced in a caller. The frame must account for every other constraint. -/
+theorem checkExits_equiv {ts : List IRNode} {whole frame : Formula}
+    (checked : checkExits ts frame e = .accept) (ints : e.iVars = [])
+    (split : ∀ strict o ρ, Holds strict o ρ whole ↔
+      Holds strict o ρ frame ∧ Holds strict o ρ (nodesFormula ts)) :
+    Formula.ExtEquiv e whole frame := by
+  have both (strict : Bool) (o : ExtOracle) (ρ : Env) :
+      (∃ η, Env.agreeOnExt e ρ η ∧ Holds strict o η whole) ↔
+      ∃ η, Env.agreeOnExt e ρ η ∧ Holds strict o η frame := by
+    constructor
+    · rintro ⟨η, ext, w⟩
+      exact ⟨η, ext, ((split ..).mp w).1⟩
+    · rintro ⟨η, ext, w⟩
+      obtain ⟨σ, same, keep, exits⟩ := checkExits_restore checked ints w
+      exact ⟨σ, agree ext same, (split ..).mpr ⟨(Holds.congr (frame.congr_support o keep)).mp w, exits⟩⟩
+  refine ⟨both true, fun o ρ => ?_⟩
+  classical
+  apply Decidable.not_iff_not.mp
+  simpa [Holds, Formula.AllReject, Classical.not_forall, not_imp] using both false o ρ
 
 /-- The original forwarding equalities stay in the frame. The joint exit
     witness is obtained using only retained evidence under the same oracle. -/
@@ -204,23 +224,9 @@ theorem cfgExits_equiv (d : CompositeDef) (ok : dischargeCFGExits d = .ok ()) :
   let ts := (partitionExits d.body.blocks).2
   let frame := cfgFrame d (partitionExits d.body.blocks).1
   have checked : checkExits ts frame (exitVars d ts) = .accept := dischargeExits_ok ok
-  have split (strict : Bool) (o : ExtOracle) (ρ : Env) :
-      Holds strict o ρ (compositeInlinedFormula d) ↔
-      Holds strict o ρ frame ∧ Holds strict o ρ (nodesFormula ts) := by
-    simp only [compositeInlinedFormula, regionFormula, frame, cfgFrame, Holds.append, Holds.partition, ts]
-    grind
-  have both (strict : Bool) (o : ExtOracle) (ρ : Env) :
-      (∃ η, Env.agreeOnExt (exitVars d ts) ρ η ∧ Holds strict o η (compositeInlinedFormula d)) ↔
-      ∃ η, Env.agreeOnExt (exitVars d ts) ρ η ∧ Holds strict o η frame := by
-    constructor
-    · rintro ⟨η, ext, w⟩
-      exact ⟨η, ext, ((split ..).mp w).1⟩
-    · rintro ⟨η, ext, w⟩
-      obtain ⟨σ, same, keep, exits⟩ := checkExits_restore checked rfl w
-      exact ⟨σ, agree ext same, (split ..).mpr ⟨(Holds.congr (frame.congr_support o keep)).mp w, exits⟩⟩
-  refine ⟨both true, fun o ρ => ?_⟩
-  classical
-  apply Decidable.not_iff_not.mp
-  simpa [Holds, Formula.AllReject, Classical.not_forall, not_imp] using both false o ρ
+  apply checkExits_equiv checked rfl
+  intro strict o ρ
+  simp only [compositeInlinedFormula, regionFormula, frame, cfgFrame, Holds.append, Holds.partition, ts]
+  grind
 
 end Essence.Inline

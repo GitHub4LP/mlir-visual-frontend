@@ -22,11 +22,11 @@ structure Ports (gs : List (PortSlot × List ValueId)) (f : Formula) : Prop wher
   localT (v) : v ∈ f.support.tVars → (Ports.elements gs).lookup v = none
   ssa (x) : (Ports.elements gs).lookup (valTVar x) = none
 
-private def Fits (η : Env) (s : Group) : Prop :=
+def Fits (η : Env) (s : Group) : Prop :=
   η.rVal s.1.rangeVar = s.2.map (η.tVal ∘ valTVar) ∧
   ∀ v x, s.1.elemVar? = some v → s.2 = [x] → η.tVal v = η.tVal (valTVar x)
 
-private theorem Ports.fill {gs f} (ok : Ports gs f) (η : Env) :
+theorem Ports.fill {gs f} (ok : Ports gs f) (η : Env) :
     ∃ γ : Env, Env.agreeOnExt f.support η γ ∧ (∀ x, γ.tVal (valTVar x) = η.tVal (valTVar x)) ∧
       ∀ s ∈ gs, Fits γ s := by
   let γ : Env := { η with
@@ -90,6 +90,25 @@ private theorem site {gs : List Group} {vs : List (List ValueId)} (names : ρ.un
             exact (congrArg (fun e => e.tVal v) names).trans ((fits.1.2 v a ev h).trans eq.symm)
         · simp [satCore]
 
+/-- A value-only interface. The private body may still contain arbitrary
+    properties, opaque verifiers and control flow. -/
+structure ValueBoundary (d : CompositeDef) : Prop where
+  generic : d.boundary.inputTypes = []
+  properties : d.boundary.properties = []
+  regions : d.boundary.regions = []
+  successors : d.boundary.successors = []
+  table : d.boundary.isSymbolTable = false
+  noUses : collectUnresolvedSymUsesRegion d.boundary.isSymbolTable d.body = []
+
+theorem ValueBoundary.bindings (h : ValueBoundary d)
+    (fits : ∀ s ∈ d.boundary.operands ++ d.boundary.results, Fits η s)
+    (returns : satCore η (returnBindings (d.boundary.results.flatMap Prod.snd) d.body.returnRows))
+    (o : ExtOracle) : d.bindingFormula.Accepts o η := by
+  simp only [CompositeDef.bindingFormula, h.table, bindSymbolTableDefs,
+    d.delegation_empty h.properties h.regions h.successors, Formula.empty]
+  exact ⟨(satCore_append ..).mpr ⟨(satCore_append ..).mpr ⟨boundary h.generic fits, by simp [satCore]⟩,
+    (satCore_append ..).mpr ⟨returns, by simp [satCore]⟩⟩, rfl⟩
+
 /-- Only retained nodes need new private namespaces. An omitted exit must
     recover its own bindings separately. -/
 structure FlatBlock (d : CompositeDef) (ns : List IRNode) (kept : List IRNode := ns) : Prop where
@@ -119,6 +138,9 @@ private theorem FlatBlock.noUses (h : FlatBlock d ns keptNodes) :
     simp [collectUnresolvedSymUsesNodes, flat.1.uses, flat.1.regions,
       collectUnresolvedSymUsesRegions, ih flat.2]
 
+private theorem FlatBlock.values (h : FlatBlock d ns keptNodes) : ValueBoundary d :=
+  ⟨h.generic, h.properties, h.regions, h.successors, h.table, h.noUses⟩
+
 private theorem FlatBlock.bindings (h : FlatBlock d ns keptNodes) (ok : trim d ns = .ok keptNodes)
     (fits : ∀ s ∈ d.boundary.operands ++ d.boundary.results, Fits η s) (o : ExtOracle) :
     d.bindingFormula.Accepts o η := by
@@ -146,10 +168,7 @@ private theorem FlatBlock.bindings (h : FlatBlock d ns keptNodes) (ok : trim d n
     exact ret.symm.trans matchRet.1
   have returns := (returnBindings_iff η _ d.body.returnRows).mpr
     (fun row hr => congrArg (List.map (η.tVal ∘ valTVar)) (direct row hr))
-  simp only [CompositeDef.bindingFormula, h.table, bindSymbolTableDefs,
-    d.delegation_empty h.properties h.regions h.successors, Formula.empty]
-  exact ⟨(satCore_append ..).mpr ⟨(satCore_append ..).mpr ⟨boundary h.generic fits, by simp [satCore]⟩,
-    (satCore_append ..).mpr ⟨returns, by simp [satCore]⟩⟩, rfl⟩
+  exact h.values.bindings fits returns o
 
 private theorem FlatBlock.body (h : FlatBlock d ns keptNodes) :
     compositeInlinedFormula d = (nodesFormula ns).append d.bindingFormula := by
@@ -162,7 +181,7 @@ private theorem FlatBlock.body (h : FlatBlock d ns keptNodes) :
   simp [compositeInlinedFormula, regionFormula, IRRegion.forwardingFormula,
     successorEscapeEdges, block, edges, blocksFormula, Formula.append, Formula.empty]
 
-private theorem FlatBlock.call {k} (h : FlatBlock d ns keptNodes)
+private theorem ValueBoundary.call {k} (h : ValueBoundary d)
     (decl : n.schema = (deriveComposite d k).schema) (reg : n.regions = []) (succ : n.successors = []) :
     Leaf n ∧ n.schema.properties = [] := by
   refine ⟨⟨reg, succ, ?_, ?_, ?_, ?_⟩, ?_⟩ <;> rw [decl]
@@ -173,7 +192,7 @@ private theorem FlatBlock.call {k} (h : FlatBlock d ns keptNodes)
   · exact h.noUses
   · change d.boundary.properties.map _ = []; rw [h.properties]; rfl
 
-private theorem FlatBlock.attach {k} (h : FlatBlock d ns keptNodes)
+theorem ValueBoundary.attach {k} (h : ValueBoundary d)
     (decl : n.schema = (deriveComposite d k).schema) (reg : n.regions = []) (succ : n.successors = [])
     (names : ρ.under n.id = η) (bound : n.BoundTo d ρ η)
     (fits : ∀ s ∈ d.boundary.operands ++ d.boundary.results, Fits η s) (o : ExtOracle) :
@@ -207,11 +226,8 @@ private theorem Plan.order (h : Plan n d m τ) : Realizes n d Env.default Env.de
       (len : xs.map List.length = gs.map (·.2.length)) :
       xs.map (List.map (Env.default.tVal ∘ valTVar)) =
         gs.map (fun s => s.2.map (Env.default.tVal ∘ valTVar)) := by
-    have const : List.map (Env.default.tVal ∘ valTVar) = fun vs => List.replicate vs.length (Term.atom .unit) := by
-      funext vs; simp [Env.default, Function.comp_def, List.map_const']
-    rw [const]
-    simpa [Function.comp_def] using
-      congrArg (List.map (fun k => List.replicate k (Term.atom .unit))) len
+    simpa [Function.comp_def] using defaultGroups
+      (xs := xs) (ys := gs.map Prod.snd) (by simpa [Function.comp_def] using len)
   exact h.realize ⟨⟨fun _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl⟩,
     lens _ _ h.inputs, lens _ _ h.outputs⟩
 
@@ -278,10 +294,10 @@ structure Splice (ctx : BlockContext) (n : IRNode) (d : CompositeDef) (k : Nat)
 
 variable {strict : Bool} {o : ExtOracle}
 
-private theorem Holds.core {f} (h : Holds strict o ρ f) : satCore ρ f.core := by
+theorem Holds.core {f} (h : Holds strict o ρ f) : satCore ρ f.core := by
   cases strict <;> simp [Holds, Formula.Accepts, Formula.Rejects] at h <;> exact h.1
 
-private theorem Holds.of_accepts {f : Formula} (h : f.Accepts o ρ) : Holds strict o ρ f := by
+theorem Holds.of_accepts {f : Formula} (h : f.Accepts o ρ) : Holds strict o ρ f := by
   cases strict
   · exact Formula.accepts_not_rejects h
   · exact h
@@ -350,7 +366,7 @@ private theorem Splice.witnesses (s : Splice ctx n d k m τ p ns xs) (cut : trim
     have names : δ.under n.id = η := by
       simp only [Env.under, Function.comp_def, t, i, r]
     have b := s.plan.bound (p := p) eq names vals (fun x => (maps.values x).trans (ssa x).symm)
-    have site := s.block.attach s.decl s.regions s.successors names b fits o
+    have site := s.block.values.attach s.decl s.regions s.successors names b fits o
     have retained : Holds strict o η (exitFrame d ns) := by
       rw [exitFrame, Holds.append]
       exact ⟨(Holds.congr (Formula.congr_support _ o fixed)).mp body,
@@ -361,6 +377,29 @@ private theorem Splice.witnesses (s : Splice ctx n d k m τ p ns xs) (cut : trim
     exact ⟨δ, ζ, agree (agree ext he) hd, bound,
       ⟨Holds.of_accepts site, (Holds.congr (Formula.congr_support _ o hf)).mp frame⟩, full⟩
 
+/-- The same two witness transports establish the contextual result for
+    both forms of physical expansion. -/
+theorem equiv_of_witnesses {out : Formula}
+    (decl : n.schema = (deriveComposite d k).schema) (shape : checkNodeSegments_L3 n = true)
+    (schema : (n.schema.contract.prefixed n.id).Hygienic (ctx.useFrame n)
+      (ctx.plug [n]).extVars.tVars (ctx.plug [n]).extVars.rVars)
+    (witnesses : ∀ strict o ρ,
+      (∃ δ η, Env.agreeOnExt (ctx.plug [n]).extVars ρ δ ∧ n.BoundTo d δ η ∧
+        Holds strict o δ (ctx.useFrame n) ∧ Holds strict o η (compositeInlinedFormula d)) ↔
+      ∃ γ, Env.agreeOnExt (ctx.plug [n]).extVars ρ γ ∧ Holds strict o γ out)
+    (rounds : Nat) :
+    Formula.ExtEquiv (ctx.plug [n]).extVars (deriveComposite (ctx.plug [n]) rounds).schema.formula
+      out := by
+  constructor
+  · intro o ρ
+    rw [(ctx.abstraction decl shape schema rounds o ρ).1]
+    exact witnesses true o ρ
+  · intro o ρ
+    rw [(ctx.abstraction decl shape schema rounds o ρ).2]
+    classical
+    apply Decidable.not_iff_not.mp
+    simpa [Holds, Formula.AllReject, Classical.not_forall, not_imp, exists_and_left] using witnesses false o ρ
+
 /-- Under structural hygiene and actual binding, physical expansion of a flat
     single block preserves both decisions for every oracle and external assignment.
     No whole-graph refinement verdict is assumed in either direction. -/
@@ -370,15 +409,6 @@ theorem Splice.equiv (s : Splice ctx n d k m τ p ns xs) (rounds : Nat)
       (deriveComposite (expanded ctx m τ p ns) rounds).schema.formula := by
   have canon := composite_inline_extEquiv (expanded ctx m τ p ns) rounds
   rw [s.ext] at canon
-  apply Formula.ExtEquiv.trans _ canon
-  constructor
-  · intro o ρ
-    rw [(ctx.abstraction s.decl s.shape s.schema rounds o ρ).1]
-    exact s.witnesses cut true o ρ
-  · intro o ρ
-    rw [(ctx.abstraction s.decl s.shape s.schema rounds o ρ).2]
-    classical
-    apply Decidable.not_iff_not.mp
-    simpa [Holds, Formula.AllReject, Classical.not_forall, not_imp, exists_and_left] using s.witnesses cut false o ρ
+  exact (equiv_of_witnesses s.decl s.shape s.schema (s.witnesses cut) rounds).trans canon
 
 end Essence.Inline

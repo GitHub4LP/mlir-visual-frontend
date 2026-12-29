@@ -4,6 +4,7 @@ import Essence.Unify
 import Essence.MetaTheory
 import Essence.Morphism.Nesting
 import Essence.Morphism.Diagnostics
+import Essence.Morphism.CFGEquiv
 
 /-!
 # MLIR Essence Metamodel — Cross-Mechanism Walkthroughs (`Examples.lean`)
@@ -877,6 +878,43 @@ private def replaceVal (c : BlockContext) (σ : SSAMap := []) :=
 #guard (let c := { site with postNodes := [readVal "old", bindVal "later"] }
         !replaceVal c && replaceVal c [("old", "prior")] && replaceVal c [("old", "in")] &&
         !replaceVal c [("old", "later")] && !replaceVal c [("old", "in"), ("prior", "in")])
+
+-- All transfers are pure. A declaration that requires zero arguments fails
+-- on the return, one requiring a single argument fails on the entry.
+private def branchObligation (formula : Formula) : Option Verdict := do
+  let br : OpSchema := {
+    dialect := "test", name := "transfer", formula
+    operands := [{ valSlot with variadicity := .variadic }]
+    successors := [{ name := "to", argRange := "args" }]
+    mechanisms.placement.isTerminator := true
+    mechanisms.effect := { effects := .known [], speculatability := .always } }
+  let ret := { br with name := "return", successors := [],
+                       mechanisms.placement.returnLike := true, formula := Formula.empty }
+  let output := { valSlot with name := "r", rangeVar := "out" }
+  let d := { site.host with
+    body.blocks := [
+      { id := "entry", nodes := [{
+        id := "jump", schema := { br with name := "jump", formula := Formula.empty }
+        operandVals := [[]], successors := [("exit", [])] }] },
+      { id := "exit", nodes := [{ id := "ret", schema := ret, operandVals := [["in"]] }] }]
+    boundary.results := [(output, ["in"])] }
+  let call : IRNode := {
+    id := "call", schema := (deriveComposite d).schema
+    operandVals := [["in"]], resultVals := [["old"]] }
+  let m ← bindValGroups [] (d.boundary.operands.map Prod.snd) call.operandVals
+  let ctx := { site with
+    host.boundary.results := [(output, ["old"])]
+    preNodes := [], postNodes := [{ id := "tail", schema := ret, operandVals := [["old"]] }] }
+  guard (checkCompositeWF d && checkCompositeWF (ctx.plug [call]))
+  let r := remapRegionHygienic m "s_body" d.body
+  let piece ← (Inline.splitCFG br "s" r (nodeAllResults call)).toOption
+  return Inline.checkExits (Inline.insertedBranches br "s" r)
+    (Inline.branchFrame ctx call d m "s" piece) (ctx.plug [call]).extVars
+
+#guard branchObligation ⟨[.rangeEq "args" "vs"], []⟩ == some .accept
+#guard branchObligation ⟨[.rangeLenEq "args" (.const 0)], []⟩ == some .reject
+#guard branchObligation ⟨[.rangeLenEq "args" (.const 1)], []⟩ == some .reject
+#guard branchObligation ⟨[], [⟨"pending", [], [], ["args"]⟩]⟩ == some .unknown
 
 -- Each kind of use alone keeps the result live. The redirect reaches all of them.
 #guard (let edge : IRNode := { id := "jump", schema := { dialect := "test", name := "branch" }

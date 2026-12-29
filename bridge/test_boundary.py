@@ -275,6 +275,25 @@ class TestBoundary(unittest.TestCase):
                     self.assertNotIn("host", report)
                     self.assertIn("right", report["error"])
 
+    def test_cfg_inline_preserves_unresolved_successor_groups(self):
+        ret = transfer("ret")
+        body = two_exits(ret, ret)
+        fork = body["body"]["blocks"][0]["nodes"][0]
+        fork["schema"]["successors"][0]["variadicity"] = "variadic"
+        call = node("site", self.derive(body)["schema"], "%a", "%b")
+        tail = dict(id="tail", schema=ret, operandVals=[["%b"]])
+        host = cfg("outer", [call, tail], ["%a"], ["%b"])
+        report = self.kernel.inline(host, [(body, [])], transfer("goto", 1))
+        self.assertEqual(report["pathVerdict"], "unknown")
+        out = report["host"]
+        renamed = out["body"]["blocks"][1]["nodes"][0]["id"]
+        for g, owner in ((host, "site.start"), (out, renamed)):
+            formula = self.derive(g)["schema"]["formula"]
+            hook, = formula["opaques"]
+            self.assertEqual(hook["id"], "flow.successorGroups")
+            self.assertEqual(hook["rangeDeps"], [owner + ".edge0", owner + ".edge1"])
+            self.assertFalse(any(c.get("range") in hook["rangeDeps"] for c in formula["core"]))
+
     def test_returned_types_and_grouped_providers(self):
         for a, b in ((["%x"], ["%y"]), (["%y"], ["%x"])):
             body = returned_tuples(a, b)

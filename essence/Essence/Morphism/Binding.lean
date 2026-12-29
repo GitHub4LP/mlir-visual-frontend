@@ -204,19 +204,40 @@ private theorem results {xs ys : List ValueId} (ok : bindResults m σ (xs.zip ys
           have : redirected σ y = y := by simp [redirected, fresh.1]
           grind
 
-private theorem regroup {xs ys : List (List ValueId)} {a b : ValueId → ValueId}
-    (types : xs.map (List.map f) = ys.map (List.map g))
+/-- Recover the ordered groups from the actual segment sizes, even with
+    empty groups or repeated providers. -/
+theorem regroup {α : Type} {xs ys : List (List ValueId)} {a b : ValueId → α}
+    (sizes : xs.map List.length = ys.map List.length)
     (flat : xs.flatten.map a = ys.flatten.map b) : xs.map (List.map a) = ys.map (List.map b) := by
   induction xs generalizing ys with
   | nil => cases ys <;> simp_all
   | cons x xs ih =>
     cases ys with
-    | nil => simp at types
+    | nil => simp at sizes
     | cons y ys =>
-      simp only [List.map_cons, List.cons.injEq] at types ⊢
+      simp only [List.map_cons, List.cons.injEq] at sizes ⊢
       simp only [List.flatten_cons, List.map_append] at flat
-      obtain ⟨head, tail⟩ := List.append_inj flat (by simpa using congrArg List.length types.1)
-      exact ⟨head, ih types.2 tail⟩
+      obtain ⟨head, tail⟩ := List.append_inj flat (by simpa using sizes.1)
+      exact ⟨head, ih sizes.2 tail⟩
+
+theorem inputTypes {n : IRNode} {d : CompositeDef} {ρ η : Env} (h : n.BoundTo d ρ η)
+    (args : bindValGroups [] (d.boundary.operands.map Prod.snd) n.operandVals = some m) :
+    ∀ x y, m.lookup x = some y → η.tVal (valTVar x) = ρ.tVal (valTVar y) := by
+  have ins : (d.boundary.operands.map Prod.snd).map (List.map (η.tVal ∘ valTVar)) =
+      n.operandVals.map (List.map (ρ.tVal ∘ valTVar)) := by rw [List.map_map]; exact h.2.1.symm
+  exact fun _ _ => (groups args ins (by simp [Typed])).1.lookup
+
+theorem defaultGroups {xs ys : List (List ValueId)} (sizes : xs.map List.length = ys.map List.length) :
+    xs.map (List.map (Env.default.tVal ∘ valTVar)) = ys.map (List.map (Env.default.tVal ∘ valTVar)) := by
+  have const : List.map (Env.default.tVal ∘ valTVar) = fun vs => List.replicate vs.length (Term.atom .unit) := by
+    funext vs; simp [Env.default, Function.comp_def, List.map_const']
+  rw [const]
+  simpa [Function.comp_def] using congrArg (List.map (fun k => List.replicate k (Term.atom .unit))) sizes
+
+theorem inputOrder {xs ys : List (List ValueId)} (args : bindValGroups [] xs ys = some m)
+    (sizes : xs.map List.length = ys.map List.length) (p : String) :
+    xs.map (List.map (mapHygienicVal m p)) = ys := by
+  exact (groups args (defaultGroups sizes) (by simp [Typed])).2 m (envExtends_refl _) p
 
 /-- Facts about the two actual maps consumed by the single-block splice. -/
 structure Realizes (n : IRNode) (d : CompositeDef) (ρ η : Env) (prior m σ : SSAMap) : Prop where
@@ -253,7 +274,7 @@ theorem realizes {n : IRNode} {d : CompositeDef} {ρ η : Env} (h : n.BoundTo d 
   · simpa [Function.comp_def] using matchArgs m' ext p
   · have e := matchRes p
     rw [List.flatMap_def, nodeAllResults] at e
-    simpa only [List.map_map, Function.comp_def] using regroup res e
+    simpa only [List.map_map, Function.comp_def] using regroup (by simpa [Function.comp_def] using congrArg (List.map List.length) res) e
 
 variable (m : SSAMap) (p : String) in
 mutual
