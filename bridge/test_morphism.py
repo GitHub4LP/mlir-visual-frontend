@@ -1622,6 +1622,8 @@ class TestGraphMorphism(unittest.TestCase):
         self.assertTrue(rep["castFree"], rep)
         self.assertFalse(rep["rolledBack"], rep)
         self.assertIn("structural:module_sig", rep["appliedMorphisms"])
+        self.assertEqual(rep["coConversion"]["callSiteVerdict"], "unknown")
+        self.assertEqual(rep["contractVerdict"], "unknown")
         self.assertEqual(rep["remainingIllegalOps"], [])
         self.assertGreaterEqual(rep["castsCancelled"], 4, rep)
 
@@ -1966,6 +1968,34 @@ class TestGraphMorphism(unittest.TestCase):
             self.assertNotIn("unrealized_conversion_cast", mod_str)
             self.assertIn("call @add_c(%arg0, %arg1, %arg2, %arg3) : (f32, f32, f32, f32) -> (f32, f32)", mod_str)
             self.assertEqual(mod_str.count("arith.addf"), 2, mod_str)
+
+    def test_module_conversion_respects_shadowing(self) -> None:
+        host, types = parse_mlir_module("""
+        module {
+          func.func @f(%x: complex<f32>) -> complex<f32> { return %x : complex<f32> }
+          module @nested {
+            func.func @f(%x: i32) -> i32 { return %x : i32 }
+            func.func @caller(%x: i32) -> i32 {
+              %r = func.call @f(%x) : (i32) -> i32
+              return %r : i32
+            }
+          }
+        }
+        """, self.schemas)
+        f32 = tc_base("builtin", "float")
+        rule = dict(sourceDomain=tc_base("builtin", "complex"), targetDomains=[f32, f32])
+        target = dict(mode="full", legalDialects=["func", "builtin"], typeConversions=[rule],
+                      convertSignature=True, atomic=True)
+        rep = self.kernel.dialect_convert(host, target, [], self.schemas["builtin.unrealized_conversion_cast"])
+        self.assertTrue(rep["converted"])
+        self.assertIn("structural:module_sig", rep["appliedMorphisms"])
+        with ir.Context():
+            for entry in rep["convertedValues"]:
+                types[entry["newVal"]] = mlir_type_to_term(ir.F32Type.get())
+            mod = ir.Module.parse(composite_to_mlir_generic(rep["host"], types))
+            self.assertTrue(mod.operation.verify())
+            self.assertIn("-> (f32, f32)", str(mod))
+            self.assertIn("call @f(%arg0) : (i32) -> i32", str(mod))
 
     def test_21_first_class_type_converter_tau_drives_checker_and_driver(self) -> None:
         """A single first-class `TypeConverterSpec` (`τ`) drives `checkGraphMorphism`,

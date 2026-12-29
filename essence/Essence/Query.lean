@@ -1,23 +1,14 @@
 import Essence.Term
 import Essence.IR
 import Essence.Unify
+import Essence.Contract
 
 /-!
-# MLIR Essence Metamodel — Formally Sound Refinement & Design-Time Queries (`Essence.Query`)
+# Schema refinement and port connectability
 
-Built directly on the single authoritative Lean 4 kernel (`Essence.Term`, `Essence.IR`,
-`Essence.Unify`), zero external dependencies, 0 `sorryAx`.
-
-Provides two core capabilities for humans and AI designing MLIR ops & composites:
-1. **`checkSchemaRefinement`**: Checks whether a user/AI-authored `OpSchema` validly
-   refines a kernel-derived `OpSchema` across all orthogonal Mechanism families and
-   port type domains, returning structured per-dimension diagnostics on failure.
-   Backed by `termCSubsumes_sound`, `checkSchemaRefinement_pure_sound`, and
-   `checkSchemaRefinement_iso_sound`.
-2. **`checkPortConnectable`**: Uses the proved `canonicalize` engine to decide whether
-   output slot `srcIdx` of `srcSchema` can be wired into input slot `dstIdx` of
-   `dstSchema`, returning the merged principal domain and opaque-boundary flag.
-   Backed by `checkPortConnectable_unsat_sound` (0 false rejections).
+Refinement transfers complete boundary observations, with structural and
+opaque obligations reported separately. A connection needs a checked joint
+model for acceptance. Inconclusive searches return an unknown verdict.
 -/
 
 namespace Essence
@@ -423,18 +414,6 @@ theorem satTermC_substIMapTermC (ρ : Env) (t : Term) :
       exact (satTermC_substIMapTermC ρ t rest (tc.substI v e)).trans
         (satTermC_substI v e (applyIntWitnessEnv ρ rest) tc t)
 
-private def mergeLower (a b : Option Int) : Option Int :=
-  match a, b with
-  | none, x => x
-  | x, none => x
-  | some x, some y => some (max x y)
-
-private def mergeUpper (a b : Option Int) : Option Int :=
-  match a, b with
-  | none, x => x
-  | x, none => x
-  | some x, some y => some (min x y)
-
 private def checkSimpleBoundStep (v : VarId) (b : Option Int × Option Int) (c : Constraint) :
     Option (Option Int × Option Int) :=
   let (lo?, hi?) := b
@@ -661,15 +640,6 @@ theorem isSimpleBoundedIntVar_intRel_sound (dCore : List Constraint) (v : VarId)
     ∀ c ∈ dCore, intRelMentionsSat ρ' v c :=
   (isSimpleBoundedIntVarAux_sound v dCore (none, none) dB h ρ' hlo hhi).2.2
 
-/-- Extract sound lower/upper constant bounds for `v` from closed difference edges. -/
-def lookupDiffVarBounds (edges : List DiffEdge) (v : VarId) : Option Int × Option Int :=
-  if v == zeroNode then (none, none)
-  else
-    edges.foldl (fun (lo?, hi?) (a, b, w) =>
-      if a == zeroNode && b == v then (mergeLower lo? (some (-w)), hi?)
-      else if a == v && b == zeroNode then (lo?, mergeUpper hi? (some w))
-      else (lo?, hi?)) (none, none)
-
 private theorem lookupDiffVarBounds_sound (ρ : Env) (edges : List DiffEdge) (v : VarId)
     (hes : ∀ e ∈ edges, diffEdgeHolds ρ e) :
     let (lo?, hi?) := lookupDiffVarBounds edges v
@@ -792,6 +762,10 @@ private def proposeIntWitnesses : TermConstraint → TermConstraint → List (Va
   | .listOf e₁ _, .listOf e₂ _ => proposeIntWitnesses e₁ e₂
   | .param d₁ n₁ ps₁, .param d₂ n₂ ps₂ =>
       if d₁ == d₂ && n₁ == n₂ then proposeIntWitnessesList ps₁ ps₂ else []
+  -- Try positional witnesses first. A Cartesian product can bind a shared
+  -- variable to the first conjunct of only one constructor alternative.
+  | .allOf cs₁, .allOf cs₂ =>
+      proposeIntWitnessesList cs₁ cs₂ ++ proposeIntWitnessesAllLeft cs₁ (.allOf cs₂)
   | .allOf cs₁, sup => proposeIntWitnessesAllLeft cs₁ sup
   | sub, .allOf cs₂ => proposeIntWitnessesAllRight sub cs₂
   | .anyOf cs₁, .anyOf cs₂ => proposeIntWitnessesAny cs₁ cs₂
@@ -917,16 +891,15 @@ def buildCertifiedIntWitness (uCore dCore : List Constraint) (uDom dDom : TermCo
   let raw := proposeIntWitnesses uDom dDom
   raw.foldl (addCertifiedWitness uEdges dCore) []
 
-private theorem buildCertifiedIntWitness_valid (uCore dCore : List Constraint)
-    (uDom dDom : TermConstraint) :
+private theorem foldCertifiedWitnesses_valid (uCore dCore : List Constraint)
+    (candidates : List (VarId × IntExpr)) :
     WitnessValid (closeDiffEdges (extractDiffEdges uCore)) dCore
-      (buildCertifiedIntWitness uCore dCore uDom dDom) := by
-  unfold buildCertifiedIntWitness
+      (candidates.foldl (addCertifiedWitness (closeDiffEdges (extractDiffEdges uCore)) dCore) []) := by
   suffices h : ∀ (raw acc : List (VarId × IntExpr)),
       WitnessValid (closeDiffEdges (extractDiffEdges uCore)) dCore acc →
       WitnessValid (closeDiffEdges (extractDiffEdges uCore)) dCore
         (raw.foldl (addCertifiedWitness (closeDiffEdges (extractDiffEdges uCore)) dCore) acc) by
-    exact h _ [] trivial
+    exact h candidates [] trivial
   intro raw
   induction raw with
   | nil => intro acc hacc; exact hacc
@@ -1029,7 +1002,7 @@ theorem portDomainRefines_sound (uCore dCore : List Constraint) (uDom dDom : Ter
         termCSubsumes_sound ρ t uDom (substIMapTermC σ₀ dDom) hsub ht
       have hes : ∀ e ∈ closeDiffEdges (extractDiffEdges uCore), diffEdgeHolds ρ e :=
         closeDiffEdges_sound ρ _ (extractDiffEdges_sound ρ uCore huCore)
-      have hval := buildCertifiedIntWitness_valid uCore dCore uDom dDom
+      have hval := foldCertifiedWitnesses_valid uCore dCore (proposeIntWitnesses uDom dDom)
       refine ⟨applyIntWitnessEnv ρ σ₀, applyIntWitnessEnv_tVal ρ σ₀, applyIntWitnessEnv_rVal ρ σ₀,
         (satTermC_substIMapTermC ρ t σ₀ dDom).mp hsatSub, ?_⟩
       intro vd hvd
@@ -1188,6 +1161,8 @@ private def proposeTermVarWitnesses : TermConstraint → TermConstraint → List
   | .param d₁ n₁ ps₁, .param d₂ n₂ ps₂ =>
       if d₁ == d₂ && n₁ == n₂ then proposeTermVarWitnessesList ps₁ ps₂ else []
   | .listOf e₁ _, .listOf e₂ _ => proposeTermVarWitnesses e₁ e₂
+  | .allOf cs₁, .allOf cs₂ =>
+      proposeTermVarWitnessesList cs₁ cs₂ ++ proposeTermVarWitnessesAllLeft cs₁ (.allOf cs₂)
   | .allOf cs₁, sup => proposeTermVarWitnessesAllLeft cs₁ sup
   | sub, .allOf cs₂ => proposeTermVarWitnessesAllRight sub cs₂
   | .anyOf cs₁, .anyOf cs₂ => proposeTermVarWitnessesAny cs₁ cs₂
@@ -1325,100 +1300,51 @@ theorem portDomainRefines_termWitness_sound (uCore dCore : List Constraint)
   | termSat _ _ | termEq _ _ | compatShp _ _ | rangeSat _ _ | rangeEq _ _ | rangeAt _ _ _ | rangeLenEq _ _ | dimSum _ _ _ =>
       exact h1
 
+/-- Integer witnesses, like term binders, must be chosen once across all ports.
+    In particular, a shared width cannot be instantiated independently at two slots. -/
+private def portIntProposals (pairs : List (TermConstraint × TermConstraint)) :=
+  pairs.flatMap fun (u, d) => if termCSubsumes u d then [] else proposeIntWitnesses u d
+
+private def jointIntWitness (uCore dCore : List Constraint)
+    (pairs : List (TermConstraint × TermConstraint)) : List (VarId × IntExpr) :=
+  (portIntProposals pairs).foldl (addCertifiedWitness (closeDiffEdges (extractDiffEdges uCore)) dCore) []
+
+def jointPortCheck (uCore dCore : List Constraint) (ext : List VarId)
+    (pairs : List (TermConstraint × TermConstraint)) : TermConstraint → TermConstraint → Bool :=
+  let σT := buildCertifiedTermWitness dCore ext pairs
+  let σI := jointIntWitness uCore dCore pairs
+  fun u d => termCSubsumes u (substIMapTermC σI (substTMapTermC σT d))
+
+/-- A single environment realizes all successful port checks at once, including
+    each substituted integer's certified bounds. This does not decide opaque predicates. -/
+theorem jointPortCheck_sound (uCore dCore : List Constraint) (ext : List VarId)
+    (pairs : List (TermConstraint × TermConstraint)) (ρ : Env) (hu : satCore ρ uCore) :
+    ∃ ρ', (∀ w ∈ ext, ρ'.tVal w = ρ.tVal w) ∧ ρ'.rVal = ρ.rVal ∧
+      (∀ u d, jointPortCheck uCore dCore ext pairs u d = true →
+        ∀ t, satTermC ρ t u → satTermC ρ' t d) ∧
+      ∀ v ∈ (jointIntWitness uCore dCore pairs).map Prod.fst, ∀ c ∈ dCore, intRelMentionsSat ρ' v c := by
+  let σI := jointIntWitness uCore dCore pairs
+  let σT := buildCertifiedTermWitness dCore ext pairs
+  let ρI := applyIntWitnessEnv ρ σI
+  refine ⟨applyTermWitnessEnv ρI σT, ?_, applyIntWitnessEnv_rVal ρ σI, ?_, ?_⟩
+  · intro w hw
+    rw [applyTermWitnessEnv_ext ρI σT w (buildCertifiedTermWitness_disjoint_ext dCore ext pairs w hw)]
+    exact congrFun (applyIntWitnessEnv_tVal ρ σI) w
+  · intro u d h t ht
+    apply (satTermC_substTMapTermC ρI σT d t).mp
+    apply (satTermC_substIMapTermC ρ t σI _).mp
+    exact termCSubsumes_sound ρ t u _ h ht
+  · intro v hv c hc
+    have hes := closeDiffEdges_sound ρ _ (extractDiffEdges_sound ρ uCore hu)
+    have hval : WitnessValid (closeDiffEdges (extractDiffEdges uCore)) dCore σI :=
+      foldCertifiedWitnesses_valid _ _ _
+    obtain ⟨b, hb, hlo, hhi⟩ := witnessValid_bounds_sound _ dCore ρ hes σI hval v hv
+    have h := isSimpleBoundedIntVar_intRel_sound dCore v b hb ρI hlo hhi c hc
+    cases c <;> exact h
+
 -- ============================================================================
 -- 2. Sound Cross-Port Equality Closure & 6-Family Schema Refinement (`checkSchemaRefinement`)
 -- ============================================================================
-
-/-- One step of reflexive/symmetric/transitive closure over `.termEq` constraints in `core`. -/
-private def termEqStep (core : List Constraint) (reach : List VarId) : List VarId :=
-  core.foldl (fun acc c =>
-    match c with
-    | .termEq u v =>
-        let acc1 := if acc.contains u && !acc.contains v then v :: acc else acc
-        if acc1.contains v && !acc1.contains u then u :: acc1 else acc1
-    | _ => acc) reach
-
-/-- Bounded fixpoint reachability of `target` from `src` through `.termEq` edges in `core`. -/
-def coreImpliesTermEq (core : List Constraint) (src target : VarId) : Bool :=
-  if src == target then true
-  else
-    let rec go : Nat → List VarId → List VarId
-      | 0, reach => reach
-      | k + 1, reach => go k (termEqStep core reach)
-    (go core.length [src]).contains target
-
-private theorem termEqStep_sound (ρ : Env) (core : List Constraint) (src : VarId)
-    (hsat : satCore ρ core) :
-    ∀ reach, (∀ w ∈ reach, ρ.tVal w = ρ.tVal src) →
-      ∀ w ∈ termEqStep core reach, ρ.tVal w = ρ.tVal src := by
-  intro reach hreach
-  unfold termEqStep
-  have hfold : ∀ (cs : List Constraint) (acc : List VarId),
-      (∀ c ∈ cs, satConstraint ρ c) →
-      (∀ w ∈ acc, ρ.tVal w = ρ.tVal src) →
-      ∀ w ∈ cs.foldl (fun acc c =>
-        match c with
-        | .termEq u v =>
-            let acc1 := if acc.contains u && !acc.contains v then v :: acc else acc
-            if acc1.contains v && !acc1.contains u then u :: acc1 else acc1
-        | _ => acc) acc, ρ.tVal w = ρ.tVal src := by
-    intro cs
-    induction cs with
-    | nil => intro acc _ hacc; exact hacc
-    | cons c rest ih =>
-        intro acc hcs hacc
-        have hc : satConstraint ρ c := hcs c (by simp)
-        have hrest : ∀ c' ∈ rest, satConstraint ρ c' := fun c' hc' => hcs c' (by simp [hc'])
-        simp only [List.foldl_cons]
-        apply ih _ hrest
-        cases c with
-        | termEq u v =>
-            simp only [satConstraint] at hc
-            let acc1 := if acc.contains u && !acc.contains v then v :: acc else acc
-            have h1 : ∀ w ∈ acc1, ρ.tVal w = ρ.tVal src := by
-              dsimp only [acc1]
-              split
-              · rename_i hcond
-                simp only [Bool.and_eq_true, List.contains_iff_mem] at hcond
-                intro w hw
-                simp only [List.mem_cons] at hw
-                cases hw with
-                | inl hwv => subst hwv; rw [← hc]; exact hacc u hcond.1
-                | inr hmem => exact hacc w hmem
-              · exact hacc
-            change ∀ w ∈ (if acc1.contains v && !acc1.contains u then u :: acc1 else acc1),
-              ρ.tVal w = ρ.tVal src
-            split
-            · rename_i hcond2
-              simp only [Bool.and_eq_true, List.contains_iff_mem] at hcond2
-              intro w hw
-              simp only [List.mem_cons] at hw
-              cases hw with
-              | inl hwu => subst hwu; rw [hc]; exact h1 v hcond2.1
-              | inr hmem => exact h1 w hmem
-            · exact h1
-        | termSat _ _ | compatShp _ _ | rangeSat _ _ | rangeEq _ _
-        | rangeAt _ _ _ | rangeLenEq _ _ | intRel _ _ _ | dimSum _ _ _ =>
-            exact hacc
-  exact hfold core reach hsat hreach
-
-theorem coreImpliesTermEq_sound (ρ : Env) (core : List Constraint) (a b : VarId)
-    (h : coreImpliesTermEq core a b = true) (hsat : satCore ρ core) :
-    ρ.tVal a = ρ.tVal b := by
-  unfold coreImpliesTermEq at h
-  by_cases heq : a == b
-  · have h' := _root_.beq_iff_eq.mp heq; subst h'; rfl
-  · simp only [heq, Bool.false_eq_true, ↓reduceIte, List.contains_iff_mem] at h
-    have hgo : ∀ n reach, (∀ w ∈ reach, ρ.tVal w = ρ.tVal a) →
-        ∀ w ∈ coreImpliesTermEq.go core n reach, ρ.tVal w = ρ.tVal a := by
-      intro n
-      induction n with
-      | zero => intro reach hr; exact hr
-      | succ k ih =>
-          intro reach hr
-          exact ih (termEqStep core reach) (termEqStep_sound ρ core a hsat reach hr)
-    have hba := hgo core.length [a] (by intro w hw; simp at hw; subst hw; rfl) b h
-    exact hba.symm
 
 /-- Check whether `core` forces `v₁ = v₂` either via `.termEq` closure or by pinning both
     variables to the exact same concrete constant `Term`. -/
@@ -1452,6 +1378,25 @@ def effectSetSubsumes (actual claimed : EffectSet) : Bool :=
   | .unknown, .known _ => false
   | .known a, .known c => a.all fun e => c.contains e
 
+def EffectMech.partition (e : EffectMech) := e.elements.map ElementBindings.partition
+def EffectMech.elementAliases (e : EffectMech) := (e.elements.map (·.aliasing)).getD []
+def EffectMech.elementForwarding (e : EffectMech) := (e.elements.map (·.forwarding)).getD []
+
+/-- Keep the slot fallback. Where the caller knows positions, compare them at
+    the same partition. A slot-only caller covers projected pairs. The empty
+    relation needs no partition evidence. -/
+def aliasesWithin (actual claimed : EffectMech) : Bool :=
+  actual.aliasing.all claimed.aliasing.contains &&
+    ((actual.partition == claimed.partition && actual.elementAliases.all claimed.elementAliases.contains) ||
+     (claimed.partition == none && actual.elementAliases.all fun a =>
+       claimed.aliasing.contains (a.project (actual.partition.getD ([], [])))) ||
+     (actual.aliasing.isEmpty && actual.elementAliases.isEmpty))
+
+/-- Exact bindings must survive at their promised group lengths. -/
+def preservesForwarding (actual claimed : EffectMech) : Bool :=
+  claimed.forwarding.all actual.forwarding.contains && claimed.elementForwarding.all fun a =>
+    actual.partition == claimed.partition && actual.elementForwarding.contains a
+
 /-- Speculatability ordering: `claimed` is no more speculatable than `actual`. -/
 def specLe (claimed actual : Speculatability) : Bool :=
   match claimed, actual with
@@ -1468,6 +1413,11 @@ structure RefinementViolation where
 
 structure RefinementReport where
   refines    : Bool
+  /-- Structural and mechanism checks, excluding the formula obligations. -/
+  structureRefines : Bool
+  /-- A concrete SSA redirect may check escape in the actual host. -/
+  structureExceptAliases : Bool
+  constraintVerdict : Verdict
   verdict    : Verdict := .accept
   violations : List RefinementViolation
   deriving DecidableEq, Repr
@@ -1697,30 +1647,201 @@ theorem Formula.refines3_of_core_and_opaques (fL fR : Formula)
     · exact Or.inl (fun hcr => hnc (hcore ρ hcr))
     · exact Or.inr (heval_false 𝒪 ρ fL.opaques fR.opaques hopq hof)
 
+namespace BoundaryContract
+
+/-- A contradiction after adjoining the complement certifies the original
+    integer relation. The same difference closure handles transitive bounds. -/
+private def complement (a b : IntExpr) : IntCmp → Constraint
+  | .eq => .intRel .ne a b
+  | .ne => .intRel .eq a b
+  | .le => .intRel .lt b a
+  | .lt => .intRel .le b a
+
+private def forcesInt (core : List Constraint) (cmp : IntCmp) (a b : IntExpr) : Bool :=
+  let cs := complement a b cmp :: core
+  checkCoreContradiction cs (closeDiffEdges (extractDiffEdges cs))
+
+private theorem forcesInt_sound (core : List Constraint) (ρ : Env) (hs : satCore ρ core)
+    (cmp : IntCmp) (a b : IntExpr) (h : forcesInt core cmp a b) :
+    satConstraint ρ (.intRel cmp a b) := by
+  apply Classical.byContradiction
+  intro hn
+  have hc : satConstraint ρ (complement a b cmp) := by
+    cases cmp <;> simp [satConstraint, IntCmp.eval, complement] at hn ⊢ <;> omega
+  have hall : satCore ρ (complement a b cmp :: core) := by
+    intro c hmem
+    rcases List.mem_cons.mp hmem with rfl | hp
+    · exact hc
+    · exact hs c hp
+  unfold forcesInt at h
+  rw [checkCoreContradiction_sound _ _ hall] at h
+  contradiction
+
+/-- An obligation is covered by membership, by domain containment at the
+    same binding, or by a proved equality in the source. No residual is skipped. -/
+private def covered (core : List Constraint) (c : Constraint) : Bool :=
+  core.contains c || match c with
+    | .termSat v d => termCSubsumes (lookupPortDomain core v) d
+    | .termEq v w => coreForcesEq core v w
+    | .rangeAt r i v => core.any fun c => match c with
+      | .rangeAt s j w => r == s && i == j && coreForcesEq core v w
+      | _ => false
+    | .intRel cmp a b => forcesInt core cmp a b
+    | _ => false
+
+private theorem covered_sound (core : List Constraint) (ρ : Env) (h : satCore ρ core)
+    (c : Constraint) (hc : covered core c) : satConstraint ρ c := by
+  simp only [covered, Bool.or_eq_true, List.contains_iff_mem] at hc
+  rcases hc with hc | hc
+  · exact h c hc
+  cases c with
+  | termSat v d => exact termCSubsumes_sound ρ _ _ _ hc (lookupPortDomain_sound _ _ _ h)
+  | termEq v w => exact coreForcesEq_sound ρ core v w hc h
+  | rangeAt r i v =>
+    obtain ⟨c, hc, h⟩ := List.any_eq_true.mp hc
+    cases c <;> try contradiction
+    rename_i s j w
+    simp only [Bool.and_eq_true, _root_.beq_iff_eq] at h
+    obtain ⟨⟨rfl, rfl⟩, he⟩ := h
+    simp only [satConstraint, coreForcesEq_sound ρ core v w he ‹satCore ρ core›]
+    exact ‹satCore ρ core› _ hc
+  | intRel cmp a b => exact forcesInt_sound core ρ h cmp a b hc
+  | _ => contradiction
+
+/-- Try the existing joint port witnesses only after aligning the scopes. -/
+private def alignedTarget (a b : BoundaryContract) : BoundaryContract :=
+  let t := a.align b
+  let ps := (a.terms.zip t.terms).map fun (v,w) =>
+    (lookupPortDomain a.formula.core v, lookupPortDomain t.formula.core w)
+  if ps.all (fun (u,d) => termCSubsumes u d) then t
+  else t.specialize (buildCertifiedTermWitness t.formula.core t.terms ps)
+    -- Coupled integers can be proposed here because the resulting full
+    -- formula, including the coupled relations, is checked again.
+    ((portIntProposals ps).foldl (fun acc p =>
+      if acc.any (fun q => q.1 == p.1) then acc else p :: acc) [])
+
+private theorem alignedTarget_entails (a b : BoundaryContract) : (alignedTarget a b).Entails b := by
+  unfold alignedTarget
+  dsimp only
+  split
+  · exact align_entails a b
+  · exact (specialize_entails _ _ _).trans (align_entails a b)
+
+/-- Keep successful witnesses. A new private group need not already exist in the source. -/
+def targetFor (a b : BoundaryContract) : BoundaryContract :=
+  let t := a.alignedTarget b
+  if t.formula.core.all (covered a.formula.core) then t else t.fillGroups
+
+theorem targetFor_entails (a b : BoundaryContract) : (targetFor a b).Entails b := by
+  unfold targetFor
+  dsimp only
+  split
+  · exact alignedTarget_entails a b
+  · exact (fillGroups_entails _).trans (alignedTarget_entails a b)
+
+/-- This projection omits only opaque calls. An independent component can
+    be solved separately if the witness shares no variable with the boundary
+    or with the constraints discharged by the caller. -/
+def coversCore (a b : BoundaryContract) : Bool :=
+  let t := a.targetFor b
+  a.terms == t.terms && a.ranges == t.ranges && t.localWitness (covered a.formula.core)
+
+theorem coversCore_sound (a b : BoundaryContract) (h : a.coversCore b) : a.CoreEntails b := by
+  intro ρ hr
+  simp only [coversCore, Bool.and_eq_true, _root_.beq_iff_eq] at h
+  obtain ⟨τ, he, hs⟩ := localWitness_sound _ _ h.2 ρ
+    (fun _ hc => covered_sound _ _ hr _ (List.mem_filter.mp hc).2)
+  obtain ⟨σ, he', hs'⟩ := (targetFor_entails a b).core τ hs
+  refine ⟨σ, ?_, hs'⟩
+  rw [← he', ← he]
+  simp only [observe, h.1.1, h.1.2]
+
+private theorem noOpaqueTarget (a b : BoundaryContract) (h : a.coversCore b)
+    (ho : b.formula.opaques.isEmpty) : a.Entails b := by
+  intro ρ
+  by_cases hs : satCore ρ a.formula.core
+  · obtain ⟨σ, he, ht⟩ := coversCore_sound a b h ρ hs
+    refine ⟨σ, he, fun o => ?_⟩
+    have accept : b.formula.Accepts o σ := ⟨ht, by rw [List.isEmpty_iff.mp ho]; rfl⟩
+    exact ⟨fun _ => accept, fun hr => False.elim (Formula.accepts_not_rejects accept hr)⟩
+  · obtain ⟨σ, he, _⟩ := targetFor_entails a b ρ
+    refine ⟨σ, ?_, fun o => ⟨fun ha => False.elim (hs ha.1), fun _ => Or.inl hs⟩⟩
+    simp only [coversCore, Bool.and_eq_true, _root_.beq_iff_eq] at h
+    rw [← he]
+    simp only [observe, h.1.1, h.1.2]
+
+/-- A failed search in either direction carries no truth value. -/
+def check (a b : BoundaryContract) : Verdict :=
+  let target := a.targetFor b
+  if b.formula.opaques.isEmpty && a.coversCore b then .accept
+  else if a.terms == target.terms && a.ranges == target.ranges &&
+      target.formula.core.all (covered a.formula.core) then
+    if target.formula.opaques.all a.formula.opaques.contains then .accept else .unknown
+  else if a.refuted b then .reject
+  else .unknown
+
+theorem check_accept (a b : BoundaryContract) (h : a.check b = .accept) : a.Entails b := by
+  unfold check at h
+  dsimp only at h
+  split at h
+  · rename_i hcore
+    simp only [Bool.and_eq_true] at hcore
+    exact noOpaqueTarget a b hcore.2 hcore.1
+  apply Entails.trans _ (targetFor_entails a b)
+  split at h
+  · rename_i hc
+    split at h <;> try contradiction
+    rename_i ho
+    simp only [Bool.and_eq_true, _root_.beq_iff_eq, List.all_eq_true] at hc
+    have rel := Formula.refines3_of_core_and_opaques (a.targetFor b).formula a.formula
+      (fun ρ hs c hm => covered_sound _ _ hs _ (hc.2 c hm))
+      (fun o hm => List.contains_iff_mem.mp (List.all_eq_true.mp ho _ hm))
+    intro ρ
+    refine ⟨ρ, by simp only [observe, hc.1.1, hc.1.2], fun o => ⟨?_, ?_⟩⟩
+    · simpa only [Formula.verdict_accept_iff] using rel.1 (o, ρ)
+    · simpa only [Formula.verdict_reject_iff] using rel.2 (o, ρ)
+  · split at h <;> contradiction
+
+theorem check_reject (a b : BoundaryContract) (h : a.check b = .reject) : ¬ a.Entails b := by
+  unfold check at h
+  dsimp only at h
+  split at h
+  · contradiction
+  split at h
+  · split at h <;> contradiction
+  · split at h
+    · exact refuted_sound _ _ (by assumption)
+    · contradiction
+
+end BoundaryContract
+
 def refinementVerdict (noViols noUnaccountedOpaques : Bool) : Verdict :=
   if !noViols then .reject
   else if !noUnaccountedOpaques then .unknown
   else .accept
 
-private theorem refinementVerdict_accept_sound (v o : Bool)
-    (h : refinementVerdict v o = .accept) : v = true ∧ o = true := by
-  cases v <;> cases o <;> simp [refinementVerdict] at h ⊢
+private def schemaVerdict (structureOK projectionOK : Bool) (contract : Verdict) : Verdict :=
+  if !structureOK then .reject
+  else if contract == .reject then .reject
+  else if projectionOK then contract else .unknown
+
+private theorem schemaVerdict_accept_iff (s p : Bool) (c : Verdict) :
+    schemaVerdict s p c = .accept ↔ s = true ∧ p = true ∧ c = .accept := by
+  cases s <;> cases p <;> cases c <;> decide
+
+private theorem schemaVerdict_reject_iff (s p : Bool) (c : Verdict) :
+    schemaVerdict s p c = .reject ↔ s = false ∨ c = .reject := by
+  cases s <;> cases p <;> cases c <;> decide
 
 theorem refinementVerdict_reject_iff (v o : Bool) :
     refinementVerdict v o = .reject ↔ v = false := by
   cases v <;> cases o <;> simp [refinementVerdict]
 
-/-- Check whether `user` validly refines `derived` across all 6 orthogonal MLIR
-    Mechanism families, port arities/variadicities, port type domains, AND
-    required cross-port type equalities.
-    Also surfaces three-valued `verdict`:
-    - `.reject` when any definite structural/domain/mechanism violation exists;
-    - `.accept` when violation-free AND every opaque predicate of `derived` is accounted for in `user`;
-    - `.unknown` when violation-free on modeled constraints, but `derived` carries an unmodeled
-      `OpaquePred` absent from `user` (preventing an opaque boundary from silently passing as `.accept`). -/
+/-- Keep projected compatibility separate from proof of the complete contract.
+    Unresolved projection checks can prevent execution without proving rejection. -/
 def checkSchemaRefinement (user derived : OpSchema) : RefinementReport :=
   let missingSyms := derived.mechanisms.symbol.symbolUses.filter fun du =>
-    !(user.mechanisms.symbol.symbolUses.any fun uu => uu.symName? == du.symName?)
+    !user.mechanisms.symbol.symbolUses.contains du
   let badInfer := user.mechanisms.algebraic.inferableResultSlots.filter fun idx =>
     !derived.mechanisms.algebraic.inferableResultSlots.contains idx
   let opPairs := user.operands.zip derived.operands
@@ -1735,14 +1856,17 @@ def checkSchemaRefinement (user derived : OpSchema) : RefinementReport :=
     | some uv, some dv =>
         some (lookupPortDomain user.formula.core uv, lookupPortDomain derived.formula.core dv)
     | _, _ => none
-  let σT := buildCertifiedTermWitness derived.formula.core dExtVars domPairs
+  let source := user.contractOn derived.mechanisms.symbol.symbolUses
+  let constraintVerdict := source.check derived.contract
+  let coreOK := source.coversCore derived.contract
+  let checkPort := jointPortCheck user.formula.core derived.formula.core dExtVars domPairs
   let portViols := allPairs.filterMap fun (us, ds) =>
     match us.elemVar?, ds.elemVar? with
     | some uv, some dv =>
         let uDom := lookupPortDomain user.formula.core uv
-        let dDom := substTMapTermC σT (lookupPortDomain derived.formula.core dv)
-        if portDomainRefines user.formula.core derived.formula.core uDom dDom then none
-        else some { dimension := "types", message := s!"port '{us.name}' domain is not contained in derived domain" }
+        let dDom := lookupPortDomain derived.formula.core dv
+        if coreOK || checkPort uDom dDom then none
+        else some { dimension := "types", message := s!"port '{us.name}' domain containment not proved with shared witnesses" }
     | _, _ => none
   let mappedVars : List (String × VarId × VarId) :=
     allPairs.filterMap fun (us, ds) =>
@@ -1750,7 +1874,7 @@ def checkSchemaRefinement (user derived : OpSchema) : RefinementReport :=
       | some uv, some dv => some (us.name, uv, dv)
       | _, _ => none
   let relViols := checkCrossPortEqs user.formula.core derived.formula.core mappedVars
-  let allViols :=
+  let structureViols :=
     checkCond (user.operands.length != derived.operands.length)
       "slots" s!"operand count mismatch: user={user.operands.length} derived={derived.operands.length}" ++
     checkCond (user.results.length != derived.results.length)
@@ -1761,12 +1885,16 @@ def checkSchemaRefinement (user derived : OpSchema) : RefinementReport :=
       "slots" s!"successor count mismatch: user={user.successors.length} derived={derived.successors.length}" ++
     checkCond (user.mechanisms.placement.isolatedFromAbove && !derived.mechanisms.placement.isolatedFromAbove)
       "placement" "user claims IsolatedFromAbove but composite has free SSA captures" ++
-    checkCond (!missingSyms.isEmpty)
+    (checkCond (!missingSyms.isEmpty)
       "symbol" s!"user omits {missingSyms.length} unresolved symbol use(s)" ++
+     checkCond (!(derived.dependencies.all user.dependencies.contains))
+      "environment" "replacement introduces an interface or layout requirement") ++
     checkCond (!effectSetSubsumes derived.mechanisms.effect.effects user.mechanisms.effect.effects)
       "effect" "user claims narrower memory effects than derived body" ++
-    checkCond (!specLe user.mechanisms.effect.speculatability derived.mechanisms.effect.speculatability)
+    (checkCond (!specLe user.mechanisms.effect.speculatability derived.mechanisms.effect.speculatability)
       "speculatability" "user claims stronger speculatability than derived body" ++
+     checkCond (!preservesForwarding derived.mechanisms.effect user.mechanisms.effect)
+      "forwarding" "replacement loses an exact result-to-input binding") ++
     checkCond (derived.mechanisms.segment.attrSizedOperandSegments && !user.mechanisms.segment.attrSizedOperandSegments)
       "segment" "user omits required AttrSizedOperandSegments" ++
     checkCond (derived.mechanisms.segment.attrSizedResultSegments && !user.mechanisms.segment.attrSizedResultSegments)
@@ -1775,10 +1903,20 @@ def checkSchemaRefinement (user derived : OpSchema) : RefinementReport :=
       "algebraic" "user claims SameOperandsAndResultType but derived ports are not unified" ++
     checkCond (!badInfer.isEmpty)
       "algebraic" "user claims non-inferable result slot(s)" ++
-    varViols ++ portViols ++ relViols
-  let unaccountedOpaques := derived.formula.opaques.filter (fun o => !user.formula.opaques.contains o)
+    (varViols ++ checkCond (!user.validElements || !derived.validElements)
+      "alias" "inconsistent element and slot bindings")
+  let residual := checkCond (!coreOK || constraintVerdict == .reject) "constraints"
+    (if constraintVerdict == .reject then "a source model has no target model with the same boundary"
+     else "unproved obligations in the complete boundary contract")
+  let aliasesOK := aliasesWithin derived.mechanisms.effect user.mechanisms.effect
+  let aliasViols := checkCond (!aliasesOK) "alias" "new result-to-operand alias may expose a local allocation"
+  let structureOK := structureViols.isEmpty && aliasesOK
+  let allViols := structureViols ++ (portViols ++ residual) ++ (aliasViols ++ relViols)
   { refines := allViols.isEmpty
-    verdict := refinementVerdict allViols.isEmpty unaccountedOpaques.isEmpty
+    structureRefines := structureOK
+    structureExceptAliases := structureViols.isEmpty
+    constraintVerdict
+    verdict := schemaVerdict structureOK allViols.isEmpty constraintVerdict
     violations := allViols }
 
 private theorem checkCond_eq_nil_iff (c : Bool) (d m : String) :
@@ -1796,7 +1934,7 @@ theorem checkSchemaRefinement_pure_sound (user derived : OpSchema)
   have hno_eff : effectSetSubsumes derived.mechanisms.effect.effects user.mechanisms.effect.effects = true :=
     href.1.1.1.1.1.1.1.1.2
   have hno_spec : specLe user.mechanisms.effect.speculatability derived.mechanisms.effect.speculatability = true :=
-    href.1.1.1.1.1.1.1.2
+    href.1.1.1.1.1.1.1.2.1
   simp only [Mechanisms.isPure, EffectMech.isPure, Bool.and_eq_true, _root_.beq_iff_eq] at hup ⊢
   rcases hup with ⟨hemp, hsp⟩
   constructor
@@ -1824,6 +1962,148 @@ theorem checkSchemaRefinement_effects_sound (user derived : OpSchema)
     checkCond_eq_nil_iff, Bool.not_eq_false'] at href
   exact href.1.1.1.1.1.1.1.1.2
 
+/-- A path alone cannot discharge a changed operation or signature requirement. -/
+theorem checkSchemaRefinement_symbols (user derived : OpSchema)
+    (h : (checkSchemaRefinement user derived).refines = true) :
+    derived.mechanisms.symbol.symbolUses ⊆ user.mechanisms.symbol.symbolUses := by
+  simp only [checkSchemaRefinement, List.isEmpty_iff, List.append_eq_nil_iff,
+    checkCond_eq_nil_iff, Bool.not_eq_false'] at h
+  have missing := h.1.1.1.1.1.1.1.1.1.2.1
+  intro u hu
+  apply Classical.byContradiction
+  intro hn
+  have mem : u ∈ derived.mechanisms.symbol.symbolUses.filter
+      (fun d => !user.mechanisms.symbol.symbolUses.contains d) := by simp [hu, hn]
+  rw [missing] at mem
+  exact List.not_mem_nil mem
+
+theorem checkSchemaRefinement_dependencies (user derived : OpSchema)
+    (h : (checkSchemaRefinement user derived).refines = true) :
+    derived.dependencies ⊆ user.dependencies := by
+  simp only [checkSchemaRefinement, List.isEmpty_iff, List.append_eq_nil_iff,
+    checkCond_eq_nil_iff, Bool.not_eq_false'] at h
+  have sub := h.1.1.1.1.1.1.1.1.1.2.2
+  simp only [List.all_eq_true, List.contains_iff_mem] at sub
+  exact fun _ h => sub _ h
+
+private theorem checkSchemaRefinement_aliasesWithin (user derived : OpSchema)
+    (h : (checkSchemaRefinement user derived).refines = true) :
+    aliasesWithin derived.mechanisms.effect user.mechanisms.effect = true := by
+  simp only [checkSchemaRefinement, List.isEmpty_iff, List.append_eq_nil_iff,
+    checkCond_eq_nil_iff, Bool.not_eq_false'] at h
+  exact h.2.1
+
+/-- A reusable replacement can remove possible paths but cannot introduce new ones. -/
+theorem checkSchemaRefinement_aliases (user derived : OpSchema)
+    (h : (checkSchemaRefinement user derived).refines = true) :
+    ∀ a ∈ derived.mechanisms.effect.aliasing, a ∈ user.mechanisms.effect.aliasing := by
+  have ha := checkSchemaRefinement_aliasesWithin _ _ h
+  simp only [aliasesWithin, Bool.and_eq_true, List.all_eq_true, List.contains_iff_mem] at ha
+  exact ha.1
+
+theorem checkSchemaRefinement_bindings (user derived : OpSchema)
+    (h : (checkSchemaRefinement user derived).refines = true) :
+    let a := user.mechanisms.effect
+    let b := derived.mechanisms.effect
+    a.forwarding ⊆ b.forwarding ∧
+      ∀ e ∈ a.elementForwarding, b.partition = a.partition ∧ e ∈ b.elementForwarding := by
+  simp only [checkSchemaRefinement, List.isEmpty_iff, List.append_eq_nil_iff,
+    checkCond_eq_nil_iff, Bool.not_eq_false'] at h
+  have sub := h.1.1.1.1.1.1.1.2.2
+  simp only [preservesForwarding, Bool.and_eq_true, List.all_eq_true, List.contains_iff_mem,
+    _root_.beq_iff_eq] at sub
+  exact ⟨fun _ h => sub.1 _ h, sub.2⟩
+
+theorem checkSchemaRefinement_forwarding (user derived : OpSchema)
+    (h : (checkSchemaRefinement user derived).refines = true) :
+    user.mechanisms.effect.forwarding ⊆ derived.mechanisms.effect.forwarding :=
+  (checkSchemaRefinement_bindings user derived h).1
+
+private theorem mem_slot (vs : List (List ValueId)) (i : Nat) (x : ValueId)
+    (h : x ∈ ((singles vs)[i]?).getD []) :
+    x ∈ (vs[slotOf (vs.map List.length) i]?).getD [] := by
+  induction vs generalizing i with
+  | nil => simp [singles] at h
+  | cons v vs ih =>
+    simp only [singles, List.flatten_cons, List.getElem?_map] at h
+    simp only [List.map_cons, slotOf]
+    split
+    · rename_i hi
+      rw [List.getElem?_append_left hi, List.getElem?_eq_getElem hi] at h
+      simp at h
+      subst x
+      exact List.getElem_mem hi
+    · rename_i hi
+      rw [List.getElem?_append_right (Nat.le_of_not_gt hi)] at h
+      exact ih _ (by simpa only [singles, List.getElem?_map] using h)
+
+private theorem project_aliases (os rs : List (List ValueId)) (e : ElementBindings)
+    (slots : List AliasingEdge) (ho : e.operands = os.map List.length) (hr : e.results = rs.map List.length)
+    (sub : ∀ a ∈ e.aliasing, a.project e.partition ∈ slots) :
+    instantiateRelation (singles rs) (singles os) e.aliasing ⊆ instantiateRelation rs os slots := by
+  intro p hp
+  obtain ⟨a, ha, h⟩ := List.mem_flatMap.mp hp
+  obtain ⟨x, hx, h⟩ := List.mem_flatMap.mp h
+  obtain ⟨y, hy, rfl⟩ := List.mem_map.mp h
+  refine List.mem_flatMap.mpr ⟨_, sub a ha, ?_⟩
+  simp only [AliasingEdge.project, ElementBindings.partition, ho, hr]
+  exact List.mem_flatMap.mpr ⟨x, mem_slot _ _ _ hx, List.mem_map.mpr ⟨y, mem_slot _ _ _ hy, rfl⟩⟩
+
+/-- Substituting the refined slot relation at equal SSA bindings cannot expose
+    a new escaping value, even on cyclic paths through arbitrary host edges. -/
+theorem checkSchemaRefinement_escape (before after : IRNode)
+    (h : (checkSchemaRefinement before.schema after.schema).refines = true)
+    (hin : after.operandVals = before.operandVals) (hout : after.resultVals = before.resultVals)
+    (ctx : List (ValueId × ValueId)) (seeds : List ValueId) (v : ValueId)
+    (hv : v ∈ computeEscapingValues (ctx ++ instantiateAliases after) seeds) :
+    v ∈ computeEscapingValues (ctx ++ instantiateAliases before) seeds := by
+  rw [mem_computeEscapingValues_iff] at hv ⊢
+  induction hv with
+  | seed hs => exact .seed hs
+  | step he _ ih =>
+    apply Escapes.step _ ih
+    rcases List.mem_append.mp he with hc | ha
+    · exact List.mem_append_left _ hc
+    · apply List.mem_append_right
+      have rel := checkSchemaRefinement_aliasesWithin _ _ h
+      simp only [aliasesWithin, Bool.and_eq_true, Bool.or_eq_true, List.all_eq_true, List.contains_iff_mem,
+        EffectMech.partition, EffectMech.elementAliases, _root_.beq_iff_eq] at rel
+      simp only [instantiateAliases, IRNode.elements, hin, hout] at ha ⊢
+      have mono {os rs : List (List ValueId)} {p q : List AliasingEdge} (h : ∀ a ∈ p, a ∈ q) :
+          instantiateRelation rs os p ⊆ instantiateRelation rs os q := by
+        intro e he
+        obtain ⟨a, hmem, he⟩ := List.mem_flatMap.mp he
+        exact List.mem_flatMap.mpr ⟨a, h _ hmem, he⟩
+      rcases rel.2 with incl | empty
+      case inr =>
+        simp only [List.isEmpty_iff] at empty
+        cases a : after.schema.mechanisms.effect.elements <;>
+          simp [a, Option.filter, empty.1, instantiateRelation] at empty ha
+        split at ha <;> simp_all [instantiateRelation]
+      replace rel := And.intro rel.1 incl
+      cases a : after.schema.mechanisms.effect.elements <;>
+        cases b : before.schema.mechanisms.effect.elements <;>
+        simp only [a, b, Option.map_none, Option.map_some, Option.some.injEq, ElementBindings.partition, Prod.mk.injEq,
+          Option.getD_some, Option.filter_none, reduceCtorEq, false_and, or_false, false_or,
+          true_and] at rel ha ⊢
+      · exact mono rel.1 ha
+      · simp at rel
+      · rename_i e
+        simp only [Option.filter] at ha
+        by_cases he : (e.operands == before.operandVals.map List.length &&
+          e.results == before.resultVals.map List.length) = true
+        · simp only [he, ↓reduceIte] at ha
+          simp only [Bool.and_eq_true, _root_.beq_iff_eq] at he
+          exact project_aliases _ _ e _ he.1 he.2 rel.2 ha
+        · simp only [he] at ha
+          exact mono rel.1 ha
+      · simp only [Option.filter, rel.2.1.1, rel.2.1.2] at ha ⊢
+        rename_i _ e
+        by_cases he : (e.operands == before.operandVals.map List.length &&
+          e.results == before.resultVals.map List.length) = true <;> simp only [he, ↓reduceIte] at ha ⊢
+        · exact mono rel.2.2 ha
+        · exact mono rel.1 ha
+
 /-- Soundness of IsolatedFromAbove refinement. -/
 theorem checkSchemaRefinement_iso_sound (user derived : OpSchema)
     (href : (checkSchemaRefinement user derived).refines = true)
@@ -1849,38 +2129,29 @@ theorem checkSchemaRefinement_crossPortEq_sound (user derived : OpSchema)
       coreImpliesTermEq derived.formula.core dv₁ dv₂ = true →
       ∀ ρ, satCore ρ user.formula.core → ρ.tVal uv₁ = ρ.tVal uv₂ := by
   simp only [checkSchemaRefinement, List.isEmpty_iff, List.append_eq_nil_iff] at href
-  exact checkCrossPortEqs_nil_sound user.formula.core derived.formula.core _ href.2
+  exact checkCrossPortEqs_nil_sound user.formula.core derived.formula.core _ href.2.2
 
-/-- Three-valued soundness of `checkSchemaRefinement`:
-    - `verdict = .accept` guarantees `refines = true` AND every opaque predicate of `derived`
-      is explicitly accounted for in `user`;
-    - `verdict = .reject` iff `refines = false` (definite violation). -/
+theorem checkSchemaRefinement_core_sound (user derived : OpSchema)
+    (h : (checkSchemaRefinement user derived).refines = true) :
+    (user.contractOn derived.mechanisms.symbol.symbolUses).CoreEntails derived.contract := by
+  simp only [checkSchemaRefinement, List.isEmpty_iff, List.append_eq_nil_iff,
+    checkCond_eq_nil_iff, Bool.not_eq_false'] at h
+  have hv := h.1.2.2
+  simp at hv
+  exact BoundaryContract.coversCore_sound _ _ hv.1
+
+/-- Acceptance covers the whole formula at equal boundary values. -/
 theorem checkSchemaRefinement_verdict_accept_sound (user derived : OpSchema)
-    (hacc : (checkSchemaRefinement user derived).verdict = .accept) :
+    (h : (checkSchemaRefinement user derived).verdict = .accept) :
     (checkSchemaRefinement user derived).refines = true ∧
-    ∀ o ∈ derived.formula.opaques, o ∈ user.formula.opaques := by
-  unfold checkSchemaRefinement at hacc ⊢
-  dsimp only at hacc ⊢
-  have ⟨hviols, hopqs⟩ := refinementVerdict_accept_sound _ _ hacc
-  have hopqNil : derived.formula.opaques.filter (fun o => !user.formula.opaques.contains o) = [] :=
-    List.isEmpty_iff.mp hopqs
-  refine ⟨hviols, ?_⟩
-  intro o ho
-  cases hc : user.formula.opaques.contains o with
-  | true => exact List.contains_iff_mem.mp hc
-  | false =>
-      have hmem : o ∈ derived.formula.opaques.filter (fun o => !user.formula.opaques.contains o) := by
-        simp only [List.mem_filter, Bool.not_eq_true']
-        exact ⟨ho, hc⟩
-      rw [hopqNil] at hmem
-      cases hmem
+    (user.contractOn derived.mechanisms.symbol.symbolUses).Entails derived.contract := by
+  simp only [checkSchemaRefinement, schemaVerdict_accept_iff] at h ⊢
+  exact ⟨h.2.1, BoundaryContract.check_accept _ _ h.2.2⟩
 
 theorem checkSchemaRefinement_verdict_reject_iff (user derived : OpSchema) :
-    (checkSchemaRefinement user derived).verdict = .reject ↔
-    (checkSchemaRefinement user derived).refines = false := by
-  unfold checkSchemaRefinement
-  dsimp only
-  exact refinementVerdict_reject_iff _ _
+    let r := checkSchemaRefinement user derived
+    r.verdict = .reject ↔ r.structureRefines = false ∨ r.constraintVerdict = .reject := by
+  simp only [checkSchemaRefinement, schemaVerdict_reject_iff]
 
 -- ============================================================================
 -- 3. Design-Time Port Connectability Query (`checkPortConnectable`)
@@ -1891,117 +2162,119 @@ structure ConnectabilityReport where
   verdict      : Verdict := .accept
   mergedDomain : TermConstraint
   hasOpaques   : Bool
+  environmentChecks : List (EnvironmentUse × Verdict) := []
   deriving Repr
 
-/-- Derive three-valued connectability verdict from canonicalizer result:
-    - `.reject` when definitely unsatisfiable (`unsat = true`);
-    - `.unknown` when core-satisfiable but opaque predicates remain (`!opaques.isEmpty`);
-    - `.accept` when core-satisfiable with zero opaque boundaries. -/
-private def connectabilityVerdict (unsat : Bool) (hasOpaques : Bool) : Verdict :=
-  if unsat then .reject
-  else if hasOpaques then .unknown
-  else .accept
+/-- Element-level wiring. The two declarations have separate variable scopes,
+    and the shared port (or the first element of a range) is explicit. -/
+structure Connection where
+  formula : Formula
+  ext : ExtVars
+  port : VarId
 
-/-- Decide whether `srcSchema`'s result slot `srcIdx` can connect to `dstSchema`'s
-    operand slot `dstIdx` (covering single↔single, single↔variadic/optional, and
-    variadic/optional↔variadic/optional) by running the proved `canonicalize` engine. -/
-def checkPortConnectable (srcSchema : OpSchema) (srcIdx : Nat)
-    (dstSchema : OpSchema) (dstIdx : Nat) (rounds : Nat := 8) : ConnectabilityReport :=
-  match srcSchema.results[srcIdx]?, dstSchema.operands[dstIdx]? with
-  | some sSlot, some dSlot =>
-      let fSrc := srcSchema.formula.prefixVars "src"
-      let fDst := dstSchema.formula.prefixVars "dst"
-      match sSlot.elemVar?, dSlot.elemVar? with
-      | some sv, some dv =>
-          let sVar := nsVar "src" sv
-          let dVar := nsVar "dst" dv
-          let combined := Formula.append (Formula.append fSrc fDst) ⟨[.termEq sVar dVar], []⟩
-          let ext : ExtVars := { tVars := [sVar, dVar], iVars := [], rVars := [] }
-          let canon := canonicalize ext combined rounds
-          let hasOpq := !canon.formula.opaques.isEmpty
-          { connectable  := !canon.unsat
-            verdict      := connectabilityVerdict canon.unsat hasOpq
-            mergedDomain := lookupPortDomain canon.formula.core sVar
-            hasOpaques   := hasOpq }
-      | some sv, none =>
-          -- Single result wired as an element of a variadic/optional operand slot!
-          let sVar := nsVar "src" sv
-          let dR := nsVar "dst" dSlot.rangeVar
-          let combined := Formula.append (Formula.append fSrc fDst) ⟨[.rangeAt dR (.const 0) sVar], []⟩
-          let ext : ExtVars := { tVars := [sVar], iVars := [], rVars := [dR] }
-          let canon := canonicalize ext combined rounds
-          let hasOpq := !canon.formula.opaques.isEmpty
-          { connectable  := !canon.unsat
-            verdict      := connectabilityVerdict canon.unsat hasOpq
-            mergedDomain := lookupPortDomain canon.formula.core sVar
-            hasOpaques   := hasOpq }
-      | none, some dv =>
-          -- Element of a variadic/optional result slot wired into a single operand slot!
-          let sR := nsVar "src" sSlot.rangeVar
-          let dVar := nsVar "dst" dv
-          let combined := Formula.append (Formula.append fSrc fDst) ⟨[.rangeAt sR (.const 0) dVar], []⟩
-          let ext : ExtVars := { tVars := [dVar], iVars := [], rVars := [sR] }
-          let canon := canonicalize ext combined rounds
-          let hasOpq := !canon.formula.opaques.isEmpty
-          { connectable  := !canon.unsat
-            verdict      := connectabilityVerdict canon.unsat hasOpq
-            mergedDomain := lookupPortDomain canon.formula.core dVar
-            hasOpaques   := hasOpq }
-      | none, none =>
-          -- Element-level compatibility between two variadic/optional slots
-          let sR := nsVar "src" sSlot.rangeVar
-          let dR := nsVar "dst" dSlot.rangeVar
-          let elemV := "$conn"
-          let combined := Formula.append (Formula.append fSrc fDst)
-            ⟨[.rangeAt sR (.const 0) elemV, .rangeAt dR (.const 0) elemV], []⟩
-          let ext : ExtVars := { tVars := [elemV], iVars := [], rVars := [sR, dR] }
-          let canon := canonicalize ext combined rounds
-          let hasOpq := !canon.formula.opaques.isEmpty
-          { connectable  := !canon.unsat
-            verdict      := connectabilityVerdict canon.unsat hasOpq
-            mergedDomain := lookupPortDomain canon.formula.core elemV
-            hasOpaques   := hasOpq }
-  | _, _ =>
-      { connectable := false, verdict := .reject, mergedDomain := .any, hasOpaques := false }
+def connection? (src : OpSchema) (i : Nat) (dst : OpSchema) (j : Nat) : Option Connection := do
+  let s ← src.results[i]?
+  let d ← dst.operands[j]?
+  let both := Formula.append (src.formula.prefixVars "src") (dst.formula.prefixVars "dst")
+  let problem (v : VarId) (ts rs : List VarId) (links : List Constraint) : Connection :=
+    ⟨Formula.append both ⟨links, []⟩, ⟨ts, [], rs⟩, v⟩
+  let sr := nsVar "src" s.rangeVar
+  let dr := nsVar "dst" d.rangeVar
+  return match s.elemVar?, d.elemVar? with
+  | some x, some y =>
+    let a := nsVar "src" x
+    let b := nsVar "dst" y
+    problem a [a, b] [] [.termEq a b]
+  | some x, none =>
+    let a := nsVar "src" x
+    problem a [a] [dr] [.rangeAt dr (.const 0) a]
+  | none, some y =>
+    let b := nsVar "dst" y
+    problem b [b] [sr] [.rangeAt sr (.const 0) b]
+  | none, none =>
+    problem "$conn" ["$conn"] [sr, dr] [.rangeAt sr (.const 0) "$conn", .rangeAt dr (.const 0) "$conn"]
 
-private theorem connectabilityVerdict_reject_iff (u o : Bool) :
-    connectabilityVerdict u o = .reject ↔ (!u) = false := by
-  cases u <;> cases o <;> simp [connectabilityVerdict]
+/-- A positive satisfiability verdict needs a model of the full formula. -/
+def CanonicalResult.modelVerdict (c : CanonicalResult) : Verdict :=
+  if c.unsat then .reject
+  else if c.formula.opaques.isEmpty && Concrete.hasModel [] c.formula.core then .accept
+  else .unknown
 
-private theorem connectabilityVerdict_accept_sound (u o : Bool)
-    (h : connectabilityVerdict u o = .accept) : (!u) = true ∧ o = false := by
-  cases u <;> cases o <;> simp [connectabilityVerdict] at h ⊢
+theorem canonicalize_modelVerdict_accept (ext : ExtVars) (φ : Formula) (rounds : Nat)
+    (h : (canonicalize ext φ rounds).modelVerdict = .accept) :
+    ∀ 𝒪, ∃ ρ, φ.Accepts 𝒪 ρ := by
+  intro 𝒪
+  unfold CanonicalResult.modelVerdict at h
+  split at h <;> try contradiction
+  split at h <;> try contradiction
+  rename_i ok
+  simp only [Bool.and_eq_true] at ok
+  obtain ⟨empty, model⟩ := ok
+  obtain ⟨ρ, _, hs⟩ := Concrete.hasModel_sound _ _ model
+  have hp : (canonicalize ext φ rounds).formula.ExistsAccepts ext 𝒪 ρ :=
+    ⟨ρ, Env.agreeOnExt_refl _ _, hs, by rw [List.isEmpty_iff.mp empty]; rfl⟩
+  obtain ⟨ρ', _, ha⟩ := ((canonicalize_extEquiv ext φ rounds).1 𝒪 ρ).mpr hp
+  exact ⟨ρ', ha⟩
 
-theorem checkPortConnectable_verdict_reject_iff (srcSchema dstSchema : OpSchema)
-    (srcIdx dstIdx : Nat) (rounds : Nat := 8) :
-    (checkPortConnectable srcSchema srcIdx dstSchema dstIdx rounds).verdict = .reject ↔
-    (checkPortConnectable srcSchema srcIdx dstSchema dstIdx rounds).connectable = false := by
+/-- The compatibility bit rules out proved conflicts. -/
+def Connection.check (p : Connection) (rounds : Nat) (env : UseEnvironment)
+    (uses : List EnvironmentUse) (symbolsPending : Bool) : ConnectabilityReport :=
+  let c := canonicalize p.ext p.formula rounds
+  let evidence := env.check uses
+  let verdict := Verdict.and c.modelVerdict
+    (Verdict.and evidence (if symbolsPending then .unknown else .accept))
+  { connectable := !c.unsat && evidence != .reject, verdict,
+    mergedDomain := lookupPortDomain c.formula.core p.port, hasOpaques := !c.formula.opaques.isEmpty,
+    environmentChecks := uses.map fun q => (q, q.resolve env) }
+
+def checkPortConnectable (src : OpSchema) (i : Nat) (dst : OpSchema) (j : Nat)
+    (rounds : Nat := 8) (env : UseEnvironment := {}) : ConnectabilityReport :=
+  match connection? src i dst j with
+  | some p => p.check rounds env (src.dependencies ++ dst.dependencies)
+      (!src.mechanisms.symbol.symbolUses.isEmpty || !dst.mechanisms.symbol.symbolUses.isEmpty)
+  | none => { connectable := false, verdict := .reject, mergedDomain := .any, hasOpaques := false }
+
+theorem checkPortConnectable_verdict_reject_iff (src dst : OpSchema) (i j rounds : Nat)
+    (env : UseEnvironment := {}) :
+    (checkPortConnectable src i dst j rounds env).verdict = .reject ↔
+    (checkPortConnectable src i dst j rounds env).connectable = false := by
   unfold checkPortConnectable
-  cases hs : srcSchema.results[srcIdx]? with
-  | none => simp
-  | some sSlot =>
-      cases hd : dstSchema.operands[dstIdx]? with
-      | none => simp
-      | some dSlot =>
-          cases hsv : sSlot.elemVar? <;> cases hdv : dSlot.elemVar? <;>
-          · simp only [hsv, hdv]
-            exact connectabilityVerdict_reject_iff _ _
+  split
+  · simp only [Connection.check, Verdict.and_reject_iff, CanonicalResult.modelVerdict]
+    grind
+  · simp
 
-theorem checkPortConnectable_verdict_accept_no_opaques (srcSchema dstSchema : OpSchema)
-    (srcIdx dstIdx : Nat) (rounds : Nat := 8)
-    (hacc : (checkPortConnectable srcSchema srcIdx dstSchema dstIdx rounds).verdict = .accept) :
-    (checkPortConnectable srcSchema srcIdx dstSchema dstIdx rounds).connectable = true ∧
-    (checkPortConnectable srcSchema srcIdx dstSchema dstIdx rounds).hasOpaques = false := by
-  unfold checkPortConnectable at hacc ⊢
-  cases hs : srcSchema.results[srcIdx]? with
-  | none => simp [hs] at hacc
-  | some sSlot =>
-      cases hd : dstSchema.operands[dstIdx]? with
-      | none => simp [hs, hd] at hacc
-      | some dSlot =>
-          cases hsv : sSlot.elemVar? <;> cases hdv : dSlot.elemVar? <;>
-          · simp only [hs, hd, hsv, hdv] at hacc ⊢
-            exact connectabilityVerdict_accept_sound _ _ hacc
+theorem checkPortConnectable_verdict_accept_no_opaques (src dst : OpSchema) (i j rounds : Nat) (env : UseEnvironment := {})
+    (h : (checkPortConnectable src i dst j rounds env).verdict = .accept) :
+    (checkPortConnectable src i dst j rounds env).connectable = true ∧
+    (checkPortConnectable src i dst j rounds env).hasOpaques = false := by
+  unfold checkPortConnectable at *
+  split at * <;> try contradiction
+  simp only [Connection.check, Verdict.and_accept_iff, CanonicalResult.modelVerdict] at *
+  obtain ⟨model, evidence, _⟩ := h
+  split at model <;> try contradiction
+  split at model <;> simp_all
+
+/-- A positive answer supplies a common instance for the original two schemas
+    and the requested wire, independently of the choice of opaque oracle. -/
+theorem checkPortConnectable_accept_model (src dst : OpSchema) (i j rounds : Nat) (env : UseEnvironment := {})
+    (h : (checkPortConnectable src i dst j rounds env).verdict = .accept) :
+    ∃ p, connection? src i dst j = some p ∧ ∀ 𝒪, ∃ ρ, p.formula.Accepts 𝒪 ρ := by
+  unfold checkPortConnectable at h
+  cases hp : connection? src i dst j with
+  | none => simp [hp] at h
+  | some p =>
+    simp only [hp, Connection.check, Verdict.and_accept_iff] at h
+    exact ⟨p, rfl, canonicalize_modelVerdict_accept p.ext p.formula rounds h.1⟩
+
+/-- Every requirement on either side was discharged by the same environment. -/
+theorem checkPortConnectable_environment (src dst : OpSchema) (i j rounds : Nat) (env : UseEnvironment)
+    (h : (checkPortConnectable src i dst j rounds env).verdict = .accept) :
+    ∀ q ∈ src.dependencies ++ dst.dependencies, q.resolve env = .accept := by
+  unfold checkPortConnectable at h
+  split at h <;> try contradiction
+  simp only [Connection.check, Verdict.and_accept_iff, UseEnvironment.check, Verdict.all_accept_iff] at h
+  exact fun q hq => h.2.1 _ (List.mem_map_of_mem hq)
 
 /-- Soundness of `checkPortConnectable` (0 false rejections, single↔single):
     Whenever `checkPortConnectable` reports `connectable = false` for valid single-slot
@@ -2017,7 +2290,7 @@ theorem checkPortConnectable_unsat_sound (srcSchema dstSchema : OpSchema)
     ¬ (satCore ρ (srcSchema.formula.prefixVars "src").core ∧
        satCore ρ (dstSchema.formula.prefixVars "dst").core ∧
        ρ.tVal (nsVar "src" sv) = ρ.tVal (nsVar "dst" dv)) := by
-  simp only [checkPortConnectable, hs, hd, hsv, hdv, Bool.not_eq_false'] at hno
+  simp [checkPortConnectable, connection?, Connection.check, hs, hd, hsv, hdv] at hno
   intro ⟨h1, h2, heq⟩
   let sVar := nsVar "src" sv
   let dVar := nsVar "dst" dv
@@ -2050,7 +2323,7 @@ theorem checkPortConnectable_single_to_range_unsat_sound (srcSchema dstSchema : 
     ¬ (satCore ρ (srcSchema.formula.prefixVars "src").core ∧
        satCore ρ (dstSchema.formula.prefixVars "dst").core ∧
        (ρ.rVal (nsVar "dst" dSlot.rangeVar))[0]? = some (ρ.tVal (nsVar "src" sv))) := by
-  simp only [checkPortConnectable, hs, hd, hsv, hdv, Bool.not_eq_false'] at hno
+  simp [checkPortConnectable, connection?, Connection.check, hs, hd, hsv, hdv] at hno
   intro ⟨h1, h2, hidx⟩
   let sVar := nsVar "src" sv
   let dR := nsVar "dst" dSlot.rangeVar
@@ -2073,9 +2346,16 @@ theorem checkPortConnectable_single_to_range_unsat_sound (srcSchema dstSchema : 
 #print axioms termCSubsumes_sound
 #print axioms portDomainRefines_sound
 #print axioms portDomainRefines_termWitness_sound
+#print axioms jointPortCheck_sound
 #print axioms coreImpliesTermEq_sound
 #print axioms checkSchemaRefinement_pure_sound
 #print axioms checkSchemaRefinement_effects_sound
+#print axioms checkSchemaRefinement_symbols
+#print axioms checkSchemaRefinement_dependencies
+#print axioms checkSchemaRefinement_aliases
+#print axioms checkSchemaRefinement_bindings
+#print axioms checkSchemaRefinement_forwarding
+#print axioms checkSchemaRefinement_escape
 #print axioms checkSchemaRefinement_iso_sound
 #print axioms checkSchemaRefinement_crossPortEq_sound
 #print axioms checkPortConnectable_unsat_sound
@@ -2083,10 +2363,19 @@ theorem checkPortConnectable_single_to_range_unsat_sound (srcSchema dstSchema : 
 #print axioms Formula.verdict_reject_iff
 #print axioms Formula.verdict_append
 #print axioms Formula.refines3_of_core_and_opaques
+#print axioms BoundaryContract.coreEntails_on
+#print axioms BoundaryContract.fillGroups_entails
+#print axioms BoundaryContract.check_accept
+#print axioms BoundaryContract.check_reject
+#print axioms checkSchemaRefinement_core_sound
 #print axioms checkSchemaRefinement_verdict_accept_sound
 #print axioms checkSchemaRefinement_verdict_reject_iff
 #print axioms checkPortConnectable_verdict_reject_iff
 #print axioms checkPortConnectable_verdict_accept_no_opaques
+#print axioms canonicalize_modelVerdict_accept
+#print axioms checkPortConnectable_accept_model
+#print axioms checkPortConnectable_environment
+#print axioms incompatibleResidues_sound
 #print axioms checkPortConnectable_single_to_range_unsat_sound
 
 end Essence

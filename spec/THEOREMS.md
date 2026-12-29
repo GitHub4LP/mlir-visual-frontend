@@ -29,19 +29,26 @@
 | 5 | `principal_signature_maximal` | Core Metatheorem | Every model of the inlined body satisfies every projected port domain, inter-port equality, `IntVar` bound, and transitive order. |
 | 6 | `synth_isolatedFromAbove_iff` | Core Metatheorem | Synthesized `IsolatedFromAbove = true` iff the body has zero free external captures. |
 | 7 | `synth_symbol_scoping_sound` | Core Metatheorem | Synthesized `SymbolMech` faithfully propagates `isSymbolTable` and exact unresolved symbol uses. |
-| 8 | `synth_effects_escaping_preserved` | Core Metatheorem | Local-effect elimination preserves unknown effects and all escaping/non-local memory effects. |
+| 7a | `pending_symbol_no_fallback` / `pending_symbol_wf_unknown` | Core Metatheorem | An enclosing table cannot discharge an inner pending lookup. For a structurally valid host this forces unknown WF. |
+| 8 | `synth_effects_unknown_preserved` / `synth_effects_escaping_preserved` | Core Metatheorem | Unknown effects stay unknown. Every effect on an escaping or nonlocal provider survives boundary projection. |
+| 8a | `mem_computeEscapingValues_iff` / `mem_boundaryAliases_iff` | Core Metatheorem | Escape closure equals backward reachability. A result slot aliases an operand slot exactly when a path reaches a value in that group. |
+| 8b | `synth_alias_escape` | Core Metatheorem | A derived path propagates escape through the corresponding positions or fallback slots under arbitrary host edges. |
+| 8c | `forwardingOrigin_path` / `CompositeDef.forwarding_subset` / `.escaping_origin` / `synth_forwarding` / `synth_element_forwarding` | Core Metatheorem | Each exact binding traces a path of direct bindings between singleton ports or flattened positions. All such edges participate in escape analysis, so an escaping value’s provider also escapes. |
 | 9 | `synth_effects_all_local_noMemEffect` | Core Metatheorem | If all body effects target non-escaping local allocations, net effects simplify to `.known []`. |
 | 10 | `synth_pure_iff` | Core Metatheorem | Synthesized `Pure = true` iff net effects are empty and effective speculatability is `.always`. |
 | 11 | `synth_sameOperandsAndResultType_sound` | Core Metatheorem | Synthesized `SameOperandsAndResultType` implies all single operand/result ports are equal in every model. |
-| 12 | `synth_inferableResultSlots_functional` | Core Metatheorem | Every slot in `inferableResultSlots` is functionally determined by operands/properties in every model. |
+| 12 | `synth_inferableResultSlot_at` / `synth_inferableResultSlots_functional` | Core Metatheorem | Each reported index selects an actual result whose type agrees across models with the same operand types. |
 | 13 | `wellformedness_implies_L1_L3_L4_L5` | Core Metatheorem | A true `checkCompositeWF` implies L1 (SSA/dominance), Placement, L3 (segments), L4 (CFG/terminators), and L5 (symbols). |
 | 14 | `diagnoseCompositeWF_sound` | Core Metatheorem | A true `wellFormed` implies `checkCompositeWF` and empty diagnostics. |
-| 14b | `diagnoseCompositeWF_verdict_accept_iff` / `diagnoseCompositeWF_verdict_reject_iff` / `diagnoseCompositeWF_verdict_unknown_iff` | Core Metatheorem | Failed modeled checks reject. Otherwise unresolved boundary visibility or a nested or top-level opaque predicate gives `unknown`. All other cases accept. |
+| 14b | `diagnoseCompositeWF_verdict_accept_iff` / `diagnoseCompositeWF_verdict_reject_iff` / `diagnoseCompositeWF_verdict_unknown_iff` | Core Metatheorem | Failed modeled checks reject. Unresolved visibility, delegated links and opaque obligations prevent acceptance. |
+| 14c | `synth_delegated_bindings` / `diagnoseCompositeWF_bad_binding` | Core Metatheorem | A single internal witness realizes every projected property and range equality. A binding resolution error rejects WF. |
+| 14d | `diagnoseCompositeWF_environment` | Core Metatheorem | Accepted WF discharges every static environment requirement at the use site. |
 | 15 | `lookupSymbolPath_nested_private_hidden` | Core Metatheorem | Nested private symbols in inner symbol tables are invisible to outer symbol lookups (L3 visibility law). |
 | 16 | `derived_node_preserves_L3` | Core Metatheorem | Replacing a composite body with a single derived-schema node preserves L3 symbol-scoping soundness. |
 | 17 | `synth_bufferizable_no_external_effects` | Core Metatheorem | Synthesized `isBufferizable = true` implies zero escaping external memory effects. |
 | 18 | `synth_destinationStyle_sound` | Core Metatheorem | Synthesized `isDestinationStyle = true` implies tail operand ports equal result ports in every model. |
-| 19 | `synth_inferShapedType_sound` | Core Metatheorem | Synthesized `isInferShapedType = true` implies all result slots are functionally inferable. |
+| 19 | `synth_inferShapedType_sound` | Core Metatheorem | The compatibility flag implies a nonempty result list with as many inferred slots as results. |
+| 19a | `synth_interface_declarations_unknown` | Core Metatheorem | The three synthesis flags confer no positive declaration evidence. |
 
 ---
 
@@ -52,20 +59,30 @@
 | 20 | `termCSubsumes_sound` | Core Metatheorem | Structural `TermConstraint` subsumption is semantically sound under all environments `ρ`. |
 | 21 | `portDomainRefines_sound` | Core Metatheorem | Witness-producing `portDomainRefines` implies semantic domain containment under all models of `core`. |
 | 22 | `portDomainRefines_termWitness_sound` | Core Metatheorem | Term-variable witness substitution in `portDomainRefines` preserves `satTermC` for all models. |
+| 22a | `jointPortCheck_sound` | Core Metatheorem | One environment satisfies every successful port check simultaneously and respects the certified integer bounds. |
 | 23 | `coreImpliesTermEq_sound` | Core Metatheorem | Syntactic `coreImpliesTermEq = true` implies semantic equality `ρ.tVal v₁ = ρ.tVal v₂` in every model. |
 | 24 | `checkSchemaRefinement_pure_sound` | Core Metatheorem | Schema refinement `s₂ ⊑ s₁` preserves or strengthens `Pure`. |
-| 25 | `checkSchemaRefinement_effects_sound` | Core Metatheorem | Schema refinement `s₂ ⊑ s₁` prevents introducing new escaping/unknown effects. |
+| 25 | `checkSchemaRefinement_effects_sound` | Core Metatheorem | The claimed effect set covers the implementation's effects. |
+| 25a | `checkSchemaRefinement_aliases` / `checkSchemaRefinement_escape` / `checkSchemaRefinement_bindings` / `checkSchemaRefinement_forwarding` | Core Metatheorem | Refinement retains promised forwarding and cannot add possible aliases. At equal SSA bindings, replacement cannot expand escape through arbitrary surrounding edges. |
+| 25b | `checkSchemaRefinement_symbols` | Core Metatheorem | Refinement introduces no new symbol requirement, including scope, operation and signature. |
+| 25c | `checkSchemaRefinement_dependencies` | Core Metatheorem | Refinement introduces no new interface or layout requirement. |
 | 26 | `checkSchemaRefinement_iso_sound` | Core Metatheorem | Schema refinement `s₂ ⊑ s₁` preserves or strengthens `IsolatedFromAbove`. |
 | 27 | `checkSchemaRefinement_crossPortEq_sound` | Core Metatheorem | Every cross-port equality required by refined schema `s₂` holds in every model of `s₁`. |
-| 28 | `checkPortConnectable_unsat_sound` | Core Metatheorem | When `checkPortConnectable` rejects two single ports, no model can connect them. |
-| 29 | `checkPortConnectable_single_to_range_unsat_sound` | Core Metatheorem | When `checkPortConnectable` rejects a single-to-variadic connection, no model can connect them. |
+| 28 | `checkPortConnectable_unsat_sound` | Core Metatheorem | When the default connection query rejects two single ports, no model can connect them. |
+| 29 | `checkPortConnectable_single_to_range_unsat_sound` | Core Metatheorem | When the default query rejects a single-to-variadic connection, no model can connect them. |
 | 30 | `Formula.verdict_accept_iff` / `Formula.verdict_reject_iff` / `Formula.verdict_append` / `Formula.refines3_of_core_and_opaques` | Core Metatheorem | Exact three-valued `Formula.verdict` characterization and compositional `Verdict.Refines3` refinement from core entailment + opaque containment. |
-| 31 | `checkSchemaRefinement_verdict_accept_sound` / `checkSchemaRefinement_verdict_reject_iff` | Core Metatheorem | `.accept` implies `refines = true` and every opaque predicate in the derived formula occurs in the user formula. `.reject` iff `refines = false`. |
-| 32 | `checkPortConnectable_verdict_reject_iff` / `checkPortConnectable_verdict_accept_no_opaques` | Core Metatheorem | Three-valued `ConnectabilityReport.verdict` soundness: `.reject` iff `connectable = false`; `.accept` guarantees zero unmodeled opaque predicates on the connection. |
+| 31 | `checkSchemaRefinement_verdict_accept_sound` / `checkSchemaRefinement_verdict_reject_iff` | Core Metatheorem | Acceptance implies refinement and boundary entailment. Rejection requires a structural violation or a refuted contract. |
+| 31a | `BoundaryContract.check_accept` / `BoundaryContract.check_reject` | Core Metatheorem | At equal boundary observations, acceptance transfers forward and rejection backward for every opaque oracle. A negative check refutes this implication. |
+| 31b | `checkSchemaRefinement_core_sound` / `BoundaryContract.coreEntails_on` | Core Metatheorem | Core models transfer at identical ports, ranges and retained named signatures. The shared signature observation permits projection, repetition and permutation. |
+| 31c | `BoundaryContract.fillGroups_entails` | Structural Helper | Constructing a private range from its length and ordered terms preserves all original obligations, including repeated reads and opaque dependencies. |
+| 32 | `checkPortConnectable_verdict_reject_iff` / `checkPortConnectable_verdict_accept_no_opaques` | Core Metatheorem | Rejection rules out compatibility. Acceptance leaves no opaque predicates. |
+| 32a | `canonicalize_modelVerdict_accept` / `checkPortConnectable_accept_model` | Core Metatheorem | An accepted model check supplies a model of the original formula for every oracle. This includes both schemas and their wire for a connection. |
+| 32b | `incompatibleResidues_sound` | Core Metatheorem | Inconsistent integer residues rule out a model of the equality. |
+| 32c | `checkPortConnectable_environment` | Core Metatheorem | Both endpoints of an accepted connection satisfy their static requirements in one environment. |
 
 ---
 
-## 3. `Essence/Interface.lean` — Open Registries & Family 7 OpInterface Contracts
+## 3. `Essence/Environment.lean` and `Essence/Interface.lean` — Open Registries & Family 7 OpInterface Contracts
 
 | # | Theorem | Depth | What It Proves (Model-Internal) |
 | --- | --- | --- | --- |
@@ -85,6 +102,8 @@
 | 43 | `valueBound_satisfiable_bounds_ordered` | Core Metatheorem | Satisfiable `ValueBoundsOpInterface` interval guarantees `lo ≤ hi`. |
 | 44 | `interfaceRegistry_register_preserves_other` | Structural Helper | Registering a new OpInterface contract does not disturb existing contracts. |
 | 45 | `dataLayout_valid_alignment_le` | Core Metatheorem | Valid `DataLayout` entry satisfies `abiAlign ≤ prefAlign`. |
+| 45a | `OpInterfaces.method_accept_iff` / `OpInterfaces.register_other` | Core Metatheorem | A method requires a nonempty deciding tier with unanimous evidence. Unrelated registrations cannot affect the lookup. |
+| 45b | `EnvironmentUse.unresolved_scope` / `UseEnvironment.empty_not_rejected` / `UseEnvironment.check_mono` | Core Metatheorem | Missing layout scopes stay unknown. An empty environment cannot refute a lookup. Removing requirements preserves acceptance forward and rejection backward. |
 
 ---
 
@@ -104,9 +123,9 @@
 
 | # | Theorem | Depth | What It Proves (Model-Internal) |
 | --- | --- | --- | --- |
-| 51 | `checkGraphRewrite_sound` | Core Metatheorem | Valid `GraphRewrite` guarantees both sides WF, preserves/strengthens `Pure` & `IsolatedFromAbove`, and preserves cross-port equalities. |
+| 51 | `checkGraphRewrite_sound` / `checkGraphRewrite_core_sound` | Core Metatheorem | A valid rewrite preserves structural WF, purity, isolation, cross-port equalities and all satisfiable boundary instances of the modeled core. |
 | 52 | `checkGraphRewrite_mutual_equiv` | Core Metatheorem | Bidirectional valid rewrites imply identical `Pure` and `IsolatedFromAbove` status. |
-| 53 | `dce_pure_subgraph_sound` | Core Metatheorem | Eliminating an unused `Pure` subgraph (`Pure ⟹ ∅`) is a sound special case of `GraphRewrite`. |
+| 53 | `dce_pure_subgraph_sound` | Core Metatheorem | The subgraph test requires an external-use flag of `false`, empty synthesized effects and unconditional speculation. See 99a for deletion in a host. |
 | 54 | `nomem_conditional_not_pure` | Core Metatheorem | `NoMemoryEffect` + `ConditionallySpeculatable` is NOT `Pure` (cannot be blindly DCE'd/hoisted). |
 | 55 | `isolatedFromAbove_zero_external_captures` | Core Metatheorem | `IsolatedFromAbove` composite has zero free external captures. |
 | 56 | `TypeConverter.convertTypes_id` | Core Metatheorem | Identity `TypeConverter` acts as identity on type lists (functor identity law). |
@@ -121,17 +140,26 @@
 | 65 | `checkGraphMorphism_sound` | Core Metatheorem | Valid `GraphMorphism` certifies WF and preserves/strengthens `Pure` and `IsolatedFromAbove`. |
 | 66 | `checkGraphMorphism_effects_sound` | Core Metatheorem | Valid `GraphMorphism` prevents introducing unauthorized escaping/unknown effects. |
 | 67 | `checkGraphMorphism_targetDomains_sound` | Core Metatheorem | Valid `GraphMorphism` guarantees RHS ports lie semantically inside declared target domains in every model. |
-| 68 | `applyGraphRewrite_sound` | Driver Guard Theorem | Successful `applyGraphRewrite` commits only certified rules and WF host IR. |
-| 69 | `runGreedyRewrites_sound` | Driver Guard Theorem | `runGreedyRewrites` preserves global `checkCompositeWF` and rejects only rules failing `checkGraphRewrite`. |
-| 70 | `runDialectConversion_sound` | Driver Guard Theorem | Successful `runDialectConversion` produces WF IR with zero remaining illegal ops. |
+| 68 | `applyGraphRewrite_sound` | Driver Guard Theorem | Successful splicing requires a valid rule, WF and consistent instance checks. The original host bounds the new effects, speculation and aliases. |
+| 68a | `CompositeDef.instanceUnsat_sound` / `CompositeDef.passesConstraints_spec` | Driver Guard Theorem | A detected contradiction excludes every accepting model. The guard checks both generic and pinned constraints. |
+| 68b | `CompositeDef.ContextRefines.refl` / `.trans` / `CompositeDef.contextRefines_of_entails` / `CompositeDef.contextVerdict_sound` | Core Metatheorem | Accepted host checks preserve capture and symbol bounds and transfer acceptance forward and universal rejection backward under the same external assignment and oracle. This relation is reflexive and transitive. |
+| 68c | `applyGraphRewrite_context` | Driver Guard Theorem | A returned replacement on an accepted path refines its actual host after substitution. |
+| 68d | `CompositeDef.ContextRefines.environment` | Core Metatheorem | Both decided directions transfer for any shared symbol resolver and use environment. |
+| 68e | `environment_abstraction` / `BlockContext.environment_mono` / `BlockContext.environment_refines` | Core Metatheorem | A closed use preserves the definition's static demands. Local inclusion lifts through arbitrary sibling nodes and blocks. |
+| 69 | `runGreedyRewrites_sound` / `runGreedyRewrites_no_new_contradiction` | Driver Guard Theorem | A run preserves structural WF and absence of detected contradictions. Rejected rules fail generic checking. |
+| 69a | `runGreedyRewrites_effects` | Driver Guard Theorem | Any run stays within the original host's effect and speculation bounds. A path judged `accept` also stays within its alias bound. |
+| 69b | `runGreedyRewrites_context` | Driver Guard Theorem | An accepted greedy path preserves the original host’s alias bound and contextual refinement across all committed steps. |
+| 70 | `runDialectConversion_sound` | Driver Guard Theorem | Successful execution produces WF IR that passes the target policy. |
+| 70a | `runDialectConversion_contract` | Driver Guard Theorem | Execution success excludes detected contradictions and rejected legality or co-conversion. An accepted output contract also yields a model for every oracle and positive WF, legality and co-conversion judgments. |
 | 71 | `isNodeEffectivelyPure_iff` | Core Metatheorem | Recursive-purity predicate holds iff node + all nested regions are effect-free and `.always` speculatable. |
 | 72 | `matchSingleNode_extends` | Structural Helper | Single-node pattern matching monotonically extends the SSA binding environment. |
+| 72a | `OpSchema.matchesDeclaration_sound` / `matchSingleNode_checked` | Core Metatheorem | Matching checks the declaration and region count, preserves the contract, bounds aliases and extends the SSA bindings. |
 | 73 | `matchNodeSubseq_only_skips_pure` | Core Metatheorem | Non-contiguous DAG pattern matcher skips ONLY recursively pure nodes (never reorders across side effects). |
 | 74 | `inferHostValueDomains_sound` | Core Metatheorem | Value-domain inference over a host graph is sound for every derived port domain. |
 | 75 | `evalDynamicPred_sound` | Core Metatheorem | `DynamicallyLegal` predicate evaluation is sound wrt inferred host value domains. |
 | 76 | `fullConv_closed_world_sound` | Core Metatheorem | Under `mode = full`, every op in the output is explicitly legal (`Legal` or satisfied `DynamicallyLegal`). |
 | 77 | `matchTypeConversion_sound` | Core Metatheorem | `TypeConversionRule` matching is sound wrt domain subsumption. |
-| 78 | `runDialectConversion_transactional_sound` | Driver Guard Theorem | Under `mode = full`, `runDialectConversion` either succeeds with 0 illegal ops & 0 casts, or atomically rolls back to original host. |
+| 78 | `runDialectConversion_transactional_sound` | Driver Guard Theorem | Atomic conversion either succeeds under the target policy or returns the original host with rollback recorded. |
 | 79 | `runDialectConversion_wf_preserved` | Driver Guard Theorem | `runDialectConversion` unconditionally preserves global `checkCompositeWF` on success, partial conversion, or rollback. |
 | 80 | `applyPropTransforms_sound` | Core Metatheorem | `PropTransform` list application preserves node-list length and updates only targeted property keys. |
 | 81 | `applyPropTransform_composeAffine_sound` | Core Metatheorem | L7 `composeAffine` property transform produces an `AffineMap` semantically equal to `f ∘ g` on all integer inputs. |
@@ -142,7 +170,23 @@
 | 86 | `context_plug_preserves_pure` | Core Metatheorem | **Algebraic outer-context composition**: plugging a purity-preserving `lhsNodes ↦ rhsNodes` into *any* `BlockContext` `C[·]` algebraically preserves `Pure` in `deriveComposite` without any runtime WF guard. |
 | 87 | `context_plug_preserves_isolatedFromAbove` | Core Metatheorem | **Algebraic outer-context composition**: plugging a capture-free, definition-preserving `lhsNodes ↦ rhsNodes` into *any* `BlockContext` `C[·]` algebraically preserves `IsolatedFromAbove` in `deriveComposite`. |
 | 88 | `context_plug_refines_mechanisms` | Core Metatheorem | **Unified outer-context refinement composition**: combines Theorems 86 & 87 for arbitrary outer contexts `C[LHS] ↦ C[RHS]`. |
-| 89 | `context_plug_derive_accepts_mono` | Core Metatheorem | **Semantic formula-layer outer-context refinement**: chaining with Theorem 1 (`composite_inline_accepts_equiv`), local 3-valued formula refinement `nodesFormula lhs ⊢ nodesFormula rhs` algebraically implies every boundary assignment accepted by `deriveComposite C[lhs]` is accepted by `deriveComposite C[rhs]` (without any runtime WF guard). |
+| 89 | `context_plug_derive_accepts_mono` | Core Metatheorem | Local formula implication preserves accepted boundary assignments when the splice preserves terminators, symbol definitions, delegated links and external variables. |
+| 89a | `Formula.congr_support` / `BoundaryContract.Entails.frame` | Core Metatheorem | A replacement witness can use fresh names while preserving all frame reads, including opaque arguments, under every oracle. |
+| 89b | `CompositeDef.delegation_empty` / `BlockContext.forwarding_eq` / `.split_formula` | Structural Helper | Closed boundaries have no delegated links. A fixed forwarding list preserves CFG pairs. The host formula factors into the hole and frame for both decisions. |
+| 89c | `BlockContext.captures_mono` / `.lookup_eq` / `.symbols_mono` | Core Metatheorem | Retaining bindings used by siblings bounds captures. Equal ordered entries, nested lookups and qualified signatures allow body edits while preserving symbol resolution. |
+| 89d | `BlockContext.context_refines` / `CompositeDef.ContextRefines.derived` | Core Metatheorem | Local instantiated implication lifts through a hygienic block splice. Both directions of evidence survive independent canonicalization rounds. |
+| 89e | `BlockContext.escapes_mono` / `.effects_mono` | Core Metatheorem | Local path coverage bounds host escape from arbitrary seeds. With raw effect inclusion, stable projections, retained allocations and speculation refinement, the host passes the effect guard. |
+| 89f | `BlockContext.WellPlaced.preserves` / `.substitution` | Core Metatheorem | With no redirects, [local splice conditions](MODEL_AUDIT.md) imply structural WF, contextual refinement and the effect guard. Unread results may change. |
+| 89g | `BoundaryContract.Entails.prefixed` / `.attach` / `IRNode.instantiate` / `BlockContext.LocalRefines.of_schema` | Core Metatheorem | A schema comparison and compatible actual bindings transfer both decisions under one oracle. Private witnesses may differ. Symbol and environment obligations remain separate. |
+| 89g.1 | `Env.under_surjective` / `Formula.prefixVars_spec` / `BoundaryContract.Hygienic.join` / `CompositeDef.derived_contractOn` | Structural Helper | A hygienic use can join independent caller and definition witnesses that agree on the declared interface. |
+| 89g.2 | `IRNode.bound_groups` / `IRNode.BoundTo.elements` / `BlockContext.abstraction` | Core Metatheorem | For a matching declaration and legal, hygienic bindings, the host formula agrees with the joined witnesses on existential acceptance and universal rejection. Group types agree in order and select the definition’s element bindings. |
+| 89h | `IRNode.bindingFormula_regions` / `RegionContext.lift` / `.captures` / `.effects` | Core Metatheorem | Each enclosing operation lifts the local rule, capture bound and effect bound under [explicit scope and flow conditions](MODEL_AUDIT.md). |
+| 89i | `SSA.doms` / `.region` / `.shape` / `.lookup` / `.dependencies` | Core Metatheorem | Redirecting reads preserves CFG dominance, structural checks, symbol lookup and environment requirements. L1 requires fixed binders and available replacements. |
+| 89j | `BlockContext.Wiring.of_reads` / `.dominance` / `.retain` / `WellPlaced.redirect` / `.outputs` | Core Metatheorem | Wiring and local placement preserve structural WF and output visibility under simultaneous redirection. With no redirects, wiring retains providers for sibling captures. |
+| 89k | `diagRegionL1_empty` / `diagRegionStruct_iff` / `BlockContext.WellPlaced.diagnose` / `.diagnosed_substitution` | Core Metatheorem | Under local binding, dependency and diagnostic conditions, source acceptance implies target acceptance and target rejection implies source rejection. |
+| 89l | `SSA.typed` / `.yields` / `.successors` / `.formula` / `.linked_append` / `BlockContext.LocalRefines.redirect` | Core Metatheorem | One witness for the redirect equations transfers both formula decisions across all reads, yields, CFG edges and exports under stable delegation. |
+| 89m | `SSA.regionEffects` / `SSA.Paths.escape` / `.aliases` / `.escaping` / `BlockContext.EffectRefines.redirect` | Core Metatheorem | Source paths cover redirected escape and aliases. Raw effect transport and stable projections imply the strict host effect guard. |
+| 89n | `SSA.closed` / `BlockContext.redirected_substitution` / `.bypass` | Core Metatheorem | L1 excludes free captures. The same map yields diagnostic, contextual and effect preservation under the [splice conditions](MODEL_AUDIT.md), including bypass of a pure node with live results. |
 | 90 | `runGreedyRewrites_converged_no_matches` | Driver Guard Theorem | **Honest fixed-point convergence**: whenever `runGreedyRewrites` reports `converged = true`, zero matching certified rewrite or DCE candidates remain in `rep.host` (no false-positive convergence when a matched candidate fails global WF or fuel is exhausted). |
 | 91 | `TypeConverterSpec.induceBoundary_id` | Core Metatheorem | **First-class `τ` identity law**: when `τ.rules = []` (`TypeConverterSpec.id`), `τ.induceBoundary` reduces identically to `BoundaryMorphism.identity`. |
 | 92 | `context_plug_preserves_L3_deep` | Core Metatheorem | **Constructive L3 preservation**: plugging locally L3-valid `rhsNodes` into *any* outer `BlockContext` `C[·]` algebraically preserves deep recursive L3 segments without a runtime WF guard. |
@@ -152,14 +196,27 @@
 | 96 | `checkRegionWF_L1_scope_congr` / `context_plug_preserves_L1_ssaCFG` / `context_plug_preserves_L1_graphRegion` / `context_plug_preserves_L1` | Core Metatheorem | **Constructive multi-block L1 dominance preservation**: proves `checkRegionWF_L1` scope-membership congruence and algebraically preserves `checkRegionWF_L1` across arbitrary multi-block `ssaCFG` (including cyclic CFGs) and `graphRegion` contexts without any runtime WF guard. |
 | 97 | `context_plug_preserves_L5_deep` / `context_plug_preserves_checkCompositeWF` | Core Metatheorem | **Full constructive outer-context WF preservation**: preserves deep L5 `SymbolTable` uniqueness and unifies L1 + L3 + Placement + L4 + L5 into a single constructive `checkCompositeWF (ctx.plug rhsNodes) = true` metatheorem. |
 | 98 | `castRoundTripLegal_sound` | Core Metatheorem | **Round-trip cast legality**: whenever `castRoundTripLegal c1 c2 = true`, every typed outer port of `c1` and `c2` is semantically domain-compatible (`d1 ⊑ d2 ∨ d2 ⊑ d1`), blocking disjoint type-changing cast cancellation. |
-| 99 | `isDeadPureEligible_false_of_token` | Core Metatheorem | **MLIR Token discipline**: any operation producing a token result is never eligible for pure DCE or constant folding. |
+| 99 | `isDeadPureEligible_false_of_token` | Core Metatheorem | A result recognized by `nodeProducesToken` blocks pure DCE. |
+| 99a | `BlockContext.Wiring.of_dead` / `.erase_dead` | Core Metatheorem | The driver’s deletion criterion supplies wiring and excludes symbol definitions. With matching region kinds and stable forwarding, effect projections and delegation, deletion preserves diagnostic WF, contextual refinement and the host effect guard. |
 | 100 | `runGreedyRewrites_status_converged_iff` / `runGreedyRewrites_blocked_not_converged` | Driver Guard Theorem | **6-state honest rewrite status**: `status = .converged ↔ converged = true`; `.blocked`, `.skipped`, `.partialProgress`, and `.fuelExhausted` never report converged. |
-| 101 | `runDialectConversion_status_converged_sound` | Driver Guard Theorem | **6-state honest conversion status**: `status = .converged` guarantees `converted = true`, `castFree = true`, deep WF, and full target legality (cast residue can never report converged). |
-| 102 | `checkGraphRewrite_verdict_accept_sound` / `checkGraphRewrite_verdict_reject_iff` | Core Metatheorem | `.accept` implies `valid = true` and every RHS opaque predicate occurs in the LHS formula. `.reject` iff `valid = false`. |
-| 103 | `checkGraphMorphism_verdict_reject_iff` / `checkGraphMorphism_verdict_accept_valid` | Core Metatheorem | `.accept` implies `valid = true`. `.reject` iff `valid = false`. |
+| 101 | `runDialectConversion_status_converged_sound` | Driver Guard Theorem | Convergence guarantees execution success, no residual casts, deep WF and target policy compliance. The contract can remain unknown. |
+| 102 | `checkGraphRewrite_verdict_accept_sound` / `checkGraphRewrite_verdict_reject_iff` | Core Metatheorem | Acceptance requires rule validity and full boundary entailment. Rejection requires a failed graph check or a negative refinement verdict. |
+| 103 | `checkGraphMorphism_verdict_reject_iff` / `checkGraphMorphism_verdict_accept_valid` | Core Metatheorem | Acceptance requires validity. Identity boundaries inherit the rewrite verdict. Other boundaries use the conversion obligations. |
 | 104 | `evalDynamicPredVerdict_sound` | Core Metatheorem | Three-valued `DynamicallyLegal` evaluation (via `meetTermC_spec` semantic disjointness): `.accept` proves satisfaction, `.reject` proves violation, and overlapping/unconstrained domains honestly yield `.unknown`. |
 | 105 | `satisfiesModeContract_sound` | Core Metatheorem | Honest Partial vs Full Dialect Conversion mode contract: `.full` requires `.accept` legality and zero unrealized casts; `.partialConv` rejects explicit `.reject` illegality while tolerating `.unknown` boundaries. |
 | 106 | `domainAgreementVerdict_sound` / `callSiteCoConvVerdictNode_accept_sound` / `successorCoConvVerdictBlock_accept_sound` / `checkCoConversionObligations_accept_iff` / `checkCoConversionObligations_reject_iff` | Core Metatheorem | Unified three-valued Co-Conversion Obligations across call-sites, region-branch/loop yields, and CFG successors: `.accept` certifies exact arity and semantic domain refinement across every synchronized boundary; `.reject` certifies definite arity or disjoint-domain violation. |
+| 106a | `DRR.compile_sound` | Driver Guard Theorem | Successful lowering resolves every guard in order against the source bindings, excludes supplemental actions and native calls, and preserves benefit and root-only replacement. |
+| 106b | `rewriteRootAt_preserves_context` / `redirectResults_boundary` / `SSA.redirectResults_ssa` | Core Metatheorem | Splicing preserves every node before and after the replaced root, including shared producers. One simultaneous substitution maps operands, nested reads, CFG arguments and exports while preserving inputs and definitions. |
+| 106c | `Concrete.checkMatch_sound` | Core Metatheorem | Both matched fragments admit models of their inlined cores with the same supplied SSA types. Each redirect preserves its result type. |
+| 106d | `RewriteGuard.verdict_accept_iff` | Core Metatheorem | A match satisfies the guard list exactly when every individual predicate evaluates to a known true result. |
+| 106e | `resultTypeSource_sound` | Core Metatheorem | In every model of the schema core, a resolved result type equals the selected constant or the type of the selected operand. |
+| 106f | `inferIntermediateTypes_fresh` | Core Metatheorem | Inferred type bindings cover the intermediate SSA definitions in order, without duplicates or shadowing existing type bindings. |
+| 106f.1 | `mapHygienicVal_private` / `Inline.splice_values` | Core Metatheorem | At a fixed prefix, distinct unmapped IDs remain distinct. Recursive reads follow renaming then redirection. Definitions follow renaming alone. |
+| 106f.2 | `Inline.realizes` / `Inline.Realizes.splice_formula` | Core Metatheorem | Under [local binding conditions](MODEL_AUDIT.md), single-block maps preserve group order, types and prior equations. Stable delegation and frame formulas reduce both expanded host judgments to the renamed nodes and frame. |
+| 106g | `Inline.inferTypes_forced` | Core Metatheorem | Every recovered SSA type holds in every model of the instantiated constraint core, including the supplied type evidence. |
+| 106h | `Inline.run_checked` | Driver Guard Theorem | A returned graph passes the forward and reverse rewrite checks and has unique SSA definitions. Concrete output has a type for every live value. |
+| 106i | `Inline.run_preserves_mechanisms` / `Inline.run_core_equiv` | Driver Guard Theorem | Expansion preserves purity, isolation and exactly the boundary observations admitting a core model. Opaque obligations remain separate. |
+| 106j | `Inline.run_context_equiv` | Driver Guard Theorem | An accepted expansion gives mutual contextual refinement between the submitted and returned hosts. |
 
 ---
 

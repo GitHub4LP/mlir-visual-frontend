@@ -391,6 +391,9 @@ end
 structure DialectConversionReport where
   pathVerdict         : Verdict
   status              : EngineStatus            := .blocked
+  /-- Evidence for the attempted output, retained on rollback. -/
+  constraintVerdict   : Verdict
+  contractVerdict     : Verdict
   legalityVerdict     : Verdict                 := .unknown
   coConversion        : CoConversionReport      := {}
   converted           : Bool
@@ -407,15 +410,11 @@ structure DialectConversionReport where
   wfReport            : WFReport
   deriving Repr
 
-/-- Compute the active `(ConversionTarget, valDom)` for `cur`, invoking `inferHostValueDomains`
-    whenever `targetSpec.dynamicRules` or `targetSpec.typeConversions` is non-empty. -/
+/-- Co-conversion needs the actual SSA domains even for a static target. -/
 def targetForHost (targetSpec : ConversionTargetSpec) (cur : CompositeDef) :
     ConversionTarget × (ValueId → TermConstraint) :=
-  if targetSpec.dynamicRules.isEmpty && targetSpec.typeConversions.isEmpty then
-    (targetSpec.toConversionTarget, fun _ => .any)
-  else
-    let valDom := inferHostValueDomains cur 8
-    (targetSpec.toConversionTargetWithDoms valDom, valDom)
+  let valDom := inferHostValueDomains cur 8
+  (targetSpec.toConversionTargetWithDoms valDom, valDom)
 
 private def collectDialectConvSteps (targetSpec : ConversionTargetSpec)
     (certified : List CertifiedMorphism) (castSchema : OpSchema) (step : Nat)
@@ -439,7 +438,7 @@ private def collectDialectConvSteps (targetSpec : ConversionTargetSpec)
   morphCands ++ structCands
 
 /-- Pick the first conversion candidate whose resulting `CompositeDef` passes `diagnoseCompositeWF`,
-    backtracking past any WF-failing candidate. -/
+    skipping malformed or contradictory candidates. -/
 private def pickFirstWFConvCandidate (cur : CompositeDef) :
     List (CheckedStep × IRRegion × List (ValueId × ValueId)) →
     Option (CheckedStep × CompositeDef × WFReport × List (ValueId × ValueId))
@@ -447,7 +446,7 @@ private def pickFirstWFConvCandidate (cur : CompositeDef) :
   | (mname, newBody, newCv) :: rest =>
       let cand : CompositeDef := { cur with body := newBody }
       let candWF := diagnoseCompositeWF cand
-      if candWF.wellFormed then
+      if candWF.wellFormed && cand.passesConstraints [] then
         some (mname, cand, candWF, newCv)
       else
         pickFirstWFConvCandidate cur rest
@@ -466,7 +465,7 @@ private theorem pickFirstWFConvCandidate_wf (cur : CompositeDef)
       · rename_i hwf
         simp only [Option.some.injEq, Prod.mk.injEq] at h
         rcases h with ⟨_, rfl, rfl, _⟩
-        exact ⟨rfl, hwf⟩
+        exact ⟨rfl, (Bool.and_eq_true_iff.mp hwf).1⟩
       · exact ih h
 
 private def dialectConvLoop (targetSpec : ConversionTargetSpec) (certified : List CertifiedMorphism)
@@ -483,7 +482,7 @@ private def dialectConvLoop (targetSpec : ConversionTargetSpec) (certified : Lis
             (applied.record mname candWF) (convVals ++ newCv)
 
 /-- Pick the first cast-cancellation candidate whose resulting `CompositeDef` passes
-    `diagnoseCompositeWF`, backtracking past any WF-failing cast cancellation. -/
+    `diagnoseCompositeWF`, skipping malformed or contradictory candidates. -/
 private def pickFirstWFCastCandidate (cur : CompositeDef) :
     List (IRRegion × List (ValueId × ValueId)) →
     Option (CompositeDef × WFReport)
@@ -494,7 +493,7 @@ private def pickFirstWFCastCandidate (cur : CompositeDef) :
           boundary := substBoundaryResults subst cur.boundary
           body     := newBody }
       let candWF := diagnoseCompositeWF cand
-      if candWF.wellFormed then
+      if candWF.wellFormed && cand.passesConstraints [] then
         some (cand, candWF)
       else
         pickFirstWFCastCandidate cur rest
@@ -513,7 +512,7 @@ private theorem pickFirstWFCastCandidate_wf (cur : CompositeDef)
       · rename_i hwf
         simp only [Option.some.injEq, Prod.mk.injEq] at h
         rcases h with ⟨rfl, rfl⟩
-        exact ⟨rfl, hwf⟩
+        exact ⟨rfl, (Bool.and_eq_true_iff.mp hwf).1⟩
       · exact ih h
 
 private def castCancelLoop :
@@ -842,37 +841,39 @@ theorem convertModuleCallablesMany_sound (typeRules : List TypeConversionRule)
         rw [ih]
 
 private def valDomWithFallback (valDom : ValueId → TermConstraint) (v : ValueId)
-    (sigFallback? : Option Term) : TermConstraint :=
+    (sigFallback? : Option TermConstraint) : TermConstraint :=
   let vd := valDom v
-  if vd != .any then vd
-  else match sigFallback? with
-    | some t => .eqConst t
-    | none   => .any
+  if vd != .any then vd else sigFallback?.getD .any
 
 private abbrev ModuleSigEntry :=
   String × List (Nat × TermConstraint × List TermConstraint) × List (Nat × TermConstraint × List TermConstraint)
 
-private def expandSigTypes (convMap : List (Nat × TermConstraint × List TermConstraint))
-    (origTys : List Term) : List Term :=
-  (origTys.zipIdx).foldl (fun acc (t, i) =>
+private def expandSigDomains (convMap : List (Nat × TermConstraint × List TermConstraint))
+    (orig : List TermConstraint) : List TermConstraint :=
+  orig.zipIdx.flatMap fun (t, i) =>
     match convMap.find? (fun e => e.1 == i) with
-    | some (_, _, tgtDoms) =>
-        acc ++ tgtDoms.map (fun td =>
-          match td with
-          | .eqConst tc => tc
-          | .base d nm => .ctor d nm []
-          | .param d nm _ => .ctor d nm []
-          | _ => t)
-    | none => acc ++ [t]) []
+    | some (_, _, targets) => targets
+    | none => [t]
 
-private def updateCallableFnTypeProp (n : IRNode) (fnSig? : Option FunctionSig)
+/-- Only exact targets can populate a concrete function type. Retain the
+    signature domains for later calls and subsequent conversion passes. -/
+private def updateCallableFnTypeProp (n : IRNode)
+    (fnSig? : Option SignatureDomains)
     (inMap outMap : List (Nat × TermConstraint × List TermConstraint)) : IRNode :=
   match fnSig? with
   | none => n
-  | some sig =>
-      let newIns  := expandSigTypes inMap sig.inputs
-      let newOuts := expandSigTypes outMap sig.outputs
-      setNodeProp n "function_type" (.ctor "builtin" "fn" [.list newIns, .list newOuts])
+  | some (ins, outs) =>
+    let inputs := expandSigDomains inMap ins
+    let outputs := expandSigDomains outMap outs
+    let exactType : TermConstraint → Option Term
+      | .eqConst t => some t
+      | _ => none
+    match inputs.mapM exactType, outputs.mapM exactType with
+    | some xs, some ys =>
+      setNodeProp { n with signatureDomains? := none } "function_type" (encodeFunctionSig ⟨xs, ys⟩)
+    | _, _ =>
+      { n with signatureDomains? := some (inputs, outputs)
+               propTerms := ("function_type", none) :: n.propTerms.filter (·.1 != "function_type") }
 
 private def convertCallableNode (typeRules : List TypeConversionRule)
     (valDom : ValueId → TermConstraint) (castSchema : OpSchema)
@@ -884,8 +885,10 @@ private def convertCallableNode (typeRules : List TypeConversionRule)
         match getNodeProp n "sym_name" with
         | some (.atom (.str s)) => some s
         | _ => none
-      let fnSig? : Option FunctionSig :=
-        (getNodeProp n "function_type").bind decodeFunctionSig?
+      let fnSig? :=
+        match (getNodeProp n "function_type").bind decodeFunctionSig? with
+        | some sig => some (sig.inputs.map .eqConst, sig.outputs.map .eqConst)
+        | none => n.signatureDomains?
       match n.regions[cal.regionIdx]? with
       | some r =>
           match r.blocks with
@@ -893,14 +896,14 @@ private def convertCallableNode (typeRules : List TypeConversionRule)
               -- External bodyless declaration (e.g. `func.func private @ext(...)`): record converted sig
               match symName?, fnSig? with
               | some sname, some sig =>
-                  let inMap  := computeConvertedSigMapMany typeRules (sig.inputs.map .eqConst)
-                  let outMap := computeConvertedSigMapMany typeRules (sig.outputs.map .eqConst)
+                  let inMap  := computeConvertedSigMapMany typeRules sig.1
+                  let outMap := computeConvertedSigMapMany typeRules sig.2
                   if inMap.isEmpty && outMap.isEmpty then (n, none, [])
                   else (updateCallableFnTypeProp n fnSig? inMap outMap, some (sname, inMap, outMap), [])
               | _, _ => (n, none, [])
           | b0 :: restBlks =>
               let inDoms := (b0.args.zipIdx).map fun (v, i) =>
-                valDomWithFallback valDom v (fnSig?.bind fun s => s.inputs[i]?)
+                valDomWithFallback valDom v (fnSig?.bind fun s => s.1[i]?)
               let inMap := computeConvertedSigMapMany typeRules inDoms
               let (newArgs, inCasts, inCv) :=
                 (b0.args.zipIdx).foldl (fun (aA, aC, aCv) (v, i) =>
@@ -924,7 +927,7 @@ private def convertCallableNode (typeRules : List TypeConversionRule)
                       else none
                   | [] => none).getD []
               let outDoms := (firstRetFlat.zipIdx).map fun (v, j) =>
-                valDomWithFallback valDom v (fnSig?.bind fun s => s.outputs[j]?)
+                valDomWithFallback valDom v (fnSig?.bind fun s => s.2[j]?)
               let outMap := computeConvertedSigMapMany typeRules outDoms
               if inMap.isEmpty && outMap.isEmpty then (n, none, [])
               else
@@ -951,9 +954,11 @@ private def convertCallableNode (typeRules : List TypeConversionRule)
 
 private def lookupNodeCalleeSig (sigMap : List ModuleSigEntry) (n : IRNode) : Option ModuleSigEntry :=
   n.schema.mechanisms.symbol.symbolUses.findSome? fun u =>
-    match getNodeProp n u.propVar with
-    | some (.atom (.symRef [calleeName])) => sigMap.find? (fun e => e.1 == calleeName)
-    | _ => none
+    -- Only an actual call property can identify the node whose ports must change.
+    match getNodeProp n u.propVar, resolveNodeSymUsePath? n u with
+    | some (.atom (.symRef [name])), some [callee] =>
+        if name == callee then sigMap.find? (fun e => e.1 == callee) else none
+    | _, _ => none
 
 mutual
 private def rewriteCallSitesInRegion (sigMap : List ModuleSigEntry)
@@ -980,7 +985,9 @@ private def rewriteCallSitesInNodes (sigMap : List ModuleSigEntry)
   | [] => ([], [])
   | n :: ns =>
       have := n.sizeOf_regions_lt
-      let (newRegs, rCv) := rewriteCallSitesInRegions sigMap valDom castSchema s!"{pfx}_n{ni}" 0 n.regions
+      -- This map belongs to the enclosing table. Nested tables own their calls.
+      let (newRegs, rCv) := if n.schema.mechanisms.symbol.isSymbolTable then (n.regions, [])
+        else rewriteCallSitesInRegions sigMap valDom castSchema s!"{pfx}_n{ni}" 0 n.regions
       let n1 : IRNode := { n with regions := newRegs }
       let (emitted, callCv) :=
         match lookupNodeCalleeSig sigMap n1 with
@@ -1052,7 +1059,7 @@ private def initConversionState (host : CompositeDef) (targetSpec : ConversionTa
     if sigRes.2.1.isEmpty then (host, initWF, { verdict := initWF.verdict }, [])
     else
       let sigWF := diagnoseCompositeWF sigRes.1
-      if sigWF.wellFormed then
+      if sigWF.wellFormed && sigRes.1.passesConstraints [] then
         (sigRes.1, sigWF, { names := [sigRes.2.2], verdict := Verdict.and initWF.verdict sigWF.verdict }, sigRes.2.1)
       else (host, initWF, { verdict := initWF.verdict }, [])
   else (host, initWF, { verdict := initWF.verdict }, [])
@@ -1078,7 +1085,7 @@ private theorem initConversionState_wf_preserved (host : CompositeDef) (targetSp
   · dsimp only; split
     · exact hwf
     · split
-      · rename_i hsig; exact (diagnoseCompositeWF_sound _ hsig).1
+      · rename_i hsig; exact (diagnoseCompositeWF_sound _ (Bool.and_eq_true_iff.mp hsig).1).1
       · exact hwf
   · exact hwf
 
@@ -1106,20 +1113,23 @@ private theorem conversionEngineStatus_converged (ok cfree legal atomic : Bool) 
        conversion (`cf.br`/`cf.cond_br`), materializing domain-specialized casts;
     4. Iteratively cancels inverse `builtin.unrealized_conversion_cast` pairs (same-block,
        fan-out, and cross-region) while synchronizing `boundary.results`;
-    5. Re-verifies global deep WF (`diagnoseCompositeWF`) and full target legality, with
-       optional atomic rollback (`atomic = true`) preserving the original `host` on failure. -/
+    5. Rejects contradictions and failed final correspondences. `converted` reports
+       execution success. Unresolved obligations remain visible in `contractVerdict`.
+       Atomic failure returns the original host with the attempted output's verdicts. -/
 def runDialectConversion (host : CompositeDef) (targetSpec : ConversionTargetSpec)
     (morphisms : List GraphMorphism) (castSchema : OpSchema)
     (maxSteps : Nat := 16) : DialectConversionReport :=
   let certified := certifyMorphisms targetSpec morphisms
   let rejected  := (morphisms.filter (fun gm => !(checkGraphMorphism (bindTargetTypeConverter targetSpec gm)).valid)).map (·.name)
   let initWF    := diagnoseCompositeWF host
-  if !initWF.wellFormed then
+  if !initWF.wellFormed || !host.passesConstraints [] then
     let initPair := targetForHost targetSpec host
     let initTgt  := initPair.1
     let initDom  := initPair.2
     { status := .blocked,
-      pathVerdict := initWF.verdict,
+      pathVerdict := .reject,
+      constraintVerdict := (canonicalize host.extVars (compositeInlinedFormula host)).modelVerdict,
+      contractVerdict := .reject,
       legalityVerdict := targetSpec.regionLegalityVerdict initDom host.body,
       coConversion := checkCoConversionObligations host initDom,
       converted := false, fullyLegal := initTgt.isRegionFullyLegal host.body,
@@ -1145,11 +1155,15 @@ def runDialectConversion (host : CompositeDef) (targetSpec : ConversionTargetSpe
     let legal := finalTgt.isRegionFullyLegal finalHost.body
     let cfree := countUnrealizedCastsRegion finalHost.body == 0
     let rem   := collectIllegalOpsRegion finalTgt finalHost.body
-    let ok    := finalWF.wellFormed && legal
+    let constraints := (canonicalize finalHost.extVars (compositeInlinedFormula finalHost)).modelVerdict
+    let contract := Verdict.all [finalWF.verdict, constraints, finalVerd, finalCoConv.verdict]
+    let ok := finalWF.wellFormed && legal && contract != .reject
     let finalStatus : EngineStatus :=
       conversionEngineStatus ok cfree legal targetSpec.atomic convRes.2.2.1
     if targetSpec.atomic && !ok then
       { status              := .blocked
+        constraintVerdict   := constraints
+        contractVerdict     := contract
         legalityVerdict     := finalVerd
         coConversion        := finalCoConv
         converted           := false
@@ -1167,6 +1181,8 @@ def runDialectConversion (host : CompositeDef) (targetSpec : ConversionTargetSpe
         wfReport            := initWF }
     else
       { status              := finalStatus
+        constraintVerdict   := constraints
+        contractVerdict     := contract
         legalityVerdict     := finalVerd
         coConversion        := finalCoConv
         converted           := ok
@@ -1186,8 +1202,7 @@ def runDialectConversion (host : CompositeDef) (targetSpec : ConversionTargetSpe
 /-- **Theorem 11 (`runDialectConversion` Global Soundness — Static, Dynamic, Structural, Partial & Full)**:
     Whenever `runDialectConversion` reports `converted = true`, the resulting IR:
     1. Satisfies ALL deep recursive structural laws (`checkCompositeWF rep.host = true`);
-    2. Is 100% legal under the target dialect specification (including all `DynamicallyLegal`
-       value-domain predicates and `partialConv`/`fullConv` closed-world mode!). -/
+    2. Passes the target's Boolean legality policy. See `contractVerdict` for evidence. -/
 theorem runDialectConversion_sound (host : CompositeDef) (targetSpec : ConversionTargetSpec)
     (morphisms : List GraphMorphism) (castSchema : OpSchema) (maxSteps : Nat)
     (hok : (runDialectConversion host targetSpec morphisms castSchema maxSteps).converted = true) :
@@ -1217,15 +1232,49 @@ theorem runDialectConversion_sound (host : CompositeDef) (targetSpec : Conversio
         split
         · exact absurd ‹_› hnoRb
         · simp only [Bool.and_eq_true] at hok
-          rcases hok with ⟨hwfB, hleg⟩
+          rcases hok with ⟨⟨hwfB, hleg⟩, _⟩
           change (castCancelLoop maxSteps (0, c.2.2.2.1.verdict) c.1 c.2.1).2.1.wellFormed = true at hwfB
           rw [h2] at hwfB
           exact ⟨(diagnoseCompositeWF_sound _ hwfB).1, hleg⟩
 
+/-- Execution success never masks a refuted obligation. A certified output
+    also has a model of its original constraints for every opaque oracle. -/
+theorem runDialectConversion_contract (host : CompositeDef) (targetSpec : ConversionTargetSpec)
+    (morphisms : List GraphMorphism) (castSchema : OpSchema) (maxSteps : Nat) :
+    let r := runDialectConversion host targetSpec morphisms castSchema maxSteps
+    (r.converted = true → r.contractVerdict ≠ .reject ∧
+      (deriveComposite r.host).unsat = false ∧ r.legalityVerdict ≠ .reject ∧
+      r.coConversion.verdict ≠ .reject) ∧
+    (r.converted = true → r.contractVerdict = .accept →
+      r.wfReport.verdict = .accept ∧ r.legalityVerdict = .accept ∧
+      r.coConversion.verdict = .accept ∧ ∀ 𝒪, ∃ ρ, (compositeInlinedFormula r.host).Accepts 𝒪 ρ) := by
+  unfold runDialectConversion
+  dsimp only
+  split
+  · simp
+  · split
+    · simp
+    · constructor
+      · intro h
+        simp only [Bool.and_eq_true, bne_iff_ne] at h
+        have ok := h.2
+        refine ⟨ok, ?_⟩
+        simp only [Ne, Verdict.all, Verdict.and_reject_iff, reduceCtorEq, or_false, not_or] at ok
+        refine ⟨?_, ok.2.2⟩
+        have hc := ok.2.1
+        unfold CanonicalResult.modelVerdict at hc
+        split at hc
+        · contradiction
+        · rename_i hn
+          exact Bool.eq_false_iff.mpr hn
+      · intro _ h
+        simp only [Verdict.all, Verdict.and_accept_iff, and_true] at h
+        exact ⟨h.1, h.2.2.1, h.2.2.2, canonicalize_modelVerdict_accept _ _ _ h.2.1⟩
+
 /-- **Theorem 17 (`runDialectConversion` Transactional Atomicity Soundness)**:
     Whenever `targetSpec.atomic = true`, `runDialectConversion` is strictly all-or-nothing:
     EITHER conversion succeeds completely (`converted = true ∧ rolledBack = false`, deeply WF
-    and 100% target-legal), OR it rolls back cleanly (`converted = false ∧ rolledBack = true ∧
+    and passes target policy), OR it rolls back cleanly (`converted = false ∧ rolledBack = true ∧
     rep.host = host`), guaranteeing zero partial mutation of `host`! -/
 theorem runDialectConversion_transactional_sound (host : CompositeDef)
     (targetSpec : ConversionTargetSpec) (morphisms : List GraphMorphism)
@@ -1237,34 +1286,29 @@ theorem runDialectConversion_transactional_sound (host : CompositeDef)
       (targetForHost targetSpec rep.host).1.isRegionFullyLegal rep.host.body = true) ∨
     (rep.converted = false ∧ rep.rolledBack = true ∧ rep.host = host) := by
   dsimp only
-  unfold runDialectConversion
-  dsimp only
-  split
-  · exact Or.inr ⟨rfl, hatomic, rfl⟩
-  · let s := initConversionState host targetSpec castSchema (diagnoseCompositeWF host)
-    have h0 : s.2.1 = diagnoseCompositeWF s.1 :=
-      initConversionState_wf_eq host targetSpec castSchema (diagnoseCompositeWF host) rfl
-    let c := dialectConvLoop targetSpec (certifyMorphisms targetSpec morphisms) castSchema
-      maxSteps 0 s.1 s.2.1 s.2.2.1 s.2.2.2
-    have h1 : c.2.1 = diagnoseCompositeWF c.1 :=
-      dialectConvLoop_wf_eq targetSpec (certifyMorphisms targetSpec morphisms) castSchema
-        maxSteps 0 s.1 s.2.1 s.2.2.1 s.2.2.2 h0
-    have h2 := castCancelLoop_wf_eq maxSteps (0, c.2.2.2.1.verdict) c.1 c.2.1 h1
+  cases h : (runDialectConversion host targetSpec morphisms castSchema maxSteps).converted with
+  | true =>
+    refine Or.inl ⟨rfl, ?_, runDialectConversion_sound _ _ _ _ _ h⟩
+    unfold runDialectConversion at h ⊢
+    dsimp only at h ⊢
+    split <;> simp_all only [↓reduceIte, Bool.false_eq_true]
+    split <;> simp_all only [↓reduceIte, Bool.false_eq_true]
+  | false =>
+    refine Or.inr ⟨rfl, ?_⟩
+    unfold runDialectConversion at h ⊢
+    dsimp only at h ⊢
     split
-    · exact Or.inr ⟨rfl, rfl, rfl⟩
-    · rename_i hnoRb
-      have hok : (castCancelLoop maxSteps (0, c.2.2.2.1.verdict) c.1 c.2.1).2.1.wellFormed = true ∧
-          (targetForHost targetSpec (castCancelLoop maxSteps (0, c.2.2.2.1.verdict) c.1 c.2.1).1).1.isRegionFullyLegal
-            (castCancelLoop maxSteps (0, c.2.2.2.1.verdict) c.1 c.2.1).1.body = true := by
-        cases hwfB : (castCancelLoop maxSteps (0, c.2.2.2.1.verdict) c.1 c.2.1).2.1.wellFormed <;>
-        cases hleg : (targetForHost targetSpec (castCancelLoop maxSteps (0, c.2.2.2.1.verdict) c.1 c.2.1).1).1.isRegionFullyLegal
-          (castCancelLoop maxSteps (0, c.2.2.2.1.verdict) c.1 c.2.1).1.body <;>
-        simp_all [c, s]
-      refine Or.inl ⟨?_, rfl, ?_, hok.2⟩
-      · simp [c, s, hok.1, hok.2]
-      · have hwf' := hok.1
-        rw [h2] at hwf'
-        exact (diagnoseCompositeWF_sound _ hwf').1
+    · exact ⟨hatomic, rfl⟩
+    · rename_i hstart
+      rw [ite_eq_right hstart] at h
+      split
+      · exact ⟨rfl, rfl⟩
+      · rename_i hn
+        rw [ite_eq_right hn] at h
+        exfalso
+        apply hn
+        simp only [hatomic, Bool.true_and, Bool.not_eq_true']
+        exact h
 
 /-- **Theorem 18 (`runDialectConversion` Unconditional WF Preservation)**:
     For ANY well-formed host IR (`checkCompositeWF host = true`), regardless of whether
@@ -1354,10 +1398,8 @@ theorem convertOneCfgBlockInList_preserves_blocks_len (typeRules : List TypeConv
               ((b0 :: b1 :: rest').zipIdx) [] []
             simpa [List.length_zipIdx] using hlen
 
-/-- **Honest 6-State Convergence Soundness for `runDialectConversion`**:
-    Whenever `runDialectConversion` reports `status = .converged`, the result is
-    simultaneously converted, deeply well-formed, 100% target-legal, AND strictly
-    cast-free (`castFree = true`, so cast residue can never report `converged`). -/
+/-- Convergence requires execution success, deep WF, target policy compliance
+    and no residual casts. The contract can still have unresolved obligations. -/
 theorem runDialectConversion_status_converged_sound (host : CompositeDef)
     (targetSpec : ConversionTargetSpec) (morphisms : List GraphMorphism)
     (castSchema : OpSchema) (maxSteps : Nat)

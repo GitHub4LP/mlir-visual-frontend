@@ -522,12 +522,12 @@ instance : FromJson Visibility where
     | other    => throw s!"Unknown Visibility: {other}"
 
 instance : ToJson SymbolUseSpec where
-  toJson s := mkObj
+  toJson s := mkObj <|
     [ ("propVar", toJson s.propVar)
     , ("symName", optJson s.symName?)
     , ("sigVar", optJson s.sigVar?)
     , ("expectedOp", optJson s.expectedOp?)
-    , ("expectedSig", optJson s.expectedSig) ]
+    , ("expectedSig", optJson s.expectedSig) ] ++ s.scope?.toList.map fun scope => ("scope", toJson scope)
 
 instance : FromJson SymbolUseSpec where
   fromJson? j := do
@@ -536,7 +536,8 @@ instance : FromJson SymbolUseSpec where
         symName?    := ← getOptOption j "symName"
         sigVar?     := ← getOptOption j "sigVar"
         expectedOp? := ← getOptOption j "expectedOp"
-        expectedSig := ← getOptOption j "expectedSig" }
+        expectedSig := ← getOptOption j "expectedSig"
+        scope?      := ← getOptOption j "scope" }
 
 instance : ToJson CallableSpec where
   toJson c := mkObj
@@ -650,13 +651,17 @@ instance : FromJson AliasingEdge where
       { resultSlot  := ← j.getObjValAs? Nat "resultSlot"
         operandSlot := ← j.getObjValAs? Nat "operandSlot" }
 
+deriving instance ToJson, FromJson for ElementBindings
+
 instance : ToJson EffectMech where
-  toJson m := mkObj
+  toJson m := mkObj <|
     [ ("effects", toJson m.effects)
     , ("recursiveMemoryEffects", toJson m.recursiveMemoryEffects)
     , ("aliasing", toJson m.aliasing)
+    , ("forwarding", toJson m.forwarding)
     , ("speculatability", toJson m.speculatability)
-    , ("isPure", toJson m.isPure) ]
+    , ("isPure", toJson m.isPure) ] ++
+    (m.elements.toList.map fun e => ("elements", toJson e))
 
 instance : FromJson EffectMech where
   fromJson? j := do
@@ -664,6 +669,8 @@ instance : FromJson EffectMech where
       { effects                := ← getOpt j "effects" EffectSet.unknown
         recursiveMemoryEffects := ← getOpt j "recursiveMemoryEffects" false
         aliasing               := ← getOpt j "aliasing" []
+        forwarding             := ← getOpt j "forwarding" []
+        elements               := ← getOptOption j "elements"
         speculatability        := ← getOpt j "speculatability" Speculatability.never }
 
 instance : ToJson SegmentMech where
@@ -702,9 +709,57 @@ instance : FromJson AlgebraicMech where
         idempotent                := ← getOpt j "idempotent" false
         constantLike              := ← getOpt j "constantLike" false }
 
+def Verdict.toString : Verdict → String
+  | .accept  => "accept"
+  | .reject  => "reject"
+  | .unknown => "unknown"
+
+instance : ToJson Verdict where
+  toJson v := toJson (Verdict.toString v)
+
+deriving instance ToJson, FromJson for DataLayoutEntry
+
+instance : ToJson InterfaceDecl where
+  toJson m := mkObj [("id", toJson m.id), ("methods", toJson m.methods)]
+
+instance : FromJson InterfaceDecl where
+  fromJson? j := do return ⟨← j.getObjValAs? String "id", ← getOpt j "methods" []⟩
+
+instance : ToJson EnvironmentUse where
+  toJson
+    | .interface d n id method => mkObj [("kind", toJson "interface"), ("dialect", toJson d),
+        ("name", toJson n), ("id", toJson id), ("method", toJson method)]
+    | .layout e path => mkObj [("kind", toJson "layout"), ("expected", toJson e), ("scopes", toJson path)]
+
+instance : FromJson EnvironmentUse where
+  fromJson? j := do
+    match ← j.getObjValAs? String "kind" with
+    | "interface" =>
+      let d ← j.getObjValAs? String "dialect"
+      let n ← j.getObjValAs? String "name"
+      return .interface d n (← j.getObjValAs? String "id") (← getOptOption j "method")
+    | "layout" => return .layout (← j.getObjValAs? DataLayoutEntry "expected") (← getOpt j "scopes" [])
+    | k => throw s!"Unknown environment dependency: {k}"
+
+private def checksJson (cs : List (EnvironmentUse × Verdict)) :=
+  toJson (cs.map fun (q, v) => mkObj [("use", toJson q), ("verdict", toJson v)])
+
+instance : ToJson CompositeFacts where
+  toJson f := mkObj [("trailingTypesEqual", toJson f.trailingTypesEqual),
+                    ("noExternalEffects", toJson f.noExternalEffects),
+                    ("allResultsInferable", toJson f.allResultsInferable)]
+
+instance : FromJson CompositeFacts where
+  fromJson? j := do
+    return ⟨← j.getObjValAs? Bool "trailingTypesEqual", ← j.getObjValAs? Bool "noExternalEffects",
+      ← j.getObjValAs? Bool "allResultsInferable"⟩
+
 instance : ToJson InterfaceMech where
   toJson m := mkObj
-    [ ("isDestinationStyle", toJson m.isDestinationStyle)
+    [ ("models", toJson m.models)
+    , ("derivedFacts", optJson m.derivedFacts?)
+    , ("declarationVerdicts", mkObj (m.declarations.map fun (k, v) => (k, toJson v)))
+    , ("isDestinationStyle", toJson m.isDestinationStyle)
     , ("isBufferizable", toJson m.isBufferizable)
     , ("isViewLike", toJson m.isViewLike)
     , ("isOffsetSizeStride", toJson m.isOffsetSizeStride)
@@ -716,8 +771,9 @@ instance : ToJson InterfaceMech where
 
 instance : FromJson InterfaceMech where
   fromJson? j := do
-    return
-      { isDestinationStyle := ← getOpt j "isDestinationStyle" false
+    let m : InterfaceMech :=
+      { models := ← getOpt j "models" []
+        isDestinationStyle := ← getOpt j "isDestinationStyle" false
         isBufferizable     := ← getOpt j "isBufferizable" false
         isViewLike         := ← getOpt j "isViewLike" false
         isOffsetSizeStride := ← getOpt j "isOffsetSizeStride" false
@@ -726,6 +782,9 @@ instance : FromJson InterfaceMech where
         isInferShapedType  := ← getOpt j "isInferShapedType" false
         isValueBounds      := ← getOpt j "isValueBounds" false
         isDataLayout       := ← getOpt j "isDataLayout" false }
+    match ← getOptOption j "derivedFacts" with
+    | some facts => return m.withFacts facts
+    | none => return m
 
 instance : ToJson Mechanisms where
   toJson m := mkObj
@@ -762,7 +821,8 @@ instance : ToJson OpSchema where
     , ("regions", toJson s.regions)
     , ("successors", toJson s.successors)
     , ("formula", toJson s.formula)
-    , ("mechanisms", toJson s.mechanisms) ]
+    , ("mechanisms", toJson s.mechanisms)
+    , ("dependencies", toJson s.dependencies) ]
 
 instance : FromJson OpSchema where
   fromJson? j := do
@@ -775,15 +835,41 @@ instance : FromJson OpSchema where
         regions    := ← getOpt j "regions" []
         successors := ← getOpt j "successors" []
         formula    := ← getOpt j "formula" Formula.empty
-        mechanisms := ← getOpt j "mechanisms" {} }
+        mechanisms := ← getOpt j "mechanisms" {}
+        dependencies := ← getOpt j "dependencies" [] }
+
+deriving instance ToJson, FromJson for ModelSource
+
+instance : ToJson UseEnvironment where
+  toJson e := mkObj
+    [ ("interfaces", toJson (e.interfaces.entries.map fun ((d, n), src, m) =>
+        mkObj [("dialect", toJson d), ("name", toJson n), ("source", toJson src),
+          ("id", toJson m.id), ("methods", toJson m.methods)]))
+    , ("layouts", toJson (e.layouts.map fun (path, spec) =>
+        mkObj [("scopes", toJson path), ("entries", toJson spec.entries)])) ]
+
+instance : FromJson UseEnvironment where
+  fromJson? j := do
+    let models ← getOptListWith (fun x => do
+      let d ← x.getObjValAs? String "dialect"
+      let n ← x.getObjValAs? String "name"
+      return ((d, n), ← x.getObjValAs? ModelSource "source", ← fromJson? (α := InterfaceDecl) x)) j "interfaces"
+    let layouts ← getOptListWith (fun x => do
+      let keys ← getOpt x "scopes" ([] : List String)
+      return (keys, DataLayoutSpec.mk (← x.getObjValAs? (List DataLayoutEntry) "entries"))) j "layouts"
+    let schemas ← getOpt j "declarations" ([] : List OpSchema)
+    return schemas.foldl UseEnvironment.registerSchema ⟨⟨models⟩, layouts⟩
 
 mutual
 partial def irNodeToJson (n : IRNode) : Json :=
   mkObj
     [ ("id", toJson n.id)
     , ("schema", toJson n.schema)
+    , ("layoutScope", toJson n.layoutScope?)
     , ("operandVals", toJson n.operandVals)
     , ("resultVals", toJson n.resultVals)
+    , ("propTypes", toJson n.propTypes)
+    , ("signatureDomains", optJson n.signatureDomains?)
     , ("propTerms", Json.arr (n.propTerms.toArray.map fun (k, v?) =>
         mkObj [("name", toJson k), ("term", optJson v?)]))
     , ("regions", Json.arr (n.regions.toArray.map irRegionToJson))
@@ -823,9 +909,12 @@ partial def irNodeFromJson (j : Json) : Except String IRNode := do
   return
     { id               := ← j.getObjValAs? String "id"
       schema           := ← j.getObjValAs? OpSchema "schema"
+      layoutScope?     := ← getOptOption j "layoutScope"
       operandVals      := ← getOpt j "operandVals" []
       resultVals       := ← getOpt j "resultVals" []
       propTerms        := propTerms
+      propTypes        := ← getOpt j "propTypes" []
+      signatureDomains? := ← getOptOption j "signatureDomains"
       regions          := regions
       successors       := successors
       discardableAttrs := discardableAttrs }
@@ -865,8 +954,13 @@ instance : ToJson CompositeBoundary where
                  | some (nid, pname) => mkObj [("nodeId", toJson nid), ("propName", toJson pname)])]))
     , ("regions", Json.arr (b.regions.toArray.map fun (s, rid?) =>
         mkObj [("slot", toJson s), ("regionId", optJson rid?)]))
-    , ("successors", toJson b.successors)
+    , ("successors", Json.arr (b.successors.zipIdx.toArray.map fun (slot, i) =>
+        match b.successorBindings.lookup i with
+        | none => toJson slot
+        | some (nid, name) => (toJson slot).setObjVal! "binding"
+            (mkObj [("nodeId", toJson nid), ("successorName", toJson name)])))
     , ("inputTypes", toJson b.inputTypes)
+    , ("environment", toJson b.environment)
     , ("isSymbolTable", toJson b.isSymbolTable)
     , ("symbolDef", match b.symbolDef? with
         | none => Json.null
@@ -897,6 +991,11 @@ instance : FromJson CompositeBoundary where
       let slot ← gj.getObjValAs? RegionSlot "slot"
       let rid? ← getOptOption gj "regionId"
       return (slot, rid?)) j "regions"
+    let targets ← getOptListWith (fun sj => do
+      let some (bj : Json) ← getOptOption sj "binding" | return none
+      let nid ← bj.getObjValAs? String "nodeId"
+      let name ← bj.getObjValAs? String "successorName"
+      return some (nid, name)) j "successors"
     let symbolDef? ← match j.getObjVal? "symbolDef" with
       | .error _ | .ok Json.null => pure none
       | .ok sj =>
@@ -909,7 +1008,9 @@ instance : FromJson CompositeBoundary where
         properties    := properties
         regions       := regions
         successors    := ← getOpt j "successors" []
+        successorBindings := targets.zipIdx.filterMap fun (target, i) => target.map (i, ·)
         inputTypes    := ← getOpt j "inputTypes" []
+        environment   := ← getOpt j "environment" {}
         isSymbolTable := ← getOpt j "isSymbolTable" false
         symbolDef?    := symbolDef?
         regionKind    := ← getOpt j "regionKind" RegionKind.ssaCFG
@@ -958,19 +1059,12 @@ instance : ToJson WFDiagnostic where
     , ("blockId", optJson d.blockId)
     , ("message", toJson d.message) ]
 
-def Verdict.toString : Verdict → String
-  | .accept  => "accept"
-  | .reject  => "reject"
-  | .unknown => "unknown"
-
-instance : ToJson Verdict where
-  toJson v := toJson (Verdict.toString v)
-
 instance : ToJson WFReport where
   toJson r := mkObj
     [ ("wellFormed", toJson r.wellFormed)
     , ("verdict", toJson r.verdict)
-    , ("diagnostics", toJson r.diagnostics) ]
+    , ("diagnostics", toJson r.diagnostics)
+    , ("environmentChecks", checksJson r.environmentChecks) ]
 
 instance : ToJson DerivedComposite where
   toJson d := mkObj
@@ -979,6 +1073,7 @@ instance : ToJson DerivedComposite where
     , ("wellFormed", toJson d.wellFormed)
     , ("wfVerdict", toJson d.wfVerdict)
     , ("wfDiagnostics", toJson d.wfDiagnostics)
+    , ("environmentChecks", checksJson d.environmentChecks)
     , ("portDomains", toJson d.portDomains)
     , ("interPortEqs", toJson d.interPortEqs)
     , ("intBounds", toJson d.intBounds)
@@ -992,6 +1087,7 @@ instance : ToJson RefinementViolation where
 instance : ToJson RefinementReport where
   toJson r := mkObj
     [ ("refines", toJson r.refines)
+    , ("constraintVerdict", toJson r.constraintVerdict)
     , ("verdict", toJson r.verdict)
     , ("violations", toJson r.violations) ]
 
@@ -1000,7 +1096,8 @@ instance : ToJson ConnectabilityReport where
     [ ("connectable", toJson c.connectable)
     , ("verdict", toJson c.verdict)
     , ("mergedDomain", toJson c.mergedDomain)
-    , ("hasOpaques", toJson c.hasOpaques) ]
+    , ("hasOpaques", toJson c.hasOpaques)
+    , ("environmentChecks", checksJson c.environmentChecks) ]
 
 instance : ToJson GraphRewriteReport where
   toJson r := mkObj
@@ -1011,6 +1108,20 @@ instance : ToJson GraphRewriteReport where
     , ("lhsUnsat", toJson r.lhsUnsat)
     , ("rhsUnsat", toJson r.rhsUnsat)
     , ("refinement", toJson r.refinement) ]
+
+def inlineJson (j : Json) : Except String Json := do
+  let host ← j.getObjValAs? CompositeDef "host"
+  let defs ← j.getObjValAs? Inline.Registry "definitions"
+  let branch ← getOptOption j "branch"
+  let types ← getOptOption j "valueTypes"
+  match Inline.run host defs branch types with
+  | .error (verdict, reason) =>
+    return mkObj [("pathVerdict", toJson verdict), ("error", toJson reason)]
+  | .ok r =>
+    return mkObj [("host", toJson r.host), ("valueTypes", toJson r.valueTypes),
+      ("pathVerdict", toJson r.pathVerdict), ("steps", toJson r.steps),
+      ("forward", toJson r.forward), ("reverse", toJson r.reverse),
+      ("wfReport", toJson (diagnoseCompositeWF r.host))]
 
 instance : FromJson BoundaryMorphism where
   fromJson? j := do
@@ -1077,6 +1188,30 @@ instance : FromJson PropTransform where
         let dProp := (j.getObjValAs? String "dstProp").toOption.getD oProp
         return .composeAffine oIdx oProp iIdx iProp dIdx dProp
     | other => throw s!"Unknown PropTransform kind: {other}"
+
+instance : FromJson DRRArg where
+  fromJson? j := do
+    return { slotKind := ← j.getObjValAs? String "slotKind", slot := ← j.getObjValAs? String "slot"
+             bind := ← j.getObjValAs? String "bind", kind := ← j.getObjValAs? String "kind"
+             optional := ← getOpt j "optional" false
+             index := ← getOptOption j "index", value := ← getOptOption j "value"
+             text := ← getOpt j "text" "" }
+
+instance : FromJson DRRNode where
+  fromJson? j := do
+    return { kind := ← j.getObjValAs? String "kind", op := ← j.getObjValAs? String "op"
+             arity := ← getOptOption j "arity", bind := ← j.getObjValAs? String "bind"
+             args := ← j.getObjValAs? (List DRRArg) "args"
+             guardKind := ← getOpt j "guardKind" "", choices := ← getOpt j "choices" [] }
+
+instance : FromJson DRRPattern where
+  fromJson? j := do
+    return { file := ← j.getObjValAs? String "file", name := ← j.getObjValAs? String "name"
+             sourcePattern := ← j.getObjValAs? (List DRRNode) "sourcePattern"
+             resultPatterns := ← j.getObjValAs? (List (List DRRNode)) "resultPatterns"
+             constraints := ← j.getObjValAs? (List (List DRRNode)) "constraints"
+             supplementalPatterns := ← j.getObjValAs? (List (List DRRNode)) "supplementalPatterns"
+             benefitDelta := ← j.getObjValAs? Int "benefitDelta" }
 
 instance : FromJson GraphRewrite where
   fromJson? j := do
@@ -1187,6 +1322,7 @@ instance : ToJson GreedyRewriteReport where
     , ("stepsApplied", toJson r.stepsApplied)
     , ("appliedRules", toJson r.appliedRules)
     , ("rejectedRules", toJson r.rejectedRules)
+    , ("generatedTypes", toJson r.generatedTypes)
     , ("host", toJson r.host)
     , ("wfReport", toJson r.wfReport) ]
 
@@ -1201,6 +1337,8 @@ instance : ToJson DialectConversionReport where
   toJson r := mkObj
     [ ("pathVerdict", toJson r.pathVerdict)
     , ("status", toJson r.status.toString)
+    , ("constraintVerdict", toJson r.constraintVerdict)
+    , ("contractVerdict", toJson r.contractVerdict)
     , ("legalityVerdict", toJson r.legalityVerdict)
     , ("coConversion", toJson r.coConversion)
     , ("converted", toJson r.converted)
@@ -1250,5 +1388,17 @@ instance : ToJson TwoAxisStatus where
     , ("bodyModeled", toJson s.bodyModeled)
     , ("declarationReasons", toJson s.declarationReasons)
     , ("bodyReasons", toJson s.bodyReasons) ]
+
+def drrReportJson (p : DRRPattern) (result : Except String GraphRewrite)
+    (types : List (ValueId × Term)) : Json :=
+  let fields := [("file", toJson p.file), ("name", toJson p.name), ("benefit", toJson p.benefit),
+                 ("importStatus", toJson p.importStatus)]
+  mkObj (fields ++ match result with
+    | .error reason => [("compilation", toJson "unknown"), ("reason", toJson reason)]
+    | .ok rw =>
+      let report := checkGraphRewrite rw
+      let mode := if report.valid then "generic" else if rw.needsInstance report types then "per_match" else "rejected"
+      [("compilation", toJson "compiled"), ("check", toJson report), ("mode", toJson mode),
+       ("guardCount", toJson rw.guards.length)])
 
 end Essence.JsonCodec

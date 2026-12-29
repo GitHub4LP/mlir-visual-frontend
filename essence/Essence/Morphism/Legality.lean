@@ -537,40 +537,6 @@ theorem satisfiesModeContract_sound (spec : ConversionTargetSpec)
     simp only [ConversionTargetSpec.satisfiesModeContract, hpart, bne_iff_ne] at hok
     exact hok
 
-mutual
-/-- Substitute SSA value uses across a region (`v → repl` for `(v, repl) ∈ subst`). -/
-def substValsRegion (subst : List (ValueId × ValueId)) (r : IRRegion) : IRRegion :=
-  { r with blocks := substValsBlocks subst r.blocks }
-termination_by sizeOf r
-
-def substValsBlocks (subst : List (ValueId × ValueId)) : List IRBlock → List IRBlock
-  | [] => []
-  | ⟨bid, args, nodes⟩ :: bs =>
-      { id := bid, args := args, nodes := substValsNodes subst nodes } :: substValsBlocks subst bs
-termination_by bs => sizeOf bs
-
-def substValsNodes (subst : List (ValueId × ValueId)) : List IRNode → List IRNode
-  | [] => []
-  | n :: ns =>
-      have := n.sizeOf_regions_lt
-      let rep (v : ValueId) : ValueId :=
-        match subst.find? (fun kv => kv.1 == v) with
-        | some (_, v') => v'
-        | none => v
-      let n' : IRNode :=
-        { n with
-          operandVals := n.operandVals.map (·.map rep)
-          successors  := n.successors.map (fun (b, vs) => (b, vs.map rep))
-          regions     := substValsRegions subst n.regions }
-      n' :: substValsNodes subst ns
-termination_by ns => sizeOf ns
-
-def substValsRegions (subst : List (ValueId × ValueId)) : List IRRegion → List IRRegion
-  | [] => []
-  | r :: rs => substValsRegion subst r :: substValsRegions subst rs
-termination_by rs => sizeOf rs
-end
-
 /-- Extract the declared domain of input port `i` on a materialized `builtin.unrealized_conversion_cast`
     node (`mkCastNode` binds `"cast_in_i"` in `schema.formula.core`; untyped casts return `.any`). -/
 def castInputDomain (c : IRNode) (i : Nat) : TermConstraint :=
@@ -1089,6 +1055,18 @@ def extractFnSigTypes? : Option Term → Option (List Term × List Term)
       some (ins, outs)
   | _ => none
 
+/-- A domain is not a concrete signature. Disjoint slots and arity conflicts
+    refute a call, but overlap cannot certify equality with the callee. -/
+private def checkSignatureDomains (entry : SymbolEntry) (valDom : ValueId → TermConstraint)
+    (n : IRNode) : Verdict :=
+  match entry.signatureDomains? with
+  | none => .unknown
+  | some (ins, outs) =>
+    let check (vs : List ValueId) (ds : List TermConstraint) :=
+      vs.length == ds.length && (vs.zip ds).all fun (v, d) =>
+        domainAgreementVerdict (valDom v) d != .reject
+    if check (nodeAllOperands n) ins && check (nodeAllResults n) outs then .unknown else .reject
+
 /-- Check one call-site node's co-conversion obligation against its enclosing symbol table:
     - No symbol uses → `.accept`;
     - Symbol use cannot be resolved (no symbol table or external callee) → `.unknown`;
@@ -1109,7 +1087,7 @@ def callSiteCoConvVerdictNode (symTab? : Option IRRegion)
             | none => .unknown
             | some entry =>
                 match extractFnSigTypes? entry.fnSig? with
-                | none => .unknown
+                | none => checkSignatureDomains entry valDom n
                 | some (ins, outs) =>
                     let actualIns  := nodeAllOperands n
                     let actualOuts := nodeAllResults n
@@ -1155,7 +1133,10 @@ theorem callSiteCoConvVerdictNode_accept_sound (symReg : IRRegion)
       | some entry =>
           simp only [hentry] at h1
           cases hsig : extractFnSigTypes? entry.fnSig? with
-          | none => simp [hsig] at h1
+          | none =>
+            simp only [hsig, checkSignatureDomains] at h1
+            split at h1 <;> try contradiction
+            split at h1 <;> contradiction
           | some sig =>
               rcases sig with ⟨ins, outs⟩
               simp only [hsig] at h1

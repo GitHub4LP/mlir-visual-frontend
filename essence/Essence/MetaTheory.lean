@@ -310,6 +310,12 @@ theorem synth_isolatedFromAbove_iff (c : CompositeDef) (rounds : Nat := 8) :
       (c.boundary.operands.foldl (fun acc (_, vs) => acc ++ vs) []) c.body = [] := by
   simp only [deriveComposite, List.isEmpty_iff]
 
+/-- A missing inner signature stays pending across every surrounding table.
+    The lookup and call-site judgments cannot rebind it at the use site. -/
+theorem pending_symbol_no_fallback (u : SymbolUseSpec) (r : IRRegion) (scope : List String) (n : IRNode)
+    (h : u.scope?.isSome) : u.atTable? r scope = some u ∧ resolveNodeSymUsePath? n u = none := by
+  simp [SymbolUseSpec.atTable?, resolveNodeSymUsePath?, h]
+
 /-- **Theorem 3b (Family 3 — Symbol Scoping & `SymbolTable` Visibility)**:
     Unresolved external symbol uses bubble out accurately; when `isSymbolTable`
     is set, private definitions inside `c.body` are hidden externally while
@@ -332,9 +338,146 @@ theorem synth_symbol_scoping_sound (c : CompositeDef) (rounds : Nat := 8) :
   · intro name e loc hfind hpub
     exact lookupSymbol_public_visible_anywhere (collectSymbolTableEntries c.body) name e hfind hpub loc
 
+/-- Slot-only summaries cover every pair in a group. With a matching fixed
+    partition the same law applies to the singleton groups at each position. -/
+theorem synth_alias_escape (c : CompositeDef) (rounds : Nat) (n : IRNode)
+    (hschema : n.schema = (deriveComposite c rounds).schema)
+    (i j : Nat) (r o : PortSlot × List ValueId) (x y : ValueId)
+    (hr : (if n.elements.isSome then c.boundary.elements else c.boundary).results[i]? = some r)
+    (ho : (if n.elements.isSome then c.boundary.elements else c.boundary).operands[j]? = some o)
+    (hpath : ∃ v ∈ o.2, Escapes (collectEscapeEdgesRegion c.body) r.2 v)
+    (hx : x ∈ ((if n.elements.isSome then singles n.resultVals else n.resultVals)[i]?).getD [])
+    (hy : y ∈ ((if n.elements.isSome then singles n.operandVals else n.operandVals)[j]?).getD [])
+    (edges : List (ValueId × ValueId)) (seeds : List ValueId)
+    (hctx : ∀ e ∈ instantiateAliases n, e ∈ edges)
+    (hvis : x ∈ computeEscapingValues edges seeds) :
+    y ∈ computeEscapingValues edges seeds := by
+  have ha := (mem_boundaryAliases_iff _ _ i j).mpr ⟨r, o, hr, ho, hpath⟩
+  rw [mem_computeEscapingValues_iff] at hvis ⊢
+  apply Escapes.step (hctx (x, y) ?_) hvis
+  have he : n.schema.mechanisms.effect.elements = c.elementBindings (collectEscapeEdgesRegion c.body) := by
+    rw [hschema]; rfl
+  cases e : n.elements with
+  | none =>
+    simp only [e, Option.isSome_none, Bool.false_eq_true, ↓reduceIte] at ha hx hy
+    simp only [instantiateAliases, e, hschema]
+    exact List.mem_flatMap.mpr ⟨_, ha, List.mem_flatMap.mpr ⟨x, hx, List.mem_map.mpr ⟨y, hy, rfl⟩⟩⟩
+  | some a =>
+    simp only [e, Option.isSome_some, ↓reduceIte] at ha hx hy
+    simp only [instantiateAliases, e]
+    rw [IRNode.elements, he, CompositeDef.elementBindings] at e
+    dsimp only at e
+    split at e
+    · contradiction
+    simp only [Option.filter_eq_some_iff] at e
+    cases e.1
+    exact List.mem_flatMap.mpr ⟨_, ha, List.mem_flatMap.mpr ⟨x, hx, List.mem_map.mpr ⟨y, hy, rfl⟩⟩⟩
+
+/-- Exact bindings can never bypass the more general escape analysis. -/
+theorem CompositeDef.forwarding_subset (c : CompositeDef) :
+    c.forwardingEdges ⊆ collectEscapeEdgesRegion c.body := by
+  have atNode (n : IRNode) : n.instantiateForwarding ⊆ instantiateAliases n := by
+    intro p hp
+    simp only [IRNode.instantiateForwarding] at hp
+    split at hp
+    · contradiction
+    rename_i valid
+    simp only [aliasSlotsValid, OpSchema.validElements, Bool.not_eq_true', Bool.not_eq_false, Bool.and_eq_true,
+      List.all_eq_true, List.contains_iff_mem] at valid
+    simp only [instantiateAliases]
+    cases e : n.elements with
+    | some a =>
+      simp only [e] at hp; dsimp only
+      have ha := (Option.filter_eq_some_iff.mp e).1
+      obtain ⟨⟨⟨ok, _⟩, _⟩, _⟩ := valid
+      rw [ha] at ok
+      simp only [Option.all_some, Bool.and_eq_true, List.all_eq_true, List.contains_iff_mem] at ok
+      obtain ⟨a, h, he⟩ := List.mem_flatMap.mp hp
+      exact List.mem_flatMap.mpr ⟨a, ok.2 _ h, he⟩
+    | none =>
+      simp only [e] at hp; dsimp only
+      obtain ⟨a, ha, h⟩ := List.mem_filterMap.mp hp
+      split at h <;> try contradiction
+      cases h
+      refine List.mem_flatMap.mpr ⟨a, (valid.2 a ha).1.1, ?_⟩
+      simp_all only [Option.getD_some, List.flatMap_cons, List.flatMap_nil, List.map_cons, List.map_nil,
+        List.append_nil, List.mem_singleton]
+  have nodes (ns : List IRNode) : ns.flatMap IRNode.instantiateForwarding ⊆ collectEscapeEdgesNodes ns := by
+    induction ns with
+    | nil => exact List.nil_subset _
+    | cons n ns ih =>
+      rw [List.flatMap_cons, collectEscapeEdgesNodes]
+      intro p hp
+      rw [List.mem_append, List.mem_append, List.mem_append]
+      exact (List.mem_append.mp hp).imp (fun h => .inl (.inl (atNode n h))) (fun h => ih h)
+  have blocks (bs : List IRBlock) : (bs.flatMap fun b => b.nodes.flatMap IRNode.instantiateForwarding)
+      ⊆ collectEscapeEdgesBlocks bs := by
+    induction bs with
+    | nil => exact List.nil_subset _
+    | cons b bs ih =>
+      cases b
+      rw [List.flatMap_cons, collectEscapeEdgesBlocks]
+      intro p hp
+      exact List.mem_append.mpr ((List.mem_append.mp hp).imp (fun h => nodes _ h) (fun h => ih h))
+  intro p hp
+  simp only [CompositeDef.forwardingEdges] at hp
+  split at hp
+  · contradiction
+  rw [collectEscapeEdgesRegion]
+  exact List.mem_append_right _ (blocks _ (List.mem_filter.mp hp).1)
+
+theorem CompositeDef.escaping_origin (c : CompositeDef) (seeds : List ValueId) {v : ValueId}
+    (h : Escapes (collectEscapeEdgesRegion c.body) seeds v) :
+    Escapes (collectEscapeEdgesRegion c.body) seeds (forwardingOrigin c.forwardingEdges v) := by
+  generalize hw : forwardingOrigin c.forwardingEdges v = w
+  have p := forwardingOrigin_path c.forwardingEdges v
+  rw [hw] at p
+  clear hw
+  induction p with
+  | seed hv => simp at hv; subst hv; exact h
+  | step he _ ih => exact .step (c.forwarding_subset he) ih
+
+private theorem forwarding_path (b : CompositeBoundary) (p : EffectProjection)
+    (es edges : List (ValueId × ValueId)) (i j : Nat)
+    (hb : p.boundary = { b with results := b.results.map (Prod.map id (List.map (forwardingOrigin es))) })
+    (h : ⟨i, j⟩ ∈ p.forwarding (boundaryAliases b edges)) :
+    ∃ r o v w, b.results[i]? = some (r, [v]) ∧ b.operands[j]? = some (o, [w]) ∧
+      Escapes es [v] w := by
+  obtain ⟨ha, he⟩ := List.mem_filter.mp h
+  obtain ⟨⟨r, rs⟩, ⟨o, os⟩, hr, ho, _⟩ := (mem_boundaryAliases_iff _ _ i j).mp ha
+  simp only [hb, List.getElem?_map, hr, ho, Option.map_some, Prod.map, id_eq] at he
+  match rs, os with
+  | [v], [w] =>
+    simp only [List.map_cons, List.map_nil, Bool.and_eq_true, beq_iff_eq] at he
+    rw [← he.1.2] at ho
+    exact ⟨_, _, _, _, hr, ho, forwardingOrigin_path _ _⟩
+  | [], _ | _ :: _ :: _, _ | [_], [] | [_], _ :: _ :: _ => simp at he
+
+/-- Both singleton slots and individual elements trace real direct bindings. -/
+theorem synth_forwarding (c : CompositeDef) (rounds i j : Nat)
+    (h : ⟨i, j⟩ ∈ (deriveComposite c rounds).schema.mechanisms.effect.forwarding) :
+    ∃ r o v w, c.boundary.results[i]? = some (r, [v]) ∧ c.boundary.operands[j]? = some (o, [w]) ∧
+      Escapes c.forwardingEdges [v] w :=
+  forwarding_path c.boundary c.effectProjection _ (collectEscapeEdgesRegion c.body) i j rfl h
+
+theorem synth_element_forwarding (c : CompositeDef) (rounds i j : Nat) (e : ElementBindings)
+    (he : (deriveComposite c rounds).schema.mechanisms.effect.elements = some e)
+    (h : ⟨i, j⟩ ∈ e.forwarding) :
+    ∃ r o v w, c.boundary.elements.results[i]? = some (r, [v]) ∧
+      c.boundary.elements.operands[j]? = some (o, [w]) ∧ Escapes c.forwardingEdges [v] w := by
+  change c.elementBindings (collectEscapeEdgesRegion c.body) = some e at he
+  unfold CompositeDef.elementBindings at he
+  dsimp only at he
+  split at he
+  · contradiction
+  cases he
+  exact forwarding_path c.boundary.elements { c.effectProjection with boundary := c.effectProjection.boundary.elements }
+    c.forwardingEdges (collectEscapeEdgesRegion c.body) i j
+    (c.boundary.elements_mapResults (forwardingOrigin c.forwardingEdges)) h
+
 /-- **Theorem 3c (Family 4 — Conservative Effect & Escape Soundness)**:
     1. Unknown effects in the body are never falsely eliminated to `known`;
-    2. Every effect on a non-local or escaping value is preserved;
+    2. Every non-local or escaping effect survives projection onto the boundary;
     3. If all effects target strictly local non-escaping allocations, the
        synthesized composite achieves `NoMemoryEffect` (`effects = .known []`);
     4. MLIR `Pure` holds iff BOTH `NoMemoryEffect` (`effects = .known []`) AND
@@ -342,31 +485,42 @@ theorem synth_symbol_scoping_sound (c : CompositeDef) (rounds : Nat := 8) :
 theorem synth_effects_unknown_preserved (c : CompositeDef) (rounds : Nat := 8)
     (hunk : effectiveEffectsRegion c.body = .unknown) :
     (deriveComposite c rounds).schema.mechanisms.effect.effects = .unknown := by
-  simp only [deriveComposite, hunk, eliminateLocalEffects]
+  simp only [deriveComposite, CompositeDef.effectSummary, hunk, eliminateLocalEffects, exportEffects]
 
 theorem synth_effects_escaping_preserved (c : CompositeDef) (rounds : Nat := 8)
     (rawEs netEs : List EffectInstance)
     (hraw : effectiveEffectsRegion c.body = .known rawEs)
     (hnet : (deriveComposite c rounds).schema.mechanisms.effect.effects = .known netEs)
     (e : EffectInstance) (he : e ∈ rawEs)
-    (hkeep : match e.target with
+    (hkeep : match effectOrigin c.effectProjection.edges e with
              | .val v => !(deriveComposite c rounds).localAllocs.contains v ∨
                           (deriveComposite c rounds).escapingVals.contains v
              | _      => True) :
-    e ∈ netEs := by
-  simp only [deriveComposite, hraw] at hnet hkeep
-  exact eliminateLocalEffects_preserves_escaping rawEs _ _ e he hkeep netEs hnet
+    c.effectProjection.publish e ∈ netEs := by
+  let d := deriveComposite c rounds
+  have h : exportEffects c.effectProjection (eliminateLocalEffects (.known rawEs) d.localAllocs
+      d.escapingVals c.effectProjection.edges) = .known netEs := by rw [← hraw]; exact hnet
+  cases hlocal : eliminateLocalEffects (.known rawEs) d.localAllocs d.escapingVals c.effectProjection.edges with
+  | unknown => rw [hlocal] at h; contradiction
+  | known es =>
+    rw [hlocal] at h
+    have he' := eliminateLocalEffects_preserves_escaping rawEs d.localAllocs d.escapingVals e he hkeep es hlocal
+    rw [← EffectSet.known.inj h]
+    exact List.mem_map.mpr ⟨e, he', rfl⟩
 
 theorem synth_effects_all_local_noMemEffect (c : CompositeDef) (rounds : Nat := 8)
     (rawEs : List EffectInstance)
     (hraw : effectiveEffectsRegion c.body = .known rawEs)
     (hall : ∀ e ∈ rawEs, ∃ v,
-      e.target = .val v ∧
+      effectOrigin c.effectProjection.edges e = .val v ∧
       (deriveComposite c rounds).localAllocs.contains v = true ∧
       (deriveComposite c rounds).escapingVals.contains v = false) :
     (deriveComposite c rounds).schema.mechanisms.effect.effects = .known [] := by
-  simp only [deriveComposite, hraw] at hall ⊢
-  exact eliminateLocalEffects_all_local_pure rawEs _ _ hall
+  let d := deriveComposite c rounds
+  change exportEffects c.effectProjection (eliminateLocalEffects (effectiveEffectsRegion c.body)
+    d.localAllocs d.escapingVals c.effectProjection.edges) = .known []
+  rw [hraw, eliminateLocalEffects_all_local_pure rawEs _ _ hall]
+  rfl
 
 theorem synth_pure_iff (c : CompositeDef) (rounds : Nat := 8) :
     (deriveComposite c rounds).schema.mechanisms.effect.isPure = true ↔
@@ -404,17 +558,36 @@ theorem synth_sameOperandsAndResultType_sound (c : CompositeDef) (rounds : Nat :
   simp only [deriveComposite, Bool.and_eq_true] at hsame
   exact allVarsTermEq_sound ρ _ _ hsat hsame.2
 
-private theorem if_bool_some_eq_some {α : Type} {b : Bool} {a x : α}
-    (h : (if b = true then some a else none) = some x) : b = true := by
-  cases b
-  · simp at h
-  · rfl
+/-- Every inferred slot, at its actual index, is determined by the operand
+    types in all models. This does not require a registered interface. -/
+theorem synth_inferableResultSlot_at (c : CompositeDef) (rounds : Nat := 8)
+    (idx : Nat)
+    (hidx : idx ∈ (deriveComposite c rounds).schema.mechanisms.algebraic.inferableResultSlots) :
+    ∃ pair, c.boundary.results[idx]? = some pair ∧ ∃ rv, pair.1.elemVar? = some rv ∧
+      ∀ ρ₁ ρ₂,
+        satCore ρ₁ (deriveComposite c rounds).schema.formula.core →
+        satCore ρ₂ (deriveComposite c rounds).schema.formula.core →
+        (∀ ov ∈ c.boundary.operands.filterMap (fun p => p.1.elemVar?), ρ₁.tVal ov = ρ₂.tVal ov) →
+        ρ₁.tVal rv = ρ₂.tVal rv := by
+  simp only [deriveComposite, detectInferableResults, List.mem_filterMap] at hidx
+  obtain ⟨⟨pair, i⟩, mem, found⟩ := hidx
+  obtain ⟨_, lt, eq⟩ := List.mem_zipIdx mem
+  simp only [Nat.zero_add, Nat.sub_zero] at lt eq
+  simp only [Option.bind_eq_some_iff, Option.ite_none_right_eq_some, Option.some.injEq,
+    Option.isSome_iff_exists] at found
+  obtain ⟨rv, elem, ⟨src, hs⟩, rfl⟩ := found
+  refine ⟨pair, by rw [List.getElem?_eq_getElem lt, eq], rv, elem, ?_⟩
+  intro ρ δ hρ hδ same
+  have a := resultTypeSource_sound _ _ _ _ hs ρ hρ
+  have b := resultTypeSource_sound _ _ _ _ hs δ hδ
+  cases src with
+  | inl t => exact Eq.trans a (Eq.symm b)
+  | inr v =>
+    simp only [List.mem_map, Prod.mk.injEq] at a b
+    obtain ⟨_, ⟨_, hx, rfl, rfl⟩, eq₁⟩ := a
+    obtain ⟨_, ⟨_, _, rfl, rfl⟩, eq₂⟩ := b
+    exact eq₁.trans ((same _ hx).trans eq₂.symm)
 
-/-- **Theorem 3f (Family 6b — `InferTypeOpInterface` Functional Determinacy)**:
-    Whenever `idx` is synthesized in `inferableResultSlots`, the `idx`-th result
-    slot's type variable is functionally determined by the operand port types:
-    any two models `ρ₁, ρ₂` of the canonical formula that agree on all operand
-    port variables assign the exact same MLIR `Term` to result `idx`! -/
 theorem synth_inferableResultSlots_functional (c : CompositeDef) (rounds : Nat := 8)
     (idx : Nat)
     (hidx : idx ∈ (deriveComposite c rounds).schema.mechanisms.algebraic.inferableResultSlots) :
@@ -424,43 +597,8 @@ theorem synth_inferableResultSlots_functional (c : CompositeDef) (rounds : Nat :
         satCore ρ₂ (deriveComposite c rounds).schema.formula.core →
         (∀ ov ∈ c.boundary.operands.filterMap (fun p => p.1.elemVar?), ρ₁.tVal ov = ρ₂.tVal ov) →
         ρ₁.tVal rv = ρ₂.tVal rv := by
-  simp only [deriveComposite, detectInferableResults, List.mem_filterMap] at hidx
-  rcases hidx with ⟨⟨pair, i⟩, hmemZip, hopt⟩
-  have hmemRes : pair ∈ c.boundary.results := by
-    obtain ⟨_, hlt, heq⟩ := List.mem_zipIdx hmemZip
-    rw [heq]; exact List.getElem_mem (by omega)
-  cases hev : pair.1.elemVar? with
-  | none => rw [hev] at hopt; simp at hopt
-  | some rv =>
-      rw [hev] at hopt
-      dsimp only at hopt
-      have hcond := if_bool_some_eq_some hopt
-      refine ⟨pair, hmemRes, rv, hev, ?_⟩
-      intro ρ₁ ρ₂ hsat₁ hsat₂ hagrOp
-      simp only [deriveComposite] at hsat₁ hsat₂
-      simp only [Bool.or_eq_true] at hcond
-      cases hcond with
-      | inl heqOp =>
-          simp only [List.any_eq_true, Bool.or_eq_true, _root_.beq_iff_eq,
-            List.contains_iff_mem] at heqOp
-          rcases heqOp with ⟨ov, hovMem, (rfl | hm1) | hm2⟩
-          · exact hagrOp ov hovMem
-          · have h1 : ρ₁.tVal ov = ρ₁.tVal rv := hsat₁ _ hm1
-            have h2 : ρ₂.tVal ov = ρ₂.tVal rv := hsat₂ _ hm1
-            rw [← h1, ← h2]; exact hagrOp ov hovMem
-          · have h1 : ρ₁.tVal rv = ρ₁.tVal ov := hsat₁ _ hm2
-            have h2 : ρ₂.tVal rv = ρ₂.tVal ov := hsat₂ _ hm2
-            rw [h1, h2]; exact hagrOp ov hovMem
-      | inr hconst =>
-          have hd1 := lookupPortDomain_sound ρ₁ _ rv hsat₁
-          have hd2 := lookupPortDomain_sound ρ₂ _ rv hsat₂
-          cases hdom : lookupPortDomain (canonicalize c.extVars (compositeInlinedFormula c) rounds).formula.core rv with
-          | eqConst t₀ =>
-              rw [hdom] at hd1 hd2
-              simp only [satTermC] at hd1 hd2
-              rw [hd1, hd2]
-          | any | base _ _ | param _ _ _ | listOf _ _ | intVal _ | var _ _ | allOf _ | anyOf _ =>
-              rw [hdom] at hconst; simp at hconst
+  obtain ⟨p, hp, h⟩ := synth_inferableResultSlot_at c rounds idx hidx
+  exact ⟨p, List.mem_of_getElem? hp, h⟩
 
 -- ============================================================================
 -- Theorem 4: Multi-Level Structural Well-Formedness Preservation
@@ -492,27 +630,72 @@ theorem wellformedness_implies_L1_L3_L4_L5 (c : CompositeDef)
 theorem diagnoseCompositeWF_sound (c : CompositeDef)
     (h : (diagnoseCompositeWF c).wellFormed = true) :
     checkCompositeWF c = true ∧ (diagnoseCompositeWF c).diagnostics = [] := by
-  simp only [diagnoseCompositeWF, Bool.and_eq_true, List.isEmpty_iff] at h
+  simp only [diagnoseCompositeWF, diagnoseDefinitionWF, Bool.and_eq_true, List.isEmpty_iff] at h
   exact h
 
 theorem diagnoseCompositeWF_verdict_reject_iff (c : CompositeDef) :
     (diagnoseCompositeWF c).verdict = .reject ↔ (diagnoseCompositeWF c).wellFormed = false := by
-  simp only [diagnoseCompositeWF]
+  simp only [diagnoseCompositeWF, diagnoseDefinitionWF]
   grind
 
 theorem diagnoseCompositeWF_verdict_unknown_iff (c : CompositeDef) :
     (diagnoseCompositeWF c).verdict = .unknown ↔
     (diagnoseCompositeWF c).wellFormed = true ∧
-      ((checkBoundaryOutputs c).unresolved = true ∨ regionHasOpaques c.body = true) := by
-  simp only [diagnoseCompositeWF]
+      ((checkBoundaryOutputs c).unresolved = true ∨ regionHasOpaques c.body = true ∨ c.hasPendingSymbols = true ∨
+        c.environmentVerdict ≠ .accept ∨ c.delegation.formula.opaques.isEmpty = false) := by
+  simp only [diagnoseCompositeWF, diagnoseDefinitionWF, List.map_map, Function.comp_def,
+    CompositeDef.environmentVerdict, UseEnvironment.check]
   grind
 
 theorem diagnoseCompositeWF_verdict_accept_iff (c : CompositeDef) :
     (diagnoseCompositeWF c).verdict = .accept ↔
     checkCompositeWF c = true ∧ (diagnoseCompositeWF c).diagnostics = [] ∧
-      (checkBoundaryOutputs c).unresolved = false ∧ regionHasOpaques c.body = false := by
-  simp only [diagnoseCompositeWF, ← List.isEmpty_iff]
+      (checkBoundaryOutputs c).unresolved = false ∧ regionHasOpaques c.body = false ∧ c.hasPendingSymbols = false ∧
+      c.environmentVerdict = .accept ∧ c.delegation.formula.opaques.isEmpty = true := by
+  simp only [diagnoseCompositeWF, diagnoseDefinitionWF, List.map_map, Function.comp_def,
+    CompositeDef.environmentVerdict, UseEnvironment.check, ← List.isEmpty_iff]
   grind
+
+theorem diagnoseCompositeWF_environment (c : CompositeDef) (h : (diagnoseCompositeWF c).verdict = .accept) :
+    ∀ q ∈ c.environmentUses, q.resolve c.boundary.environment = .accept := by
+  obtain ⟨_, _, _, _, _, env, _⟩ := (diagnoseCompositeWF_verdict_accept_iff c).mp h
+  exact fun _ hq => (Verdict.all_accept_iff _).mp env _ (List.mem_map_of_mem hq)
+
+/-- A table cannot discharge a lookup already owned by a child. If all
+    structural checks pass, this pending dependency forces an unknown verdict. -/
+theorem pending_symbol_wf_unknown (c : CompositeDef) (u : SymbolUseSpec)
+    (hu : u ∈ collectUnresolvedSymUsesBlocks [] c.body.blocks) (hp : u.scope?.isSome)
+    (hw : (diagnoseCompositeWF c).wellFormed = true) :
+    (diagnoseCompositeWF c).verdict = .unknown := by
+  apply (diagnoseCompositeWF_verdict_unknown_iff c).mpr
+  refine ⟨hw, Or.inr (Or.inr (Or.inl (List.any_eq_true.mpr ⟨u, ?_, hp⟩)))⟩
+  rw [collectUnresolvedSymUsesRegion]
+  split
+  · exact List.mem_filterMap.mpr ⟨u, hu, by simp [SymbolUseSpec.atTable?, hp]⟩
+  · exact hu
+
+/-- One witness realizes all exported property and range links together.
+    This statement concerns the original bindings, even after elimination. -/
+theorem synth_delegated_bindings (c : CompositeDef) (rounds : Nat) (𝒪 : ExtOracle) (ext : Env)
+    (h : (deriveComposite c rounds).schema.formula.ExistsAccepts c.extVars 𝒪 ext) :
+    ∃ ρ, Env.agreeOnExt c.extVars ext ρ ∧ (compositeInlinedFormula c).Accepts 𝒪 ρ ∧
+      (∀ x y, x ∈ c.extVars.tVars → .termEq x y ∈ c.delegation.formula.core →
+        ext.tVal x = ρ.tVal y) ∧
+      (∀ x y, x ∈ c.extVars.rVars → .rangeEq x y ∈ c.delegation.formula.core →
+        ext.rVal x = ρ.rVal y) := by
+  obtain ⟨ρ, ha, hs⟩ := (composite_inline_accepts_equiv c rounds 𝒪 ext).mp h
+  have links : satCore ρ c.delegation.formula.core := by
+    intro q hq
+    exact hs.1 q (by simp [compositeInlinedFormula, CompositeDef.bindingFormula, Formula.append, hq])
+  refine ⟨ρ, ha, hs, ?_, ?_⟩
+  · intro x y hx he
+    exact (ha.1 x hx).trans (links _ he)
+  · intro x y hx he
+    exact (ha.2.2 x hx).trans (links _ he)
+
+theorem diagnoseCompositeWF_bad_binding (c : CompositeDef) (h : c.delegation.errors ≠ []) :
+    (diagnoseCompositeWF c).verdict = .reject := by
+  simp [diagnoseCompositeWF, diagnoseDefinitionWF, h]
 
 /-- **Theorem 4b (Multi-Level Nesting — L3 Segment Preservation)**:
     Instantiating any derived composite schema `S := (deriveComposite c).schema`
@@ -550,17 +733,24 @@ theorem derived_node_L1_encapsulation (node : IRNode)
 
 /-- **Theorem 4d (Multi-Level Nesting — L4 Non-Terminator Safety)**:
     A derived composite schema has `isRegionBranchTerminator = false` and
-    preserves `c.boundary.successors`, so instantiating it as an interior node
-    never disturbs enclosing block terminators. -/
+    preserves the exported successor slots. A block terminator with CFG
+    successors is distinct from a region branch terminator. -/
 theorem derived_node_L4_non_branch_terminator (c : CompositeDef) (rounds : Nat := 8) :
     (deriveComposite c rounds).schema.mechanisms.flow.isRegionBranchTerminator = false ∧
     (deriveComposite c rounds).schema.successors = c.boundary.successors :=
   ⟨rfl, rfl⟩
 
-/-- **Theorem 3g (Family 7a — Synthesized `Bufferizable` Safety)**:
-    Whenever `deriveComposite` synthesizes `interfaces.isBufferizable = true`,
-    the composite has ZERO escaping external memory effects (`effects = .known []`),
-    guaranteeing no external read-after-write buffer conflicts. -/
+/-- Graph facts alone cannot establish an interface declaration. -/
+theorem synth_interface_declarations_unknown (c : CompositeDef) (rounds : Nat) :
+    ∀ p ∈ (deriveComposite c rounds).schema.mechanisms.interfaces.declarations,
+      p.2 = .unknown := by
+  intro p hp
+  simp only [InterfaceMech.declarations, deriveComposite, InterfaceMech.withFacts,
+    Option.isNone_some, Bool.false_and, Bool.false_eq_true, ↓reduceIte, List.mem_cons,
+    List.not_mem_nil, or_false] at hp
+  rcases hp with rfl | rfl | rfl <;> rfl
+
+/-- The legacy bufferization flag certifies empty external effects only. -/
 theorem synth_bufferizable_no_external_effects (c : CompositeDef) (rounds : Nat := 8)
     (hbuf : (deriveComposite c rounds).schema.mechanisms.interfaces.isBufferizable = true) :
     (deriveComposite c rounds).schema.mechanisms.effect.effects = .known [] := by
@@ -574,7 +764,7 @@ theorem synth_bufferizable_no_external_effects (c : CompositeDef) (rounds : Nat 
       | nil => rfl
       | cons _ _ => rw [he] at hbuf; simp [EffectSet.isEmpty] at hbuf
 
-/-- **Theorem 3h (Family 7b — Synthesized `DestinationStyle` Contract Soundness)**:
+/-- The legacy destination flag certifies trailing type equalities.
     Whenever `deriveComposite` synthesizes `interfaces.isDestinationStyle = true`,
     the composite has `results.length > 0`, `operands.length ≥ results.length`, and
     in EVERY model `ρ` of the canonical formula, each trailing `outs` operand slot
@@ -587,7 +777,7 @@ theorem synth_destinationStyle_sound (c : CompositeDef) (rounds : Nat := 8)
     ∀ pair ∈ (c.boundary.operands.drop (c.boundary.operands.length - c.boundary.results.length)).zip c.boundary.results,
       ∃ ov rv, pair.1.1.elemVar? = some ov ∧ pair.2.1.elemVar? = some rv ∧
         ρ.tVal ov = ρ.tVal rv := by
-  simp only [deriveComposite, Bool.and_eq_true, Bool.not_eq_true',
+  simp only [deriveComposite, InterfaceMech.withFacts, Bool.and_eq_true, Bool.not_eq_true',
     List.isEmpty_eq_false_iff, decide_eq_true_eq, List.all_eq_true] at hdps
   rcases hdps with ⟨⟨hne, hge⟩, hall⟩
   refine ⟨List.length_pos_iff.mpr hne, hge, ?_⟩
@@ -604,16 +794,13 @@ theorem synth_destinationStyle_sound (c : CompositeDef) (rounds : Nat := 8)
           simp only [deriveComposite] at hsat
           exact coreTermVarsEq_sound ρ _ ov rv hsat hp
 
-/-- **Theorem 3i (Family 7c — Synthesized `InferShapedType` Completeness)**:
-    Whenever `deriveComposite` synthesizes `interfaces.isInferShapedType = true`,
-    the composite has non-empty results and every single result index is certified
-    functionally inferable from operand types. -/
+/-- The legacy inference flag records that every result slot was inferred. -/
 theorem synth_inferShapedType_sound (c : CompositeDef) (rounds : Nat := 8)
     (hinf : (deriveComposite c rounds).schema.mechanisms.interfaces.isInferShapedType = true) :
     c.boundary.results.length > 0 ∧
     (deriveComposite c rounds).schema.mechanisms.algebraic.inferableResultSlots.length =
       c.boundary.results.length := by
-  simp only [deriveComposite, Bool.and_eq_true, Bool.not_eq_true',
+  simp only [deriveComposite, InterfaceMech.withFacts, Bool.and_eq_true, Bool.not_eq_true',
     List.isEmpty_eq_false_iff, _root_.beq_iff_eq] at hinf
   exact ⟨List.length_pos_iff.mpr hinf.1, hinf.2⟩
 
@@ -627,19 +814,35 @@ theorem synth_inferShapedType_sound (c : CompositeDef) (rounds : Nat := 8)
 #print axioms principal_unsat_sound
 #print axioms principal_signature_maximal
 #print axioms synth_isolatedFromAbove_iff
+#print axioms pending_symbol_no_fallback
+#print axioms pending_symbol_wf_unknown
 #print axioms synth_symbol_scoping_sound
+#print axioms mem_computeEscapingValues_iff
+#print axioms mem_boundaryAliases_iff
+#print axioms synth_alias_escape
+#print axioms forwardingOrigin_path
+#print axioms CompositeDef.forwarding_subset
+#print axioms CompositeDef.escaping_origin
+#print axioms synth_element_forwarding
+#print axioms synth_forwarding
+#print axioms synth_effects_unknown_preserved
 #print axioms synth_effects_escaping_preserved
 #print axioms synth_effects_all_local_noMemEffect
 #print axioms synth_pure_iff
 #print axioms synth_sameOperandsAndResultType_sound
+#print axioms synth_inferableResultSlot_at
 #print axioms synth_inferableResultSlots_functional
 #print axioms wellformedness_implies_L1_L3_L4_L5
+#print axioms synth_delegated_bindings
+#print axioms diagnoseCompositeWF_bad_binding
 #print axioms diagnoseCompositeWF_sound
 #print axioms diagnoseCompositeWF_verdict_accept_iff
+#print axioms diagnoseCompositeWF_environment
 #print axioms diagnoseCompositeWF_verdict_reject_iff
 #print axioms diagnoseCompositeWF_verdict_unknown_iff
 #print axioms lookupSymbolPath_nested_private_hidden
 #print axioms derived_node_preserves_L3
+#print axioms synth_interface_declarations_unknown
 #print axioms synth_bufferizable_no_external_effects
 #print axioms synth_destinationStyle_sound
 #print axioms synth_inferShapedType_sound

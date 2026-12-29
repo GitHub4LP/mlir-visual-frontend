@@ -56,6 +56,7 @@ def builtinTensorShapedModel : ShapedTypeModel where
   dialect := "builtin"
   name    := "tensor"
   getShape?
+    | .ctor "builtin" "tensor" (.ctor "builtin" "unranked" [] :: _ :: _) => some none
     | .ctor "builtin" "tensor" (sh :: _ :: _) =>
         (unwrapShapeTerm? sh).map some
     | _ => none
@@ -90,6 +91,7 @@ def builtinMemRefShapedModel : ShapedTypeModel where
   dialect := "builtin"
   name    := "memref"
   getShape?
+    | .ctor "builtin" "memref" (.ctor "builtin" "unranked" [] :: _ :: _) => some none
     | .ctor "builtin" "memref" (sh :: _ :: _) =>
         (unwrapShapeTerm? sh).map some
     | _ => none
@@ -102,18 +104,22 @@ def builtinMemRefShapedModel : ShapedTypeModel where
     | _, _, _ => none
 
 /-- Builtin `vector` implementation of `ShapedTypeInterface`.
-    Supports `builtin.vector [shape, elemTy, ...scalable]`. -/
+    Supports the bridge layout [dimensions, scalable flags, element] and legacy shape terms. -/
 def builtinVectorShapedModel : ShapedTypeModel where
   dialect := "builtin"
   name    := "vector"
   getShape?
+    | .ctor "builtin" "vector" [.list dims, .list _, _] => some (some dims)
     | .ctor "builtin" "vector" (sh :: _ :: _) =>
         (unwrapShapeTerm? sh).map some
     | _ => none
   getElementType?
+    | .ctor "builtin" "vector" [.list _, .list _, elem] => some elem
     | .ctor "builtin" "vector" (_ :: elem :: _) => some elem
     | _ => none
   cloneWith?
+    | .ctor "builtin" "vector" [.list _, .list scalable, _], some dims, newElem =>
+        some (Term.vectorTy dims scalable newElem)
     | .ctor "builtin" "vector" (_ :: _ :: rest), some dims, newElem =>
         some (.ctor "builtin" "vector" (wrapShapeTerm dims :: newElem :: rest))
     | _, _, _ => none
@@ -189,7 +195,11 @@ theorem builtinVector_shaped_roundtrip (sh : Term) (elem newElem : Term)
         builtinVectorShapedModel.getShape? cloned = some (some dims) ∧
         builtinVectorShapedModel.getElementType? cloned = some newElem
     | none => False := by
-  simp [builtinVectorShapedModel, wrapShapeTerm, unwrapShapeTerm?]
+  cases sh <;> try exact ⟨rfl, rfl⟩
+  cases elem <;> try exact ⟨rfl, rfl⟩
+  cases rest with
+  | nil => exact ⟨rfl, rfl⟩
+  | cons _ tail => cases tail <;> exact ⟨rfl, rfl⟩
 
 /-- Registering an `ExternalModel` for a new dialect preserves all existing lookups for other dialects. -/
 theorem shapedRegistry_register_preserves_other (reg : ShapedTypeRegistry) (m : ShapedTypeModel)
@@ -552,71 +562,6 @@ theorem valueBound_satisfiable_bounds_ordered (ρ : VarId → Int) (val : Int)
   rcases h with ⟨hlo, hhi, _⟩
   exact Int.le_trans hlo hhi
 
--- ============================================================================
--- 7. Generic `DialectExtension` Registry & `DataLayoutSpec` (`DLTI`)
--- ============================================================================
-
-/-- Generic open `DialectInterface` / `DialectExtension` registry parameterized over any
-    interface model type `M` (generalizing `ShapedTypeRegistry` to arbitrary MLIR interfaces). -/
-structure InterfaceRegistry (M : Type) where
-  entries : List ((DialectName × CtorName) × M)
-
-def InterfaceRegistry.empty {M : Type} : InterfaceRegistry M := ⟨[]⟩
-
-def InterfaceRegistry.registerExtension {M : Type} (reg : InterfaceRegistry M)
-    (d : DialectName) (n : CtorName) (model : M) : InterfaceRegistry M :=
-  ⟨((d, n), model) :: reg.entries⟩
-
-def InterfaceRegistry.lookup? {M : Type} (reg : InterfaceRegistry M)
-    (d : DialectName) (n : CtorName) : Option M :=
-  (reg.entries.find? (fun kv => kv.1.1 == d && kv.1.2 == n)).map (·.2)
-
-/-- **Theorem (`DialectExtension` Non-Interference)**:
-    Attaching an external interface model to `(d₁, n₁)` preserves all existing interface
-    implementations for every distinct `(d₂, n₂)`. -/
-theorem interfaceRegistry_register_preserves_other {M : Type} (reg : InterfaceRegistry M)
-    (d₁ n₁ d₂ n₂ : String) (model : M)
-    (hne : (d₁ == d₂ && n₁ == n₂) = false) :
-    (reg.registerExtension d₁ n₁ model).lookup? d₂ n₂ = reg.lookup? d₂ n₂ := by
-  simp [InterfaceRegistry.registerExtension, InterfaceRegistry.lookup?, hne]
-
-/-- MLIR `DataLayoutSpecInterface` (`dlti.dl_spec`) entry for a type key. -/
-structure DataLayoutEntry where
-  typeKey            : Term
-  sizeInBits         : Nat
-  abiAlignment       : Nat
-  preferredAlignment : Nat
-  deriving DecidableEq, Repr
-
-def DataLayoutEntry.isValid (e : DataLayoutEntry) : Bool :=
-  decide (0 < e.abiAlignment) && decide (e.abiAlignment ≤ e.preferredAlignment)
-
-structure DataLayoutSpec where
-  entries : List DataLayoutEntry
-  deriving DecidableEq, Repr
-
-def DataLayoutSpec.isValid (dl : DataLayoutSpec) : Bool :=
-  dl.entries.all DataLayoutEntry.isValid
-
-def DataLayoutSpec.lookup? (dl : DataLayoutSpec) (ty : Term) : Option DataLayoutEntry :=
-  dl.entries.find? (fun e => e.typeKey == ty)
-
-/-- **Theorem (`DataLayout` Alignment Well-Formedness)**:
-    In any valid `DataLayoutSpec`, every looked-up entry has strictly positive `abiAlignment`
-    and `abiAlignment ≤ preferredAlignment`. -/
-theorem dataLayout_valid_alignment_le (dl : DataLayoutSpec) (ty : Term) (e : DataLayoutEntry)
-    (hvalid : dl.isValid = true)
-    (hfind : dl.lookup? ty = some e) :
-    0 < e.abiAlignment ∧ e.abiAlignment ≤ e.preferredAlignment := by
-  unfold DataLayoutSpec.isValid at hvalid
-  simp only [List.all_eq_true] at hvalid
-  unfold DataLayoutSpec.lookup? at hfind
-  have hmem : e ∈ dl.entries := List.mem_of_find?_eq_some hfind
-  have he := hvalid e hmem
-  unfold DataLayoutEntry.isValid at he
-  simp only [Bool.and_eq_true, decide_eq_true_eq] at he
-  exact he
-
 -- Axiom audit for Interface.lean (all must depend ONLY on [propext, Classical.choice, Quot.sound])
 #print axioms builtinTensor_shaped_roundtrip
 #print axioms builtinMemRef_shaped_roundtrip
@@ -632,7 +577,5 @@ theorem dataLayout_valid_alignment_le (dl : DataLayoutSpec) (ty : Term) (e : Dat
 #print axioms checkLoopLikeContract_sound
 #print axioms checkBranchForwarding_sound
 #print axioms valueBound_satisfiable_bounds_ordered
-#print axioms interfaceRegistry_register_preserves_other
-#print axioms dataLayout_valid_alignment_le
 
 end Essence

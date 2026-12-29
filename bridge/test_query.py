@@ -10,7 +10,140 @@ import copy
 import unittest
 
 from mlir_ir_bridge import parse_mlir_func
-from ods_to_essence import EssenceKernel, load_upstream_dialects
+from ods_to_essence import (
+    EssenceKernel, ie_const, ie_var, load_upstream_dialects, tc_any, tc_eq_const, tc_int_val, tc_param,
+    term_atom, term_int,
+)
+
+
+class BoundaryContractTests(unittest.TestCase):
+    kernel = EssenceKernel()
+
+    @staticmethod
+    def slot(v):
+        return dict(name=v, elemVar=v, rangeVar="r" + v, variadicity="single")
+
+    @staticmethod
+    def width(v, expr):
+        domain = tc_param("builtin", "int", [tc_int_val(expr), tc_eq_const(term_atom("str", value="signless"))])
+        return dict(kind="termSat", var=v, constraint=domain)
+
+    @staticmethod
+    def rel(op, lhs, rhs):
+        return dict(kind="intRel", cmp=op, lhs=lhs, rhs=rhs)
+
+    def ordered(self, relation="lt", node="n", pins=()):
+        i, j = ie_var("i"), ie_var("j")
+        core = [self.width("a", i), self.width("b", j), dict(kind="termEq", lhs="out", rhs="a"),
+                self.rel("le", ie_const(1), i), self.rel("le", ie_const(1), j)]
+        if relation in ("gt", "ge"):
+            core.append(self.rel("lt" if relation == "gt" else "le", j, i))
+        elif relation != "free":
+            core.append(self.rel(relation, i, j))
+        op = dict(dialect="ex", name=relation, formula=dict(core=core, opaques=[]),
+                  operands=[self.slot("a"), self.slot("b")], results=[self.slot("out")])
+        n = dict(id=node, schema=op, operandVals=[["%a"], ["%b"]], resultVals=[["%r"]])
+        boundary = dict(operands=[dict(slot=self.slot("p"), vals=["%a"]), dict(slot=self.slot("q"), vals=["%b"])],
+                        results=[dict(slot=self.slot("r"), vals=["%r"])], regionKind="graphRegion",
+                        inputTypes=[[v, term_int(w)] for v, w in zip(("%a", "%b"), pins)])
+        body = dict(kind="graphRegion", id="body", blocks=[dict(id="entry", args=["%a", "%b"], nodes=[n])])
+        return dict(dialect="ex", name="composite_" + op["name"], boundary=boundary, body=body)
+
+    def test_order_is_part_of_the_contract(self):
+        # Two integer widths stand in exactly one of three orders.
+        orders = {"lt": {-1}, "le": {-1, 0}, "eq": {0}, "ne": {-1, 1}, "gt": {1},
+                  "ge": {0, 1}, "free": {-1, 0, 1}}
+        for a, source in orders.items():
+            for b, target in orders.items():
+                for node in ("n", "fresh"):
+                    with self.subTest(lhs=a, rhs=b, node=node):
+                        report = self.kernel.check_rewrite(self.ordered(a), self.ordered(b, node))
+                        self.assertEqual(report["valid"], source <= target)
+                        self.assertEqual(report["verdict"], "accept" if source <= target else "reject")
+
+    def test_inconsistent_replacement_is_not_committed(self):
+        host, a, b = self.ordered(pins=(8, 16)), self.ordered(), self.ordered("gt")
+        self.assertFalse(self.kernel.derive(host)["unsat"])
+        self.assertTrue(self.kernel.derive(self.ordered("gt", pins=(8, 16)))["unsat"])
+        once = self.kernel.apply_rewrite(host, a, b, block_idx=0, start_idx=0, end_idx=1,
+                                         operand_vals=["%a", "%b"], result_vals=["%r"])
+        self.assertFalse(once["applied"])
+        self.assertIsNone(once["rewrittenHost"])
+        loop = self.kernel.greedy_rewrite(host, [dict(name="flip", lhs=a, rhs=b)], enable_dce=False)
+        self.assertEqual(loop["stepsApplied"], 0)
+        self.assertFalse(self.kernel.derive(loop["host"])["unsat"])
+
+    def test_symbolic_reuse_preserves_width_order_and_opaque_arguments(self):
+        body = self.ordered()
+        caller = self.ordered(node="call")
+        caller["body"]["blocks"][0]["nodes"][0]["schema"] = self.kernel.derive(body)["schema"]
+        report = self.kernel.inline(caller, [(body, [])], None)
+        self.assertEqual(report["pathVerdict"], "accept")
+        self.assertTrue(report["forward"]["valid"] and report["reverse"]["valid"])
+
+        def declared(node, dep):
+            g = self.ordered(node=node)
+            g["body"]["blocks"][0]["nodes"][0]["schema"]["formula"]["opaques"] = [
+                dict(id="example.predicate", termDeps=[], intDeps=[ie_var(dep)], rangeDeps=[])
+            ]
+            return self.kernel.derive(g)["schema"]
+
+        original = declared("n", "i")
+        self.assertEqual(self.kernel.refine(original, declared("fresh", "i"))["verdict"], "accept")
+        self.assertEqual(self.kernel.refine(original, declared("fresh", "j"))["verdict"], "unknown")
+
+    def test_unproved_rule_and_specialized_window(self):
+        def restricted(pins):
+            g = self.ordered(pins=pins)
+            op = g["body"]["blocks"][0]["nodes"][0]["schema"]
+            op["name"] = "restricted"
+            op["formula"]["core"].append(self.rel("ne", ie_var("i"), ie_const(8)))
+            return g
+
+        site = dict(block_idx=0, start_idx=0, end_idx=1, operand_vals=["%a", "%b"], result_vals=["%r"])
+        general = self.ordered()
+        unknown = self.kernel.apply_rewrite(general, general, restricted(()), **site)
+        self.assertFalse(unknown["applied"])
+        self.assertEqual(unknown["pathVerdict"], "unknown")
+
+        lhs, rhs = self.ordered(pins=(9, 16)), restricted((9, 16))
+        self.assertEqual(self.kernel.check_rewrite(lhs, rhs)["verdict"], "accept")
+        self.assertEqual(self.kernel.check_rewrite(self.ordered(pins=(8, 16)), restricted((8, 16)))["verdict"],
+                         "reject")
+        for pins, expected in [((), False), ((8, 16), False), ((9, 16), True)]:
+            host = self.ordered(pins=pins)
+            once = self.kernel.apply_rewrite(host, lhs, rhs, **site)
+            greedy = self.kernel.greedy_rewrite(host, [dict(name="specialized", lhs=lhs, rhs=rhs)], enable_dce=False)
+            self.assertEqual(once["applied"], expected)
+            self.assertEqual(greedy["stepsApplied"], int(expected))
+        wrong = {**site, "operand_vals": ["%b", "%a"]}
+        self.assertFalse(self.kernel.apply_rewrite(lhs, lhs, rhs, **wrong)["applied"])
+
+    def test_unresolved_wiring_is_not_a_model(self):
+        w = ie_var("w")
+        square = self.rel("eq", dict(kind="mul", lhs=w, rhs=w), ie_const(2))
+        src = dict(dialect="ex", name="source", formula=dict(core=[self.width("v", w), square], opaques=[]),
+                   results=[self.slot("v")])
+        dst = dict(dialect="ex", name="sink", operands=[self.slot("v")])
+        rep = self.kernel.connectable(src, 0, dst, 0)
+        self.assertFalse(rep["hasOpaques"])
+        self.assertNotEqual(rep["verdict"], "accept")
+
+    def test_connectability_needs_a_model(self):
+        k = ie_var("k")
+        scaled = dict(kind="mul", lhs=ie_const(2), rhs=k)
+        odd = dict(kind="add", lhs=scaled, rhs=ie_const(1))
+
+        def port(expr, side):
+            core = [self.width("v", ie_var("w")), self.rel("le", ie_const(1), k),
+                    self.rel("eq", ie_var("w"), expr)]
+            return dict(dialect="ex", name=side, formula=dict(core=core, opaques=[]), **{side: [self.slot("v")]})
+
+        for expr in (scaled, odd):
+            a = port(expr, "results")
+            self.assertEqual(self.kernel.connectable(a, 0, port(expr, "operands"), 0)["verdict"], "accept")
+            b = port(odd if expr == scaled else scaled, "operands")
+            self.assertEqual(self.kernel.connectable(a, 0, b, 0)["verdict"], "reject")
 
 
 class QueryEndToEndTests(unittest.TestCase):
@@ -129,6 +262,26 @@ class QueryEndToEndTests(unittest.TestCase):
         self.assertFalse(rep["refines"], "Omitting cross-port equality must fail refinement")
         dims = {v["dimension"] for v in rep["violations"]}
         self.assertIn("relations", dims)
+
+    def test_shared_integer_witness_across_ports(self) -> None:
+        def schema(a, b):
+            def domain(slot, width):
+                if isinstance(width, int):
+                    tc = tc_eq_const(term_int(width))
+                else:
+                    tc = tc_param("builtin", "int", [tc_int_val(ie_var(width)), tc_any()])
+                return {"kind": "termSat", "var": slot["elemVar"], "constraint": tc}
+
+            sc = self.schemas["arith.extsi"]
+            core = [domain(sc["operands"][0], a), domain(sc["results"][0], b)]
+            return {**sc, "formula": {"core": core, "opaques": []}}
+
+        shared = schema("w", "w")
+        for a, b in [(8, 8), (8, 16), ("a", "a"), ("a", "b"), ("w", "b")]:
+            with self.subTest(a=a, b=b):
+                rep = self.kernel.refine(schema(a, b), shared)
+                self.assertEqual(rep["refines"], a == b)
+                self.assertTrue(self.kernel.refine(schema(a, b), schema("x", "y"))["refines"])
 
     def test_07_connectable_single_to_variadic_slot(self) -> None:
         """Single result -> variadic operand slot: arith.addf -> memref.load.indices rejected;

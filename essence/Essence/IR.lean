@@ -1,6 +1,7 @@
 import Batteries.Data.List.Lemmas
 import Essence.Term
 import Essence.Verdict
+import Essence.Environment
 
 /-!
 # MLIR Essence Metamodel — Complete IR Ontology, Mechanism Families & Interaction Laws (`Essence.IR`)
@@ -66,7 +67,7 @@ structure PropertySlot where
   required   : Bool := true
   defaultVal : Option Term := none
   termVar    : VarId
-  deriving Repr
+  deriving DecidableEq, Repr
 
 structure RegionSlot where
   name               : String
@@ -163,7 +164,9 @@ structure SymbolUseSpec where
   sigVar?     : Option VarId := none
   expectedOp? : Option OpName := none
   expectedSig : Option TermConstraint := none
-  deriving Repr
+  /-- A pending lookup owned by an inner table cannot fall back to an outer one. -/
+  scope?      : Option (List String) := none
+  deriving DecidableEq, Repr
 
 structure CallableSpec where
   regionIdx      : Nat := 0
@@ -176,7 +179,7 @@ structure SymbolMech where
   symbolNameVar : Option VarId := none
   symbolUses    : List SymbolUseSpec := []
   callable?     : Option CallableSpec := none
-  deriving Repr
+  deriving DecidableEq, Repr
 
 -- Family 4: Resource-Scoped Effects, Aliasing & Speculatability
 inductive EffectKind where
@@ -284,10 +287,22 @@ structure AliasingEdge where
   operandSlot : Nat
   deriving DecidableEq, Repr
 
+/-- For a fixed partition, the ordinary slot relations can be specialized to
+    individual values in operand and result order. -/
+structure ElementBindings where
+  operands : List Nat
+  results : List Nat
+  aliasing : List AliasingEdge
+  forwarding : List AliasingEdge
+  deriving DecidableEq, Repr
+
 structure EffectMech where
   effects                : EffectSet := .unknown
   recursiveMemoryEffects : Bool := false
   aliasing               : List AliasingEdge := []
+  /-- Single results bound directly to an input SSA value, a subset of aliasing. -/
+  forwarding             : List AliasingEdge := []
+  elements               : Option ElementBindings := none
   speculatability        : Speculatability := .never
   deriving DecidableEq, Repr
 
@@ -313,10 +328,19 @@ structure AlgebraicMech where
   constantLike              : Bool := false
   deriving DecidableEq, Repr
 
+/-- Facts derived from a graph, independent of any interface registration. -/
+structure CompositeFacts where
+  trailingTypesEqual : Bool
+  noExternalEffects : Bool
+  allResultsInferable : Bool
+  deriving DecidableEq, Repr
+
 /-- Family 7: Core Mid/High-Level MLIR OpInterface Metadata
     (`DestinationStyle`, `Bufferizable`, `ViewLike`, `OffsetSizeAndStride`,
      `LoopLike`, `Branch`, `InferShapedType`, `ValueBounds`, `DataLayout`). -/
 structure InterfaceMech where
+  /-- Qualified ODS interface and method names, independent of synthesis flags. -/
+  models               : List InterfaceDecl := []
   isDestinationStyle   : Bool := false
   isBufferizable       : Bool := false
   isViewLike           : Bool := false
@@ -326,7 +350,25 @@ structure InterfaceMech where
   isInferShapedType    : Bool := false
   isValueBounds        : Bool := false
   isDataLayout         : Bool := false
+  /-- For derived schemas the three synthesis flags are compatibility views. -/
+  derivedFacts?        : Option CompositeFacts := none
   deriving DecidableEq, Repr
+
+def InterfaceMech.withFacts (m : InterfaceMech) (facts : CompositeFacts) : InterfaceMech :=
+  { m with derivedFacts? := some facts
+           isDestinationStyle := facts.trailingTypesEqual
+           isBufferizable := facts.noExternalEffects
+           isInferShapedType := facts.allResultsInferable }
+
+/-- Positive declaration evidence only. An external model can still supply
+    an implementation when declaration evidence is missing. -/
+def InterfaceMech.declarations (m : InterfaceMech) : List (String × Verdict) :=
+  let evidence := fun (id : String) (legacy : Bool) =>
+    let declared := if m.models.isEmpty then legacy else m.models.any (·.id == id)
+    if m.derivedFacts?.isNone && declared then Verdict.accept else .unknown
+  [("DestinationStyleOpInterface", evidence "mlir::DestinationStyleOpInterface" m.isDestinationStyle),
+   ("BufferizableOpInterface", evidence "mlir::bufferization::BufferizableOpInterface" m.isBufferizable),
+   ("InferShapedTypeOpInterface", evidence "mlir::InferShapedTypeOpInterface" m.isInferShapedType)]
 
 /-- Unified 7-family mechanism bundle (replaces C++ Traits + Interfaces). -/
 structure Mechanisms where
@@ -337,7 +379,7 @@ structure Mechanisms where
   segment    : SegmentMech   := {}
   algebraic  : AlgebraicMech := {}
   interfaces : InterfaceMech := {}
-  deriving Repr
+  deriving DecidableEq, Repr
 
 def Mechanisms.isPure (m : Mechanisms) : Bool := m.effect.isPure
 
@@ -355,10 +397,19 @@ structure OpSchema where
   successors : List SuccessorSlot := []
   formula    : Formula            := Formula.empty
   mechanisms : Mechanisms         := {}
-  deriving Repr
+  dependencies : List EnvironmentUse := []
+  deriving DecidableEq, Repr
 
 def OpSchema.fullName (s : OpSchema) : String :=
   if s.dialect.isEmpty then s.name else s.dialect ++ "." ++ s.name
+
+/-- Register only explicitly selected declarations, never synthesized flags. -/
+def UseEnvironment.registerSchema (env : UseEnvironment) (s : OpSchema) : UseEnvironment :=
+  let reg := s.mechanisms.interfaces.models.foldl
+    (fun r m => r.registerExtension s.dialect s.name (.declared, m)) env.interfaces
+  { env with interfaces := reg }
+
+abbrev SignatureDomains := List TermConstraint × List TermConstraint
 
 mutual
 structure IRNode where
@@ -367,9 +418,15 @@ structure IRNode where
   operandVals      : List (List ValueId)               := []
   resultVals       : List (List ValueId)               := []
   propTerms        : List (String × Option Term)       := []
+  /-- Storage types for properties whose term carries just the payload. -/
+  propTypes        : List (String × Term)              := []
+  /-- Converted callable slots awaiting concrete type evidence. -/
+  signatureDomains? : Option SignatureDomains := none
   regions          : List IRRegion                     := []
   successors       : List (BlockId × List ValueId)     := []
   discardableAttrs : List (String × Term)              := []
+  /-- Stable layout binding supplied by the host, independent of hygienic SSA names. -/
+  layoutScope?     : Option String := none
   deriving Repr
 
 structure IRBlock where
@@ -396,6 +453,7 @@ end
 
 /-- Explicit boundary interface of a composite Op. -/
 structure CompositeBoundary where
+  environment   : UseEnvironment := {}
   /-- Optional type evidence for concrete invocations. Generic signatures leave it empty. -/
   inputTypes    : List (ValueId × Term) := []
   operands      : List (PortSlot × List ValueId)   := []
@@ -403,6 +461,8 @@ structure CompositeBoundary where
   properties    : List (PropertySlot × Option (NodeId × String)) := []
   regions       : List (RegionSlot × Option RegionId) := []
   successors    : List SuccessorSlot               := []
+  /-- Exported index ↦ (owner node, declared successor slot name). -/
+  successorBindings : List (Nat × NodeId × String) := []
   isSymbolTable : Bool                             := false
   symbolDef?    : Option (Visibility × String)     := none
   regionKind    : RegionKind                       := .ssaCFG
@@ -800,6 +860,7 @@ structure SymbolEntry where
   vis    : Visibility
   opName : OpName
   fnSig? : Option Term := none
+  signatureDomains? : Option SignatureDomains := none
   deriving Repr
 
 def extractNodeSymbolDef? (n : IRNode) : Option SymbolEntry :=
@@ -814,7 +875,8 @@ def extractNodeSymbolDef? (n : IRNode) : Option SymbolEntry :=
         match n.propTerms.find? (fun p => p.1 == "function_type") with
         | some (_, t?) => t?
         | none => none
-      some { name := symName, vis := vis, opName := n.schema.fullName, fnSig? := fnSig? }
+      some { name := symName, vis := vis, opName := n.schema.fullName, fnSig?,
+             signatureDomains? := n.signatureDomains? }
 
 def collectSymbolTableEntries (r : IRRegion) : List SymbolEntry :=
   r.blocks.foldl (fun acc b =>
@@ -852,20 +914,22 @@ theorem lookupSymbol_public_visible_anywhere (entries : List SymbolEntry) (name 
     lookupSymbolInTable entries name loc = some e := by
   simp [lookupSymbolInTable, hfind, hpub]
 
+def IRNode.definesTable (name : String) (isLocal : Bool) (n : IRNode) : Bool :=
+  if n.schema.mechanisms.symbol.isSymbolTable then
+    match extractNodeSymbolDef? n with
+    | some e =>
+        e.name == name &&
+        (match e.vis with
+         | .priv => isLocal
+         | .pub | .nested => true)
+    | none => false
+  else false
+
 /-- Find a nested `SymbolTable` child node defining symbol `name` inside region `r`,
     respecting MLIR visibility (`priv` hidden when `isLocal = false`). -/
 def findNestedSymbolTableNode? (r : IRRegion) (name : String) (isLocal : Bool) : Option IRNode :=
   r.blocks.findSome? fun b =>
-    b.nodes.find? fun n =>
-      if n.schema.mechanisms.symbol.isSymbolTable then
-        match extractNodeSymbolDef? n with
-        | some e =>
-            e.name == name &&
-            (match e.vis with
-             | .priv => isLocal
-             | .pub | .nested => true)
-        | none => false
-      else false
+    b.nodes.find? (IRNode.definesTable name isLocal)
 
 /-- L5: Multi-level nested symbol-path resolution (`@mod::@sub::@fn`).
     Top-level lookup uses `isLocal = true`; crossing into a nested `SymbolTable`
@@ -920,22 +984,77 @@ end
 
 -- ---- L6: Fine-Grained Recursive Effects, Aliasing Escape Closure & Local Alloc Elimination ----
 
-def instantiateEffectTarget (n : IRNode) : EffectTarget → EffectTarget
-  | .operandSlot idx =>
-      match (n.operandVals[idx]?).bind List.head? with
-      | some v => .val v
-      | none   => .global
-  | .resultSlot idx =>
-      match (n.resultVals[idx]?).bind List.head? with
-      | some v => .val v
-      | none   => .global
-  | other => other
+/-- A slot annotation covers its whole group. An absent optional group
+    contributes no effects. An invalid index has no usable target evidence. -/
+def instantiateEffectTargets (n : IRNode) (t : EffectTarget) : List EffectTarget :=
+  let group (vs : Option (List ValueId)) := (vs.map (·.map EffectTarget.val)).getD [.global]
+  match t with
+  | .operandSlot idx => group n.operandVals[idx]?
+  | .resultSlot idx => group n.resultVals[idx]?
+  | other => [other]
+
+/-- Slot containing a flat position. Out-of-bounds positions map past the last slot. -/
+def slotOf : List Nat → Nat → Nat
+  | [], _ => 0
+  | n :: ns, i => if i < n then 0 else slotOf ns (i - n) + 1
+
+def AliasingEdge.project (sizes : List Nat × List Nat) (a : AliasingEdge) : AliasingEdge :=
+  ⟨slotOf sizes.2 a.resultSlot, slotOf sizes.1 a.operandSlot⟩
+
+def ElementBindings.partition (e : ElementBindings) := (e.operands, e.results)
+
+/-- Specialization must agree with the slot declaration, including any
+    exact bindings promised independently of the partition. -/
+def ElementBindings.agrees (e : ElementBindings) (s : OpSchema) : Bool :=
+  let fits := fun (ns : List Nat) (ps : List PortSlot) =>
+    ns.length == ps.length && (ns.zip ps).all fun (n, p) => p.variadicity.validCount n
+  let m := s.mechanisms.effect
+  let project := AliasingEdge.project e.partition
+  let aliases := e.aliasing.map project
+  fits e.operands s.operands && fits e.results s.results &&
+    aliases.all m.aliasing.contains && m.aliasing.all aliases.contains &&
+    m.forwarding.all (e.forwarding.map project).contains
+
+def OpSchema.validElements (s : OpSchema) : Bool :=
+  s.mechanisms.effect.elements.all fun e =>
+    e.agrees s &&
+    (e.aliasing.all fun a => a.resultSlot < e.results.sum && a.operandSlot < e.operands.sum) &&
+    decide (e.forwarding.map (·.resultSlot)).Nodup && e.forwarding.all e.aliasing.contains
+
+def aliasSlotsValid (n : IRNode) : Bool :=
+  let m := n.schema.mechanisms.effect
+  n.schema.validElements &&
+  (m.aliasing.all fun a => a.resultSlot < n.resultVals.length && a.operandSlot < n.operandVals.length) &&
+    decide (m.forwarding.map (·.resultSlot)).Nodup && m.forwarding.all fun a =>
+      m.aliasing.contains a && (n.schema.results[a.resultSlot]?).any (·.variadicity == .single) &&
+        (n.schema.operands[a.operandSlot]?).any (·.variadicity == .single)
 
 def instantiateNodeOwnEffects (n : IRNode) : EffectSet :=
+  if !aliasSlotsValid n then .unknown else
   match n.schema.mechanisms.effect.effects with
   | .unknown => .unknown
-  | .known es =>
-      .known (es.map fun e => { e with target := instantiateEffectTarget n e.target })
+  | .known es => .known (es.flatMap fun e =>
+      (instantiateEffectTargets n e.target).map fun t => { e with target := t })
+
+/-- Derived schemas cannot carry private SSA names into another instance.
+    Keep the kind and resource even when no boundary slot names the target. -/
+def exportEffect (b : CompositeBoundary) (e : EffectInstance) : EffectInstance :=
+  match e.target with
+  | .val v =>
+    -- A single allocation cannot safely be owned by one of several
+    -- independently reusable results or by an entire mixed group.
+    let unique := e.kind != .alloc || (b.results.flatMap Prod.snd).count v ≤ 1
+    let binds (p : PortSlot × List ValueId) :=
+      p.2.contains v && (e.kind != .alloc || (unique && p.2 == [v]))
+    let target :=
+      match b.operands.findIdx? binds with
+      | some i => EffectTarget.operandSlot i
+      | none =>
+        match b.results.findIdx? binds with
+        | some i => EffectTarget.resultSlot i
+        | none => EffectTarget.global
+    { e with target }
+  | _ => e
 
 mutual
 /-- L6: Effective memory effects of a node, recursively aggregating child regions when
@@ -1008,14 +1127,45 @@ def collectLocalAllocs (effs : EffectSet) (boundInputs : List ValueId) : List Va
           | _ => none
         else none
 
+def IRNode.elements (n : IRNode) : Option ElementBindings :=
+  n.schema.mechanisms.effect.elements.filter fun e =>
+    e.operands == n.operandVals.map List.length && e.results == n.resultVals.map List.length
+
+/-- When the partition is unavailable, retain the full product of each slot pair. -/
+def instantiateRelation (rs os : List (List ValueId)) (edges : List AliasingEdge) :=
+  edges.flatMap fun a =>
+    ((rs[a.resultSlot]?).getD []).flatMap fun r => ((os[a.operandSlot]?).getD []).map (r, ·)
+
+def singles (vs : List (List ValueId)) := vs.flatten.map (fun v => [v])
+
+def instantiateAliases (n : IRNode) : List (ValueId × ValueId) :=
+  match n.elements with
+  | some e => instantiateRelation (singles n.resultVals) (singles n.operandVals) e.aliasing
+  | none => instantiateRelation n.resultVals n.operandVals n.schema.mechanisms.effect.aliasing
+
+def IRBlock.forwarded (b : IRBlock) : List (BlockId × List ValueId) :=
+  ((blockTerminator? b).map (·.successors)).getD []
+
+/-- CFG forwarding pairs (destination argument, incoming value) serve both
+    type constraints and escape analysis. L4 checks arity independently. -/
+def successorEscapeEdges (r : IRRegion) : List (ValueId × ValueId) :=
+  r.blocks.flatMap fun b => b.forwarded.flatMap fun (bid, vs) =>
+    let args := (r.blocks.find? (·.id == bid)).map (·.args)
+    (args.getD []).zip vs
+
+/-- Each region exit contributes one group, including a zero-operand yield. -/
+def IRRegion.yields (r : IRRegion) : List (List ValueId) :=
+  r.blocks.filterMap fun b => do
+    let t ← blockTerminator? b
+    guard t.schema.mechanisms.flow.isRegionBranchTerminator
+    return t.operandVals.flatten
+
+def IRRegion.flowBindings (r : IRRegion) := (r.blocks.head?.map (·.args), r.yields)
+
 mutual
-/-- Collect backward value-flow / aliasing edges `(dst, src)`: if `dst` escapes, `src` escapes!
-    Includes:
-    1. Declared `aliasing` edges (`resultSlot ← operandSlot`, e.g. `memref.subview`, `DestinationStyle`);
-    2. RegionBranch terminator yields flowing to parent results;
-    3. Values written into an escaping target buffer (`write` effect where another operand is stored). -/
+/-- Backward edges for declared aliases, CFG forwarding and region yields. -/
 def collectEscapeEdgesRegion (r : IRRegion) : List (ValueId × ValueId) :=
-  collectEscapeEdgesBlocks r.blocks
+  successorEscapeEdges r ++ collectEscapeEdgesBlocks r.blocks
 termination_by sizeOf r
 
 def collectEscapeEdgesBlocks : List IRBlock → List (ValueId × ValueId)
@@ -1027,19 +1177,8 @@ def collectEscapeEdgesNodes : List IRNode → List (ValueId × ValueId)
   | [] => []
   | n :: ns =>
       have := n.sizeOf_regions_lt
-      let aliasEdges := n.schema.mechanisms.effect.aliasing.foldl (fun acc ae =>
-        let rs := (n.resultVals[ae.resultSlot]?).getD []
-        let os := (n.operandVals[ae.operandSlot]?).getD []
-        acc ++ (rs.zip os)) []
-      let yieldEdges := n.regions.foldl (fun acc reg =>
-        let termOps := reg.blocks.filterMap fun blk =>
-          match blk.nodes.getLast? with
-          | some t => if t.schema.mechanisms.flow.isRegionBranchTerminator then some t else none
-          | none => none
-        let termVals := termOps.foldl (fun a2 t => a2 ++ t.operandVals.flatten) []
-        let parRes := n.resultVals.flatten
-        acc ++ (parRes.zip termVals)) []
-      aliasEdges ++ yieldEdges ++ collectEscapeEdgesRegions n.regions ++ collectEscapeEdgesNodes ns
+      let yieldEdges := n.regions.flatMap fun reg => reg.yields.flatMap (n.resultVals.flatten.zip ·)
+      instantiateAliases n ++ yieldEdges ++ collectEscapeEdgesRegions n.regions ++ collectEscapeEdgesNodes ns
 termination_by ns => sizeOf ns
 
 def collectEscapeEdgesRegions : List IRRegion → List (ValueId × ValueId)
@@ -1048,38 +1187,197 @@ def collectEscapeEdgesRegions : List IRRegion → List (ValueId × ValueId)
 termination_by rs => sizeOf rs
 end
 
-/-- Fixed-point backward escape closure from `boundaryOutputs` along `edges`. -/
+/-- Least backward closure. An edge points from a visible destination to a
+    possible source. Zero steps cover a boundary input returned unchanged. -/
+inductive Escapes (edges : List (ValueId × ValueId)) (seeds : List ValueId) : ValueId → Prop
+  | seed {v} : v ∈ seeds → Escapes edges seeds v
+  | step {d s} : (d, s) ∈ edges → Escapes edges seeds d → Escapes edges seeds s
+
+/-- Each step discharges an edge and adds one previously unseen source. -/
 def computeEscapingValues (edges : List (ValueId × ValueId)) (seeds : List ValueId) : List ValueId :=
-  let step (esc : List ValueId) : List ValueId :=
-    edges.foldl (fun acc (dst, src) =>
-      if acc.contains dst && !acc.contains src then src :: acc else acc) esc
-  let rec loop : Nat → List ValueId → List ValueId
-    | 0, acc => acc
-    | k + 1, acc => loop k (step acc)
-  loop (edges.length + 1) seeds
+  match _h : edges.find? (fun e => seeds.contains e.1 && !seeds.contains e.2) with
+  | none => seeds
+  | some e => computeEscapingValues (edges.erase e) (e.2 :: seeds)
+termination_by edges.length
+decreasing_by
+  have he := List.mem_of_find?_eq_some _h
+  rw [List.length_erase_of_mem he]
+  have := List.length_pos_of_mem he
+  omega
+
+theorem mem_computeEscapingValues_iff (edges : List (ValueId × ValueId)) (seeds : List ValueId)
+    (v : ValueId) : v ∈ computeEscapingValues edges seeds ↔ Escapes edges seeds v := by
+  fun_induction computeEscapingValues edges seeds with
+  | case1 edges seeds h =>
+    refine ⟨.seed, fun hv => ?_⟩
+    induction hv with
+    | seed hx => exact hx
+    | @step d s he _ ih =>
+      have hclosed := List.find?_eq_none.mp h _ he
+      simpa [ih] using hclosed
+  | case2 edges seeds e h ih =>
+    rw [ih]
+    clear ih
+    have he := List.mem_of_find?_eq_some h
+    have hd : e.1 ∈ seeds := by
+      have := List.find?_some h
+      simp at this
+      exact this.1
+    constructor
+    · intro hv
+      induction hv with
+      | seed hx =>
+        rcases List.mem_cons.mp hx with rfl | hx
+        · exact .step he (.seed hd)
+        · exact .seed hx
+      | step hs _ ihs => exact .step (List.mem_of_mem_erase hs) ihs
+    · intro hv
+      induction hv with
+      | seed hx => exact .seed (List.mem_cons_of_mem _ hx)
+      | @step d s hs _ ihs =>
+        by_cases hds : (d, s) = e
+        · subst e
+          exact .seed (by simp)
+        · exact .step ((List.mem_erase_of_ne hds).mpr hs) ihs
+
+/-- A slot edge is a may-alias relation. Without element-level evidence it
+    must cover every pair of values in the two groups. -/
+def boundaryAliases (b : CompositeBoundary) (edges : List (ValueId × ValueId)) : List AliasingEdge :=
+  b.results.zipIdx.flatMap fun (result, i) =>
+    let reachable := computeEscapingValues edges result.2
+    b.operands.zipIdx.filterMap fun (operand, j) =>
+      if operand.2.any reachable.contains then some ⟨i, j⟩ else none
+
+theorem mem_boundaryAliases_iff (b : CompositeBoundary) (edges : List (ValueId × ValueId))
+    (i j : Nat) :
+    ⟨i, j⟩ ∈ boundaryAliases b edges ↔
+      ∃ r o, b.results[i]? = some r ∧ b.operands[j]? = some o ∧
+        ∃ v ∈ o.2, Escapes edges r.2 v := by
+  simp [boundaryAliases, List.mem_flatMap, List.mem_filterMap, List.mem_zipIdx_iff_getElem?,
+    List.any_eq_true, mem_computeEscapingValues_iff]
+  constructor
+  · rintro ⟨a, r, _, hr, o, vs, _, ho, hv, rfl, rfl⟩
+    exact ⟨a, r, hr, o, vs, ho, hv⟩
+  · rintro ⟨a, r, hr, o, vs, ho, hv⟩
+    exact ⟨a, r, i, hr, o, vs, j, ho, hv, rfl, rfl⟩
+
+def IRNode.instantiateForwarding (n : IRNode) : List (ValueId × ValueId) :=
+  if !aliasSlotsValid n then [] else
+  if let some e := n.elements then
+    instantiateRelation (singles n.resultVals) (singles n.operandVals) e.forwarding
+  else n.schema.mechanisms.effect.forwarding.filterMap fun a =>
+    match n.resultVals[a.resultSlot]?, n.operandVals[a.operandSlot]? with
+    | some [r], some [v] => some (r, v)
+    | _, _ => none
+
+/-- Entry arguments may bind external inputs. Other definitions with the
+    same spelling prevent using a name as evidence of direct forwarding. -/
+def CompositeDef.unambiguousInputs (c : CompositeDef) : Bool :=
+  match c.body.blocks with
+  | [] => true
+  | b :: bs =>
+    let defs := nodesAllDefined b.nodes ++ blocksAllDefined bs
+    (c.boundary.operands.flatMap Prod.snd).all fun v => b.args.count v ≤ 1 && !defs.contains v
+
+/-- Follow single-value bindings in this scope. Ordinary alias, region and
+    CFG edges do not establish identity. -/
+def CompositeDef.forwardingEdges (c : CompositeDef) : List (ValueId × ValueId) :=
+  let edges := c.body.blocks.flatMap fun b => b.nodes.flatMap IRNode.instantiateForwarding
+  if edges.isEmpty || !c.unambiguousInputs then [] else
+  let defs := regionAllDefined c.body
+  let inputs := c.boundary.operands.flatMap Prod.snd
+  edges.filter fun (r, v) => defs.count r == 1 && !inputs.contains r && defs.count v ≤ 1
+
+/-- Follow only exact forwarding. A cycle supplies no provider. -/
+def forwardingOrigin (edges : List (ValueId × ValueId)) (v : ValueId) : ValueId :=
+  ((computeEscapingValues edges [v]).find? fun w => (edges.lookup w).isNone).getD v
+
+theorem forwardingOrigin_path (edges : List (ValueId × ValueId)) (v : ValueId) :
+    Escapes edges [v] (forwardingOrigin edges v) := by
+  unfold forwardingOrigin
+  cases h : (computeEscapingValues edges [v]).find? _ with
+  | none => exact .seed (by simp)
+  | some w => exact (mem_computeEscapingValues_iff _ _ _).mp (List.mem_of_find?_eq_some h)
+
+/-- Reads, writes and frees follow the provider. An allocation cannot
+    change its defining SSA value. -/
+def effectOrigin (edges : List (ValueId × ValueId)) (e : EffectInstance) : EffectTarget :=
+  match e.target with
+  | .val v => .val (if e.kind == .alloc then v else forwardingOrigin edges v)
+  | t => t
+
+/-- One projection for hiding local effects and exporting visible ones. -/
+structure EffectProjection where
+  boundary : CompositeBoundary
+  edges : List (ValueId × ValueId)
+  unambiguousInputs : Bool
+
+def CompositeDef.effectProjection (c : CompositeDef) : EffectProjection :=
+  let es := c.forwardingEdges
+  let results := c.boundary.results.map fun (s, vs) => (s, vs.map (forwardingOrigin es))
+  ⟨{ c.boundary with results }, es, c.unambiguousInputs⟩
+
+def EffectProjection.publish (p : EffectProjection) (e : EffectInstance) : EffectInstance :=
+  exportEffect p.boundary { e with target := effectOrigin p.edges e }
+
+def exportEffects (p : EffectProjection) : EffectSet → EffectSet
+  | .unknown => .unknown
+  | .known es => .known (es.map p.publish)
+
+/-- A reusable forwarding fact has one unambiguous input provider and
+    is also covered by the ordinary may-alias summary. -/
+def EffectProjection.forwarding (p : EffectProjection) (aliases : List AliasingEdge) : List AliasingEdge :=
+  aliases.filter fun a =>
+    match p.boundary.results[a.resultSlot]?, p.boundary.operands[a.operandSlot]? with
+    | some (r, [v]), some (o, [w]) =>
+      p.unambiguousInputs && r.variadicity == .single && o.variadicity == .single && v == w &&
+        (p.boundary.operands.flatMap Prod.snd).count w == 1
+    | _, _ => false
+
+def CompositeBoundary.elements (b : CompositeBoundary) : CompositeBoundary :=
+  let split := fun (xs : List (PortSlot × List ValueId)) => xs.flatMap fun (s, vs) =>
+    vs.map fun v => ({ s with variadicity := .single }, [v])
+  { b with operands := split b.operands, results := split b.results }
+
+theorem CompositeBoundary.elements_mapResults (b : CompositeBoundary) (f : ValueId → ValueId) :
+    ({ b with results := b.results.map (Prod.map id (List.map f)) } : CompositeBoundary).elements =
+      { b.elements with results := b.elements.results.map (Prod.map id (List.map f)) } := by
+  simp [elements, List.flatMap_map, List.map_flatMap, Prod.map, Function.comp_def]
+
+def CompositeBoundary.grouped (b : CompositeBoundary) :=
+  (b.operands ++ b.results).any (fun p => p.1.variadicity != .single)
+
+def CompositeDef.elementBindings (c : CompositeDef) (edges : List (ValueId × ValueId)) : Option ElementBindings :=
+  let b := c.boundary
+  if !b.grouped then none else
+  let aliases := boundaryAliases b.elements edges
+  let p := c.effectProjection
+  some ⟨b.operands.map (·.2.length), b.results.map (·.2.length), aliases,
+    EffectProjection.forwarding { p with boundary := p.boundary.elements } aliases⟩
 
 /-- L6: Eliminate effects targeting strictly local, non-escaping allocations (`Alloc/Read/Write/Free`). -/
-def eliminateLocalEffects (raw : EffectSet) (localAllocs escaping : List ValueId) : EffectSet :=
+def eliminateLocalEffects (raw : EffectSet) (localAllocs escaping : List ValueId)
+    (edges : List (ValueId × ValueId) := []) : EffectSet :=
   match raw with
   | .unknown => .unknown
   | .known es =>
       .known (es.filter fun e =>
-        match e.target with
+        match effectOrigin edges e with
         | .val v => !(localAllocs.contains v && !escaping.contains v)
         | _      => true)
 
 theorem eliminateLocalEffects_preserves_escaping (es : List EffectInstance)
     (localAllocs escaping : List ValueId) (e : EffectInstance) (he : e ∈ es)
-    (hkeep : match e.target with
+    {edges : List (ValueId × ValueId)} (hkeep : match effectOrigin edges e with
              | .val v => !localAllocs.contains v ∨ escaping.contains v
              | _      => True) :
-    ∀ out, eliminateLocalEffects (.known es) localAllocs escaping = .known out → e ∈ out := by
+    ∀ out, eliminateLocalEffects (.known es) localAllocs escaping edges = .known out → e ∈ out := by
   intro out hout
   simp only [eliminateLocalEffects, EffectSet.known.injEq] at hout
   subst hout
   simp only [List.mem_filter]
   refine ⟨he, ?_⟩
-  cases ht : e.target with
+  cases ht : effectOrigin edges e with
   | val v =>
       rw [ht] at hkeep
       rcases hkeep with hnl | hesc
@@ -1089,8 +1387,9 @@ theorem eliminateLocalEffects_preserves_escaping (es : List EffectInstance)
 
 theorem eliminateLocalEffects_all_local_pure (es : List EffectInstance)
     (localAllocs escaping : List ValueId)
-    (hall : ∀ e ∈ es, ∃ v, e.target = .val v ∧ localAllocs.contains v = true ∧ escaping.contains v = false) :
-    eliminateLocalEffects (.known es) localAllocs escaping = .known [] := by
+    {edges : List (ValueId × ValueId)}
+    (hall : ∀ e ∈ es, ∃ v, effectOrigin edges e = .val v ∧ localAllocs.contains v = true ∧ escaping.contains v = false) :
+    eliminateLocalEffects (.known es) localAllocs escaping edges = .known [] := by
   simp only [eliminateLocalEffects, EffectSet.known.injEq]
   induction es with
   | nil => rfl
@@ -1109,10 +1408,22 @@ def valTVar (v : ValueId) : VarId := "$val." ++ v
 
 def slotRVar (pfx : String) (slot : String) : VarId := pfx ++ "." ++ slot
 
-def symSigVar (path : List String) : VarId := "$sym." ++ String.intercalate "::" path
+/-- Preserve plain external names. Frame components when a delimiter would be ambiguous. -/
+def symSigVar (path : List String) (scope : List String := []) : VarId :=
+  if scope.isEmpty && !path.isEmpty && path.all (fun p => !p.isEmpty && !p.contains ':') then
+    "$sym." ++ String.intercalate "::" path
+  else
+    let encode (xs : List String) := String.join (xs.map fun x => toString x.length ++ ":" ++ x)
+    "$sym@" ++ encode scope ++ "|" ++ encode path
 
-/-- Extract the concrete symbol path targeted by a `SymbolUseSpec` on node `n`. -/
+def childScope (scope : List String) (table : Option NodeId) (r : IRRegion) :=
+  match table with
+  | none => scope
+  | some id => id :: r.id :: scope
+
+/-- A use from a nested table belongs to that table even after abstraction. -/
 def resolveNodeSymUsePath? (n : IRNode) (u : SymbolUseSpec) : Option (List String) :=
+  if u.scope?.isSome then none else
   match u.symName? with
   | some p => some p
   | none =>
@@ -1121,50 +1432,11 @@ def resolveNodeSymUsePath? (n : IRNode) (u : SymbolUseSpec) : Option (List Strin
       | some (_, some (.atom (.str s)))    => some [s]
       | _ => none
 
--- L5: Collect all unresolved SymbolUseSpecs bubbling out of a region (respecting nested SymbolTables).
-mutual
-def collectUnresolvedSymUsesRegion (isSymTab : Bool) (r : IRRegion) : List SymbolUseSpec :=
-  let raw := collectUnresolvedSymUsesBlocks r.blocks
-  if isSymTab then
-    raw.filter fun u =>
-      match u.symName? with
-      | some path => (lookupSymbolPath r path true).isNone
-      | none => true
-  else raw
-termination_by sizeOf r
-
-def collectUnresolvedSymUsesBlocks : List IRBlock → List SymbolUseSpec
-  | [] => []
-  | ⟨_, _, nodes⟩ :: bs => collectUnresolvedSymUsesNodes nodes ++ collectUnresolvedSymUsesBlocks bs
-termination_by bs => sizeOf bs
-
-def collectUnresolvedSymUsesNodes : List IRNode → List SymbolUseSpec
-  | [] => []
-  | n :: ns =>
-      have := n.sizeOf_regions_lt
-      let own := n.schema.mechanisms.symbol.symbolUses.map fun u =>
-        let p? := resolveNodeSymUsePath? n u
-        { u with
-          symName? := p?
-          sigVar?  := match p?, u.sigVar? with
-                      | some p, some _ => some (symSigVar p)
-                      | _, sv => sv }
-      let child := collectUnresolvedSymUsesRegions n.schema.mechanisms.symbol.isSymbolTable n.regions
-      own ++ child ++ collectUnresolvedSymUsesNodes ns
-termination_by ns => sizeOf ns
-
-def collectUnresolvedSymUsesRegions (isSymTab : Bool) : List IRRegion → List SymbolUseSpec
-  | [] => []
-  | r :: rs => collectUnresolvedSymUsesRegion isSymTab r ++ collectUnresolvedSymUsesRegions isSymTab rs
-termination_by rs => sizeOf rs
-end
-
-/-- Bind symbol-use signature variables on node `n` to canonical `symSigVar path` variables. -/
-private def bindNodeSymUses (n : IRNode) : List Constraint :=
-  n.schema.mechanisms.symbol.symbolUses.filterMap fun u =>
-    match resolveNodeSymUsePath? n u, u.sigVar? with
-    | some path, some sv => some (.termEq (nsVar n.id sv) (symSigVar path))
-    | _, _ => none
+def SymbolUseSpec.atTable? (u : SymbolUseSpec) (r : IRRegion) (scope : List String) : Option SymbolUseSpec :=
+  if u.scope?.isSome then some u else
+  let entry := u.symName?.bind fun p => lookupSymbolPath r p true
+  if entry.any (fun e => e.fnSig?.isSome || (u.sigVar?.isNone && u.expectedSig.isNone)) then none
+  else some { u with scope? := some scope }
 
 -- Bind `SymbolTable` definitions (including nested `SymbolTable` qualified paths
 -- for non-private symbols) to their canonical `symSigVar path` variables (L5).
@@ -1214,10 +1486,10 @@ def collectQualifiedSymDefsRegions (pfx : List String) (isLocal : Bool) :
 termination_by rs => sizeOf rs
 end
 
-def bindSymbolTableDefs (isSymTab : Bool) (r : IRRegion) : List Constraint :=
+def bindSymbolTableDefs (isSymTab : Bool) (r : IRRegion) (scope : List String := []) : List Constraint :=
   if isSymTab then
     (collectQualifiedSymDefsRegion [] true r).map fun (path, sigTerm) =>
-      Constraint.termSat (symSigVar path) (.eqConst sigTerm)
+      Constraint.termSat (symSigVar path scope) (.eqConst sigTerm)
   else []
 
 def IntExpr.prefixVars (pfx : String) : IntExpr → IntExpr
@@ -1282,17 +1554,68 @@ def Formula.prefixVars (pfx : String) (f : Formula) : Formula :=
   { core    := f.core.map (Constraint.prefixVars pfx)
     opaques := f.opaques.map (OpaquePred.prefixVars pfx) }
 
-/-- Bind a slot's `rangeVar` (and optional single `elemVar?`) to concrete SSA value ids. -/
-private def bindPortSlot (pfx : String) (slot : PortSlot) (vals : List ValueId) : List Constraint :=
-  let rVar := nsVar pfx slot.rangeVar
-  let lenC := Constraint.rangeLenEq rVar (.const (vals.length : Int))
-  let elemCs := (vals.zipIdx).map fun (vid, i) =>
-    Constraint.rangeAt rVar (.const (i : Int)) (valTVar vid)
+private def instantiateSymbolUse (n : IRNode) (scope : List String) (u : SymbolUseSpec) : SymbolUseSpec :=
+  let localUse := { u with sigVar? := u.sigVar?.map (nsVar n.id)
+                           expectedSig := u.expectedSig.map (·.prefixVars n.id) }
+  if let some inner := u.scope? then
+    { localUse with scope? := some (n.id :: inner ++ scope) }
+  else
+    match resolveNodeSymUsePath? n u with
+    | none => localUse
+    | some p =>
+      -- An expected signature can mention internal variables even when the
+      -- declaration has no explicit signature slot. Preserve that link on reuse.
+      let sig := if u.sigVar?.isSome || u.expectedSig.isSome then some (symSigVar p scope) else none
+      { localUse with symName? := some p, sigVar? := sig }
+
+-- Carry the same lexical scope through symbol lookup and constraint generation.
+mutual
+def collectUnresolvedSymUsesRegion (isSymTab : Bool) (r : IRRegion) (scope : List String := []) : List SymbolUseSpec :=
+  let raw := collectUnresolvedSymUsesBlocks scope r.blocks
+  if isSymTab then raw.filterMap (·.atTable? r scope) else raw
+termination_by sizeOf r
+
+def collectUnresolvedSymUsesBlocks (scope : List String) : List IRBlock → List SymbolUseSpec
+  | [] => []
+  | ⟨_, _, nodes⟩ :: bs => collectUnresolvedSymUsesNodes scope nodes ++ collectUnresolvedSymUsesBlocks scope bs
+termination_by bs => sizeOf bs
+
+def collectUnresolvedSymUsesNodes (scope : List String) : List IRNode → List SymbolUseSpec
+  | [] => []
+  | n :: ns =>
+      have := n.sizeOf_regions_lt
+      let own := n.schema.mechanisms.symbol.symbolUses.map (instantiateSymbolUse n scope)
+      let table := if n.schema.mechanisms.symbol.isSymbolTable then some n.id else none
+      own ++ collectUnresolvedSymUsesRegions scope table n.regions ++ collectUnresolvedSymUsesNodes scope ns
+termination_by ns => sizeOf ns
+
+def collectUnresolvedSymUsesRegions (scope : List String) (table : Option NodeId) : List IRRegion → List SymbolUseSpec
+  | [] => []
+  | r :: rs => collectUnresolvedSymUsesRegion table.isSome r (childScope scope table r) ++
+      collectUnresolvedSymUsesRegions scope table rs
+termination_by rs => sizeOf rs
+end
+
+private def bindNodeSymUses (n : IRNode) (scope : List String) : List Constraint :=
+  n.schema.mechanisms.symbol.symbolUses.flatMap fun u =>
+    match resolveNodeSymUsePath? n u with
+    | none => []
+    | some path =>
+      let v := symSigVar path scope
+      (u.sigVar?.toList.map fun sv => Constraint.termEq (nsVar n.id sv) v) ++
+        (u.expectedSig.toList.map fun c => Constraint.termSat v (c.prefixVars n.id))
+
+def bindValues (r : VarId) (vs : List ValueId) : List Constraint :=
+  .rangeLenEq r (.const vs.length) ::
+    vs.zipIdx.map fun (v, i) => .rangeAt r (.const i) (valTVar v)
+
+/-- Bind an operand or result group and its optional single-element variable. -/
+def bindPortSlot (pfx : String) (slot : PortSlot) (vals : List ValueId) : List Constraint :=
   let singleC :=
     match slot.elemVar?, vals with
     | some ev, [vid] => [Constraint.termEq (nsVar pfx ev) (valTVar vid)]
     | _, _           => []
-  lenC :: elemCs ++ singleC
+  bindValues (nsVar pfx slot.rangeVar) vals ++ singleC
 
 /-- Bind concrete `PropertySlot` terms into node constraints (L2). -/
 private def bindNodeProps (n : IRNode) : List Constraint :=
@@ -1304,108 +1627,247 @@ private def bindNodeProps (n : IRNode) : List Constraint :=
         | some dt => some (.termSat (nsVar n.id pslot.termVar) (.eqConst dt))
         | none    => none
 
-/-- Bind `RegionBranch` edges (L4) for a region-bearing node `n`. -/
-private def bindNodeRegionBranches (n : IRNode) : List Constraint :=
-  -- Bind each owned region's entry block args and terminator yielded values to RegionSlot rangeVars
-  let regBindings := (n.schema.regions.zip n.regions).foldl (fun acc (rslot, reg) =>
-    let entryCs :=
-      match reg.blocks.head? with
-      | none => []
-      | some eb =>
-          let er := nsVar n.id rslot.entryArgRange
-          Constraint.rangeLenEq er (.const (eb.args.length : Int)) ::
-          (eb.args.zipIdx).map fun (vid, i) => Constraint.rangeAt er (.const (i : Int)) (valTVar vid)
-    let yieldCs :=
-      reg.blocks.foldl (fun a2 blk =>
-        match blk.nodes.getLast? with
-        | some termOp =>
-            if termOp.schema.mechanisms.flow.isRegionBranchTerminator then
-              let yvals := termOp.operandVals.flatten
-              let yr := nsVar n.id rslot.yieldedRange
-              a2 ++ (Constraint.rangeLenEq yr (.const (yvals.length : Int)) ::
-                (yvals.zipIdx).map fun (vid, i) => Constraint.rangeAt yr (.const (i : Int)) (valTVar vid))
-            else a2
-        | none => a2) []
-    acc ++ entryCs ++ yieldCs) []
-  -- Enforce each declared RegionBranchEdge
-  let edgeCs := n.schema.mechanisms.flow.regionBranches.map fun edge =>
-    Constraint.rangeEq (nsVar n.id edge.srcRangeVar) (nsVar n.id edge.dstRangeVar)
-  regBindings ++ edgeCs
+def fixedSuccessors (n : IRNode) : Bool :=
+  n.schema.successors.length == n.successors.length &&
+    n.schema.successors.all (·.variadicity == .single)
+
+def fixedRegions (n : IRNode) : Bool :=
+  n.schema.regions.length == n.regions.length && n.schema.regions.all (·.variadicity == .single)
+
+def bindNodeSuccessors (n : IRNode) : List Constraint :=
+  if !fixedSuccessors n then [] else
+  (n.schema.successors.zip n.successors).flatMap fun (s, _, vs) =>
+    bindValues (nsVar n.id s.argRange) vs
+
+/-- Exact branch links constrain the full range. A compatibility check
+    needs its own evidence and cannot be strengthened to type equality. -/
+def bindNodeRegionBranches (n : IRNode) : List Constraint :=
+  let edges := n.schema.mechanisms.flow.regionBranches.filterMap fun e =>
+    if e.compatMode == .exact then
+      some (Constraint.rangeEq (nsVar n.id e.srcRangeVar) (nsVar n.id e.dstRangeVar))
+    else none
+  if !fixedRegions n then edges else
+  let regions := (n.schema.regions.zip (n.regions.map IRRegion.flowBindings)).flatMap fun (slot, args, exits) =>
+    let entry := args.toList.flatMap (bindValues (nsVar n.id slot.entryArgRange))
+    entry ++ exits.flatMap (bindValues (nsVar n.id slot.yieldedRange))
+  regions ++ edges
+
+def pendingFlow (n : IRNode) : List OpaquePred :=
+  let compat := n.schema.mechanisms.flow.regionBranches.filterMap fun e =>
+    if e.compatMode == .exact then none else
+      some (OpaquePred.mk "flow.compatShape" [] [] [nsVar n.id e.srcRangeVar, nsVar n.id e.dstRangeVar])
+  let regions := if fixedRegions n then [] else
+    [OpaquePred.mk "flow.regionGroups" [] []
+      (n.schema.regions.flatMap fun r => [nsVar n.id r.entryArgRange, nsVar n.id r.yieldedRange])]
+  let successors := if fixedSuccessors n then [] else
+    [OpaquePred.mk "flow.successorGroups" [] [] (n.schema.successors.map fun s => nsVar n.id s.argRange)]
+  compat ++ regions ++ successors
+
+/-- Constraints contributed by the actual bindings, separate from the reusable schema. -/
+def IRNode.bindingFormula (n : IRNode) (scope : List String) : Formula :=
+  let opCs := (n.schema.operands.zip n.operandVals).foldl
+    (fun acc (s, vs) => acc ++ bindPortSlot n.id s vs) []
+  let resCs := (n.schema.results.zip n.resultVals).foldl
+    (fun acc (s, vs) => acc ++ bindPortSlot n.id s vs) []
+  let propCs := bindNodeProps n
+  let rbCs := bindNodeRegionBranches n ++ bindNodeSuccessors n
+  let symUseCs := bindNodeSymUses n scope
+  ⟨opCs ++ resCs ++ propCs ++ rbCs ++ symUseCs, pendingFlow n⟩
+
+/-- Outside the child formulas, region substitution can affect the parent's
+    constraints only through grouping, entry arguments and exit values. -/
+theorem IRNode.bindingFormula_regions (n : IRNode) (s : List String) {xs ys : List IRRegion}
+    (h : xs.map IRRegion.flowBindings = ys.map IRRegion.flowBindings) :
+    ({ n with regions := xs } : IRNode).bindingFormula s = ({ n with regions := ys } : IRNode).bindingFormula s := by
+  have len : xs.length = ys.length := by simpa using congrArg List.length h
+  simp only [bindingFormula, bindNodeRegionBranches, pendingFlow, fixedRegions, len, h]
+  rfl
+
+def IRRegion.forwardingFormula (r : IRRegion) : Formula :=
+  ⟨(successorEscapeEdges r).map fun (param, arg) => .termEq (valTVar arg) (valTVar param), []⟩
 
 mutual
 /-- Flatten an entire nested IRRegion into its exact inlined `Formula`. -/
-def regionFormula (r : IRRegion) : Formula :=
-  let blockCs := blocksFormula r.blocks
-  let succCs := r.blocks.foldl (fun acc b =>
-    match blockTerminator? b with
-    | none => acc
-    | some termOp =>
-        termOp.successors.foldl (fun a2 (dstId, argVals) =>
-          match r.blocks.find? (fun b2 => b2.id == dstId) with
-          | none => a2
-          | some dstBlk =>
-              a2 ++ (argVals.zip dstBlk.args).map fun (vArg, vParam) =>
-                Constraint.termEq (valTVar vArg) (valTVar vParam)) acc) []
-  Formula.append blockCs ⟨succCs, []⟩
+def regionFormula (r : IRRegion) (scope : List String := []) : Formula :=
+  (blocksFormula r.blocks scope).append r.forwardingFormula
 termination_by sizeOf r
 
-def blocksFormula : List IRBlock → Formula
+def blocksFormula (bs : List IRBlock) (scope : List String := []) : Formula :=
+  match bs with
   | [] => Formula.empty
-  | ⟨_, _, nodes⟩ :: bs => Formula.append (nodesFormula nodes) (blocksFormula bs)
-termination_by bs => sizeOf bs
+  | ⟨_, _, nodes⟩ :: bs => Formula.append (nodesFormula nodes scope) (blocksFormula bs scope)
+termination_by sizeOf bs
 
-def nodesFormula : List IRNode → Formula
+def nodesFormula (ns : List IRNode) (scope : List String := []) : Formula :=
+  match ns with
   | [] => Formula.empty
   | n :: ns =>
       have := n.sizeOf_regions_lt
       let nodeBase := n.schema.formula.prefixVars n.id
-      let opCs := (n.schema.operands.zip n.operandVals).foldl
-        (fun acc (s, vs) => acc ++ bindPortSlot n.id s vs) []
-      let resCs := (n.schema.results.zip n.resultVals).foldl
-        (fun acc (s, vs) => acc ++ bindPortSlot n.id s vs) []
-      let propCs := bindNodeProps n
-      let rbCs := bindNodeRegionBranches n
-      let symUseCs := bindNodeSymUses n
-      let symDefCs :=
-        if n.schema.mechanisms.symbol.isSymbolTable then
-          n.regions.foldl (fun acc reg => acc ++ bindSymbolTableDefs true reg) []
-        else []
-      let childF := regionsFormula n.regions
-      let thisF := Formula.append (Formula.append nodeBase ⟨opCs ++ resCs ++ propCs ++ rbCs ++ symUseCs ++ symDefCs, []⟩) childF
-      Formula.append thisF (nodesFormula ns)
-termination_by ns => sizeOf ns
+      let table := if n.schema.mechanisms.symbol.isSymbolTable then some n.id else none
+      let childF := regionsFormula scope table n.regions
+      let thisF := Formula.append (Formula.append nodeBase (n.bindingFormula scope)) childF
+      Formula.append thisF (nodesFormula ns scope)
+termination_by sizeOf ns
 
-def regionsFormula : List IRRegion → Formula
+def regionsFormula (scope : List String) (table : Option NodeId) : List IRRegion → Formula
   | [] => Formula.empty
-  | r :: rs => Formula.append (regionFormula r) (regionsFormula rs)
+  | r :: rs =>
+      let localScope := childScope scope table r
+      let defs := bindSymbolTableDefs table.isSome r localScope
+      (Formula.append ⟨defs, []⟩ (regionFormula r localScope)).append (regionsFormula scope table rs)
 termination_by rs => sizeOf rs
 end
 
-/-- Bind external composite boundary slots to internal SSA values & delegated properties. -/
+/-- External links and the control flow that they expose. A missing binding
+    is an open obligation. An explicit but dangling binding is a WF error. -/
+structure BoundaryDelegation where
+  formula : Formula := .empty
+  errors : List String := []
+  branches : List RegionBranchEdge := []
+  bounds : List InvocationBounds := []
+
+namespace BoundaryDelegation
+
+private def link (d : BoundaryDelegation) (cs : List Constraint) : BoundaryDelegation :=
+  { d with formula := d.formula.append ⟨cs, []⟩ }
+
+private def pending (d : BoundaryDelegation) (id : String) (ts rs : List VarId) : BoundaryDelegation :=
+  { d with formula := d.formula.append ⟨[], [⟨"boundary." ++ id, ts, [], rs⟩]⟩ }
+
+private def invalid (d : BoundaryDelegation) (reason : String) : BoundaryDelegation :=
+  { d with errors := reason :: d.errors }
+
+/-- Keep the owner of each slot. Multiply bounds only along a known single
+    execution path. A graph region or a CFG with multiple blocks has no such guarantee. -/
+private def owners (r : IRRegion) (visits : InvocationBounds) : List (IRNode × InvocationBounds) :=
+  let count := if r.kind == .ssaCFG && r.blocks.length == 1 then visits else {}
+  r.blocks.flatMap fun b => b.nodes.flatMap fun n =>
+    (n, count) :: n.regions.attach.zipIdx.flatMap fun (⟨child, _⟩, i) =>
+      let bound := (n.schema.mechanisms.flow.invocationBounds[i]?).getD {}
+      owners child (count.mul bound)
+termination_by sizeOf r
+decreasing_by
+  have := r.sizeOf_blocks_lt
+  have := b.sizeOf_nodes_lt
+  have := n.sizeOf_regions_lt
+  grind [→ List.sizeOf_lt_of_mem]
+
+private def portRange? (slots : List PortSlot) (groups : List (List ValueId))
+    (outer : List (PortSlot × List ValueId)) (v : VarId) : Option VarId := do
+  let [(_, vs)] := (slots.zip groups).filter (·.1.rangeVar == v) | none
+  guard (!vs.isEmpty)
+  let [(slot, _)] := outer.filter (·.2 == vs) | none
+  return slot.rangeVar
+
+private def exportEdge? (b : CompositeBoundary) (n : IRNode) (e : RegionBranchEdge) :
+    Option RegionBranchEdge := do
+  let slot := fun i => do
+    let reg ← n.regions[i]?
+    let inner ← n.schema.regions[i]?
+    let [((outer, _), j)] := b.regions.zipIdx.filter (·.1.2 == some reg.id) | none
+    return (inner, outer, j)
+  let (src, sv) ← match e.src with
+    | .parent => do
+      let v ← portRange? n.schema.operands n.operandVals b.operands e.srcRangeVar
+      pure (RegionBranchPoint.parent, v)
+    | .regionTerm i t => do
+      let (inner, outer, j) ← slot i
+      guard (inner.yieldedRange == e.srcRangeVar)
+      pure (RegionBranchPoint.regionTerm j t, outer.yieldedRange)
+  let (dst, dv) ← match e.dst with
+    | .parentExit => do
+      let v ← portRange? n.schema.results n.resultVals b.results e.dstRangeVar
+      pure (RegionBranchTarget.parentExit, v)
+    | .regionEntry i => do
+      let (inner, outer, j) ← slot i
+      guard (inner.entryArgRange == e.dstRangeVar)
+      pure (RegionBranchTarget.regionEntry j, outer.entryArgRange)
+  return { e with src, dst, srcRangeVar := sv, dstRangeVar := dv }
+
+private def resolve (b : CompositeBoundary) (body : IRRegion) : BoundaryDelegation := Id.run do
+  if b.properties.isEmpty && b.regions.isEmpty && b.successors.isEmpty then return {}
+  let nodes := owners body ⟨1, some 1⟩
+  let mut d : BoundaryDelegation := {}
+  for (slot, target) in b.properties do
+    let some (nid, field) := target
+      | d := d.pending s!"property:{slot.name}" [slot.termVar] []; continue
+    let [(n, _)] := nodes.filter (·.1.id == nid)
+      | d := d.invalid s!"missing or ambiguous property owner '{nid}'"; continue
+    let [p] := n.schema.properties.filter (fun p => p.name == field || p.termVar == field)
+      | d := d.invalid s!"missing or ambiguous property '{nid}.{field}'"; continue
+    d := d.link [.termEq slot.termVar (nsVar nid p.termVar)]
+  for (slot, i) in b.successors.zipIdx do
+    let some (nid, name) := b.successorBindings.lookup i
+      | d := d.pending s!"successor:{slot.name}" [] [slot.argRange]; continue
+    let [(n, _)] := nodes.filter (·.1.id == nid)
+      | d := d.invalid s!"missing or ambiguous successor owner '{nid}'"; continue
+    let [s] := n.schema.successors.filter (·.name == name)
+      | d := d.invalid s!"missing or ambiguous successor '{nid}.{name}'"; continue
+    if n.schema.successors.all (·.variadicity == .single) && !fixedSuccessors n then
+      d := d.invalid s!"missing successor edge for '{nid}.{name}'"; continue
+    if !fixedSuccessors n || slot.variadicity != .single then
+      d := d.pending s!"successor:{nid}.{name}" [] [slot.argRange]
+    else
+      d := d.link [.rangeEq slot.argRange (nsVar nid s.argRange)]
+  for (slot, rid) in b.regions do
+    let deps := [slot.entryArgRange, slot.yieldedRange]
+    let some id := rid
+      | d := d.pending s!"region:{slot.name}" [] deps; d := { d with bounds := d.bounds ++ [{}] }; continue
+    let [(n, count, reg, i)] := nodes.flatMap (fun (n, count) =>
+        n.regions.zipIdx.filterMap fun (reg, i) => if reg.id == id then some (n, count, reg, i) else none)
+      | d := d.invalid s!"missing or ambiguous region '{id}'"; continue
+    if reg.kind != slot.kind || (slot.singleBlock && reg.blocks.length > 1) then
+      d := d.invalid s!"region '{id}' violates its exported slot"; continue
+    let flow := n.schema.mechanisms.flow
+    let bound := (flow.invocationBounds[i]?).getD {}
+    d := { d with bounds := d.bounds ++ [count.mul bound] }
+    if !fixedRegions n || slot.variadicity != .single then
+      d := d.pending s!"region:{id}" [] deps; continue
+    let some inner := n.schema.regions[i]?
+      | d := d.invalid s!"missing region slot for '{id}'"; continue
+    d := d.link [.rangeEq slot.entryArgRange (nsVar n.id inner.entryArgRange),
+                 .rangeEq slot.yieldedRange (nsVar n.id inner.yieldedRange)]
+    for e in flow.regionBranches do
+      let touches := (match e.src with | .regionTerm k _ => k == i | _ => false) ||
+                     (match e.dst with | .regionEntry k => k == i | _ => false)
+      if !touches then continue
+      match exportEdge? b n e with
+      | some edge => d := { d with branches := d.branches.insert edge }
+      | none => d := d.pending s!"flow:{n.id}:{id}" [] (deps ++ [nsVar n.id e.srcRangeVar, nsVar n.id e.dstRangeVar])
+  return d
+
+end BoundaryDelegation
+
+def CompositeDef.delegation (c : CompositeDef) : BoundaryDelegation :=
+  BoundaryDelegation.resolve c.boundary c.body
+
+theorem CompositeDef.delegation_empty (c : CompositeDef) (hp : c.boundary.properties = [])
+    (hr : c.boundary.regions = []) (hs : c.boundary.successors = []) : c.delegation = {} := by
+  simp [delegation, BoundaryDelegation.resolve, hp, hr, hs]
+
+/-- Bind value ports and concrete input types. -/
 def boundaryBindings (b : CompositeBoundary) : List Constraint :=
   let bindSide (pairs : List (PortSlot × List ValueId)) : List Constraint :=
     pairs.foldl (fun acc (slot, vals) =>
-      let lenC := Constraint.rangeLenEq slot.rangeVar (.const (vals.length : Int))
-      let elemCs := (vals.zipIdx).map fun (vid, i) =>
-        Constraint.rangeAt slot.rangeVar (.const (i : Int)) (valTVar vid)
       let singleC :=
         match slot.elemVar?, vals with
         | some ev, [vid] => [Constraint.termEq ev (valTVar vid)]
         | _, _           => []
-      acc ++ (lenC :: elemCs ++ singleC)) []
-  let propCs := b.properties.filterMap fun (pslot, target?) =>
-    match target? with
-    | some (nid, innerVar) => some (.termEq pslot.termVar (nsVar nid innerVar))
-    | none => none
+      acc ++ (bindValues slot.rangeVar vals ++ singleC)) []
   let inputs := b.operands.flatMap Prod.snd
   let typed := b.inputTypes.filterMap fun (v, t) =>
     if inputs.contains v then some (Constraint.termSat (valTVar v) (.eqConst t)) else none
-  bindSide b.operands ++ bindSide b.results ++ propCs ++ typed
+  bindSide b.operands ++ bindSide b.results ++ typed
+
+def CompositeDef.bindingFormula (c : CompositeDef) : Formula :=
+  let symDefCs := bindSymbolTableDefs c.boundary.isSymbolTable c.body
+  let links := c.delegation.formula
+  ⟨boundaryBindings c.boundary ++ symDefCs ++ links.core, links.opaques⟩
 
 /-- Exact inlined formula of a composite definition `c`. -/
 def compositeInlinedFormula (c : CompositeDef) : Formula :=
-  let symDefCs := bindSymbolTableDefs c.boundary.isSymbolTable c.body
-  Formula.append (regionFormula c.body) ⟨boundaryBindings c.boundary ++ symDefCs, []⟩
+  (regionFormula c.body).append c.bindingFormula
 
 /-- External (boundary) variable sets of a composite definition. -/
 structure ExtVars where
@@ -1447,14 +1909,15 @@ structure WFReport where
   wellFormed  : Bool
   verdict     : Verdict
   diagnostics : List WFDiagnostic
+  environmentChecks : List (EnvironmentUse × Verdict) := []
   deriving DecidableEq, Repr
 
-private def wfGuard (cond : Bool) (law : String) (nid : Option NodeId) (bid : Option BlockId)
+def wfGuard (cond : Bool) (law : String) (nid : Option NodeId) (bid : Option BlockId)
     (msg : String) : List WFDiagnostic :=
   if cond then [] else [{ law := law, nodeId := nid, blockId := bid, message := msg }]
 
 mutual
-private def diagRegionL1 (outerInScope : List ValueId) (r : IRRegion) : List WFDiagnostic :=
+def diagRegionL1 (outerInScope : List ValueId) (r : IRRegion) : List WFDiagnostic :=
   match r.kind with
   | .graphRegion =>
       let localScope := outerInScope ++ regionTopLevelDefined r
@@ -1528,7 +1991,81 @@ private def diagRegionsL1 (inScope : List ValueId) : List IRRegion → List WFDi
 termination_by rs => sizeOf rs
 end
 
-private def checkIndexingMapsDimConsistent (n : IRNode) : Bool :=
+private theorem operands_ok {α β : Type} (xs : List α) (p : α → Bool) (msg : α → β)
+    (h : xs.all p = true) : ((xs.filter (fun x => !p x)).map msg) = [] := by
+  simpa [List.filter_eq_nil_iff, List.all_eq_true] using h
+
+mutual
+/-- The diagnostic path uses the same hierarchical dominance test as structural WF. -/
+theorem diagRegionL1_empty (s : List ValueId) (r : IRRegion) (h : checkRegionWF_L1 s r = true) :
+    diagRegionL1 s r = [] := by
+  rw [diagRegionL1]
+  rw [checkRegionWF_L1] at h
+  cases hk : r.kind <;> simp only [hk, Bool.and_eq_true] at h
+  · simpa only [wfGuard, h.1, ↓reduceIte, List.nil_append] using
+      diagDominance_empty s r (computeDominators r) r.blocks h.2
+  · exact diagChildren_empty _ r.blocks h
+termination_by sizeOf r
+
+private theorem diagChildren_empty (s : List ValueId) (bs : List IRBlock)
+    (h : checkBlocksChildrenL1 s bs = true) : diagBlocksChildrenL1 s bs = [] := by
+  cases bs with
+  | nil => rw [diagBlocksChildrenL1]
+  | cons b bs =>
+    cases b with | mk bid args ns =>
+      rw [checkBlocksChildrenL1, Bool.and_eq_true] at h
+      rw [diagBlocksChildrenL1, diagChildNodes_empty s bid ns h.1, diagChildren_empty s bs h.2]; rfl
+termination_by sizeOf bs
+
+private theorem diagChildNodes_empty (s : List ValueId) (bid : BlockId) (ns : List IRNode)
+    (h : checkNodesChildrenL1 s ns = true) : diagNodesChildrenL1 s bid ns = [] := by
+  cases ns with
+  | nil => rw [diagNodesChildrenL1]
+  | cons n ns =>
+    have := n.sizeOf_regions_lt
+    rw [checkNodesChildrenL1, Bool.and_eq_true, Bool.and_eq_true] at h
+    rw [diagNodesChildrenL1]
+    simp only [operands_ok _ _ _ h.1.1, diagRegionsL1_empty _ n.regions h.1.2,
+      diagChildNodes_empty s bid ns h.2, List.append_nil]
+termination_by sizeOf ns
+decreasing_by all_goals subst_vars <;> simp_wf <;> omega
+
+private theorem diagDominance_empty (s : List ValueId) (r : IRRegion) (d : List (BlockId × List BlockId))
+    (bs : List IRBlock) (h : checkBlocksDominanceL1 s r d bs = true) : diagBlocksDominanceL1 s r d bs = [] := by
+  cases bs with
+  | nil => rw [diagBlocksDominanceL1]
+  | cons b bs =>
+    cases b with | mk bid args ns =>
+      rw [checkBlocksDominanceL1, Bool.and_eq_true] at h
+      rw [diagBlocksDominanceL1, diagNodesDominance_empty s r d bid 0 _ ns h.1,
+        diagDominance_empty s r d bs h.2]; rfl
+termination_by sizeOf bs
+
+private theorem diagNodesDominance_empty (s : List ValueId) (r : IRRegion) (d : List (BlockId × List BlockId))
+    (bid : BlockId) (i : Nat) (scope : List ValueId) (ns : List IRNode)
+    (h : checkNodesDominanceL1 s r d bid i scope ns = true) : diagNodesDominanceL1 s r d bid scope ns = [] := by
+  cases ns with
+  | nil => rw [diagNodesDominanceL1]
+  | cons n ns =>
+    have := n.sizeOf_regions_lt
+    rw [checkNodesDominanceL1, Bool.and_eq_true, Bool.and_eq_true] at h
+    rw [diagNodesDominanceL1]
+    simp only [operands_ok _ _ _ h.1.1, diagRegionsL1_empty _ n.regions h.1.2,
+      diagNodesDominance_empty s r d bid (i+1) _ ns h.2, List.append_nil]
+termination_by sizeOf ns
+decreasing_by all_goals subst_vars <;> simp_wf <;> omega
+
+private theorem diagRegionsL1_empty (s : List ValueId) (rs : List IRRegion) (h : checkRegionsWF_L1 s rs = true) :
+    diagRegionsL1 s rs = [] := by
+  cases rs with
+  | nil => rw [diagRegionsL1]
+  | cons r rs =>
+    rw [checkRegionsWF_L1, Bool.and_eq_true] at h
+    rw [diagRegionsL1, diagRegionL1_empty s r h.1, diagRegionsL1_empty s rs h.2]; rfl
+termination_by sizeOf rs
+end
+
+def checkIndexingMapsDimConsistent (n : IRNode) : Bool :=
   match n.propTerms.find? (fun kv => kv.1 == "indexing_maps") with
   | some (_, some (.list ms)) =>
       let affineMaps := ms.filterMap fun t => match t with | .affine m => some m | _ => none
@@ -1539,13 +2076,13 @@ private def checkIndexingMapsDimConsistent (n : IRNode) : Bool :=
 
 /-- Executable structural verification of the 4 core mid/high-level MLIR OpInterface
     contracts (`DestinationStyle`, `LoopLike`, `Branch`, `OffsetSizeAndStride`). -/
-private def checkNodeInterfacesWF (bid : BlockId) (n : IRNode) : List WFDiagnostic :=
+def checkNodeInterfacesWF (bid : BlockId) (n : IRNode) : List WFDiagnostic :=
   let ifaces := n.schema.mechanisms.interfaces
   let fn := n.schema.fullName
   let totalOps := n.operandVals.foldl (fun a g => a + g.length) 0
   let totalRes := n.resultVals.foldl (fun a g => a + g.length) 0
   let dpsDiags :=
-    if !ifaces.isDestinationStyle then []
+    if ifaces.derivedFacts?.isSome || !ifaces.isDestinationStyle then []
     else
       let outsIdx? :=
         (n.schema.operands.zipIdx).find? (fun (s, _) =>
@@ -1586,7 +2123,7 @@ private def checkNodeInterfacesWF (bid : BlockId) (n : IRNode) : List WFDiagnost
         s!"OffsetSizeAndStrideOp '{fn}' has mismatched static_offsets/sizes/strides or missing source operand"
   dpsDiags ++ loopDiags ++ branchDiags ++ ossDiags
 
-private def checkCallSiteInSymTable (symTab? : Option IRRegion) (n : IRNode) : Bool :=
+def checkCallSiteInSymTable (symTab? : Option IRRegion) (n : IRNode) : Bool :=
   match symTab? with
   | none => true
   | some symReg =>
@@ -1597,16 +2134,21 @@ private def checkCallSiteInSymTable (symTab? : Option IRRegion) (n : IRNode) : B
             match lookupSymbolPath symReg path true with
             | none => true
             | some entry =>
+                if u.expectedOp?.any (· != entry.opName) then false else
                 match entry.fnSig? with
                 | some (.ctor "builtin" "fn" [.list ins, .list outs])
                 | some (.ctor "builtin" "function" [.ctor "builtin" "tuple" ins, .ctor "builtin" "tuple" outs]) =>
                     let actualIns := n.operandVals.foldl (fun a g => a + g.length) 0
                     let actualOuts := n.resultVals.foldl (fun a g => a + g.length) 0
                     actualIns == ins.length && actualOuts == outs.length
-                | _ => true
+                | _ =>
+                    match entry.signatureDomains? with
+                    | none => true
+                    | some (ins, outs) =>
+                      n.operandVals.flatten.length == ins.length && n.resultVals.flatten.length == outs.length
 
 mutual
-private def diagRegionStruct (parent? : Option OpName) (ancestors : List OpName)
+def diagRegionStruct (parent? : Option OpName) (ancestors : List OpName)
     (noTermAllowed : Bool) (isSymTab : Bool) (symTab? : Option IRRegion) (r : IRRegion) :
     List WFDiagnostic :=
   let activeSymTab := if isSymTab then some r else symTab?
@@ -1643,7 +2185,7 @@ private def diagRegionStruct (parent? : Option OpName) (ancestors : List OpName)
   l5 ++ l4 ++ diagBlocksStruct parent? ancestors activeSymTab r.blocks
 termination_by sizeOf r
 
-private def diagBlocksStruct (parent? : Option OpName) (ancestors : List OpName)
+def diagBlocksStruct (parent? : Option OpName) (ancestors : List OpName)
     (symTab? : Option IRRegion) : List IRBlock → List WFDiagnostic
   | [] => []
   | ⟨bid, _, nodes⟩ :: bs =>
@@ -1651,7 +2193,7 @@ private def diagBlocksStruct (parent? : Option OpName) (ancestors : List OpName)
       diagBlocksStruct parent? ancestors symTab? bs
 termination_by bs => sizeOf bs
 
-private def diagNodesStruct (parent? : Option OpName) (ancestors : List OpName)
+def diagNodesStruct (parent? : Option OpName) (ancestors : List OpName)
     (symTab? : Option IRRegion) (bid : BlockId) : List IRNode → List WFDiagnostic
   | [] => []
   | n :: ns =>
@@ -1675,19 +2217,26 @@ private def diagNodesStruct (parent? : Option OpName) (ancestors : List OpName)
           s!"op '{fn}' has out-of-bounds RegionBranch edge or invalid InvocationBounds"
       let callDiags :=
         wfGuard (checkCallSiteInSymTable symTab? n) "L5" (some n.id) (some bid)
-          s!"call site '{fn}' operand/result arity mismatches callee function signature in SymbolTable"
+          s!"symbol use in '{fn}' has an unexpected target or mismatched callee arity"
+      let successorDiags :=
+        wfGuard (n.schema.successors.isEmpty || !n.schema.successors.all (·.variadicity == .single) ||
+          fixedSuccessors n) "L4" (some n.id) (some bid)
+          s!"op '{fn}' has a different number of successors than declared"
+      let aliasDiags :=
+        wfGuard (aliasSlotsValid n) "L6" (some n.id) (some bid)
+          s!"op '{fn}' has invalid alias or forwarding slots"
       let affineDiags :=
         wfGuard (checkIndexingMapsDimConsistent n) "L7" (some n.id) (some bid)
           s!"op '{fn}' has indexing_maps with inconsistent iteration-space numDims"
       let ifaceDiags := checkNodeInterfacesWF bid n
       let childNoTerm := n.schema.mechanisms.placement.noTerminator
       let childSymTab := n.schema.mechanisms.symbol.isSymbolTable
-      pDiags ++ segDiags ++ flowDiags ++ callDiags ++ affineDiags ++ ifaceDiags ++
+      pDiags ++ segDiags ++ flowDiags ++ callDiags ++ successorDiags ++ aliasDiags ++ affineDiags ++ ifaceDiags ++
       diagRegionsStruct (some fn) (fn :: ancestors) childNoTerm childSymTab symTab? n.regions ++
       diagNodesStruct parent? ancestors symTab? bid ns
 termination_by ns => sizeOf ns
 
-private def diagRegionsStruct (parent? : Option OpName) (ancestors : List OpName)
+def diagRegionsStruct (parent? : Option OpName) (ancestors : List OpName)
     (noTerm : Bool) (isSymTab : Bool) (symTab? : Option IRRegion) : List IRRegion → List WFDiagnostic
   | [] => []
   | r :: rs =>
@@ -1695,6 +2244,35 @@ private def diagRegionsStruct (parent? : Option OpName) (ancestors : List OpName
       diagRegionsStruct parent? ancestors noTerm isSymTab symTab? rs
 termination_by rs => sizeOf rs
 end
+
+private theorem foldDiagnostics {α : Type} (xs : List α) (f g : α → List WFDiagnostic)
+    (acc : List WFDiagnostic) :
+    xs.foldl (fun ds x => ds ++ f x ++ g x) acc = [] ↔
+    acc = [] ∧ ∀ x ∈ xs, f x = [] ∧ g x = [] := by
+  induction xs generalizing acc <;> simp [*, and_assoc]
+
+theorem wfGuard_empty (c law nid bid msg) : wfGuard c law nid bid msg = [] ↔ c = true := by
+  cases c <;> simp [wfGuard]
+
+/-- Separate region invariants from node diagnostics in the active symbol scope. -/
+theorem diagRegionStruct_iff (p anc nt sym tab r) :
+    diagRegionStruct p anc nt sym tab r = [] ↔
+    (if sym then checkSymbolTableUnique_L5 r else true) = true ∧ checkRegionTerminators_L4 nt r = true ∧
+      diagBlocksStruct p anc (if sym then some r else tab) r.blocks = [] := by
+  rw [diagRegionStruct]
+  simp only [List.append_eq_nil_iff, and_assoc]
+  apply and_congr
+  · cases sym <;> simp [wfGuard_empty]
+  apply and_congr_left'
+  rw [checkRegionTerminators_L4]
+  cases r.kind with
+  | graphRegion => simp
+  | ssaCFG =>
+    rw [foldDiagnostics, and_iff_right rfl, List.all_eq_true]
+    apply forall_congr'; intro b; apply forall_congr'; intro _
+    cases h : b.nodes.getLast? <;> cases hm : checkNoMidBlockTerminators_L4 b.nodes <;>
+      simp only [wfGuard_empty, List.append_eq_nil_iff, Bool.and_eq_true, ↓reduceIte, Bool.false_eq_true,
+        true_and, false_and, List.cons_ne_nil]
 
 /-- Full deep recursive intrinsic structural well-formedness check across
     L1 (dominance/isolation), Placement (`HasParent`/`HasAncestor`),
@@ -1749,16 +2327,47 @@ def blockYieldsBoundary (b : IRBlock) (expectedArity : Nat) : Bool :=
       (nodeAllOperands t).length == expectedArity
   | none => false
 
-/-- Short-circuit on the first opaque predicate, including in nested regions. -/
+def IRNode.hasPendingChecks (n : IRNode) : Bool :=
+  n.signatureDomains?.isSome || !n.schema.formula.opaques.isEmpty || !(pendingFlow n).isEmpty
+
+theorem IRNode.hasPendingChecks_congr {a b : IRNode} (id : a.id = b.id) (schema : a.schema = b.schema)
+    (sig : a.signatureDomains? = b.signatureDomains?) (regs : a.regions.length = b.regions.length)
+    (succ : a.successors.length = b.successors.length) : a.hasPendingChecks = b.hasPendingChecks := by
+  simp only [hasPendingChecks, pendingFlow, fixedRegions, fixedSuccessors, id, schema, sig, regs, succ]
+  rfl
+
+/-- Find opaque predicates or unresolved callable signatures, including in nested regions. -/
 def regionHasOpaques (r : IRRegion) : Bool :=
   r.blocks.any fun b => b.nodes.any fun n =>
-    !n.schema.formula.opaques.isEmpty || n.regions.any fun child => regionHasOpaques child
+    n.hasPendingChecks ||
+      n.regions.any fun child => regionHasOpaques child
 termination_by sizeOf r
 decreasing_by
   have := r.sizeOf_blocks_lt
   have := b.sizeOf_nodes_lt
   have := n.sizeOf_regions_lt
   grind [→ List.sizeOf_lt_of_mem]
+
+/-- Keep a node's own obligations at its use site. Only its regions enter
+    the layout scope it defines. Unidentified scopes still hide outer entries. -/
+def IRNode.environmentUses (n : IRNode) : List EnvironmentUse :=
+  let children := n.regions.flatMap fun r => r.blocks.flatMap fun b =>
+    b.nodes.flatMap fun child => child.environmentUses
+  n.schema.dependencies ++
+    (if n.schema.mechanisms.interfaces.isDataLayout || n.layoutScope?.isSome then
+      children.map (EnvironmentUse.under n.layoutScope?) else children)
+termination_by sizeOf n
+decreasing_by
+  have := n.sizeOf_regions_lt
+  have := r.sizeOf_blocks_lt
+  have := b.sizeOf_nodes_lt
+  grind [→ List.sizeOf_lt_of_mem]
+
+def CompositeDef.environmentUses (c : CompositeDef) :=
+  c.body.blocks.flatMap fun b => b.nodes.flatMap IRNode.environmentUses
+
+def CompositeDef.environmentVerdict (c : CompositeDef) :=
+  c.boundary.environment.check c.environmentUses
 
 structure BoundaryOutputReport where
   diagnostics : List WFDiagnostic := []
@@ -1793,21 +2402,36 @@ def checkBoundaryOutputs (c : CompositeDef) : BoundaryOutputReport :=
 def diagBoundaryOutputExits (c : CompositeDef) : List WFDiagnostic :=
   (checkBoundaryOutputs c).diagnostics
 
-/-- Structural failure takes precedence over unresolved visibility or predicates.
-    The Boolean remains the result of the modeled checks alone. -/
-def diagnoseCompositeWF (c : CompositeDef) : WFReport :=
+def CompositeDef.hasPendingSymbols (c : CompositeDef) : Bool :=
+  (collectUnresolvedSymUsesRegion c.boundary.isSymbolTable c.body).any (·.scope?.isSome)
+
+/-- Check a definition before substitution. Its caller supplies the scoped
+    checks only after the graph has been placed in the host. -/
+def diagnoseDefinitionWF (c : CompositeDef) (checks : List (EnvironmentUse × Verdict) := []) : WFReport :=
   let boundInputs := c.boundary.operands.flatMap Prod.snd
   let initAnc := match c.boundary.enclosingOp? with | some p => [p] | none => []
   let boundary := checkBoundaryOutputs c
+  let links := c.delegation
+  let evidence := Verdict.all (checks.map Prod.snd)
   let diags :=
+    wfGuard (evidence != .reject) "Environment" none none
+      "incompatible use-site environment" ++
+    wfGuard c.unambiguousInputs "L1" none none
+      "a boundary input is redefined inside the body" ++
     diagRegionL1 boundInputs c.body ++ boundary.diagnostics ++
+    (links.errors.map fun msg => { law := "Boundary", message := msg }) ++
     diagRegionStruct c.boundary.enclosingOp? initAnc
       (c.boundary.regionKind == .graphRegion) c.boundary.isSymbolTable none c.body
   let wf := checkCompositeWF c && diags.isEmpty
   let verdict := if !wf then Verdict.reject
-                 else if boundary.unresolved || regionHasOpaques c.body then .unknown
+                 else if boundary.unresolved || regionHasOpaques c.body || c.hasPendingSymbols ||
+                   evidence != .accept ||
+                   !links.formula.opaques.isEmpty then .unknown
                  else .accept
-  { wellFormed := wf, verdict, diagnostics := diags }
+  { wellFormed := wf, verdict, diagnostics := diags, environmentChecks := checks }
+
+def diagnoseCompositeWF (c : CompositeDef) : WFReport :=
+  diagnoseDefinitionWF c (c.environmentUses.map fun q => (q, q.resolve c.boundary.environment))
 
 def checkCompositeWFVerdict (c : CompositeDef) : Verdict :=
   (diagnoseCompositeWF c).verdict

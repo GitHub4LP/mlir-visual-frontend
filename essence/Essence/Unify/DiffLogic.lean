@@ -246,6 +246,57 @@ theorem hasNegCycle_unsat (ρ : Env) (es : List DiffEdge)
   simp only [diffEdgeHolds] at hh
   omega
 
+/-- A coefficient supplies a candidate modulus. Even non-affine subterms
+    disappear when multiplied by a known multiple of that modulus. -/
+private def scales : IntExpr → List Int
+  | .mul (.const k) _ | .mul _ (.const k) => [k]
+  | .add a b | .sub a b => scales a ++ scales b
+  | _ => []
+
+private def residue (m : Int) : IntExpr → Option Int
+  | .const k => some (k % m)
+  | .add a b => do return ((← residue m a) + (← residue m b)) % m
+  | .sub a b => do return ((← residue m a) - (← residue m b)) % m
+  | .mul a b => if residue m a == some 0 || residue m b == some 0 then some 0 else none
+  | _ => none
+
+private theorem residue_sound (m : Int) (ρ : VarId → Int) (e : IntExpr) (r : Int)
+    (h : residue m e = some r) : e.eval ρ % m = r := by
+  induction e generalizing r with
+  | const k => simpa [residue, IntExpr.eval] using h
+  | add a b ha hb | sub a b ha hb =>
+    cases h₁ : residue m a <;> cases h₂ : residue m b <;> simp [residue, h₁, h₂] at h
+    subst r
+    simp only [IntExpr.eval]
+    first | rw [Int.add_emod, ha _ h₁, hb _ h₂] | rw [Int.sub_emod, ha _ h₁, hb _ h₂]
+  | mul a b ha hb =>
+    simp [residue] at h
+    obtain ⟨h, rfl⟩ := h
+    rw [IntExpr.eval, Int.mul_emod]
+    rcases h with h | h
+    · simp [ha _ h]
+    · simp [hb _ h]
+  | _ => simp [residue] at h
+
+def incompatibleResidues : Constraint → Bool
+  | .intRel .eq a b => (scales a ++ scales b).any fun m =>
+      match residue m a, residue m b with
+      | some x, some y => x != y
+      | _, _ => false
+  | _ => false
+
+theorem incompatibleResidues_sound (ρ : Env) (c : Constraint) (h : satConstraint ρ c) :
+    incompatibleResidues c = false := by
+  cases c with
+  | intRel cmp a b =>
+    cases cmp <;> try rfl
+    change a.eval ρ.iVal = b.eval ρ.iVal at h
+    simp only [incompatibleResidues, List.any_eq_false]
+    intro m _
+    cases hx : residue m a <;> cases hy : residue m b <;> simp
+    rw [← residue_sound m ρ.iVal a _ hx, ← residue_sound m ρ.iVal b _ hy, h]
+  | _ => rfl
+
 /-- Sound core contradiction checker across all 3 constraint sorts. -/
 def checkCoreContradiction (cs : List Constraint) (closedDiff : List DiffEdge) : Bool :=
   let emptyAny := cs.any fun c =>
@@ -266,7 +317,7 @@ def checkCoreContradiction (cs : List Constraint) (closedDiff : List DiffEdge) :
           | .rangeAt r2 (.const i2) _  => r1 == r2 && (decide (i2 < 0) || decide (i2 ≥ k1))
           | _ => false
     | _ => false
-  emptyAny || badInt || badRangeLen || hasNegCycle closedDiff
+  cs.any incompatibleResidues || (emptyAny || badInt || badRangeLen || hasNegCycle closedDiff)
 
 theorem checkCoreContradiction_sound (ρ : Env) (cs : List Constraint)
     (hsat : satCore ρ cs) :
@@ -276,7 +327,10 @@ theorem checkCoreContradiction_sound (ρ : Env) (cs : List Constraint)
   | true =>
       exfalso
       simp only [checkCoreContradiction, Bool.or_eq_true] at h
-      rcases h with ((h1 | h2) | h3) | h4
+      rcases h with h | (((h1 | h2) | h3) | h4)
+      · obtain ⟨c, hc, hbad⟩ := List.any_eq_true.mp h
+        rw [incompatibleResidues_sound ρ c (hsat _ hc)] at hbad
+        contradiction
       · simp only [List.any_eq_true] at h1
         rcases h1 with ⟨c, hc, hcb⟩
         cases c with

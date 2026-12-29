@@ -357,6 +357,11 @@ def compatDimList : List Term → List Term → Bool
   | d₁ :: ds₁, d₂ :: ds₂ => compatDimTerm d₁ d₂ && compatDimList ds₁ ds₂
   | _, _ => false
 
+/-- Known builtin scalar types all have compatible shape, regardless of element type. -/
+private def isBuiltinScalar : Term → Bool
+  | .ctor "builtin" name _ => ["int", "index", "float", "complex", "none", "fn", "tuple"].contains name
+  | _ => false
+
 def compatShapeTerm : Term → Term → Bool
   | .ctor "builtin" "unranked" [], .ctor "builtin" "unranked" [] => true
   | .ctor "builtin" "unranked" [], .ctor "builtin" "shape" [_]   => true
@@ -370,7 +375,7 @@ def compatShapeTerm : Term → Term → Bool
   | .ctor "builtin" "vector" [.list f₁, .list sc₁, _],
     .ctor "builtin" "vector" [.list f₂, .list sc₂, _] =>
       compatDimList f₁ f₂ && compatDimList sc₁ sc₂
-  | t₁, t₂ => t₁ == t₂
+  | t₁, t₂ => (isBuiltinScalar t₁ && isBuiltinScalar t₂) || t₁ == t₂
 
 /-- Extract the integer dimension along `axis` for a ranked tensor/memref/shape term. -/
 def extractAxisDim (t : Term) (axis : Int) : Option Int :=
@@ -1787,5 +1792,13 @@ instance : LawfulBEq Constraint where
       try (exact ⟨h.1, h.2⟩)
   rfl {a} := by
     cases a <;> simp [BEq.beq, Constraint.beq, TermConstraint.beq_refl, RangeConstraint.beq_refl]
+
+instance : DecidableEq TermConstraint := fun a b =>
+  decidable_of_iff (a == b) _root_.beq_iff_eq
+
+instance : DecidableEq Constraint := fun a b =>
+  decidable_of_iff (a == b) _root_.beq_iff_eq
+
+deriving instance DecidableEq for Formula
 
 end Essence

@@ -626,9 +626,6 @@ class _IRLowerer:
                 len(op.regions),
                 len(op.successors),
             )
-        if schema.get("formula", {}).get("opaques"):
-            self.opaque_nodes += 1
-
         # Segment sizes attributes (if present)
         opnd_segs: Optional[List[int]] = None
         res_segs: Optional[List[int]] = None
@@ -651,13 +648,12 @@ class _IRLowerer:
         # Separate semantic properties vs discardable attrs (L2)
         prop_names = {p["name"] for p in schema["properties"]}
         prop_terms: List[Dict[str, Any]] = []
+        prop_types = []
         discardable: List[Dict[str, Any]] = []
         for k, raw_attr in _iter_attr_map(op.attributes):
             if k in ("operandSegmentSizes", "resultSegmentSizes"):
                 continue
             self.source_attrs += 1
-            if isinstance(raw_attr, ir.IntegerAttr) and str(raw_attr.type) != "i64":
-                self.val_types[f"__attr_type__:{nid}:{k}"] = str(raw_attr.type)  # type: ignore[assignment]
             t = mlir_attr_to_term(raw_attr)
             if _contains_opaque_affine_attr(t):
                 self.import_events.append({
@@ -668,6 +664,8 @@ class _IRLowerer:
                 })
             if k in prop_names:
                 prop_terms.append({"name": k, "term": t})
+                if isinstance(raw_attr, ir.IntegerAttr):
+                    prop_types.append([k, mlir_type_to_term(raw_attr.type)])
             else:
                 discardable.append({"name": k, "term": t})
         self.emitted_attrs += len(prop_terms) + len(discardable)
@@ -685,13 +683,25 @@ class _IRLowerer:
         succ_list = list(op.successors)
         self.source_successors += len(succ_list)
         if succ_list:
-            # Map successor operands: for cf.br -> slot 0; for cf.cond_br -> slots 1, 2;
-            # generally trailing variadic operand slots correspond to successors.
+            # Python exposes successor blocks but not getSuccessorOperands.
+            # Trailing groups are provisional. The hook can produce arguments internally.
             n_succ = len(succ_list)
             succ_arg_slots = operand_vals[-n_succ:] if len(operand_vals) >= n_succ else [[] for _ in succ_list]
             for si, sb in enumerate(succ_list):
                 bid = block_ids.get(sb, f"ext_bb{si}")
                 out_succs.append({"blockId": bid, "args": succ_arg_slots[si]})
+            if any(s.arguments for s in succ_list) or any(succ_arg_slots):
+                hook = "BranchOpInterface.getSuccessorOperands"
+                self.import_events.append(dict(kind="opaque_interface_body", op=op_name, nodeId=nid, hook=hook))
+                formula = schema.get("formula", {})
+                ranges = [s["rangeVar"] for s in schema["operands"]] + [s["argRange"] for s in schema["successors"]]
+                obligation = dict(id=f"ir.{hook}:{op_name}", termDeps=[], intDeps=[], rangeDeps=ranges)
+                query = dict(kind="interface", dialect=schema["dialect"], name=schema["name"],
+                             id="mlir::BranchOpInterface", method="getSuccessorOperands")
+                schema = {**schema, "dependencies": [*schema.get("dependencies", []), query],
+                          "formula": {**formula, "opaques": [*formula.get("opaques", []), obligation]}}
+        if schema.get("formula", {}).get("opaques"):
+            self.opaque_nodes += 1
         self.emitted_successors += len(out_succs)
         self.emitted_ops += 1
 
@@ -701,6 +711,7 @@ class _IRLowerer:
             "operandVals": operand_vals,
             "resultVals": result_vals,
             "propTerms": prop_terms,
+            "propTypes": prop_types,
             "regions": out_regs,
             "successors": out_succs,
             "discardableAttrs": discardable,
@@ -1100,12 +1111,16 @@ def composite_to_mlir_generic(
                         cal_out = ", ".join(vtype(v) for v in cal_ret_vs)
                         live_fn_ty = f"({cal_in}) -> ({cal_out})"
 
+                if node.get("signatureDomains") is not None and live_fn_ty is None:
+                    raise ValueError(f"unresolved callable signature on {node['id']}")
+                prop_types = dict(node.get("propTypes", []))
                 for p in node.get("propTerms", []):
-                    if p.get("term") is not None:
-                        aty = val_types.get(f"__attr_type__:{node['id']}:{p['name']}")
-                        if p["name"] == "function_type" and live_fn_ty is not None:
-                            prop_parts.append(f"function_type = {live_fn_ty}")
-                        elif (
+                    if p["name"] == "function_type" and live_fn_ty is not None:
+                        prop_parts.append(f"function_type = {live_fn_ty}")
+                    elif p.get("term") is not None:
+                        aty = (term_to_mlir_type_str(prop_types[p["name"]]) if p["name"] in prop_types
+                               else val_types.get(f"__attr_type__:{node['id']}:{p['name']}"))
+                        if (
                             isinstance(aty, str)
                             and p["term"].get("kind") == "atom"
                             and p["term"]["atom"].get("kind") == "int"

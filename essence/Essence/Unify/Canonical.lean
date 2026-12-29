@@ -741,35 +741,93 @@ def extractIntBounds (edges : List DiffEdge) : List IntBoundProjection :=
       else best) none
     ⟨v, lo?, hi?⟩
 
+/-- One pass through explicit term equalities, in either direction. -/
+private def termEqStep (core : List Constraint) (reach : List VarId) : List VarId :=
+  core.foldl (fun acc c => match c with
+    | .termEq u v =>
+      if acc.contains u then (if acc.contains v then acc else v :: acc)
+      else if acc.contains v then u :: acc else acc
+    | _ => acc) reach
+
+private theorem termEqStep_sound (ρ : Env) (core : List Constraint) (src : VarId)
+    (hsat : satCore ρ core) (reach : List VarId) (hr : ∀ w ∈ reach, ρ.tVal w = ρ.tVal src) :
+    ∀ w ∈ termEqStep core reach, ρ.tVal w = ρ.tVal src := by
+  induction core generalizing reach with
+  | nil => exact hr
+  | cons c cs ih =>
+    have hc := hsat c (by simp)
+    rw [termEqStep, List.foldl_cons]
+    apply ih (fun _ h => hsat _ (List.mem_cons_of_mem _ h))
+    cases c <;> try exact hr
+    simp only [satConstraint] at hc
+    simp only [List.contains_iff_mem]
+    split <;> split <;> grind
+
+/-- Equality evidence shared by schema derivation, refinement and concrete builders. -/
+def coreImpliesTermEq (core : List Constraint) (src target : VarId) : Bool :=
+  let rec go : Nat → List VarId → Bool
+    | 0, reach => reach.contains target
+    | k + 1, reach =>
+      if reach.contains target then true else
+      let next := termEqStep core reach
+      if next == reach then false else go k next
+  go core.length [src]
+
+theorem coreImpliesTermEq_sound (ρ : Env) (core : List Constraint) (a b : VarId)
+    (h : coreImpliesTermEq core a b = true) (hsat : satCore ρ core) :
+    ρ.tVal a = ρ.tVal b := by
+  have sound (n reach) (hr : ∀ w ∈ reach, ρ.tVal w = ρ.tVal a)
+      (ok : coreImpliesTermEq.go core b n reach = true) : ρ.tVal b = ρ.tVal a := by
+    induction n generalizing reach with
+    | zero => exact hr b (List.contains_iff_mem.mp ok)
+    | succ k ih =>
+      rw [coreImpliesTermEq.go] at ok
+      split at ok
+      · exact hr b (List.contains_iff_mem.mp ‹_›)
+      · dsimp only at ok
+        split at ok
+        · contradiction
+        · exact ih _ (termEqStep_sound ρ core a hsat reach hr) ok
+  exact (sound core.length [a] (by simp) h).symm
+
+/-- A builder can determine a result from a fixed type or a provably equal
+    operand. An interface flag alone supplies no executable type evidence. -/
+def resultTypeSource? {α : Type} (core : List Constraint) (result : VarId)
+    (inputs : List (VarId × α)) : Option (Term ⊕ α) :=
+  match lookupPortDomain core result with
+  | .eqConst t => some (.inl t)
+  | _ => (inputs.find? fun p => coreImpliesTermEq core result p.1).map (Sum.inr ∘ Prod.snd)
+
+theorem resultTypeSource_sound {α : Type} (core : List Constraint) (result : VarId)
+    (inputs : List (VarId × α)) (src : Term ⊕ α)
+    (h : resultTypeSource? core result inputs = some src) (ρ : Env) (hs : satCore ρ core) :
+    match src with
+    | .inl t => ρ.tVal result = t
+    | .inr v => ∃ x, (x, v) ∈ inputs ∧ ρ.tVal result = ρ.tVal x := by
+  unfold resultTypeSource? at h
+  split at h
+  · rename_i t ht
+    cases h
+    simpa only [ht, satTermC] using lookupPortDomain_sound ρ core result hs
+  · obtain ⟨⟨x, v⟩, hx, rfl⟩ := Option.map_eq_some_iff.mp h
+    have heq := List.find?_some hx
+    exact ⟨x, List.mem_of_find?_eq_some hx, coreImpliesTermEq_sound ρ core result x heq hs⟩
+
 def allVarsTermEq (vars : List VarId) (cs : List Constraint) : Bool :=
   match vars with
   | [] => false
-  | v0 :: rest =>
-      rest.all fun v =>
-        v == v0 ||
-        cs.contains (.termEq v v0) ||
-        cs.contains (.termEq v0 v)
+  | v :: rest => rest.all (coreImpliesTermEq cs v)
 
 theorem allVarsTermEq_sound (ρ : Env) (vars : List VarId) (cs : List Constraint)
     (hsat : satCore ρ cs) (hall : allVarsTermEq vars cs = true) :
     ∀ v₁ ∈ vars, ∀ v₂ ∈ vars, ρ.tVal v₁ = ρ.tVal v₂ := by
   cases vars with
-  | nil => simp [allVarsTermEq] at hall
-  | cons v0 rest =>
-      simp only [allVarsTermEq, List.all_eq_true, Bool.or_eq_true, _root_.beq_iff_eq,
-        List.contains_iff_mem] at hall
-      have h0 : ∀ v ∈ v0 :: rest, ρ.tVal v = ρ.tVal v0 := by
-        intro v hv
-        simp only [List.mem_cons] at hv
-        cases hv with
-        | inl h => subst h; rfl
-        | inr hr =>
-            rcases hall v hr with (rfl | hm1) | hm2
-            · rfl
-            · exact hsat _ hm1
-            · exact (hsat _ hm2).symm
-      intro v₁ h1 v₂ h2
-      rw [h0 v₁ h1, h0 v₂ h2]
+  | nil => simp
+  | cons v vs =>
+    have same : ∀ w ∈ v :: vs, ρ.tVal v = ρ.tVal w :=
+      List.forall_mem_cons.mpr ⟨rfl, fun w hw => coreImpliesTermEq_sound ρ cs v w
+        (List.all_eq_true.mp hall w hw) hsat⟩
+    exact fun _ h₁ _ h₂ => (same _ h₁).symm.trans (same _ h₂)
 
 def findTermRep (cs : List Constraint) (v : VarId) : VarId :=
   match cs.find? (fun c => match c with | .termEq x _ => x == v | _ => false) with
@@ -792,34 +850,16 @@ theorem findTermRep_sound (ρ : Env) (cs : List Constraint) (v : VarId)
           exact hsat _ hmem
       | _ => simp at hpred
 
-def coreTermVarsEq (cs : List Constraint) (u v : VarId) : Bool :=
-  u == v ||
-  cs.contains (.termEq u v) ||
-  cs.contains (.termEq v u) ||
-  findTermRep cs u == findTermRep cs v
+abbrev coreTermVarsEq := coreImpliesTermEq
 
 theorem coreTermVarsEq_sound (ρ : Env) (cs : List Constraint) (u v : VarId)
-    (hsat : satCore ρ cs) (heq : coreTermVarsEq cs u v = true) :
-    ρ.tVal u = ρ.tVal v := by
-  simp only [coreTermVarsEq, Bool.or_eq_true, _root_.beq_iff_eq, List.contains_iff_mem] at heq
-  rcases heq with ((rfl | h1) | h2) | hrep
-  · rfl
-  · exact hsat _ h1
-  · exact (hsat _ h2).symm
-  · rw [findTermRep_sound ρ cs u hsat, findTermRep_sound ρ cs v hsat, hrep]
+    (hsat : satCore ρ cs) (heq : coreTermVarsEq cs u v = true) : ρ.tVal u = ρ.tVal v :=
+  coreImpliesTermEq_sound ρ cs u v heq hsat
 
 def detectInferableResults (b : CompositeBoundary) (cs : List Constraint) : List Nat :=
-  let opVars := b.operands.filterMap fun p => p.1.elemVar?
-  (b.results.zipIdx).filterMap fun ((slot, _), idx) =>
-    match slot.elemVar? with
-    | none => none
-    | some rv =>
-        let eqOp := opVars.any fun ov =>
-          ov == rv || cs.contains (.termEq ov rv) || cs.contains (.termEq rv ov)
-        let isConst := match lookupPortDomain cs rv with
-          | .eqConst _ => true
-          | _ => false
-        if eqOp || isConst then some idx else none
+  let inputs := (b.operands.filterMap fun p => p.1.elemVar?).map fun x => (x, x)
+  b.results.zipIdx.filterMap fun ((slot, _), idx) => slot.elemVar?.bind fun rv =>
+    if (resultTypeSource? cs rv inputs).isSome then some idx else none
 
 structure DerivedComposite where
   schema        : OpSchema
@@ -827,6 +867,7 @@ structure DerivedComposite where
   wellFormed    : Bool
   wfVerdict     : Verdict
   wfDiagnostics : List WFDiagnostic := []
+  environmentChecks : List (EnvironmentUse × Verdict) := []
   portDomains   : List PortProjection
   interPortEqs  : List InterPortEq
   intBounds     : List IntBoundProjection
@@ -834,6 +875,55 @@ structure DerivedComposite where
   localAllocs   : List ValueId
   escapingVals  : List ValueId
   deriving Repr
+
+/-- An unknown aggregate still contains individual allocation declarations.
+    Results of unknown producers are possible allocations, never evidence
+    for eliminating effects. Follow the same recursion policy as L6. -/
+private def allocationSources (inputs : List ValueId) (r : IRRegion) : List (ValueId × Bool) :=
+  r.blocks.flatMap fun b => b.nodes.flatMap fun n =>
+    let own := match instantiateNodeOwnEffects n with
+      | .unknown => (nodeAllResults n).map (·, false)
+      | .known es => (collectLocalAllocs (.known es) inputs).map (·, true)
+    if n.schema.mechanisms.effect.recursiveMemoryEffects then
+      own ++ n.regions.flatMap (fun child => allocationSources inputs child)
+    else own
+termination_by sizeOf r
+decreasing_by
+  have := r.sizeOf_blocks_lt
+  have := b.sizeOf_nodes_lt
+  have := n.sizeOf_regions_lt
+  grind [→ List.sizeOf_lt_of_mem]
+
+/-- The same escape analysis serves derivation and rewrite commit checks. -/
+structure EffectSummary where
+  effect : EffectMech
+  localAllocs : List ValueId
+  possibleAllocs : List ValueId
+  escapingVals : List ValueId
+
+def CompositeDef.effectSummary (c : CompositeDef) : EffectSummary :=
+  let boundInputs := c.boundary.operands.flatMap Prod.snd
+  let rawEffects := effectiveEffectsRegion c.body
+  let (localAllocs, possibleAllocs) := match rawEffects with
+    | .known _ => (collectLocalAllocs rawEffects boundInputs, [])
+    | .unknown =>
+      let (known, unresolved) := (allocationSources boundInputs c.body).partition Prod.snd
+      ((known.map Prod.fst).eraseDups, unresolved.map Prod.fst)
+  let boundaryOutputs := c.boundary.results.foldl (fun acc (_, vs) => acc ++ vs) []
+  let escapeEdges := collectEscapeEdgesRegion c.body
+  let escapingVals := computeEscapingValues escapeEdges boundaryOutputs
+  let projection := c.effectProjection
+  let aliases := boundaryAliases c.boundary escapeEdges
+  let netEffects := exportEffects projection (eliminateLocalEffects rawEffects localAllocs escapingVals projection.edges)
+  let netSpec := effectiveSpecRegion c.body
+  let effMech : EffectMech :=
+    { effects                := netEffects
+      recursiveMemoryEffects := false
+      speculatability        := netSpec
+      aliasing               := aliases
+      forwarding             := projection.forwarding aliases
+      elements               := c.elementBindings escapeEdges }
+  ⟨effMech, localAllocs, possibleAllocs, escapingVals⟩
 
 /-- Master Composite Derivation (`deriveComposite`):
     1. Builds exact inlined formula (`compositeInlinedFormula c`);
@@ -850,7 +940,8 @@ def deriveComposite (c : CompositeDef) (rounds : Nat := 8) : DerivedComposite :=
   let freeCaps := collectFreeCapturesRegion boundInputs c.body
   let isIso := freeCaps.isEmpty
   -- Family 2: Flow
-  let flowMech : FlowMech := { isRegionBranchTerminator := false, regionBranches := [] }
+  let links := c.delegation
+  let flowMech : FlowMech := { regionBranches := links.branches, invocationBounds := links.bounds }
   -- Family 3: Symbol Scoping (unresolved external symbol uses!)
   let unresolvedSyms := collectUnresolvedSymUsesRegion c.boundary.isSymbolTable c.body
   let symMech : SymbolMech :=
@@ -859,18 +950,11 @@ def deriveComposite (c : CompositeDef) (rounds : Nat := 8) : DerivedComposite :=
       symbolNameVar := none
       symbolUses    := unresolvedSyms }
   -- Family 4: Fine-grained Recursive Effects + Escape Closure + Speculatability + Pure
-  let rawEffects := effectiveEffectsRegion c.body
-  let localAllocs := collectLocalAllocs rawEffects boundInputs
-  let boundaryOutputs := c.boundary.results.foldl (fun acc (_, vs) => acc ++ vs) []
-  let escapeEdges := collectEscapeEdgesRegion c.body
-  let escapingVals := computeEscapingValues escapeEdges boundaryOutputs
-  let netEffects := eliminateLocalEffects rawEffects localAllocs escapingVals
-  let netSpec := effectiveSpecRegion c.body
-  let effMech : EffectMech :=
-    { effects                := netEffects
-      recursiveMemoryEffects := false
-      speculatability        := netSpec
-      aliasing               := [] }
+  let summary := c.effectSummary
+  let effMech := summary.effect
+  let netEffects := effMech.effects
+  let localAllocs := summary.localAllocs
+  let escapingVals := summary.escapingVals
   -- Family 5: Segment Layout
   let numVarOps := (c.boundary.operands.filter fun p => p.1.variadicity != .single).length
   let numVarRes := (c.boundary.results.filter fun p => p.1.variadicity != .single).length
@@ -890,22 +974,19 @@ def deriveComposite (c : CompositeDef) (rounds : Nat := 8) : DerivedComposite :=
   let algMech : AlgebraicMech :=
     { sameOperandsAndResultType := sameType
       inferableResultSlots      := inferable }
-  -- Family 7: High-Level OpInterface Synthesis (`InferShapedType`, `Bufferizable`, `DestinationStyle`)
-  let isInferShaped :=
+  -- Family 7: keep derived facts distinct from interface declarations.
+  let allResultsInferable :=
     !c.boundary.results.isEmpty && inferable.length == c.boundary.results.length
-  let isBufSafe := netEffects.isEmpty
+  let noExternalEffects := netEffects.isEmpty
   let dpsTailOps := c.boundary.operands.drop (c.boundary.operands.length - c.boundary.results.length)
-  let isDPS :=
+  let trailingTypesEqual :=
     !c.boundary.results.isEmpty &&
     c.boundary.operands.length >= c.boundary.results.length &&
     (dpsTailOps.zip c.boundary.results).all fun (opP, resP) =>
       match opP.1.elemVar?, resP.1.elemVar? with
       | some ov, some rv => coreTermVarsEq canon.formula.core ov rv
       | _, _ => false
-  let ifaceMech : InterfaceMech :=
-    { isDestinationStyle := isDPS
-      isBufferizable     := isBufSafe
-      isInferShapedType  := isInferShaped }
+  let ifaceMech := InterfaceMech.withFacts {} { trailingTypesEqual, noExternalEffects, allResultsInferable }
   -- Port projections
   let opProjs := c.boundary.operands.filterMap fun (slot, _) =>
     slot.elemVar?.map fun v => ⟨slot.name, v, lookupPortDomain canon.formula.core v⟩
@@ -922,8 +1003,9 @@ def deriveComposite (c : CompositeDef) (rounds : Nat := 8) : DerivedComposite :=
       regions    := c.boundary.regions.map Prod.fst
       successors := c.boundary.successors
       formula    := canon.formula
+      dependencies := c.environmentUses
       mechanisms :=
-        { placement  := { isolatedFromAbove := isIso }
+        { placement  := { isolatedFromAbove := isIso, isTerminator := !c.boundary.successors.isEmpty }
           flow       := flowMech
           symbol     := symMech
           effect     := effMech
@@ -936,6 +1018,7 @@ def deriveComposite (c : CompositeDef) (rounds : Nat := 8) : DerivedComposite :=
     wellFormed    := wfRep.wellFormed
     wfVerdict     := wfRep.verdict
     wfDiagnostics := wfRep.diagnostics
+    environmentChecks := wfRep.environmentChecks
     portDomains   := opProjs ++ resProjs ++ propProjs
     interPortEqs  := extractInterPortEqs ext canon.formula.core
     intBounds     := extractIntBounds canon.diffEdges

@@ -11,7 +11,7 @@ import unittest
 from mlir import ir
 
 from composite_lib import CompositeError, CompositeLibrary
-from mlir_ir_bridge import mlir_type_to_term
+from mlir_ir_bridge import mlir_type_to_term, parse_mlir_func
 from ods_to_essence import (
     EssenceKernel,
     load_upstream_dialects,
@@ -155,6 +155,127 @@ class TestCompositeLibrary(unittest.TestCase):
                 with ir.Context():
                     mod = ir.Module.parse(mlir_asm)
                     self.assertTrue(mod.operation.verify(), f"Lowered {label} failed MLIR C++ verify:\n{mlir_asm}")
+
+    def test_inline_types_are_specific_to_the_call(self):
+        lib = CompositeLibrary(self.schemas, self.kernel)
+        lib.define_from_mlir("""module { func.func @widen(%x: i8) -> i16 {
+          %v = arith.extsi %x : i8 to i16
+          %y = arith.addi %v, %v : i16
+          return %y : i16
+        }}""")
+        lib.define_from_mlir("""module { func.func @choose(%x: i8, %y: i8) -> i8 {
+          %p = arith.cmpi slt, %x, %y : i8
+          %v = arith.select %p, %x, %y : i8
+          return %v : i8
+        }}""")
+        for src, dst in [("i8", "i16"), ("i16", "i32"), ("vector<4xi8>", "vector<4xi16>")]:
+            with self.subTest(src=src):
+                text = f"""module {{ func.func @caller(%a: {src}) -> {dst} {{
+                  %r = "custom.widen"(%a) : ({src}) -> {dst}
+                  return %r : {dst}
+                }}}}"""
+                host, types = parse_mlir_func(text, lib.schema_map())
+                report = lib.inline_report(host, types)
+                self.assertTrue(report["forward"]["valid"] and report["reverse"]["valid"])
+                self.assertEqual(report["pathVerdict"], "unknown")
+                asm = lib.emit_native_mlir(host, types)
+                self.assertIn(f": ({src}) -> ({dst})", asm)
+                with ir.Context():
+                    self.assertTrue(ir.Module.parse(asm).operation.verify())
+        host, types = parse_mlir_func("""module { func.func @caller(%a: i8, %b: i8) -> i8 {
+          %r = "custom.choose"(%a, %b) : (i8, i8) -> i8
+          return %r : i8
+        }}""", lib.schema_map())
+        asm = lib.emit_native_mlir(host, types)
+        self.assertIn(": (i8, i8) -> (i1)", asm)
+        with ir.Context():
+            self.assertTrue(ir.Module.parse(asm).operation.verify())
+
+    def test_returned_inputs_and_shared_results(self):
+        lib = CompositeLibrary(self.schemas, self.kernel)
+        lib.define_from_mlir("""module { func.func @id(%x: i8) -> i8 {
+          return %x : i8
+        }}""")
+        lib.define_from_mlir("""module { func.func @pair(%x: i8) -> (i8, i8) {
+          %v = "custom.id"(%x) : (i8) -> i8
+          return %v, %v : i8, i8
+        }}""")
+        host, types = parse_mlir_func("""module { func.func @caller(%a: i16) -> (i16, i16) {
+          %u = "custom.id"(%a) : (i16) -> i16
+          %v, %w = "custom.pair"(%u) : (i16) -> (i16, i16)
+          return %v, %w : i16, i16
+        }}""", lib.schema_map())
+        report = lib.inline_report(host, types)
+        self.assertEqual(report["pathVerdict"], "accept")
+        out = report["host"]
+        arg = host["boundary"]["operands"][0]["vals"][0]
+        self.assertEqual([s["vals"] for s in out["boundary"]["results"]], [[arg], [arg]])
+        self.assertEqual(out["body"]["blocks"][0]["nodes"][0]["operandVals"], [[arg, arg]])
+        with ir.Context():
+            self.assertTrue(ir.Module.parse(lib.emit_native_mlir(host, types)).operation.verify())
+
+    def test_no_guess_for_unresolved_or_conflicting_types(self):
+        lib = CompositeLibrary(self.schemas, self.kernel)
+        lib.define_from_mlir("""module { func.func @roundtrip(%x: i8) -> i8 {
+          %v = arith.extsi %x : i8 to i16
+          %y = arith.trunci %v : i16 to i8
+          return %y : i8
+        }}""")
+        lib.define_from_mlir("""module { func.func @id(%x: i8) -> i8 { return %x : i8 } }""")
+        for name, src, dst in [("roundtrip", "i32", "i32"), ("id", "i8", "i16")]:
+            with self.subTest(name=name):
+                host, types = parse_mlir_func(f"""module {{ func.func @caller(%a: {src}) -> {dst} {{
+                  %v = "custom.{name}"(%a) : ({src}) -> {dst}
+                  return %v : {dst}
+                }}}}""", lib.schema_map())
+                original = copy.deepcopy((host, types))
+                with self.assertRaises(CompositeError) as err:
+                    lib.inline_to_native(host, types)
+                self.assertEqual(err.exception.details["pathVerdict"], "unknown" if name == "roundtrip" else "reject")
+                self.assertEqual((host, types), original)
+
+    def test_nested_region_and_successor_redirects(self):
+        lib = CompositeLibrary(self.schemas, self.kernel)
+        lib.define_from_mlir("module { func.func @id(%x: i8) -> i8 { return %x : i8 } }")
+        text = """module { func.func @nested(%c: i1, %a: i8) -> i8 {
+          %x = "custom.id"(%a) : (i8) -> i8
+          cf.br ^next(%x : i8)
+        ^next(%y: i8):
+          %r = scf.if %c -> (i8) {
+            %z = "custom.id"(%x) : (i8) -> i8
+            scf.yield %z : i8
+          } else {
+            scf.yield %y : i8
+          }
+          return %r : i8
+        }}"""
+        host, types = parse_mlir_func(text, lib.schema_map())
+        report = lib.inline_report(host, types)
+        self.assertEqual(report["steps"], 2)
+        entry, following = report["host"]["body"]["blocks"]
+        arg = entry["args"][1]
+        self.assertEqual(entry["nodes"][0]["successors"][0]["args"], [arg])
+        then = following["nodes"][0]["regions"][0]
+        self.assertEqual(then["blocks"][0]["nodes"][0]["operandVals"], [[arg]])
+        with ir.Context():
+            self.assertTrue(ir.Module.parse(lib.emit_native_mlir(host, types)).operation.verify())
+
+    def test_incompatible_redefinition_and_recursion(self):
+        lib = CompositeLibrary(self.schemas, self.kernel)
+        lib.define_from_mlir("module { func.func @op(%x: i8) -> i8 { return %x : i8 } }")
+        host, types = parse_mlir_func("""module { func.func @caller(%x: i8) -> i8 {
+          %y = "custom.op"(%x) : (i8) -> i8
+          return %y : i8
+        }}""", lib.schema_map())
+        for expr, verdict in [("arith.divsi %x, %x : i8", "reject"),
+                              ('"custom.op"(%x) : (i8) -> i8', "unknown")]:
+            lib.define_from_mlir(f"""module {{ func.func @op(%x: i8) -> i8 {{
+              %y = {expr}
+              return %y : i8
+            }}}}""")
+            report = lib.inline_report(host, types)
+            self.assertEqual(report["pathVerdict"], verdict)
+            self.assertNotIn("host", report)
 
     def test_02_refinement_checked_registration_rejects_false_claims(self) -> None:
         """Registering a composite with a false claimed schema raises structured CompositeError."""

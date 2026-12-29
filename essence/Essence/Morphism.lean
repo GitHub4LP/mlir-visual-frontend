@@ -1,6 +1,11 @@
 import Essence.Morphism.Core
+import Essence.Morphism.DRR
 import Essence.Morphism.Rewrite
+import Essence.Morphism.Abstraction
+import Essence.Morphism.Nesting
+import Essence.Morphism.Diagnostics
 import Essence.Morphism.Legality
+import Essence.Morphism.Inline
 import Essence.Morphism.Convert
 
 /-!
@@ -8,7 +13,13 @@ import Essence.Morphism.Convert
 
 Thin umbrella module re-exporting:
 - `Essence.Morphism.Core`: `PropTransform`, `GraphRewrite`, `TypeConverter`, `GraphMorphism` algebra
+- `Essence.Morphism.DRR`: guarded lowering of declarative patterns to root rewrites
 - `Essence.Morphism.Rewrite`: hygienic remapping, nested-region/DAG matcher, `runGreedyRewrites` + DCE
+- `Essence.Morphism.{Instantiation,Abstraction,Substitution,Nesting}`: schema use and nested substitution
+- `Essence.Morphism.{SSA,Port,Redirect}`: simultaneous use redirection, constraints and effect targets
+- `Essence.Morphism.{Visibility,Diagnostics}`: output visibility and WF preservation
+- `Essence.Morphism.Binding`: typed SSA argument and result bindings at a graph use
+- `Essence.Morphism.Inline`: recursive expansion of graph definitions and concrete type recovery
 - `Essence.Morphism.Legality`: value-domain inference, `DynamicallyLegal`, cast cancellation, morphism splicing
 - `Essence.Morphism.Convert`: `1:1`/`1:N` function/module/`scf`/`cf` conversion and transactional `runDialectConversion`
 
@@ -18,6 +29,43 @@ All metatheorems depend solely on standard Lean axioms `[propext, Classical.choi
 namespace Essence
 
 -- Axiom audit for Morphism.lean (all must depend ONLY on [propext, Classical.choice, Quot.sound])
+#print axioms resultTypeSource_sound
+#print axioms inferIntermediateTypes_fresh
+#print axioms mapHygienicVal_private
+#print axioms Inline.realizes
+#print axioms Inline.splice_values
+#print axioms Inline.Realizes.splice_formula
+#print axioms Inline.inferTypes_forced
+#print axioms Inline.run_checked
+#print axioms Inline.run_core_equiv
+#print axioms Inline.run_context_equiv
+#print axioms Inline.run_preserves_mechanisms
+#print axioms DRR.compile_sound
+#print axioms CompositeDef.instanceUnsat_sound
+#print axioms CompositeDef.passesConstraints_spec
+#print axioms Concrete.checkMatch_sound
+#print axioms RewriteGuard.verdict_accept_iff
+#print axioms rewriteRootAt_preserves_context
+#print axioms redirectResults_boundary
+#print axioms SSA.redirectResults_ssa
+#print axioms SSA.doms
+#print axioms SSA.region
+#print axioms SSA.shape
+#print axioms SSA.lookup
+#print axioms SSA.dependencies
+#print axioms SSA.closed
+#print axioms SSA.typed
+#print axioms SSA.yields
+#print axioms SSA.successors
+#print axioms SSA.formula
+#print axioms SSA.linked_append
+#print axioms SSA.regionEffects
+#print axioms SSA.Paths.escape
+#print axioms SSA.Paths.aliases
+#print axioms SSA.Paths.escaping
+#print axioms diagRegionL1_empty
+#print axioms diagRegionStruct_iff
+#print axioms checkGraphRewrite_core_sound
 #print axioms checkGraphRewrite_sound
 #print axioms checkGraphRewrite_verdict_accept_sound
 #print axioms checkGraphRewrite_verdict_reject_iff
@@ -40,13 +88,70 @@ namespace Essence
 #print axioms checkGraphMorphism_effects_sound
 #print axioms checkGraphMorphism_targetDomains_sound
 #print axioms ExecutionTrace.record_accept_iff
+#print axioms environment_abstraction
+#print axioms Formula.congr_support
+#print axioms BoundaryContract.Entails.attach
+#print axioms BoundaryContract.Entails.frame
+#print axioms BoundaryContract.Entails.prefixed
+#print axioms BoundaryContract.Hygienic.join
+#print axioms Env.under_surjective
+#print axioms Formula.prefixVars_spec
+#print axioms CompositeDef.derived_contractOn
+#print axioms IRNode.bound_groups
+#print axioms IRNode.BoundTo.elements
+#print axioms BlockContext.abstraction
+#print axioms IRNode.instantiate
+#print axioms IRNode.bindingFormula_regions
+#print axioms BlockContext.LocalRefines.of_schema
+#print axioms BlockContext.SameDefinitions.of_eq
+#print axioms BlockContext.qualified_eq
+#print axioms RegionContext.lift
+#print axioms RegionContext.captures
+#print axioms RegionContext.effects
+#print axioms CompositeDef.delegation_empty
+#print axioms BlockContext.forwarding_eq
+#print axioms BlockContext.split_formula
+#print axioms BlockContext.captures_mono
+#print axioms BlockContext.lookup_eq
+#print axioms BlockContext.symbols_mono
+#print axioms BlockContext.LocalRefines.redirect
+#print axioms BlockContext.EffectRefines.redirect
+#print axioms BlockContext.redirected_substitution
+#print axioms BlockContext.bypass
+#print axioms BlockContext.context_refines
+#print axioms BlockContext.escapes_mono
+#print axioms BlockContext.effects_mono
+#print axioms BlockContext.Wiring.of_reads
+#print axioms BlockContext.Wiring.dominance
+#print axioms BlockContext.Wiring.retain
+#print axioms BlockContext.WellPlaced.redirect
+#print axioms BlockContext.WellPlaced.outputs
+#print axioms BlockContext.WellPlaced.diagnose
+#print axioms BlockContext.diagnosed_substitution
+#print axioms BlockContext.WellPlaced.preserves
+#print axioms BlockContext.substitution
+#print axioms CompositeDef.ContextRefines.derived
+#print axioms BlockContext.environment_mono
+#print axioms BlockContext.environment_refines
+#print axioms CompositeDef.ContextRefines.environment
+#print axioms CompositeDef.ContextRefines.refl
+#print axioms CompositeDef.ContextRefines.trans
+#print axioms CompositeDef.contextRefines_of_entails
+#print axioms CompositeDef.contextVerdict_sound
 #print axioms applyGraphRewrite_sound
+#print axioms applyGraphRewrite_context
 #print axioms runGreedyRewrites_sound
+#print axioms runGreedyRewrites_no_new_contradiction
+#print axioms runGreedyRewrites_context
+#print axioms runGreedyRewrites_effects
 #print axioms runGreedyRewrites_converged_no_matches
 #print axioms TypeConverterSpec.induceBoundary_id
 #print axioms BoundaryMorphism.toTau_identity_relEquiv
 #print axioms runDialectConversion_sound
+#print axioms runDialectConversion_contract
 #print axioms isNodeEffectivelyPure_iff
+#print axioms OpSchema.matchesDeclaration_sound
+#print axioms matchSingleNode_checked
 #print axioms matchSingleNode_extends
 #print axioms matchNodeSubseq_only_skips_pure
 #print axioms inferHostValueDomains_sound
@@ -85,6 +190,8 @@ namespace Essence
 #print axioms context_plug_preserves_checkCompositeWF
 #print axioms castRoundTripLegal_sound
 #print axioms isDeadPureEligible_false_of_token
+#print axioms BlockContext.Wiring.of_dead
+#print axioms BlockContext.erase_dead
 #print axioms runGreedyRewrites_status_converged_iff
 #print axioms runGreedyRewrites_blocked_not_converged
 #print axioms runDialectConversion_status_converged_sound

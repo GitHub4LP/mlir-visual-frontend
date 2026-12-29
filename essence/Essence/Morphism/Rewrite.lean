@@ -1,4 +1,4 @@
-import Essence.Morphism.Core
+import Essence.Morphism.Context
 
 /-!
 # MLIR Essence — Pattern Matcher & Greedy Rewriter + DCE (`Morphism/Rewrite.lean`)
@@ -15,11 +15,26 @@ namespace Essence
 -- 5. Kernel-Certified In-Context Graph Rewrite Execution (`applyGraphRewrite`)
 -- ============================================================================
 
-/-- Hygienic value lookup: map boundary values via `vmap`, and prefix all internal values. -/
-private def mapHygienicVal (vmap : List (ValueId × ValueId)) (pfx : String) (v : ValueId) : ValueId :=
-  match vmap.find? (fun kv => kv.1 == v) with
-  | some (_, mapped) => mapped
-  | none             => "%" ++ pfx ++ "_" ++ (if v.startsWith "%" then v.drop 1 else v)
+/-- Disjoint tags keep an unsigiled ID distinct from its sigiled spelling. -/
+private def localId : List Char → List Char
+  | '%' :: '_' :: cs => '_' :: '_' :: cs
+  | '%' :: cs => cs
+  | cs => '_' :: 'n' :: cs
+
+def mapHygienicVal (vmap : SSAMap) (pfx : String) (v : ValueId) : ValueId :=
+  (vmap.lookup v).getD ("%" ++ pfx ++ "_" ++ String.ofList (localId v.toList))
+
+theorem mapHygienicVal_private {m : SSAMap} {x y : ValueId} (pfx : String)
+    (hx : m.lookup x = none) (hy : m.lookup y = none) :
+    mapHygienicVal m pfx x = mapHygienicVal m pfx y ↔ x = y := by
+  have inj (a b) (h : localId a = localId b) : a = b := by
+    unfold localId at h
+    split at h <;> split at h <;> grind
+  simp only [mapHygienicVal, hx, hy, Option.getD_none, String.append_right_inj]
+  constructor
+  · intro h
+    exact String.toList_inj.mp (inj _ _ (by simpa using congrArg String.toList h))
+  · rintro rfl; rfl
 
 mutual
 /-- Recursively alpha-rename an `IRRegion` hygienically using `vmap` and prefix `pfx`. -/
@@ -95,140 +110,9 @@ structure ApplyRewriteReport where
   error?        : Option String := none
   deriving Repr
 
-/-- **Pure Lean 4 Certified In-Context Subgraph Replacement (`applyGraphRewrite`)**:
-    1. Certifies `lhs ⟹ rhs` via `checkGraphRewrite`;
-    2. Hygienically alpha-renames `rhs`'s non-return body nodes in pure Lean 4;
-    3. Splices them into `host.body.blocks[blockIdx].nodes[startIdx..endIdx]`;
-    4. Re-verifies global deep structural WF (`diagnoseCompositeWF`) of the rewritten host. -/
-def applyGraphRewrite (host : CompositeDef) (rw : GraphRewrite)
-    (blockIdx startIdx endIdx : Nat)
-    (operandVals resultVals : List ValueId) : ApplyRewriteReport :=
-  let rwRep := checkGraphRewrite rw
-  if !rwRep.valid then
-    { applied := false, rewrittenHost := none, rewriteReport := rwRep, wfReport := none,
-      error? := some s!"rewrite '{rw.name}' rejected by checkGraphRewrite" }
-  else
-    match rw.rhs.body.blocks with
-    | [rhsBlk] =>
-        if blockIdx ≥ host.body.blocks.length then
-          { applied := false, rewrittenHost := none, rewriteReport := rwRep, wfReport := none,
-            error? := some s!"blockIdx {blockIdx} out of bounds" }
-        else
-          let rhsOpFlat  := rw.rhs.boundary.operands.foldl (fun acc (_, vs) => acc ++ vs) []
-          let rhsResFlat := rw.rhs.boundary.results.foldl (fun acc (_, vs) => acc ++ vs) []
-          if rhsOpFlat.length != operandVals.length || rhsResFlat.length != resultVals.length then
-            { applied := false, rewrittenHost := none, rewriteReport := rwRep, wfReport := none,
-              error? := some "boundary operand/result binding length mismatch" }
-          else
-            let vmap := rhsOpFlat.zip operandVals ++ rhsResFlat.zip resultVals
-            let pfx  := "rw_" ++ rw.name
-            let bodyNodes := rhsBlk.nodes.filter (fun nd => !nd.schema.mechanisms.placement.returnLike)
-            let spliced := remapNodesHygienic vmap pfx bodyNodes
-            let newBlocks := updateBlockAt blockIdx (fun b =>
-              { b with nodes := b.nodes.take startIdx ++ spliced ++ b.nodes.drop endIdx }) host.body.blocks
-            let newHost : CompositeDef :=
-              { host with body := { host.body with blocks := newBlocks } }
-            let wfRep := diagnoseCompositeWF newHost
-            if wfRep.wellFormed then
-              { pathVerdict := Verdict.and (diagnoseCompositeWF host).verdict
-                  (Verdict.and rwRep.verdict wfRep.verdict)
-                applied := true, rewrittenHost := some newHost, rewriteReport := rwRep,
-                wfReport := some wfRep, error? := none }
-            else
-              { applied := false, rewrittenHost := none, rewriteReport := rwRep,
-                wfReport := some wfRep, error? := some "rewritten host failed global deep WF check" }
-    | _ =>
-        { applied := false, rewrittenHost := none, rewriteReport := rwRep, wfReport := none,
-          error? := some "only single-block RHS patterns can be spliced into a block window" }
-
-/-- **Theorem 9c (`applyGraphRewrite` Global Soundness)**:
-    Whenever `applyGraphRewrite` succeeds and returns `some newHost`, BOTH:
-    1. The rewrite rule `rw` is certified valid (`checkGraphRewrite rw`).valid = true
-       (hence preserves/strengthens `Pure`, `IsolatedFromAbove`, and cross-port equalities);
-    2. The resulting rewritten host `newHost` satisfies ALL deep recursive structural laws
-       (`checkCompositeWF newHost = true`, i.e., L1, Placement, L3, L4, L5). -/
-theorem applyGraphRewrite_sound (host : CompositeDef) (rw : GraphRewrite)
-    (blockIdx startIdx endIdx : Nat) (operandVals resultVals : List ValueId)
-    (newHost : CompositeDef)
-    (hok : (applyGraphRewrite host rw blockIdx startIdx endIdx operandVals resultVals).applied = true)
-    (hres : (applyGraphRewrite host rw blockIdx startIdx endIdx operandVals resultVals).rewrittenHost = some newHost) :
-    (checkGraphRewrite rw).valid = true ∧ checkCompositeWF newHost = true := by
-  unfold applyGraphRewrite at hok hres
-  cases hrw : (checkGraphRewrite rw).valid with
-  | false => simp [hrw] at hok
-  | true =>
-      simp only [hrw, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hok hres
-      cases hblks : rw.rhs.body.blocks with
-      | nil => simp [hblks] at hok
-      | cons rhsBlk rest =>
-          cases rest with
-          | cons _ _ => simp [hblks] at hok
-          | nil =>
-              simp only [hblks] at hok hres
-              split at hok
-              · simp at hok
-              · split at hok
-                · simp at hok
-                · split at hok
-                  · rename_i hlt hlen hwf
-                    simp only [hlt, ↓reduceIte, hlen, hwf] at hres
-                    cases hres
-                    exact ⟨rfl, (diagnoseCompositeWF_sound _ hwf).1⟩
-                  · simp at hok
-
 -- ============================================================================
 -- 6. Automatic Subgraph Pattern Matcher & Certified Greedy Rewrite Driver
 -- ============================================================================
-
-mutual
-/-- Collect all SSA `ValueId`s referenced as operands or successor args in a region. -/
-def collectUsedValsRegion (r : IRRegion) : List ValueId :=
-  collectUsedValsBlocks r.blocks
-termination_by sizeOf r
-
-def collectUsedValsBlocks : List IRBlock → List ValueId
-  | [] => []
-  | ⟨_, _, nodes⟩ :: bs => collectUsedValsNodes nodes ++ collectUsedValsBlocks bs
-termination_by bs => sizeOf bs
-
-def collectUsedValsNodes : List IRNode → List ValueId
-  | [] => []
-  | n :: ns =>
-      have := n.sizeOf_regions_lt
-      let opVs := n.operandVals.foldl (fun acc g => acc ++ g) []
-      let succVs := n.successors.foldl (fun acc (_, vs) => acc ++ vs) []
-      opVs ++ succVs ++ collectUsedValsRegions n.regions ++ collectUsedValsNodes ns
-termination_by ns => sizeOf ns
-
-def collectUsedValsRegions : List IRRegion → List ValueId
-  | [] => []
-  | r :: rs => collectUsedValsRegion r ++ collectUsedValsRegions rs
-termination_by rs => sizeOf rs
-end
-
-mutual
-/-- Collect all SSA `ValueId`s defined anywhere in a region (block args + node results, recursively). -/
-def collectAllDefsRegion (r : IRRegion) : List ValueId :=
-  collectAllDefsBlocks r.blocks
-termination_by sizeOf r
-
-def collectAllDefsBlocks : List IRBlock → List ValueId
-  | [] => []
-  | ⟨_, args, nodes⟩ :: bs => args ++ collectAllDefsNodes nodes ++ collectAllDefsBlocks bs
-termination_by bs => sizeOf bs
-
-def collectAllDefsNodes : List IRNode → List ValueId
-  | [] => []
-  | n :: ns =>
-      have := n.sizeOf_regions_lt
-      nodeAllResults n ++ collectAllDefsRegions n.regions ++ collectAllDefsNodes ns
-termination_by ns => sizeOf ns
-
-def collectAllDefsRegions : List IRRegion → List ValueId
-  | [] => []
-  | r :: rs => collectAllDefsRegion r ++ collectAllDefsRegions rs
-termination_by rs => sizeOf rs
-end
 
 /-- Effective recursive purity of an `IRNode` (including `RecursiveMemoryEffects` and
     `RecursivelySpeculatable` ops such as `scf.if` / `scf.for`). -/
@@ -248,44 +132,33 @@ theorem isNodeEffectivelyPure_iff (n : IRNode) :
       | cons _ _ => simp [EffectSet.isEmpty]
 
 /-- Monotone extension relation on SSA pattern-binding environments. -/
-def envExtends (env env' : List (ValueId × ValueId)) : Prop :=
-  ∀ k v, env.find? (fun kv => kv.1 == k) = some (k, v) →
-         env'.find? (fun kv => kv.1 == k) = some (k, v)
+def envExtends (env env' : SSAMap) : Prop :=
+  ∀ k v, env.lookup k = some v → env'.lookup k = some v
 
-theorem envExtends_refl (env : List (ValueId × ValueId)) : envExtends env env :=
-  fun _ _ h => h
+theorem envExtends_refl (env : SSAMap) : envExtends env env := fun _ _ h => h
 
-theorem envExtends_trans {e₁ e₂ e₃ : List (ValueId × ValueId)}
+theorem envExtends_trans {e₁ e₂ e₃ : SSAMap}
     (h₁ : envExtends e₁ e₂) (h₂ : envExtends e₂ e₃) : envExtends e₁ e₃ :=
   fun k v h => h₂ k v (h₁ k v h)
 
 /-- Bind a single pattern SSA value to a host SSA value, enforcing DAG sharing consistency. -/
-def bindValPair (env : List (ValueId × ValueId)) (pv hv : ValueId) :
-    Option (List (ValueId × ValueId)) :=
-  match env.find? (fun kv => kv.1 == pv) with
-  | some (_, existing) => if existing == hv then some env else none
-  | none               => some ((pv, hv) :: env)
+def bindValPair (env : SSAMap) (pv hv : ValueId) : Option SSAMap :=
+  match env.lookup pv with
+  | some existing => if existing == hv then some env else none
+  | none => some ((pv, hv) :: env)
 
-theorem bindValPair_extends (env env' : List (ValueId × ValueId)) (pv hv : ValueId)
+theorem envExtends_cons {m : SSAMap} {x : ValueId} (y : ValueId) (h : m.lookup x = none) :
+    envExtends m ((x, y) :: m) := by
+  intro k v hk
+  have ne : k ≠ x := by rintro rfl; simp_all
+  simp [List.lookup_cons, beq_eq_false_iff_ne.mpr ne, hk]
+
+theorem bindValPair_extends (env env' : SSAMap) (pv hv : ValueId)
     (h : bindValPair env pv hv = some env') : envExtends env env' := by
   unfold bindValPair at h
-  cases hf : env.find? (fun kv => kv.1 == pv) with
-  | some p =>
-      rcases p with ⟨fst, existing⟩
-      simp only [hf] at h
-      split at h
-      · injection h with heq; subst heq; exact envExtends_refl _
-      · cases h
-  | none =>
-      simp only [hf] at h
-      injection h with heq; subst heq
-      intro k v hk
-      simp only [List.find?]
-      by_cases hpk : (pv == k) = true
-      · have hpk' : pv = k := _root_.beq_iff_eq.mp hpk
-        subst hpk'
-        rw [hf] at hk; cases hk
-      · simp [hpk, hk]
+  split at h
+  · split at h <;> cases h; exact envExtends_refl _
+  · cases h; exact envExtends_cons _ ‹_›
 
 def bindValList (env : List (ValueId × ValueId)) :
     List ValueId → List ValueId → Option (List (ValueId × ValueId))
@@ -360,14 +233,32 @@ private def matchPropTerms (pProps hProps : List (String × Option Term)) : Bool
         | some (_, some hv) => pv == hv
         | _ => false
 
+/-- A declaration may overapproximate possible aliases. All other fields,
+    including the formula, interfaces and symbol hooks, must agree. -/
+def OpSchema.matchesDeclaration (pattern host : OpSchema) : Bool :=
+  let m := pattern.mechanisms
+  let actual := host.mechanisms.effect
+  let aligned := { pattern with mechanisms :=
+    { m with effect := { m.effect with aliasing := actual.aliasing } } }
+  aligned == host && aliasesWithin actual m.effect
+
+theorem OpSchema.matchesDeclaration_sound (p h : OpSchema) (ok : p.matchesDeclaration h) :
+    p.fullName = h.fullName ∧ p.contract = h.contract ∧
+      h.mechanisms.effect.aliasing ⊆ p.mechanisms.effect.aliasing := by
+  simp only [matchesDeclaration, Bool.and_eq_true, _root_.beq_iff_eq, aliasesWithin,
+    List.all_eq_true, List.contains_iff_mem] at ok
+  refine ⟨?_, ?_, fun _ hm => ok.2.1 _ hm⟩ <;> rw [← ok.1] <;> rfl
+
 mutual
 /-- Recursively match a single pattern node (including arbitrary nested regions,
     block arguments, successors, and region-body nodes!) against a host node,
     extending the SSA binding environment `env`. -/
 def matchSingleNode (env : List (ValueId × ValueId)) (pn hn : IRNode) :
     Option (List (ValueId × ValueId)) :=
-  if pn.schema.fullName != hn.schema.fullName then none
-  else if !matchPropTerms pn.propTerms hn.propTerms then none
+  if !pn.schema.matchesDeclaration hn.schema then none
+  else if !(matchPropTerms pn.propTerms hn.propTerms && pn.signatureDomains? == hn.signatureDomains? &&
+      pn.layoutScope? == hn.layoutScope? &&
+      pn.propTypes.all hn.propTypes.contains) then none
   else if pn.regions.length != hn.regions.length then none
   else if pn.successors.length != hn.successors.length then none
   else
@@ -431,9 +322,9 @@ termination_by pns _ => sizeOf pns
 end
 
 mutual
-theorem matchSingleNode_extends (env env' : List (ValueId × ValueId)) (pn hn : IRNode)
+theorem matchSingleNode_checked (env env' : List (ValueId × ValueId)) (pn hn : IRNode)
     (h : matchSingleNode env pn hn = some env') :
-    pn.schema.fullName = hn.schema.fullName ∧
+    pn.schema.matchesDeclaration hn.schema = true ∧
     pn.regions.length = hn.regions.length ∧
     envExtends env env' := by
   unfold matchSingleNode at h
@@ -447,7 +338,8 @@ theorem matchSingleNode_extends (env env' : List (ValueId × ValueId)) (pn hn : 
       · split at h
         · cases h
         · rename_i hfn _ hreg _
-          simp only [bne_iff_ne, Classical.not_not] at hfn hreg
+          simp only [Bool.not_eq_true', Bool.not_eq_false] at hfn
+          simp only [bne_iff_ne, Classical.not_not] at hreg
           cases h1 : bindValGroups env pn.operandVals hn.operandVals with
           | none => simp [h1] at h
           | some e1 =>
@@ -525,11 +417,18 @@ theorem matchBlockNodes_extends (env env' : List (ValueId × ValueId)) :
       | none => rw [h1] at h; cases h
       | some e1 =>
           rw [h1] at h
-          exact envExtends_trans (matchSingleNode_extends env e1 pn hn h1).2.2
+          exact envExtends_trans (matchSingleNode_checked env e1 pn hn h1).2.2
             (matchBlockNodes_extends e1 env' pns hns h)
   | [], _ :: _, h | _ :: _, [], h => by simp [matchBlockNodes] at h
 termination_by pns _ => sizeOf pns
 end
+
+theorem matchSingleNode_extends (env env' : List (ValueId × ValueId)) (pn hn : IRNode)
+    (h : matchSingleNode env pn hn = some env') :
+    pn.schema.fullName = hn.schema.fullName ∧ pn.regions.length = hn.regions.length ∧
+    envExtends env env' := by
+  obtain ⟨decl, rest⟩ := matchSingleNode_checked env env' pn hn h
+  exact ⟨(OpSchema.matchesDeclaration_sound _ _ decl).1, rest⟩
 
 /-- Match pattern body nodes as a (possibly non-contiguous) DAG subsequence starting
     at exact `startIdx`, only skipping intervening effectively-`Pure` ops to preserve
@@ -669,8 +568,7 @@ def matchPatternAt (lhs : CompositeDef) (blkNodes : List IRNode) (startIdx : Nat
         | some (env, matchedIdxs) =>
             let lhsOpFlat  := lhs.boundary.operands.foldl (fun acc (_, vs) => acc ++ vs) []
             let lhsResFlat := lhs.boundary.results.foldl (fun acc (_, vs) => acc ++ vs) []
-            let lookup (pv : ValueId) : Option ValueId :=
-              (env.find? (fun kv => kv.1 == pv)).map Prod.snd
+            let lookup (pv : ValueId) := env.lookup pv
             match lhsOpFlat.mapM lookup, lhsResFlat.mapM lookup, matchedIdxs.getLast? with
             | some hOps, some hRes, some lastIdx =>
                 let indexed := blkNodes.zipIdx
@@ -707,28 +605,183 @@ private def spliceMatchedRHS (rhs : CompositeDef) (pfx : String)
         | none => none
   | _ => none
 
-private def checkedRewrites (rules : List GraphRewrite) : List (GraphRewrite × Verdict) :=
-  rules.filterMap fun rw =>
-    let report := checkGraphRewrite rw
-    if report.valid then some (rw, report.verdict) else none
+/-- Only newly built internal nodes need new types. The last result keeps the
+    replaced value's type. Each earlier node can supply evidence to later ones. -/
+def inferIntermediateTypes (types : List (ValueId × Term)) :
+    List IRNode → Option (List (ValueId × Term))
+  | [] => some []
+  | n :: ns => do
+    let [v] := nodeAllResults n | none
+    guard (!(types.map Prod.fst).contains v)
+    let t ← n.singleResultSource?.bind (Sum.elim some (fun operand => types.lookup operand))
+    return (v, t) :: (← inferIntermediateTypes ((v, t) :: types) ns)
 
-/-- Enumerate all candidate single-step rule matches in a block (preserving rule-then-position order). -/
-private def findRuleMatchesInBlock (rules : List (GraphRewrite × Verdict)) (stepTag : String)
+/-- A successful traversal supplies exactly one type per generated definition,
+    in definition order, without shadowing any previous type binding. -/
+theorem inferIntermediateTypes_fresh (types : List (ValueId × Term)) (nodes : List IRNode)
+    (fresh : List (ValueId × Term)) (h : inferIntermediateTypes types nodes = some fresh) :
+    fresh.map Prod.fst = nodes.flatMap nodeAllResults ∧ (fresh.map Prod.fst).Nodup ∧
+    ∀ v ∈ fresh.map Prod.fst, v ∉ types.map Prod.fst := by
+  induction nodes generalizing types fresh with
+  | nil => simp [inferIntermediateTypes] at h; subst fresh; simp
+  | cons n ns ih =>
+    simp only [inferIntermediateTypes] at h
+    split at h <;> try contradiction
+    rename_i v hv
+    by_cases mem : v ∈ types.map Prod.fst
+    · simp [guard, mem] at h
+      contradiction
+    simp [guard, mem, Option.bind_eq_some_iff] at h
+    obtain ⟨t, _, rest, hrest, rfl⟩ := h
+    obtain ⟨heq, hnodup, hd⟩ := ih _ _ hrest
+    simp only [List.map_cons, List.mem_cons, not_or] at hd
+    have hne : v ∉ rest.map Prod.fst := fun hmem => (hd _ hmem).1 rfl
+    refine ⟨by simp [hv, heq], List.nodup_cons.mpr ⟨hne, hnodup⟩, ?_⟩
+    intro w hw
+    rcases List.mem_cons.mp hw with rfl | hmem
+    · exact mem
+    · exact (hd _ hmem).2
+
+structure RootReplacement where
+  nodes : List IRNode
+  redirects : List (ValueId × ValueId) := []
+  generatedTypes : List (ValueId × Term) := []
+  instanceOK : Bool
+
+private structure RewriteStep extends CheckedStep where
+  redirects : List (ValueId × ValueId) := []
+  instanceOK : Bool := true
+  generatedTypes : List (ValueId × Term) := []
+  boundaryVerdict : Verdict := .unknown
+
+/-- Only committed replacements extend the type evidence used by later matches. -/
+private structure GreedyTrace extends ExecutionTrace where
+  initialTypes : List (ValueId × Term) := []
+  generatedTypes : List (ValueId × Term) := []
+
+private def RewriteStep.effectiveVerdict (s : RewriteStep) : Verdict :=
+  Verdict.and s.verdict s.boundaryVerdict
+
+private def GreedyTrace.commit (t : GreedyTrace) (step : RewriteStep) (wf : WFReport) : GreedyTrace :=
+  { toExecutionTrace := t.toExecutionTrace.record { step.toCheckedStep with verdict := step.effectiveVerdict } wf
+    initialTypes := t.initialTypes
+    generatedTypes := step.generatedTypes ++ t.generatedTypes }
+
+/-- A root rewrite observes producers but never moves or erases them. Follow the
+    already bound SSA edges backwards, independent of sibling order and intervening effects. -/
+private def rootReplacement (rw : GraphRewrite) (nodes : List IRNode) (idx : Nat) (pfx : String)
+    (types : List (ValueId × Term)) (requireModel : Bool) :
+    Option RootReplacement := do
+  let [lhs] := rw.lhs.body.blocks | none
+  let [rhs] := rw.rhs.body.blocks | none
+  let some root := lhs.nodes.getLast? | none
+  let host ← nodes[idx]?
+  let env ← matchSingleNode [] root host
+  let [out] := nodeAllResults host | none
+  let context := lhs.nodes.dropLast
+  let (env, matched) ← context.reverse.foldlM (fun (bindings, hits) pat => do
+    let [v] := nodeAllResults pat | none
+    let target ← bindings.lookup v
+    let producer ← (nodes.take idx).find? (fun n => nodeAllResults n == [target])
+    let bindings ← matchSingleNode bindings pat producer
+    return (bindings, producer :: hits)) (env, [host])
+  let typeOf := fun v => (env.lookup v).bind fun hv => types.lookup hv
+  let guards := RewriteGuard.verdict typeOf matched rw.guards
+  -- A false condition excludes the match. A missing fact blocks the candidate.
+  guard (guards != .reject)
+  let checked (redirects : List (ValueId × ValueId)) (result : List IRNode) : RootReplacement :=
+    let inferred := inferIntermediateTypes types result.dropLast
+    let generatedTypes := inferred.getD []
+    let instanceOK := guards == .accept && inferred.isSome &&
+      ((!requireModel && generatedTypes.isEmpty) ||
+        Concrete.checkMatch (generatedTypes ++ types) matched (matched.dropLast ++ result) redirects)
+    { nodes := result, redirects, generatedTypes, instanceOK }
+  let replacements := rhs.nodes.drop context.length
+  if replacements.isEmpty then
+    let [v] := rw.rhs.boundary.results.flatMap Prod.snd | none
+    let dest ← env.lookup v
+    guard (out != dest)
+    return checked [(out, dest)] []
+
+  -- Internal definitions get fresh names, while the final op keeps the host
+  -- node identity and its result. The producer context is never spliced.
+  let remapped := remapNodesHygienic env pfx replacements
+  let last ← remapped.getLast?
+  let newNodes := context ++ remapped.dropLast ++ [{ last with id := host.id, resultVals := host.resultVals }]
+  let transforms := rw.propTransforms.filter fun pt => match pt with
+    | .copy src field i dst =>
+        !(newNodes[i]?.any fun n => n.propTerms.contains (dst, none)) ||
+          (matched[src]?.bind (getNodeProp · field)).isSome
+    | _ => true
+  let rewritten ← applyPropTransforms matched transforms newNodes
+  return checked [] (rewritten.drop context.length)
+
+def rewriteRootAt (rw : GraphRewrite) (nodes : List IRNode) (idx : Nat) (pfx : String)
+    (types : List (ValueId × Term)) (requireModel : Bool) : Option RootReplacement :=
+  (rootReplacement rw nodes idx pfx types requireModel).map fun r =>
+    { r with nodes := nodes.take idx ++ r.nodes ++ nodes.drop (idx + 1) }
+
+/-- Splicing can replace the root with an entire DAG, leaving all surrounding
+    nodes unchanged until explicit use redirection. -/
+theorem rewriteRootAt_preserves_context (rw : GraphRewrite) (nodes : List IRNode) (idx : Nat)
+    (pfx : String) (types : List (ValueId × Term)) (requireModel : Bool) (out : RootReplacement)
+    (h : rewriteRootAt rw nodes idx pfx types requireModel = some out) :
+    ∃ inserted, out.nodes = nodes.take idx ++ inserted ++ nodes.drop (idx + 1) := by
+  unfold rewriteRootAt at h
+  obtain ⟨r, _, rfl⟩ := Option.map_eq_some_iff.mp h
+  exact ⟨r.nodes, rfl⟩
+
+private structure ScheduledRewrite where
+  rule : GraphRewrite
+  verdict : Verdict
+  types : List (ValueId × Term)
+  requireModel : Bool := false
+  pfx : String := ""
+
+/-- A failed generic check is never an unconditional rewrite. Only root replacements
+    with complete concrete evidence can discharge the remaining type obligations. -/
+def GraphRewrite.needsInstance (rw : GraphRewrite) (report : GraphRewriteReport)
+    (types : List (ValueId × Term)) : Bool :=
+  let redirect := match rw.lhs.body.blocks, rw.rhs.body.blocks, rw.rhs.boundary.results.flatMap Prod.snd with
+    | [l], [r], [v] => r.nodes.length + 1 == l.nodes.length && (rw.rhs.boundary.operands.flatMap Prod.snd).contains v
+    | _, _, _ => false
+  rw.rootOnly && report.canSpecialize redirect && !types.isEmpty
+
+private def checkedRewrites (rules : List GraphRewrite) (types : List (ValueId × Term)) :
+    List ScheduledRewrite :=
+  (rules.filterMap fun rw =>
+    let report := checkGraphRewrite rw
+    if report.valid then some { rule := rw, verdict := report.verdict, types : ScheduledRewrite }
+    else if rw.needsInstance report types then some { rule := rw, verdict := .unknown, types, requireModel := true }
+    else none).mergeSort (fun a b => a.rule.benefit >= b.rule.benefit)
+
+private def rejectedRewrites (rules : List GraphRewrite) (types : List (ValueId × Term)) : List String :=
+  (rules.filter fun rw =>
+    let report := checkGraphRewrite rw
+    !report.valid && !rw.needsInstance report types).map (·.name)
+
+/-- Specialization is local to the concrete types on the matched operands. -/
+private def pinsMatch (rw : GraphRewrite) (ins : List ValueId)
+    (types : List (ValueId × Term)) : Bool :=
+  [rw.lhs.boundary, rw.rhs.boundary].all fun b =>
+    let bindings := (b.operands.flatMap Prod.snd).zip ins
+    b.inputTypes.all fun (v, t) =>
+      ((bindings.lookup v).bind (fun w => types.lookup w)) == some t
+
+/-- Stable benefit order, followed by position order within a block. -/
+private def findRuleMatchesInBlock (rules : List ScheduledRewrite) (stepTag : String)
     (blkNodes : List IRNode) (outerUsedVals : List ValueId) :
-    List (CheckedStep × List IRNode) :=
-  rules.foldl (fun acc (rw, verdict) =>
-    let rec collectPos (idx : Nat) : Nat → List (CheckedStep × List IRNode) → List (CheckedStep × List IRNode)
-      | 0, out => out
-      | fuel + 1, out =>
-          let out' :=
-            match matchPatternAt rw.lhs blkNodes idx outerUsedVals rw.propTransforms with
-            | some (hOps, hRes, matchedIdxs) =>
-                match spliceMatchedRHS rw.rhs (stepTag ++ "_" ++ rw.name) blkNodes matchedIdxs hOps hRes rw.propTransforms with
-                | some newNodes => out ++ [(⟨rw.name, verdict⟩, newNodes)]
-                | none => out
-            | none => out
-          collectPos (idx + 1) fuel out'
-    acc ++ collectPos 0 blkNodes.length []) []
+    List (RewriteStep × List IRNode) :=
+  rules.flatMap fun ⟨rw, verdict, types, requireModel, pfx⟩ =>
+    (List.range blkNodes.length).filterMap fun idx => do
+      if rw.rootOnly then
+        let r ← rewriteRootAt rw blkNodes idx pfx types requireModel
+        return ({ name := rw.name, verdict, redirects := r.redirects, instanceOK := r.instanceOK,
+                  generatedTypes := r.generatedTypes }, r.nodes)
+      guard rw.guards.isEmpty
+      let (ops, res, indices) ← matchPatternAt rw.lhs blkNodes idx outerUsedVals rw.propTransforms
+      let nodes ← spliceMatchedRHS rw.rhs (stepTag ++ "_" ++ rw.name) blkNodes indices ops res rw.propTransforms
+      return ({ name := rw.name, verdict, instanceOK := pinsMatch rw ops types }, nodes)
 
 /-- Six-state honest engine classification:
     - `converged`: certified fixed point / full target legality with zero cast residue;
@@ -779,27 +832,27 @@ def nodeProducesToken (n : IRNode) : Bool :=
           | .termSat v tc => v == ev && isTokenTermConstraint tc
           | _             => false
 
-/-- Predicate deciding whether node `n` is eligible for pure DCE in a block:
-    must be recursively pure, non-terminator, NOT a token producer, and have all results unused. -/
+/-- Independent of whether the caller drops or redirects the results. -/
+def isPureRemovable (n : IRNode) : Bool :=
+  isNodeEffectivelyPure n && !n.schema.mechanisms.placement.isTerminator &&
+    n.schema.mechanisms.symbol.symbolDef?.isNone && !nodeProducesToken n
+
 def isDeadPureEligible (n : IRNode) (otherUses : List ValueId) : Bool :=
-  isNodeEffectivelyPure n &&
-  !n.schema.mechanisms.placement.isTerminator &&
-  !nodeProducesToken n &&
-  (nodeAllResults n).all (fun v => !otherUses.contains v)
+  isPureRemovable n && (nodeAllResults n).all (fun v => !otherUses.contains v)
 
 theorem isDeadPureEligible_false_of_token (n : IRNode) (otherUses : List ValueId)
     (htok : nodeProducesToken n = true) :
     isDeadPureEligible n otherUses = false := by
-  simp [isDeadPureEligible, htok]
+  simp [isDeadPureEligible, isPureRemovable, htok]
 
 /-- Enumerate all dead `Pure` non-terminator eliminations in a block. -/
 private def collectDeadPureElimsInBlock (blkNodes : List IRNode) (outerUsedVals : List ValueId) :
-    List (CheckedStep × List IRNode) :=
-  let rec go (prefixNodes : List IRNode) : List IRNode → List (CheckedStep × List IRNode)
+    List (RewriteStep × List IRNode) :=
+  let rec go (prefixNodes : List IRNode) : List IRNode → List (RewriteStep × List IRNode)
     | [] => []
     | n :: rest =>
-        let otherUses := collectUsedValsNodes prefixNodes ++ collectUsedValsNodes rest ++ outerUsedVals
-        let here := if isDeadPureEligible n otherUses then [(⟨"dce", .accept⟩, prefixNodes ++ rest)] else []
+        let otherUses := BlockContext.siblingReads prefixNodes rest outerUsedVals
+        let here := if isDeadPureEligible n otherUses then [({ name := "dce", verdict := .accept }, prefixNodes ++ rest)] else []
         here ++ go (prefixNodes ++ [n]) rest
   go [] blkNodes
 
@@ -808,20 +861,20 @@ mutual
     eliminations) across a region and all nested regions, so `greedyRewriteLoop` can
     backtrack past any candidate that fails global `diagnoseCompositeWF` instead of
     halting prematurely. -/
-private def collectRewritesInRegion (rules : List (GraphRewrite × Verdict)) (enableDCE : Bool)
+private def collectRewritesInRegion (rules : List ScheduledRewrite) (enableDCE : Bool)
     (stepTag : String) (outerUsed : List ValueId) (r : IRRegion) :
-    List (CheckedStep × IRRegion) :=
+    List (RewriteStep × IRRegion) :=
   (collectRewritesInBlocks rules enableDCE stepTag outerUsed r.blocks []).map
     fun (rname, newBlocks) => (rname, { r with blocks := newBlocks })
 termination_by sizeOf r
 
-private def collectRewritesInBlocks (rules : List (GraphRewrite × Verdict)) (enableDCE : Bool)
+private def collectRewritesInBlocks (rules : List ScheduledRewrite) (enableDCE : Bool)
     (stepTag : String) (outerUsed : List ValueId) :
-    List IRBlock → List IRBlock → List (CheckedStep × List IRBlock)
+    List IRBlock → List IRBlock → List (RewriteStep × List IRBlock)
   | [], _ => []
   | b :: bs, prev =>
       have := b.sizeOf_nodes_lt
-      let otherBlkUses := collectUsedValsBlocks prev ++ collectUsedValsBlocks bs ++ outerUsed
+      let otherBlkUses := BlockContext.otherBlockReads prev bs outerUsed
       let ruleHits :=
         (findRuleMatchesInBlock rules stepTag b.nodes otherBlkUses).map
           fun (rname, newNodes) => (rname, prev ++ ({ b with nodes := newNodes } :: bs))
@@ -837,22 +890,22 @@ private def collectRewritesInBlocks (rules : List (GraphRewrite × Verdict)) (en
         collectRewritesInBlocks rules enableDCE stepTag outerUsed bs (prev ++ [b])
 termination_by bs => sizeOf bs
 
-private def collectRewritesInNodes (rules : List (GraphRewrite × Verdict)) (enableDCE : Bool)
+private def collectRewritesInNodes (rules : List ScheduledRewrite) (enableDCE : Bool)
     (stepTag : String) (outerUsed : List ValueId) :
-    List IRNode → List IRNode → List (CheckedStep × List IRNode)
+    List IRNode → List IRNode → List (RewriteStep × List IRNode)
   | [], _ => []
   | n :: ns, prev =>
       have := n.sizeOf_regions_lt
-      let sibUses := collectUsedValsNodes prev ++ collectUsedValsNodes ns ++ outerUsed
+      let sibUses := BlockContext.siblingReads prev ns outerUsed
       let nestedHits :=
         (collectRewritesInRegions rules enableDCE stepTag sibUses n.regions []).map
           fun (rname, newRegs) => (rname, prev ++ ({ n with regions := newRegs } :: ns))
       nestedHits ++ collectRewritesInNodes rules enableDCE stepTag outerUsed ns (prev ++ [n])
 termination_by ns => sizeOf ns
 
-private def collectRewritesInRegions (rules : List (GraphRewrite × Verdict)) (enableDCE : Bool)
+private def collectRewritesInRegions (rules : List ScheduledRewrite) (enableDCE : Bool)
     (stepTag : String) (outerUsed : List ValueId) :
-    List IRRegion → List IRRegion → List (CheckedStep × List IRRegion)
+    List IRRegion → List IRRegion → List (RewriteStep × List IRRegion)
   | [], _ => []
   | r :: rs, prev =>
       let hereHits :=
@@ -862,30 +915,92 @@ private def collectRewritesInRegions (rules : List (GraphRewrite × Verdict)) (e
 termination_by rs => sizeOf rs
 end
 
-/-- Pick the first candidate rewrite in `cands` whose resulting `CompositeDef` passes
-    global `diagnoseCompositeWF`, backtracking past any WF-failing candidate. -/
-private def pickFirstWFCandidate (cur : CompositeDef) :
-    List (CheckedStep × IRRegion) → Option (CheckedStep × CompositeDef × WFReport)
+/-- A global use substitution requires unambiguous SSA names, including across nested scopes. -/
+private def uniqueRedirects (c : CompositeDef) (subst : List (ValueId × ValueId)) : Bool :=
+  if subst.isEmpty then true else
+    let defs := collectAllDefsRegion c.body
+    let inputs := c.boundary.operands.flatMap Prod.snd
+    subst.all fun (src, dst) =>
+      defs.count src == 1 && !inputs.contains src && defs.count dst ≤ 1
+
+/-- Compare the actual host summaries, including allocations outside the match.
+    A concrete redirect can change value identity, but cannot expose a formerly
+    local allocation or weaken the effect/speculation guarantee. -/
+def EffectMech.coversEffects (before after : EffectMech) : Bool :=
+  effectSetSubsumes after.effects before.effects &&
+    specLe before.speculatability after.speculatability && preservesForwarding after before
+
+private theorem EffectMech.coversEffects_refl (m : EffectMech) : m.coversEffects m = true := by
+  unfold coversEffects
+  cases m.effects <;> cases m.speculatability <;>
+    simp [effectSetSubsumes, specLe, preservesForwarding, List.all_eq_true]
+
+private theorem EffectMech.coversEffects_trans (a b c : EffectMech)
+    (ab : a.coversEffects b = true) (bc : b.coversEffects c = true) : a.coversEffects c = true := by
+  simp only [coversEffects, Bool.and_eq_true] at ab bc ⊢
+  obtain ⟨⟨e₁, s₁⟩, f₁⟩ := ab
+  obtain ⟨⟨e₂, s₂⟩, f₂⟩ := bc
+  refine ⟨⟨?_, ?_⟩, ?_⟩
+  · generalize a.effects = ea, b.effects = eb, c.effects = ec at *
+    cases ea <;> cases eb <;> cases ec <;>
+      simp [effectSetSubsumes, List.all_eq_true] at e₁ e₂ ⊢
+    exact fun x hx => e₁ _ (e₂ _ hx)
+  · generalize a.speculatability = sa, b.speculatability = sb, c.speculatability = sc at *
+    cases sa <;> cases sb <;> cases sc <;> simp [specLe] at s₁ s₂ ⊢
+  · simp only [preservesForwarding, Bool.and_eq_true, _root_.beq_iff_eq,
+      List.all_eq_true, List.contains_iff_mem] at f₁ f₂ ⊢
+    refine ⟨fun x hx => f₂.1 _ (f₁.1 _ hx), fun x hx => ?_⟩
+    obtain ⟨eq, mem⟩ := f₁.2 x hx
+    obtain ⟨eq', mem'⟩ := f₂.2 x mem
+    exact ⟨eq'.trans eq, mem'⟩
+
+def hostEffectsOK (before after : CompositeDef) (redirect : Bool) : Bool :=
+  let a := before.effectSummary
+  let b := after.effectSummary
+  a.effect.coversEffects b.effect &&
+    ((a.localAllocs ++ a.possibleAllocs).all fun v =>
+      !b.escapingVals.contains v || a.escapingVals.contains v) &&
+    (redirect || aliasesWithin b.effect a.effect)
+
+/-- Only a concrete match with an unresolved proof status may redirect a
+    result to an input without a generic alias guarantee. -/
+private def RewriteStep.contextualRedirect (s : RewriteStep) : Bool :=
+  !s.redirects.isEmpty && s.verdict == .unknown
+
+/-- Backtrack past candidates that fail the host checks. -/
+private def pickFirstWFCandidate (cur : CompositeDef) (types : List (ValueId × Term)) :
+    List (RewriteStep × IRRegion) → Option (RewriteStep × CompositeDef × WFReport)
   | [] => none
   | (rname, newBody) :: rest =>
-      let cand : CompositeDef := { cur with body := newBody }
+      let cand := redirectResults { cur with body := newBody } rname.redirects
       let candWF := diagnoseCompositeWF cand
-      if candWF.wellFormed then some (rname, cand, candWF)
-      else pickFirstWFCandidate cur rest
+      let evidence := (rname.generatedTypes ++ types).map fun (v, t) =>
+        ((rname.redirects.lookup v).getD v, t)
+      let boundary := cur.contextVerdict cand types evidence
+      if rname.instanceOK && (candWF.wellFormed && uniqueRedirects cur rname.redirects) &&
+          cand.passesConstraints evidence && hostEffectsOK cur cand rname.contextualRedirect &&
+          boundary != .reject then
+        some ({ rname with boundaryVerdict := boundary }, cand, candWF)
+      else pickFirstWFCandidate cur types rest
 
-private theorem pickFirstWFCandidate_wf (cur : CompositeDef) :
-    ∀ (cands : List (CheckedStep × IRRegion)) (rname : CheckedStep) (cand : CompositeDef) (candWF : WFReport),
-      pickFirstWFCandidate cur cands = some (rname, cand, candWF) →
-      candWF = diagnoseCompositeWF cand ∧ candWF.wellFormed = true
+private theorem pickFirstWFCandidate_wf (cur : CompositeDef) (types : List (ValueId × Term)) :
+    ∀ (cands : List (RewriteStep × IRRegion)) (rname : RewriteStep) (cand : CompositeDef) (candWF : WFReport),
+      pickFirstWFCandidate cur types cands = some (rname, cand, candWF) →
+      candWF = diagnoseCompositeWF cand ∧ candWF.wellFormed = true ∧ rname.instanceOK = true ∧
+        (deriveComposite cand).unsat = false ∧ hostEffectsOK cur cand rname.contextualRedirect = true ∧
+        (rname.boundaryVerdict = .accept → cur.ContextRefines cand)
   | [], _, _, _, h => by simp [pickFirstWFCandidate] at h
   | (rn, nb) :: rest, rname, cand, candWF, h => by
       simp only [pickFirstWFCandidate] at h
       split at h
       · rename_i hwf
         simp only [Option.some.injEq, Prod.mk.injEq] at h
-        rcases h with ⟨_, rfl, rfl⟩
-        exact ⟨rfl, hwf⟩
-      · exact pickFirstWFCandidate_wf cur rest rname cand candWF h
+        rcases h with ⟨rfl, rfl, rfl⟩
+        simp only [Bool.and_eq_true] at hwf
+        obtain ⟨⟨⟨⟨hi, hw, _⟩, hc⟩, he⟩, _⟩ := hwf
+        exact ⟨rfl, hw, hi, (CompositeDef.passesConstraints_spec _ _ hc).1, he,
+          CompositeDef.contextVerdict_sound _ _ _ _⟩
+      · exact pickFirstWFCandidate_wf cur types rest rname cand candWF h
 
 /-- Structured report returned by the Lean 4 Greedy Pattern Rewrite Driver. -/
 structure GreedyRewriteReport where
@@ -895,78 +1010,254 @@ structure GreedyRewriteReport where
   stepsApplied  : Nat
   appliedRules  : List String
   rejectedRules : List String
+  generatedTypes : List (ValueId × Term) := []
   host          : CompositeDef
   wfReport      : WFReport
   deriving Repr
 
-private def greedyRewriteLoop (certified : List (GraphRewrite × Verdict)) (enableDCE : Bool)
-    (boundaryRes : List ValueId) (rejected : List String) :
-    Nat → Nat → CompositeDef → WFReport → ExecutionTrace → GreedyRewriteReport
+/-- Reserve block and region labels as well as SSA and formula identities. -/
+private def occupiedNames (r : IRRegion) : List String :=
+  r.id :: r.blocks.attach.flatMap fun b =>
+    b.val.id :: b.val.args ++ b.val.nodes.attach.flatMap fun n =>
+      n.val.id :: nodeAllResults n.val ++ n.val.regions.attach.flatMap fun child =>
+        occupiedNames child.val
+termination_by sizeOf r
+decreasing_by
+  have h₁ := List.sizeOf_lt_of_mem b.property
+  have h₂ := List.sizeOf_lt_of_mem n.property
+  have h₃ := List.sizeOf_lt_of_mem child.property
+  have := r.sizeOf_blocks_lt
+  have := b.val.sizeOf_nodes_lt
+  have := n.val.sizeOf_regions_lt
+  omega
+
+def freshPrefix (cur : CompositeDef) (base : String) : String :=
+  let used := occupiedNames cur.body ++ cur.boundary.operands.flatMap Prod.snd
+  let rec go : Nat → String
+    | 0 => base
+    | i + 1 =>
+      let tag := s!"{base}{i}"
+      if used.any (fun n => n.startsWith (tag ++ "_") || n.startsWith ("%" ++ tag ++ "_")) then
+        go i
+      else tag
+  go (used.length + 1)
+
+/-- Match the requested window and boundary just as in the greedy driver.
+    A correct rule alone cannot certify an arbitrary caller-supplied slice. -/
+private def rewriteWindow? (host : CompositeDef) (rw : GraphRewrite)
+    (blockIdx startIdx endIdx : Nat) (operands results : List ValueId)
+    (types : List (ValueId × Term)) : Option CompositeDef := do
+  guard (!rw.rootOnly && rw.guards.isEmpty)
+  let blk ← host.body.blocks[blockIdx]?
+  guard (startIdx < endIdx && endIdx ≤ blk.nodes.length)
+  let outside := collectUsedValsBlocks (host.body.blocks.eraseIdx blockIdx) ++
+    host.boundary.results.flatMap Prod.snd
+  let (ins, outs, indices) ← matchPatternAt rw.lhs blk.nodes startIdx outside rw.propTransforms
+  guard (ins == operands && outs == results && indices == List.range' startIdx (endIdx - startIdx))
+  guard (pinsMatch rw operands (types ++ host.boundary.inputTypes))
+  let nodes ← spliceMatchedRHS rw.rhs (freshPrefix host "rw") blk.nodes indices ins outs rw.propTransforms
+  let blocks := updateBlockAt blockIdx (fun b => { b with nodes }) host.body.blocks
+  return { host with body := { host.body with blocks } }
+
+def applyGraphRewrite (host : CompositeDef) (rw : GraphRewrite)
+    (blockIdx startIdx endIdx : Nat)
+    (operandVals resultVals : List ValueId) (types : List (ValueId × Term) := []) : ApplyRewriteReport :=
+  let check := checkGraphRewrite rw
+  let failure : ApplyRewriteReport :=
+    { applied := false, rewriteReport := check, rewrittenHost := none, wfReport := none }
+  if !check.valid then
+    { failure with pathVerdict := check.verdict, error? := some s!"uncertified rule '{rw.name}'" }
+  else
+    match rewriteWindow? host rw blockIdx startIdx endIdx operandVals resultVals types with
+    | none => { failure with error? := some "window or boundary does not match the rule" }
+    | some cand =>
+      let wf := diagnoseCompositeWF cand
+      let before := diagnoseCompositeWF host
+      let boundary := host.contextVerdict cand types types
+      if before.wellFormed && host.passesConstraints types && wf.wellFormed &&
+          cand.passesConstraints types && hostEffectsOK host cand false && boundary != .reject then
+        { pathVerdict := Verdict.and before.verdict
+            (Verdict.and check.verdict (Verdict.and wf.verdict boundary))
+          applied := true, rewrittenHost := some cand, rewriteReport := check, wfReport := some wf }
+      else
+        let msg := if !hostEffectsOK host cand false then "rewrite violates host escape or effect contract"
+                   else if boundary == .reject then "rewrite violates the host boundary contract"
+                   else "ill-formed or inconsistent host"
+        { failure with wfReport := some wf, error? := some msg }
+
+/-- The actual submitted window matches. Both graphs pass structural checking
+    and neither has a detected contradiction under the supplied type evidence. -/
+theorem applyGraphRewrite_sound (host : CompositeDef) (rw : GraphRewrite)
+    (blockIdx startIdx endIdx : Nat) (operandVals resultVals : List ValueId)
+    (newHost : CompositeDef) (types : List (ValueId × Term) := [])
+    (hok : (applyGraphRewrite host rw blockIdx startIdx endIdx operandVals resultVals types).applied = true)
+    (hres : (applyGraphRewrite host rw blockIdx startIdx endIdx operandVals resultVals types).rewrittenHost = some newHost) :
+    (checkGraphRewrite rw).valid = true ∧ checkCompositeWF newHost = true ∧
+    host.instanceUnsat types = false ∧ newHost.instanceUnsat types = false ∧
+    checkCompositeWF host = true ∧ (deriveComposite newHost).unsat = false ∧
+    host.effectSummary.effect.coversEffects newHost.effectSummary.effect = true ∧
+    aliasesWithin newHost.effectSummary.effect host.effectSummary.effect = true := by
+  unfold applyGraphRewrite at hok hres
+  dsimp only at hok hres
+  split at hok
+  · contradiction
+  rename_i ok
+  rw [ite_eq_right ok] at hres
+  split at hres
+  · contradiction
+  split at hres
+  · rename_i h
+    cases hres
+    simp only [Bool.and_eq_true] at h
+    obtain ⟨⟨⟨⟨⟨hbefore, hb⟩, hwf⟩, ha⟩, he⟩, _⟩ := h
+    simp only [hostEffectsOK, Bool.and_eq_true, Bool.false_or] at he
+    have after := CompositeDef.passesConstraints_spec _ _ ha
+    exact ⟨by simpa using ok, (diagnoseCompositeWF_sound _ hwf).1,
+      (CompositeDef.passesConstraints_spec _ _ hb).2, after.2, (diagnoseCompositeWF_sound _ hbefore).1,
+      after.1, he.1.1, he.2⟩
+  · contradiction
+
+/-- A certified single-site commit transfers acceptance forward and rejection
+    backward on the actual inlined host, under the same oracle and environment. -/
+theorem applyGraphRewrite_context (host : CompositeDef) (rw : GraphRewrite)
+    (blockIdx startIdx endIdx : Nat) (operands results : List ValueId)
+    (types : List (ValueId × Term)) (out : CompositeDef)
+    (h : (applyGraphRewrite host rw blockIdx startIdx endIdx operands results types).rewrittenHost = some out)
+    (ha : (applyGraphRewrite host rw blockIdx startIdx endIdx operands results types).pathVerdict = .accept) :
+    host.ContextRefines out := by
+  unfold applyGraphRewrite at h ha
+  dsimp only at h ha
+  split at h <;> try contradiction
+  rename_i ok
+  rw [ite_eq_right ok] at ha
+  split at h <;> try contradiction
+  rename_i cand matched
+  rw [matched] at ha
+  dsimp only at ha
+  split at h <;> try contradiction
+  rename_i commit
+  cases h
+  rw [ite_eq_left commit] at ha
+  simp only [Verdict.and_accept_iff] at ha
+  exact CompositeDef.contextVerdict_sound _ _ _ _ ha.2.2.2
+
+private def candidatesFor (rules : List ScheduledRewrite) (enableDCE : Bool)
+    (step : Nat) (cur : CompositeDef) (generated : List (ValueId × Term)) :=
+  let pfx := if rules.isEmpty then "" else freshPrefix cur s!"g{step}"
+  let ready := rules.map fun r => { r with types := generated ++ r.types ++ cur.boundary.inputTypes, pfx }
+  collectRewritesInRegion ready enableDCE pfx (cur.boundary.results.flatMap Prod.snd) cur.body
+
+private def greedyRewriteLoop (certified : List ScheduledRewrite) (enableDCE : Bool)
+    (rejected : List String) :
+    Nat → Nat → CompositeDef → WFReport → GreedyTrace → GreedyRewriteReport
   | 0, step, cur, curWF, applied =>
       { status := if step > 0 then .partialProgress else .fuelExhausted
-        converged := false, stepsApplied := step, appliedRules := applied.names, pathVerdict := applied.verdict,
+        converged := false, stepsApplied := step, appliedRules := applied.names,
+        generatedTypes := applied.generatedTypes, pathVerdict := applied.verdict,
         rejectedRules := rejected, host := cur, wfReport := curWF }
   | fuel' + 1, step, cur, curWF, applied =>
-      let cands := collectRewritesInRegion certified enableDCE s!"g{step}" boundaryRes cur.body
+      let cands := candidatesFor certified enableDCE step cur applied.generatedTypes
       match cands with
       | [] =>
           -- True fixed point: zero matching rule or DCE candidates remain.
           { status := .converged
-            converged := true, stepsApplied := step, appliedRules := applied.names, pathVerdict := applied.verdict,
+            converged := true, stepsApplied := step, appliedRules := applied.names,
+            generatedTypes := applied.generatedTypes, pathVerdict := applied.verdict,
             rejectedRules := rejected, host := cur, wfReport := curWF }
       | _ :: _ =>
-          match pickFirstWFCandidate cur cands with
+          match pickFirstWFCandidate cur (applied.generatedTypes ++ applied.initialTypes) cands with
           | some (rname, cand, candWF) =>
-              greedyRewriteLoop certified enableDCE boundaryRes rejected fuel' (step + 1) cand candWF (applied.record rname candWF)
+              greedyRewriteLoop certified enableDCE rejected fuel' (step + 1) cand candWF (applied.commit rname candWF)
           | none =>
-              -- All remaining candidates failed global WF: do NOT falsely report converged!
+              -- All remaining candidates failed host checks: do NOT falsely report converged!
               { status := .blocked
-                converged := false, stepsApplied := step, appliedRules := applied.names, pathVerdict := applied.verdict,
+                converged := false, stepsApplied := step, appliedRules := applied.names,
+                generatedTypes := applied.generatedTypes, pathVerdict := applied.verdict,
                 rejectedRules := rejected, host := cur, wfReport := curWF }
 
 /-- **Pure Lean 4 Certified Greedy Fixed-Point Rewrite Driver (`runGreedyRewrites`)**:
-    1. Checks each rule, excluding rejects and retaining uncertainty on applied steps;
+    1. Checks each rule, requiring a concrete model for conditional root replacements;
     2. Iteratively matches & rewrites subgraphs across arbitrary nested regions (plus optional
        certified `Pure` non-token DCE) up to `maxSteps` until fixed-point convergence;
-    3. Backtracks past any candidate that fails global `diagnoseCompositeWF`, and reports
+    3. Backtracks on failed WF, inconsistent constraints or missing instance evidence, and reports
        `status = .converged` (`converged = true`) ONLY when zero matching candidates remain. -/
 def runGreedyRewrites (host : CompositeDef) (rules : List GraphRewrite)
-    (enableDCE : Bool := true) (maxSteps : Nat := 16) : GreedyRewriteReport :=
-  let certified := checkedRewrites rules
-  let rejected  := (rules.filter (fun rw => !(checkGraphRewrite rw).valid)).map (·.name)
+    (enableDCE : Bool := true) (maxSteps : Nat := 16)
+    (types : List (ValueId × Term) := []) : GreedyRewriteReport :=
+  let certified := checkedRewrites rules types
+  let rejected := rejectedRewrites rules types
   let initWF := diagnoseCompositeWF host
-  if !initWF.wellFormed then
+  if !initWF.wellFormed || !host.passesConstraints types then
     { status := .blocked, converged := false, stepsApplied := 0, appliedRules := [],
-      rejectedRules := rejected, host := host, wfReport := initWF, pathVerdict := initWF.verdict }
+      rejectedRules := rejected, host := host, wfReport := initWF, pathVerdict := .reject }
   else if certified.isEmpty && !enableDCE then
     { status := .skipped, converged := false, stepsApplied := 0, appliedRules := [],
       rejectedRules := rejected, host := host, wfReport := initWF, pathVerdict := initWF.verdict }
   else
-    let boundaryRes := host.boundary.results.foldl (fun acc (_, vs) => acc ++ vs) []
-    greedyRewriteLoop certified enableDCE boundaryRes rejected maxSteps 0 host initWF { verdict := initWF.verdict }
+    greedyRewriteLoop certified enableDCE rejected maxSteps 0 host initWF { verdict := initWF.verdict, initialTypes := types }
+
+private theorem aliasesWithin_refl (m : EffectMech) : aliasesWithin m m = true := by
+  simp [aliasesWithin, List.all_eq_true]
+
+private theorem aliasesWithin_trans (a b c : EffectMech)
+    (ab : aliasesWithin b a = true) (bc : aliasesWithin c b = true) : aliasesWithin c a = true := by
+  simp only [aliasesWithin, Bool.and_eq_true, Bool.or_eq_true, _root_.beq_iff_eq,
+    List.all_eq_true, List.contains_iff_mem, List.isEmpty_iff] at ab bc ⊢
+  refine ⟨fun x hx => ab.1 _ (bc.1 _ hx), ?_⟩
+  rcases bc.2 with (⟨eq, sub⟩ | ⟨empty, sub⟩) | none
+  · rcases ab.2 with (⟨same, incl⟩ | ⟨empty, incl⟩) | ⟨hs, he⟩
+    · exact .inl (.inl ⟨eq.trans same, fun x hx => incl _ (sub _ hx)⟩)
+    · rw [eq]
+      exact .inl (.inr ⟨empty, fun x hx => incl _ (sub _ hx)⟩)
+    · exact .inr ⟨List.eq_nil_iff_forall_not_mem.mpr (fun x hx => by simpa [hs] using bc.1 x hx),
+        List.eq_nil_iff_forall_not_mem.mpr (fun x hx => by simpa [he] using sub x hx)⟩
+  · rcases ab.2 with h | ⟨hs, _⟩
+    · have ha : a.partition = none := h.elim (fun h => h.1.symm.trans empty) And.left
+      exact .inl (.inr ⟨ha, fun x hx => ab.1 _ (sub _ hx)⟩)
+    · exact .inr ⟨List.eq_nil_iff_forall_not_mem.mpr (fun x hx => by simpa [hs] using bc.1 x hx),
+        List.eq_nil_iff_forall_not_mem.mpr (fun x hx => by simpa [hs] using sub x hx)⟩
+  · exact .inr none
 
 private theorem greedyRewriteLoop_sound
-    (certified : List (GraphRewrite × Verdict)) (enableDCE : Bool) (boundaryRes : List ValueId)
+    (certified : List ScheduledRewrite) (enableDCE : Bool)
     (rejected : List String) (fuel step : Nat) (cur : CompositeDef) (curWF : WFReport)
-    (applied : ExecutionTrace) (hwf : checkCompositeWF cur = true) :
-    checkCompositeWF (greedyRewriteLoop certified enableDCE boundaryRes rejected fuel step cur curWF applied).host = true ∧
-    (greedyRewriteLoop certified enableDCE boundaryRes rejected fuel step cur curWF applied).rejectedRules = rejected := by
+    (applied : GreedyTrace) (hwf : checkCompositeWF cur = true) :
+    checkCompositeWF (greedyRewriteLoop certified enableDCE rejected fuel step cur curWF applied).host = true ∧
+    (greedyRewriteLoop certified enableDCE rejected fuel step cur curWF applied).rejectedRules = rejected ∧
+    ((deriveComposite cur).unsat = false →
+      (deriveComposite (greedyRewriteLoop certified enableDCE rejected fuel step cur curWF applied).host).unsat = false) ∧
+    let rep := greedyRewriteLoop certified enableDCE rejected fuel step cur curWF applied
+    cur.effectSummary.effect.coversEffects rep.host.effectSummary.effect = true ∧
+    (rep.pathVerdict = .accept → applied.verdict = .accept ∧
+      aliasesWithin rep.host.effectSummary.effect cur.effectSummary.effect = true ∧
+      cur.ContextRefines rep.host) := by
   induction fuel generalizing step cur curWF applied with
-  | zero => exact ⟨hwf, rfl⟩
+  | zero => exact ⟨hwf, rfl, id, EffectMech.coversEffects_refl _, fun h => ⟨h, aliasesWithin_refl _, .refl cur⟩⟩
   | succ f' ih =>
       unfold greedyRewriteLoop
       dsimp only
-      cases hcands : collectRewritesInRegion certified enableDCE s!"g{step}" boundaryRes cur.body with
-      | nil => exact ⟨hwf, rfl⟩
+      cases hcands : candidatesFor certified enableDCE step cur applied.generatedTypes with
+      | nil => exact ⟨hwf, rfl, id, EffectMech.coversEffects_refl _, fun h => ⟨h, aliasesWithin_refl _, .refl cur⟩⟩
       | cons c cs =>
-          cases hpick : pickFirstWFCandidate cur (c :: cs) with
-          | none => exact ⟨hwf, rfl⟩
+          cases hpick : pickFirstWFCandidate cur (applied.generatedTypes ++ applied.initialTypes) (c :: cs) with
+          | none => exact ⟨hwf, rfl, id, EffectMech.coversEffects_refl _, fun h => ⟨h, aliasesWithin_refl _, .refl cur⟩⟩
           | some hit =>
               rcases hit with ⟨rname, cand, candWF⟩
-              have ⟨heqWF, hwfB⟩ := pickFirstWFCandidate_wf cur (c :: cs) rname cand candWF hpick
+              have ⟨heqWF, hwfB, _, hu, he, ctx⟩ := pickFirstWFCandidate_wf cur _ (c :: cs) rname cand candWF hpick
               rw [heqWF] at hwfB
-              exact ih (step + 1) cand candWF (applied.record rname candWF)
-                (diagnoseCompositeWF_sound cand hwfB).1
+              obtain ⟨wf, names, safe, effects, aliases⟩ :=
+                ih (step + 1) cand candWF (applied.commit rname candWF)
+                  (diagnoseCompositeWF_sound cand hwfB).1
+              simp only [hostEffectsOK, Bool.and_eq_true] at he
+              refine ⟨wf, names, fun _ => safe hu,
+                EffectMech.coversEffects_trans _ _ _ he.1.1 effects, fun h => ?_⟩
+              obtain ⟨prefixOK, tailOK, tailCtx⟩ := aliases h
+              obtain ⟨prev, cert, _⟩ := (ExecutionTrace.record_accept_iff _ _ _).mp prefixOK
+              obtain ⟨stepOK, ctxOK⟩ := Verdict.and_accept_iff.mp
+                (show Verdict.and rname.verdict rname.boundaryVerdict = .accept from cert)
+              have stepAliases : aliasesWithin cand.effectSummary.effect cur.effectSummary.effect = true := by
+                simpa [RewriteStep.contextualRedirect, stepOK] using he.2
+              exact ⟨prev, aliasesWithin_trans _ _ _ stepAliases tailOK, (ctx ctxOK).trans tailCtx⟩
 
 /-- **Theorem 10 (`runGreedyRewrites` Global Soundness)**:
     For ANY well-formed host composite, arbitrary list of candidate rewrite rules
@@ -974,76 +1265,112 @@ private theorem greedyRewriteLoop_sound
     of `runGreedyRewrites` ALWAYS preserves global deep recursive well-formedness
     (`checkCompositeWF rep.host = true`), and every rejected rule fails `checkGraphRewrite`. -/
 theorem runGreedyRewrites_sound (host : CompositeDef) (rules : List GraphRewrite)
-    (enableDCE : Bool) (maxSteps : Nat)
+    (enableDCE : Bool) (maxSteps : Nat) (types : List (ValueId × Term) := [])
     (hwf : checkCompositeWF host = true) :
-    checkCompositeWF (runGreedyRewrites host rules enableDCE maxSteps).host = true ∧
-    ∀ rname ∈ (runGreedyRewrites host rules enableDCE maxSteps).rejectedRules,
+    checkCompositeWF (runGreedyRewrites host rules enableDCE maxSteps types).host = true ∧
+    ∀ rname ∈ (runGreedyRewrites host rules enableDCE maxSteps types).rejectedRules,
       ∃ rw ∈ rules, rw.name = rname ∧ (checkGraphRewrite rw).valid = false := by
+  have rejected : ∀ name ∈ rejectedRewrites rules types,
+      ∃ rw ∈ rules, rw.name = name ∧ (checkGraphRewrite rw).valid = false := by
+    intro name h
+    simp only [rejectedRewrites, List.mem_map, List.mem_filter, Bool.and_eq_true, Bool.not_eq_true'] at h
+    obtain ⟨rw, ⟨hmem, hbad, _⟩, rfl⟩ := h
+    exact ⟨rw, hmem, rfl, hbad⟩
   unfold runGreedyRewrites
   dsimp only
   split
-  · constructor
-    · exact hwf
-    · intro rname hr
-      simp only [List.mem_map, List.mem_filter, Bool.not_eq_true'] at hr
-      rcases hr with ⟨rw, ⟨hmem, hbad⟩, rfl⟩
-      exact ⟨rw, hmem, rfl, hbad⟩
+  · exact ⟨hwf, rejected⟩
   · split
-    · constructor
-      · exact hwf
-      · intro rname hr
-        simp only [List.mem_map, List.mem_filter, Bool.not_eq_true'] at hr
-        rcases hr with ⟨rw, ⟨hmem, hbad⟩, rfl⟩
-        exact ⟨rw, hmem, rfl, hbad⟩
-    · have hloop := greedyRewriteLoop_sound
-        (checkedRewrites rules) enableDCE
-        (host.boundary.results.foldl (fun acc (_, vs) => acc ++ vs) [])
-        ((rules.filter (fun rw => !(checkGraphRewrite rw).valid)).map (·.name))
-        maxSteps 0 host (diagnoseCompositeWF host) { verdict := (diagnoseCompositeWF host).verdict } hwf
-      refine ⟨hloop.1, ?_⟩
-      intro rname hr
-      rw [hloop.2] at hr
-      simp only [List.mem_map, List.mem_filter, Bool.not_eq_true'] at hr
-      rcases hr with ⟨rw, ⟨hmem, hbad⟩, rfl⟩
-      exact ⟨rw, hmem, rfl, hbad⟩
+    · exact ⟨hwf, rejected⟩
+    · have hloop := greedyRewriteLoop_sound (checkedRewrites rules types) enableDCE
+        (rejectedRewrites rules types) maxSteps 0 host (diagnoseCompositeWF host)
+        { verdict := (diagnoseCompositeWF host).verdict, initialTypes := types } hwf
+      exact ⟨hloop.1, hloop.2.1.symm ▸ rejected⟩
+
+/-- A run starting without a detected contradiction cannot return a graph
+    whose ordinary derivation reports one, including after backtracking. -/
+theorem runGreedyRewrites_no_new_contradiction (host : CompositeDef) (rules : List GraphRewrite)
+    (enableDCE : Bool) (maxSteps : Nat) (types : List (ValueId × Term) := [])
+    (hwf : checkCompositeWF host = true) (hu : (deriveComposite host).unsat = false) :
+    (deriveComposite (runGreedyRewrites host rules enableDCE maxSteps types).host).unsat = false := by
+  unfold runGreedyRewrites
+  dsimp only
+  split
+  · exact hu
+  split
+  · exact hu
+  exact (greedyRewriteLoop_sound _ _ _ _ _ _ _ _ hwf).2.2.1 hu
+
+/-- Every execution preserves the host effect bound. A certified path also
+    preserves aliases and the same external assignment across all commits. -/
+theorem runGreedyRewrites_context (host : CompositeDef) (rules : List GraphRewrite)
+    (enableDCE : Bool) (maxSteps : Nat) (types : List (ValueId × Term) := []) :
+    let rep := runGreedyRewrites host rules enableDCE maxSteps types
+    let before := (deriveComposite host).schema.mechanisms.effect
+    let after := (deriveComposite rep.host).schema.mechanisms.effect
+    before.coversEffects after = true ∧
+      (rep.pathVerdict = .accept → aliasesWithin after before = true ∧ host.ContextRefines rep.host) := by
+  unfold runGreedyRewrites
+  dsimp only
+  split
+  · exact ⟨EffectMech.coversEffects_refl _, fun _ => ⟨aliasesWithin_refl _, .refl host⟩⟩
+  · rename_i h
+    split
+    · exact ⟨EffectMech.coversEffects_refl _, fun _ => ⟨aliasesWithin_refl _, .refl host⟩⟩
+    · have hw : (diagnoseCompositeWF host).wellFormed = true := by
+        cases h' : (diagnoseCompositeWF host).wellFormed <;> simp_all
+      have result := (greedyRewriteLoop_sound (checkedRewrites rules types) enableDCE
+        (rejectedRewrites rules types) maxSteps 0 host (diagnoseCompositeWF host)
+        { verdict := (diagnoseCompositeWF host).verdict, initialTypes := types }
+        (diagnoseCompositeWF_sound host hw).1).2.2.2
+      exact ⟨result.1, fun ha => (result.2 ha).2⟩
+
+theorem runGreedyRewrites_effects (host : CompositeDef) (rules : List GraphRewrite)
+    (enableDCE : Bool) (maxSteps : Nat) (types : List (ValueId × Term) := []) :
+    let rep := runGreedyRewrites host rules enableDCE maxSteps types
+    let before := (deriveComposite host).schema.mechanisms.effect
+    let after := (deriveComposite rep.host).schema.mechanisms.effect
+    before.coversEffects after = true ∧
+      (rep.pathVerdict = .accept → aliasesWithin after before = true) := by
+  have h := runGreedyRewrites_context host rules enableDCE maxSteps types
+  exact ⟨h.1, fun ok => (h.2 ok).1⟩
 
 private theorem greedyRewriteLoop_converged_no_matches
-    (certified : List (GraphRewrite × Verdict)) (enableDCE : Bool) (boundaryRes : List ValueId)
+    (certified : List ScheduledRewrite) (enableDCE : Bool)
     (rejected : List String) (fuel step : Nat) (cur : CompositeDef) (curWF : WFReport)
-    (applied : ExecutionTrace)
-    (hconv : (greedyRewriteLoop certified enableDCE boundaryRes rejected fuel step cur curWF applied).converged = true) :
-    let rep := greedyRewriteLoop certified enableDCE boundaryRes rejected fuel step cur curWF applied
-    collectRewritesInRegion certified enableDCE s!"g{rep.stepsApplied}" boundaryRes rep.host.body = [] := by
+    (applied : GreedyTrace)
+    (hconv : (greedyRewriteLoop certified enableDCE rejected fuel step cur curWF applied).converged = true) :
+    let rep := greedyRewriteLoop certified enableDCE rejected fuel step cur curWF applied
+    candidatesFor certified enableDCE rep.stepsApplied rep.host rep.generatedTypes = [] := by
   induction fuel generalizing step cur curWF applied with
   | zero =>
       simp [greedyRewriteLoop] at hconv
   | succ f' ih =>
       unfold greedyRewriteLoop at hconv ⊢
       dsimp only at hconv ⊢
-      cases hcands : collectRewritesInRegion certified enableDCE s!"g{step}" boundaryRes cur.body with
+      cases hcands : candidatesFor certified enableDCE step cur applied.generatedTypes with
       | nil =>
           simp only [hcands]
       | cons c cs =>
           simp only [hcands] at hconv ⊢
-          cases hpick : pickFirstWFCandidate cur (c :: cs) with
+          cases hpick : pickFirstWFCandidate cur (applied.generatedTypes ++ applied.initialTypes) (c :: cs) with
           | none =>
               simp [hpick] at hconv
           | some hit =>
               rcases hit with ⟨rname, cand, candWF⟩
               simp only [hpick] at hconv ⊢
-              exact ih (step + 1) cand candWF (applied.record rname candWF) hconv
+              exact ih (step + 1) cand candWF (applied.commit rname candWF) hconv
 
 /-- **Theorem 10b (`runGreedyRewrites` Honest Fixed-Point Convergence)**:
     Whenever `runGreedyRewrites` reports `converged = true`, ZERO matching certified rewrite
     or DCE candidates remain in `rep.host` (no false positive when a match failed global WF
     or when the step budget `maxSteps` was exhausted). -/
 theorem runGreedyRewrites_converged_no_matches (host : CompositeDef) (rules : List GraphRewrite)
-    (enableDCE : Bool) (maxSteps : Nat)
-    (hconv : (runGreedyRewrites host rules enableDCE maxSteps).converged = true) :
-    let rep := runGreedyRewrites host rules enableDCE maxSteps
-    let certified := checkedRewrites rules
-    let boundaryRes := host.boundary.results.foldl (fun acc (_, vs) => acc ++ vs) []
-    collectRewritesInRegion certified enableDCE s!"g{rep.stepsApplied}" boundaryRes rep.host.body = [] := by
+    (enableDCE : Bool) (maxSteps : Nat) (types : List (ValueId × Term) := [])
+    (hconv : (runGreedyRewrites host rules enableDCE maxSteps types).converged = true) :
+    let rep := runGreedyRewrites host rules enableDCE maxSteps types
+    let certified := checkedRewrites rules types
+    candidatesFor certified enableDCE rep.stepsApplied rep.host rep.generatedTypes = [] := by
   dsimp only
   unfold runGreedyRewrites at hconv ⊢
   dsimp only at hconv ⊢
@@ -1054,14 +1381,14 @@ theorem runGreedyRewrites_converged_no_matches (host : CompositeDef) (rules : Li
     · simp at hconv
     · rename_i hskip
       simp only [hwf, hskip]
-      exact greedyRewriteLoop_converged_no_matches _ _ _ _ _ _ _ _ _ hconv
+      exact greedyRewriteLoop_converged_no_matches _ _ _ _ _ _ _ _ hconv
 
 private theorem greedyRewriteLoop_status_converged_iff
-    (certified : List (GraphRewrite × Verdict)) (enableDCE : Bool) (boundaryRes : List ValueId)
+    (certified : List ScheduledRewrite) (enableDCE : Bool)
     (rejected : List String) (fuel step : Nat) (cur : CompositeDef) (curWF : WFReport)
-    (applied : ExecutionTrace) :
-    (greedyRewriteLoop certified enableDCE boundaryRes rejected fuel step cur curWF applied).status = .converged ↔
-    (greedyRewriteLoop certified enableDCE boundaryRes rejected fuel step cur curWF applied).converged = true := by
+    (applied : GreedyTrace) :
+    (greedyRewriteLoop certified enableDCE rejected fuel step cur curWF applied).status = .converged ↔
+    (greedyRewriteLoop certified enableDCE rejected fuel step cur curWF applied).converged = true := by
   induction fuel generalizing step cur curWF applied with
   | zero =>
       unfold greedyRewriteLoop
@@ -1069,10 +1396,10 @@ private theorem greedyRewriteLoop_status_converged_iff
   | succ f' ih =>
       unfold greedyRewriteLoop
       dsimp only
-      cases collectRewritesInRegion certified enableDCE s!"g{step}" boundaryRes cur.body with
+      cases candidatesFor certified enableDCE step cur applied.generatedTypes with
       | nil => simp
       | cons c cs =>
-          cases pickFirstWFCandidate cur (c :: cs) with
+          cases pickFirstWFCandidate cur (applied.generatedTypes ++ applied.initialTypes) (c :: cs) with
           | none => simp
           | some hit => exact ih _ _ _ _
 
@@ -1080,25 +1407,25 @@ private theorem greedyRewriteLoop_status_converged_iff
     `rep.status = .converged` if and only if `rep.converged = true` (so `.blocked`,
     `.skipped`, `.partialProgress`, and `.fuelExhausted` can never masquerade as converged). -/
 theorem runGreedyRewrites_status_converged_iff (host : CompositeDef) (rules : List GraphRewrite)
-    (enableDCE : Bool) (maxSteps : Nat) :
-    (runGreedyRewrites host rules enableDCE maxSteps).status = .converged ↔
-    (runGreedyRewrites host rules enableDCE maxSteps).converged = true := by
+    (enableDCE : Bool) (maxSteps : Nat) (types : List (ValueId × Term) := []) :
+    (runGreedyRewrites host rules enableDCE maxSteps types).status = .converged ↔
+    (runGreedyRewrites host rules enableDCE maxSteps types).converged = true := by
   unfold runGreedyRewrites
   dsimp only
   split
   · simp
   · split
     · simp
-    · exact greedyRewriteLoop_status_converged_iff _ _ _ _ _ _ _ _ _
+    · exact greedyRewriteLoop_status_converged_iff _ _ _ _ _ _ _ _
 
 theorem runGreedyRewrites_blocked_not_converged (host : CompositeDef) (rules : List GraphRewrite)
-    (enableDCE : Bool) (maxSteps : Nat)
-    (hblk : (runGreedyRewrites host rules enableDCE maxSteps).status = .blocked) :
-    (runGreedyRewrites host rules enableDCE maxSteps).converged = false := by
-  cases hc : (runGreedyRewrites host rules enableDCE maxSteps).converged with
+    (enableDCE : Bool) (maxSteps : Nat) (types : List (ValueId × Term) := [])
+    (hblk : (runGreedyRewrites host rules enableDCE maxSteps types).status = .blocked) :
+    (runGreedyRewrites host rules enableDCE maxSteps types).converged = false := by
+  cases hc : (runGreedyRewrites host rules enableDCE maxSteps types).converged with
   | false => rfl
   | true =>
-      have hconv := (runGreedyRewrites_status_converged_iff host rules enableDCE maxSteps).mpr hc
+      have hconv := (runGreedyRewrites_status_converged_iff host rules enableDCE maxSteps types).mpr hc
       rw [hblk] at hconv
       cases hconv
 

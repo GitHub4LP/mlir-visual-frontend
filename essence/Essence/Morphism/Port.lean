@@ -1,0 +1,250 @@
+import Essence.Morphism.Core
+
+/-! SSA equations transfer the instantiated constraints on every use of a port. -/
+
+namespace Essence.SSA
+
+variable (σ : SSAMap)
+
+theorem listRegions (rs : List IRRegion) : substValsRegions σ rs = rs.map (substValsRegion σ) := by
+  induction rs <;> simp [substValsRegions, *]
+
+theorem yields (r : IRRegion) : (substValsRegion σ r).yields =
+    r.yields.map (List.map (redirected σ)) := by
+  simp only [IRRegion.yields, substValsRegion, blocks, List.filterMap_map, List.map_filterMap]
+  congr 1
+  funext b
+  simp only [Function.comp_def, blockTerminator?, block, nodes, List.getLast?_map]
+  cases b.nodes.getLast? with
+  | none => rfl
+  | some n => cases hk : n.schema.mechanisms.flow.isRegionBranchTerminator <;>
+    simp [node, hk, List.map_flatten, guard] <;> rfl
+
+theorem forwarded (b : IRBlock) : (block σ b).forwarded =
+    b.forwarded.map (fun (bid, vs) => (bid, vs.map (redirected σ))) := by
+  simp only [IRBlock.forwarded, blockTerminator?, block, nodes, List.getLast?_map]
+  cases b.nodes.getLast? <;> rfl
+
+theorem successors (r : IRRegion) : successorEscapeEdges (substValsRegion σ r) =
+    (successorEscapeEdges r).map (Prod.map id (redirected σ)) := by
+  simp only [successorEscapeEdges, substValsRegion, blocks, List.flatMap_map, forwarded, List.map_flatMap,
+    List.find?_map, Function.comp_def, Option.map_map, List.zip_map_right]
+  rfl
+
+variable {σ} {ρ : Env}
+
+theorem redirected_mem (v : ValueId) : redirected σ v = v ∨ (v, redirected σ v) ∈ σ := by
+  unfold redirected
+  cases h : σ.lookup v with
+  | none => exact .inl rfl
+  | some y =>
+    obtain ⟨l, r, e, _⟩ := List.lookup_eq_some_iff.mp h
+    exact .inr (by simp [e])
+
+theorem typed (h : satCore ρ (equalities σ)) (v : ValueId) :
+    ρ.tVal (valTVar (redirected σ v)) = ρ.tVal (valTVar v) := by
+  rcases redirected_mem (σ := σ) v with eq | mem
+  · rw [eq]
+  · exact Eq.symm (h (.termEq (valTVar v) (valTVar (redirected σ v))) (List.mem_map.mpr ⟨_, mem, rfl⟩))
+
+private theorem values (h : satCore ρ (equalities σ)) (r : VarId) (vs : List ValueId) :
+    (bindValues r (vs.map (redirected σ))).map (satConstraint ρ) = (bindValues r vs).map (satConstraint ρ) := by
+  simp [bindValues, List.zipIdx_map, Function.comp_def, satConstraint, typed h]
+
+private theorem port (h : satCore ρ (equalities σ)) (x) (p : PortSlot) (vs : List ValueId) :
+    (bindPortSlot x p (vs.map (redirected σ))).map (satConstraint ρ) =
+      (bindPortSlot x p vs).map (satConstraint ρ) := by
+  simp only [bindPortSlot, List.map_append, values h]
+  match vs, p.elemVar? with
+  | [], _ | _ :: _ :: _, _ | [_], none => simp_all only [List.map_cons, List.map_nil]
+  | [_], some _ => simp_all only [List.map_cons, List.map_nil, satConstraint, typed h]
+
+private theorem fold {α : Type} (ρ : Env) {f g : α → List Constraint}
+    (same : ∀ a, (f a).map (satConstraint ρ) = (g a).map (satConstraint ρ))
+    (xs : List α) (a b : List Constraint) (eq : a.map (satConstraint ρ) = b.map (satConstraint ρ)) :
+    (xs.foldl (fun u x => u ++ f x) a).map (satConstraint ρ) =
+      (xs.foldl (fun u x => u ++ g x) b).map (satConstraint ρ) := by
+  induction xs generalizing a b with
+  | nil => exact eq
+  | cons x xs ih => exact ih _ _ (by simp only [List.map_append, same, eq])
+
+private theorem opPorts (h : satCore ρ (equalities σ)) (n : IRNode) :
+    (((node σ n).schema.operands.zip (node σ n).operandVals).foldl
+      (fun acc (s, vs) => acc ++ bindPortSlot n.id s vs) []).map (satConstraint ρ) =
+    ((n.schema.operands.zip n.operandVals).foldl
+      (fun acc (s, vs) => acc ++ bindPortSlot n.id s vs) []).map (satConstraint ρ) := by
+  simp only [node, List.zip_map_right, List.foldl_map, Prod.map, id]
+  apply fold ρ _ _ _ _ rfl
+  exact fun p => port h n.id p.1 p.2
+
+private theorem branches (h : satCore ρ (equalities σ)) (n : IRNode) :
+    (bindNodeRegionBranches (node σ n)).map (satConstraint ρ) =
+    (bindNodeRegionBranches n).map (satConstraint ρ) := by
+  have flows : (node σ n).regions.map IRRegion.flowBindings = (n.regions.map IRRegion.flowBindings).map
+      (fun (args, exits) => (args, exits.map (List.map (redirected σ)))) := by
+    simp only [node, listRegions, List.map_map, Function.comp_def, IRRegion.flowBindings, yields]
+    simp only [substValsRegion, blocks, List.head?_map, Option.map_map, Function.comp_def, block]
+  have sizes : fixedRegions (node σ n) = fixedRegions n := by simp [fixedRegions, node, listRegions]
+  simp only [bindNodeRegionBranches, sizes]
+  split
+  · rfl
+  · simp only [flows, List.zip_map_right, List.flatMap_map, List.map_append, List.map_flatMap,
+      Prod.map, id, values h]
+    rfl
+
+private theorem arguments (h : satCore ρ (equalities σ)) (n : IRNode) :
+    (bindNodeSuccessors (node σ n)).map (satConstraint ρ) =
+    (bindNodeSuccessors n).map (satConstraint ρ) := by
+  have sizes : fixedSuccessors (node σ n) = fixedSuccessors n := by simp [fixedSuccessors, node]
+  simp only [bindNodeSuccessors, sizes]
+  split <;> simp only [node, List.zip_map_right, List.flatMap_map, List.map_flatMap, Prod.map, id, values h]
+
+private def Same (ρ : Env) (a b : Formula) : Prop :=
+  a.core.map (satConstraint ρ) = b.core.map (satConstraint ρ) ∧ a.opaques = b.opaques
+
+private theorem Same.append {a b c d} (h : Same ρ a b) (k : Same ρ c d) : Same ρ (a.append c) (b.append d) := by
+  simp only [Same, Formula.append, List.map_append, h.1, k.1, h.2, k.2, and_self]
+
+private theorem Same.evidence {a b} (h : Same ρ a b) (o : ExtOracle) :
+    (a.Accepts o ρ ↔ b.Accepts o ρ) ∧ (a.Rejects o ρ ↔ b.Rejects o ρ) := by
+  have core (xs) : satCore ρ xs ↔ ∀ p ∈ xs.map (satConstraint ρ), p := by
+    constructor
+    · intro hc p hp
+      obtain ⟨x, hx, rfl⟩ := List.mem_map.mp hp
+      exact hc x hx
+    · exact fun hp x hx => hp _ (List.mem_map_of_mem hx)
+  simp only [Formula.Accepts, Formula.Rejects, core, h.1, h.2, iff_self, and_self]
+
+private theorem binding (h : satCore ρ (equalities σ)) (n : IRNode) (s : List String) :
+    Same ρ ((node σ n).bindingFormula s) (n.bindingFormula s) := by
+  constructor
+  · simp only [IRNode.bindingFormula, List.map_append, branches h, arguments h]
+    have idEq : (node σ n).id = n.id := rfl
+    simp only [idEq, opPorts h]
+    rfl
+  · simp [IRNode.bindingFormula, pendingFlow, node, fixedRegions, fixedSuccessors, listRegions]
+
+private theorem forwarding (h : satCore ρ (equalities σ)) (r : IRRegion) :
+    Same ρ (substValsRegion σ r).forwardingFormula r.forwardingFormula := by
+  simp [Same, IRRegion.forwardingFormula, successors, Function.comp_def, satConstraint, typed h]
+
+-- One traversal handles the structural signature bindings and the constraints
+-- those signatures contribute to nested symbol tables.
+mutual
+private theorem regionBindings (h : satCore ρ (equalities σ)) (r : IRRegion) (s : List String) :
+    Same ρ (regionFormula (substValsRegion σ r) s) (regionFormula r s) ∧
+    ∀ p loc, collectQualifiedSymDefsRegion p loc (substValsRegion σ r) = collectQualifiedSymDefsRegion p loc r := by
+  obtain ⟨f, defs⟩ := blockBindings h r.blocks s
+  constructor
+  · rw [regionFormula, regionFormula]
+    apply Same.append _ (forwarding h r)
+    rw [substValsRegion]; exact f
+  · intro p loc
+    simp only [collectQualifiedSymDefsRegion, entries]
+    simp only [substValsRegion, defs]
+termination_by sizeOf r
+
+private theorem blockBindings (h : satCore ρ (equalities σ)) (bs : List IRBlock) (s : List String) :
+    Same ρ (blocksFormula (substValsBlocks σ bs) s) (blocksFormula bs s) ∧
+    ∀ p loc, collectQualifiedSymDefsBlocks p loc (substValsBlocks σ bs) = collectQualifiedSymDefsBlocks p loc bs := by
+  cases bs with
+  | nil => simp [substValsBlocks, Same]
+  | cons b bs =>
+    cases b with | mk id args ns =>
+      obtain ⟨f, defs⟩ := nodeBindings h ns s
+      obtain ⟨g, rest⟩ := blockBindings h bs s
+      simp only [substValsBlocks, blocksFormula, collectQualifiedSymDefsBlocks, defs, rest]
+      exact ⟨f.append g, by simp⟩
+termination_by sizeOf bs
+
+private theorem nodeBindings (h : satCore ρ (equalities σ)) (ns : List IRNode) (s : List String) :
+    Same ρ (nodesFormula (substValsNodes σ ns) s) (nodesFormula ns s) ∧
+    ∀ p loc, collectQualifiedSymDefsNodes p loc (substValsNodes σ ns) = collectQualifiedSymDefsNodes p loc ns := by
+  cases ns with
+  | nil => simp [substValsNodes, Same]
+  | cons n ns =>
+    have := n.sizeOf_regions_lt
+    let table := if n.schema.mechanisms.symbol.isSymbolTable then some n.id else none
+    obtain ⟨f, defs⟩ := childBindings h n.regions s table
+    obtain ⟨g, rest⟩ := nodeBindings h ns s
+    have eq : substValsNodes σ (n :: ns) = node σ n :: substValsNodes σ ns := by simp [nodes]
+    rw [eq, nodesFormula, nodesFormula]
+    refine ⟨((Same.append ⟨rfl, rfl⟩ (binding h n s)).append f).append g, ?_⟩
+    intro p loc
+    simp only [collectQualifiedSymDefsNodes, node, defs, rest]
+    rfl
+termination_by sizeOf ns
+decreasing_by all_goals subst_vars <;> simp_wf <;> omega
+
+private theorem childBindings (h : satCore ρ (equalities σ)) (rs : List IRRegion) (s : List String)
+    (table : Option NodeId) :
+    Same ρ (regionsFormula s table (substValsRegions σ rs)) (regionsFormula s table rs) ∧
+    ∀ p loc, collectQualifiedSymDefsRegions p loc (substValsRegions σ rs) = collectQualifiedSymDefsRegions p loc rs := by
+  cases rs with
+  | nil => simp [substValsRegions, Same]
+  | cons r rs =>
+    obtain ⟨f, defs⟩ := regionBindings h r (childScope s table r)
+    obtain ⟨g, rest⟩ := childBindings h rs s table
+    have scope : childScope s table (substValsRegion σ r) = childScope s table r := by
+      cases table <;> simp [childScope, substValsRegion]
+    simp only [substValsRegions, regionsFormula, scope, bindSymbolTableDefs, defs,
+      collectQualifiedSymDefsRegions, rest]
+    refine ⟨(Same.append ⟨rfl, rfl⟩ f).append g, by simp⟩
+termination_by sizeOf rs
+end
+
+variable (σ)
+
+theorem boundary (c : CompositeDef) : (redirectResults c σ).boundary =
+    { c.boundary with results := c.boundary.results.map (Prod.map id (List.map (redirected σ))) } := by
+  cases σ with
+  | nil =>
+    have eq : Prod.map (id : PortSlot → PortSlot) (List.map (redirected [])) = id := by
+      funext p; simp [Prod.map, show redirected [] = id from rfl]
+    rw [eq, List.map_id]; rfl
+  | cons => rfl
+
+variable {σ}
+
+private theorem outputs (h : satCore ρ (equalities σ)) (c : CompositeDef) :
+    (boundaryBindings (redirectResults c σ).boundary).map (satConstraint ρ) =
+      (boundaryBindings c.boundary).map (satConstraint ρ) := by
+  simp only [boundary, boundaryBindings, List.foldl_map, List.map_append, Prod.map, id]
+  congr 2
+  apply fold ρ _ _ _ _ rfl
+  rintro ⟨p, vs⟩
+  simp only [List.map_append, values h]
+  match vs, p.elemVar? with
+  | [], _ | _ :: _ :: _, _ | [_], none => simp_all only [List.map_cons, List.map_nil]
+  | [_], some _ => simp_all only [List.map_cons, List.map_nil, satConstraint, typed h]
+
+/-- SSA type equations suffice for every operand group, forwarding edge, yield
+    and export. Neither the assignment nor the opaque oracle changes. -/
+theorem formula (h : satCore ρ (equalities σ)) (c : CompositeDef)
+    (links : c.delegation.formula = (redirectResults c σ).delegation.formula) (o : ExtOracle) :
+    let a := compositeInlinedFormula c
+    let b := compositeInlinedFormula (redirectResults c σ)
+    (b.Accepts o ρ ↔ a.Accepts o ρ) ∧ (b.Rejects o ρ ↔ a.Rejects o ρ) := by
+  obtain ⟨f, defs⟩ := regionBindings h c.body []
+  apply Same.evidence
+  unfold compositeInlinedFormula
+  rw [body]
+  apply Same.append f
+  have table : (redirectResults c σ).boundary.isSymbolTable = c.boundary.isSymbolTable := by rw [boundary]
+  simp only [Same, CompositeDef.bindingFormula, table, body, bindSymbolTableDefs, defs,
+    List.map_append, outputs h, links, and_self]
+
+theorem linked_append (σ : SSAMap) (f g : Formula) (o : ExtOracle) (ρ : Env) :
+    let a := (linked σ f).append g
+    let b := f.append g
+    (a.Accepts o ρ ↔ b.Accepts o ρ ∧ satCore ρ (equalities σ)) ∧
+    (a.Rejects o ρ ↔ b.Rejects o ρ ∨ ¬ satCore ρ (equalities σ)) := by
+  cases σ with
+  | nil => simp [linked, equalities, satCore]
+  | cons =>
+    simp only [linked, Formula.append_accepts_iff, Formula.append_rejects_iff]
+    have a : ∀ cs, (Formula.mk cs []).Accepts o ρ ↔ satCore ρ cs := by simp [Formula.Accepts, evalOpaques]
+    have r : ∀ cs, (Formula.mk cs []).Rejects o ρ ↔ ¬ satCore ρ cs := by simp [Formula.Rejects, evalOpaques]
+    simp only [a, r]; grind
+
+end Essence.SSA

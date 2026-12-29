@@ -193,7 +193,8 @@ Stripping C++ CRTP/vtable distinctions, every modeled MLIR Trait and OpInterface
    - `effects : EffectSet`: either `known (List EffectInstance)` or `unknown`
      - `EffectInstance = (kind : Read|Write|Alloc|Free, resource : String, target : OperandSlot | ResultSlot | SymbolRef | Global)`
    - `recursiveMemoryEffects : Bool` (aggregates effects of all ops inside all owned regions)
-   - `aliasing : List (ResultSlot × OperandSlot)` (covers `DestinationStyle` / view-like ops; critical for escape analysis)
+   - `aliasing` records possible result-to-operand edges for escape analysis. Its subset `forwarding` records exact single-value bindings. An absent field supplies no such evidence.
+   - Optional `elements` gives operand and result group lengths and the same two relations over zero-based flattened positions. At matching lengths its aliases must project to the declared slot relation and its exact bindings must preserve singleton promises. Otherwise the instance uses the slot products and singleton promises alone.
    - `speculatability : Always | Conditional | Recursive | Never`
    - **Derived MLIR Law**: `Pure ↔ (effects = known [] ∧ speculatability = Always)`.
 5. **Segment Layout (`SegmentMech`)**:
@@ -205,7 +206,12 @@ Stripping C++ CRTP/vtable distinctions, every modeled MLIR Trait and OpInterface
    - `inferableResults : List (ResultSlot × TermExpr)` (directional derivation graph over `TermVar`/`IntVar`/`RangeVar`)
    - `commutative : Bool`, `idempotent : Bool`, `constantLike : Bool`
 7. **High-Level Interfaces (`InterfaceMech`)**:
-   - `isViewLike`, `isDestinationStyle`, `isBufferizable`, `isOffsetSizeStride`, `isLoopLike`, `isBranchOp`, `isInferShapedType`, `isValueBounds`, `isDataLayout` (openly extensible via `Essence/Interface.lean`).
+   - `isViewLike`, `isDestinationStyle`, `isBufferizable`, `isOffsetSizeStride`, `isLoopLike`, `isBranchOp`, `isInferShapedType`, `isValueBounds`, `isDataLayout`.
+   - ODS `models` retain qualified interface IDs and method names. Derived facts and legacy flags never register a model.
+
+**Use environment.** `OpSchema.dependencies` records interface lookups by dialect, name, ID and optional method, or an expected type layout entry with an outer-to-inner scope path. A graph carries these requirements across abstraction. `boundary.environment` supplies declarations, registrations and effective layouts for this use only. An explicit `layoutScope` labels the regions of its node. An unidentified layout scope blocks ambient lookup.
+
+`environmentChecks` reports each lookup. Direct declarations precede attachments and dialect fallback. A promise alone supplies no model. Method names do not discharge instance predicates. Layout checks compare exact entries in supplied effective specifications. They do not compute type properties or establish nested layout compatibility.
 
 ### 3.3 The 8 Cross-Mechanism Interaction Laws (Intrinsic IR Well-Formedness)
 
@@ -213,11 +219,11 @@ An IR node/graph is **intrinsically well-formed (`WF`)** iff ALL 8 interaction l
 
 | # | Organic Interaction | Exact Formal Rule |
 |---|---|---|
-| **L1** | `SSACFG` × Dominance × `IsolatedFromAbove` | In every `ssaCFG` region: (a) entry block has 0 CFG predecessors; (b) every operand referencing a value in the same region is dominated by its definition (earlier op in same block, or strictly dominating block); (c) a reference to an ancestor-region value is legal iff **no** enclosing op on the path has `isolatedFromAbove = true` AND the def dominates the ancestor op in that ancestor region. In `graphRegion`: (a)-(b) relaxed (cycles legal), (c) still enforced! |
+| **L1** | `SSACFG` × Dominance × `IsolatedFromAbove` | A boundary input may bind an entry argument. L1 diagnostics reject redefinition of that ID inside the body. In every `ssaCFG` region: (a) entry block has 0 CFG predecessors; (b) every operand referencing a value in the same region is dominated by its definition (earlier op in same block, or strictly dominating block); (c) a reference to an ancestor-region value is legal iff **no** enclosing op on the path has `isolatedFromAbove = true` AND the def dominates the ancestor op in that ancestor region. In `graphRegion`: (a)-(b) relaxed (cycles legal), (c) still enforced! |
 | **L2** | `Properties` × `Discardable Attrs` × Types | Every required property in `OpSchema.properties` is present and bound to its `TermVar` in `Φ`, participating directly in type/shape/int constraints. Discardable attributes sit outside `Φ` (open metadata; never break core typing unless dialect-attached verifier is registered as `opaque`). |
 | **L3** | Variadic Ports × `SegmentMech` | Flat operand/result/region/successor lists partition into `PortSlot` slices whose lengths satisfy `PortVariadicity` (`=1`, `≤1`, `≥0`), `sameVariadicSize`, and `attrSizedSegments` property vectors. |
 | **L4** | CFG `Successors` × `RegionBranch` × Terminators | In `ssaCFG` regions: every block ends with an op having `isTerminator = true` (unless enclosing op has `noTerminator = true` or `singleBlockImplicitTerminator`). Block successors forward operand ranges matching target block argument types. `RegionBranch` edges enforce exact/compat range matching between forwarded operands and target region entry args / parent results; `RegionBranchTerminator` must have 0 results and 0 successors. |
-| **L5** | `SymbolTable` × Visibility × `SymbolUser` | Within any `isSymbolTable` op's region, all immediate child `symbolDef` names are unique. Symbol resolution walks up enclosing `SymbolTable`s without SSA dominance (allowing forward/mutual recursion) and follows nested `@a::@b` paths. A `private` symbol is resolvable **only** inside its defining `SymbolTable`; `nested` inside defining + ancestor tables; `public` everywhere. |
+| **L5** | `SymbolTable` × Visibility × `SymbolUser` | Names are unique within each table. Lookup starts at the nearest enclosing table and allows forward references. A qualified path descends through named tables. Private symbols are visible only in their own table. |
 | **L6** | `MemoryEffect` × `Recursive` × `Aliasing` × `Speculatability` | Effective effects of op `o` = `ownEffects(o)` ∪ (if `recursiveMemoryEffects` then `⋃_{c ∈ regions(o)} effectiveEffects(c)` else `∅`); if any constituent is `unknown`, result is `unknown`. Effective speculatability: `Recursive` resolves to `meet` of contained ops (`Always > Cond > Never`). A local `Alloc` target `%v` is **eliminable** iff `%v` does not escape to any boundary result (directly or through `aliasing`), is not stored into an escaping/global buffer, and all effects on `%v` are contained inside the composite (`Alloc`/`Read`/`Write`/`Free` on `%v` vanish externally). |
 | **L7** | `AffineMap` / `IntegerSet` × Symbolic `Dim` | Ranked shape dims are `Term.atom (.int n)` (static), `Term.atom .dyn` (`?`), or `TermVar`/`IntVar` (symbolic dim `M`). `AffineMap` dims/symbols bind directly to `IntVar`s, unifying broadcasting, permutation, concat (`dimSum`), slice offsets/sizes/strides, memref strided layouts, and linalg indexing maps in one `IntExpr` layer. |
 | **L8** | Isomorphic `Op = ⟨Schema, Impl?⟩` | A composite Op has the **exact same** `OpSchema` (all 5 slot families + 7 mechanism families) as a native Op, plus an optional `Impl` (a structured graph/region with explicit boundary port/property/region/successor/symbol bindings). Multi-level nesting is closed: a composite Op may freely appear inside another composite Op's `Impl`, including carrying Regions, Variadics, Symbols, and Effects. |
@@ -234,16 +240,18 @@ Given a composite definition `C = (G, B)` where `G` is a well-formed internal IR
    - Synthesize **`isolatedFromAbove := (Captures(G) = ∅ ∧ ∀ r ∈ B.regions, ...)`** (if the user declares `isolatedFromAbove = true`, `Captures(G) ≠ ∅` is an immediate static error!).
 3. Collect internal symbol definitions `SymDefs(G)` and symbol uses `SymUses(G)`:
    - Resolve internal `SymbolUse`s against internal `SymDefs` per visibility law L5;
-   - If `C` itself is a `SymbolTable`, internal `private` symbols are **closed**; unresolved `SymbolUse`s bubble up as `C.mechanisms.symbolUses`!
+   - Export open uses as named requirements. An unresolved lookup inside a table retains its scope through abstraction. No outer definition can satisfy it.
 
 ### Phase B: Dependent Constraint Aggregation
-Instantiate each internal node `u ∈ G` with fresh namespaced variables `(v_T, v_I, v_R)` from `Schema(u)`, and conjoin:
+Instantiate each internal node `u ∈ G` with namespaced variables `(v_T, v_I, v_R)` from `Schema(u)`, and conjoin:
 1. All instantiated node constraints `Φ(u)` (both core and `opaque`);
 2. All intra-graph SSA wire equalities (`termEq` / `rangeEq`) and block-arg / `RegionBranch` forwarding equalities;
 3. All boundary bindings connecting `B`'s external `(operands, results, properties, regions, successors)` variables to internal ports;
 4. All segment layout constraints (L3).
 
 Let `V_ext` be the boundary variables of `B` (plus any external capture/symbol variables), and `V_int` be all strictly internal variables.
+
+For [substitution](MODEL_AUDIT.md), prove the schema implication once. At each use, check the actual bindings and witness separation, including opaque arguments. Lift the rule through enclosing regions in their own scopes. At the outer block, redirect reads and exports simultaneously. Preserve visibility and require all redirect equations in the same type assignment. A dead pure node can disappear when no use, symbol, terminator, token or delegated binding requires it.
 
 ### Phase C: Canonical Unification, Lattice Projection & Exact Residual Retention
 Run the proven-terminating fixed-point simplifier `canonicalize(Φ, V_ext)`:
@@ -273,8 +281,8 @@ From `(G, Φ_derived)`, automatically synthesize `C.mechanisms` by universal com
 3. **Symbols**: `isSymbolTable` from `B`; `symbolUses` = unresolved external refs from Phase A.
 4. **Effects & Speculation**:
    - Compute `E_raw` over all nodes in `G` (applying L6 recursively on region-bearing internal ops);
-   - Run **Aliasing & Escape Closure** over `G` (tracking `aliasing` edges + boundary results + stores into escaping targets);
-   - **Eliminate local non-escaping `Alloc` targets** (`Alloc`/`Read`/`Write`/`Free` on strictly internal non-escaping values);
+   - Trace possible aliases, yields and CFG edges backward from the results. Escape through stores remains open.
+   - Follow exact forwarding for reads, writes, frees and exported results. Keep allocation identity fixed. Hide effects on nonescaping local providers. Use a global allocation target when multiple exports could claim it.
    - Compute `spec := meet_{u ∈ G} effectiveSpec(u)` (respecting `Always > Cond > Never`);
    - Synthesize **`Pure ↔ (E_final = known [] ∧ spec = Always)`**!
 5. **Segments**: Synthesize `attrSizedSegments` whenever ≥ 2 variadic/optional slots exist on a side.
@@ -282,32 +290,14 @@ From `(G, Φ_derived)`, automatically synthesize `C.mechanisms` by universal com
 
 ---
 
-## 5. The 4 Universal Lean 4 Metatheorems (Eliminating Op-by-Op Verification)
+## 5. Model-internal guarantees
 
-In `Essence/MetaTheory.lean`, we prove **zero per-op theorems**. Instead, we prove **4 universal theorems** over *all* schemas, *all* graphs, and *all* oracles (0 `sorry`, audited with `#print axioms`):
+The [theorem index](THEOREMS.md) records the exact hypotheses. The laws quantify over declarations and graphs.
 
-1. **`theorem composite_inline_equiv`**:
-   For every well-formed composite `C = (G, B)` with derived schema `S = deriveComposite C`, every boundary assignment `ρ_ext`, and every local external oracle `𝒪`:
-   ```lean
-   (∃ ρ_res, Accepts 𝒪 (ρ_ext ∪ ρ_res) S.formula)  ↔  (∃ ρ_int, GraphAccepts 𝒪 (ρ_ext ∪ ρ_int) G B)
-   ```
-   *(And symmetrically for `Rejects`: 0 false accepts, 0 false rejects, even in the presence of arbitrary `opaque` C++ predicates!)*
-   **Meaning**: Multi-level nesting is **100% semantically isomorphic** to flattening/inlining.
-
-2. **`theorem principal_signature_sound_and_maximal`**:
-   - **Soundness**: If `canonicalize` reports `Unsat`, then `¬ ∃ ρ, Accepts 𝒪 ρ Φ`. Every projected port domain `Dom(v)` and inter-port relation `R(v₁, v₂)` is a logical consequence of `Φ`.
-   - **Maximality (No Legal Type Lost)**: Every assignment satisfying the internal graph satisfies the derived principal signature and every projected port domain & inter-port relation.
-
-3. **`theorem typeclass_synthesis_sound`**:
-   For every well-formed composite `C`:
-   - `S.mech.isolatedFromAbove = true → FreeCaptures G B = ∅`;
-   - `S.mech.effects = known E → VisibleEffects (inline G) ⊆ E` (including soundness of non-escaping local `Alloc` elimination);
-   - `S.mech.pure = true → VisibleEffects (inline G) = ∅ ∧ AlwaysSpeculatable (inline G)`;
-   - `S.mech.symbolUses` captures every external symbol required by `inline G`;
-   - `S.mech.sameOperandsAndResultType = true → ∀ ρ ⊨ S.formula, AllCompatSameElemEnc ρ`.
-
-4. **`theorem wellformedness_preservation`**:
-   Composing well-formed Ops/composites along valid wires preserves `WF` (L1 `SSACFG` dominance & isolation, L3 segment bounds, L4 terminator/region-branch invariants, L5 `SymbolTable` uniqueness) at arbitrary nesting depth.
+1. **Boundary formulas.** At a fixed boundary assignment and oracle, the inlined and derived formulas agree on existential acceptance, universal rejection and the remaining unknown case. At a [hygienic use](MODEL_AUDIT.md), the host formula decomposes into independent caller and definition witnesses sharing the declared boundary and ordered group types. Single-block inlining maps these groups to actual providers and preserves earlier redirect equations.
+2. **Principal signature.** An unsatisfiable result excludes every model. Each accepted assignment has a derived witness with the same external observations and compatible port projections.
+3. **Derived facts.** Isolation tracks free captures. Purity requires known empty effects and unconditional speculation. Escape analysis depends on declared aliases. Derived type ties do not establish native interface registration.
+4. **Substitution.** With the [local and host conditions](MODEL_AUDIT.md), one SSA map preserves diagnostic evidence, contextual refinement and the host effect bound. Bypassing a pure node requires type, path and projection evidence. The empty map covers dead code.
 
 ---
 
@@ -376,7 +366,7 @@ Before writing a single line of Lean 4, we stress-test the model against the 4 n
 
 ## 7. Implementation Blueprint: Lean 4 Single Core + `eudsl-tblgen` Thin Bridge
 
-### 7.1 Pure Lean 4 Kernel Layout (Zero Mathlib, Fast Build)
+### 7.1 Lean 4 kernel layout
 
 ```text
 essence/
@@ -390,16 +380,32 @@ essence/
 │   │   ├── DiffLogic.lean -- IntVar difference-logic closure, contradiction check, exact elimination
 │   │   └── Canonical.lean -- Contextual refineCoreWithDoms, canonicalize, projections, deriveComposite
 │   ├── Unify.lean       -- Thin umbrella re-export
-│   ├── MetaTheory.lean  -- §5: Universal metatheorems 1-4 (0 sorryAx, 19 #print axioms guards)
-│   ├── Query.lean       -- Certified schema refinement (IntVar/TermVar witnesses) & port connectability (10 #print axioms)
-│   ├── Interface.lean   -- Open ShapedTypeInterface, InterfaceRegistry, DLTI, Callable/LoopLike/DPS/Bufferizable (16 #print axioms)
-│   ├── Affine.lean      -- L7 AffineMap & IntegerSet evaluation, composition, rank consistency (5 #print axioms)
-│   ├── Morphism/        -- Modularized Graph <-> Graph algebra & executable engines (41 #print axioms):
-│   │   ├── Core.lean    -- PropTransform, GraphRewrite, TypeConverter, first-class TypeConverterSpec, GraphMorphism, BlockContext outer-context composition
+│   ├── MetaTheory.lean  -- Derivation, diagnostics and mechanism laws
+│   ├── Dominance.lean   -- CFG path dominance and Mathlib lattice laws
+│   ├── Contract.lean    -- Boundary observations and formula witnesses
+│   ├── Query.lean       -- Schema refinement and port connectability
+│   ├── Environment.lean -- Contextual interface lookup and scoped layout entries
+│   ├── Interface.lean   -- Shaped types, callable, loop, destination and bufferization contracts
+│   ├── Affine.lean      -- L7 AffineMap & IntegerSet evaluation, composition, rank consistency
+│   ├── Morphism/        -- Graph morphisms and executable engines
+│   │   ├── SSA.lean     -- Simultaneous use redirection and dominance
+│   │   ├── Core.lean    -- Graph morphisms, block contexts and SSA wiring
+│   │   ├── Port.lean    -- Formula transport under SSA equations
+│   │   ├── Redirect.lean -- Effect targets and escape paths
+│   │   ├── Visibility.lean -- Boundary outputs across CFG exits
+│   │   ├── Diagnostics.lean -- Diagnostic preservation and dead node deletion
+│   │   ├── Instance.lean -- Concrete type evidence
+│   │   ├── DRR.lean     -- Declarative rewrite rules
+│   │   ├── Inline.lean  -- Hygienic graph expansion
+│   │   ├── Context.lean -- Host refinement, symbol lookup and local witnesses
+│   │   ├── Instantiation.lean -- Schema refinement at actual bindings
+│   │   ├── Abstraction.lean -- Caller and definition witnesses at a use
+│   │   ├── Substitution.lean -- Structural, contextual and effect preservation
+│   │   ├── Nesting.lean -- Lift local evidence through an enclosing operation
 │   │   ├── Rewrite.lean -- Hygienic remapping, nested-region/DAG matcher, WF-backtracking runGreedyRewrites + DCE
 │   │   ├── Legality.lean-- SSA value-domain inference, DynamicallyLegal, unified materializeBoundaryCast, candidate-enumerating cast cancellation & splicing
 │   │   └── Convert.lean -- 1:1/1:N function/module/scf/cf conversion & WF-backtracking transactional runDialectConversion
-│   ├── Morphism.lean    -- Thin umbrella re-export + 41 #print axioms guards
+│   ├── Morphism.lean    -- Thin umbrella re-export and axiom audit
 │   ├── Examples.lean    -- 8 executable cross-mechanism walkthroughs
 │   ├── Json.lean        -- Thin Lean.Data.Json wire codec (outside the proof kernel)
 │   └── Main.lean        -- Native CLI (`essence_cli`) for thin importers & external callers
@@ -423,8 +429,4 @@ No regex scraping over raw JSON dumps; every LLVM TableGen C++ object exposed by
 
 ## 8. Implementation Status & Guarantee Boundaries
 
-All milestones above are implemented and verified end-to-end (`bash scripts/check_all.sh`):
-
-1. **Pure Lean 4 Kernel (`essence/`)**: 19 Lean 4 files (11 top-level modules + modularized `Unify/` and `Morphism/` submodules), 0 external dependencies, 0 warnings, **91 `#print axioms`** checks depending only on `[propext, Classical.choice, Quot.sound]` (0 `sorryAx`; full index in [`spec/THEOREMS.md`](THEOREMS.md)).
-2. **Thin Bridge & Differential Oracle (`bridge/`)**: Zero-code `eudsl-tblgen` + `mlir.ir` bridge with audited `ImportStatus` classification (`exact` / `opaque_boundary` / `fallback`, exhaustive ODS type/attr/region/pred/trait/verifier classification + lossless semi-affine preservation + live source-side vs. emitted inventory reconciliation) and differential verification against upstream LLVM MLIR 22 C++ `Operation.verify()`.
-3. **Guarantee Boundary**: The Lean 4 theorems establish **model-internal soundness** (constraint canonicalization, principal-signature maximality, 7-family mechanism synthesis, L1–L8 structural preservation, and static refinement). Import fidelity is guarded by `ImportStatus` + differential C++ verification; runtime program value equivalence is explicitly out of scope (`spec/REQUIREMENTS.md` §2.4).
+Run `bash scripts/check_all.sh` to build the kernel, run the walkthroughs and check the bridge against MLIR. [Kernel proofs](THEOREMS.md) apply to the modeled declarations. `ImportStatus` and differential tests provide separate evidence about import fidelity. See the [mechanism audit](MODEL_AUDIT.md) for unresolved obligations. Runtime value equivalence is out of scope.

@@ -16,6 +16,7 @@ from mlir_ir_bridge import (
     composite_to_mlir_generic,
     parse_mlir_func,
     parse_mlir_module,
+    parse_mlir_with_status,
 )
 from ods_to_essence import EssenceKernel, load_upstream_dialects
 
@@ -99,8 +100,20 @@ module {
   }
 }
 """
-        comp, val_types = parse_mlir_func(src, self.schemas, "cfg_select")
+        comp, val_types, status = parse_mlir_with_status(src, self.schemas, func_name="cfg_select")
+        self.assertTrue(any(e.get("hook") == "BranchOpInterface.getSuccessorOperands" for e in status["events"]))
+        self.assertFalse(status["bodyModeled"])
+        pending = self.kernel.derive(comp)
+        uses = pending["schema"]["dependencies"]
+        self.assertEqual([u["method"] for u in uses], ["getSuccessorOperands"] * 3)
+        self.assertEqual({c["verdict"] for c in pending["environmentChecks"]}, {"unknown"})
+        # Registering the declarations resolves the method, leaving its body opaque.
+        names = {f"{u['dialect']}.{u['name']}" for u in uses}
+        comp["boundary"]["environment"] = dict(declarations=[self.schemas[n] for n in sorted(names)])
+        checks = self.kernel.diagnose_wf(comp)["environmentChecks"]
+        self.assertEqual({c["verdict"] for c in checks}, {"accept"})
         res = self.kernel.derive(comp)
+        self.assertEqual(res["wfVerdict"], "unknown")
         self.assertFalse(res["unsat"])
         self.assertTrue(res["wellFormed"])
         eqs = res["interPortEqs"]

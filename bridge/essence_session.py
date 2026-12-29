@@ -199,7 +199,7 @@ class EssenceSession:
         """Certify candidate rules, run Lean 4 nested-region DAG greedy rewriter + DCE,
         emit rewritten MLIR, and optionally verify with real LLVM MLIR C++.
 
-        Each entry in `rules` may be `(name, lhs_mlir, rhs_mlir)` or a dict
+        Rules returned by drr_to_essence.load_drr can be mixed with `(name, lhs_mlir, rhs_mlir)` or a dict
         `{"name", "lhs", "rhs", "propTransforms": [...]}`."""
         schemas = self.library.schema_map()
         host, vtypes = (
@@ -208,8 +208,14 @@ class EssenceSession:
             else parse_mlir_func(host_mlir, schemas)
         )
         rule_objs = []
+        referenced = set()
         rhs_type_maps: Dict[str, Dict[str, Dict[str, Any]]] = {}
         for item in rules:
+            if isinstance(item, dict) and "sourcePattern" in item:
+                rule_objs.append(item)
+                for dag in [item["sourcePattern"], *item["resultPatterns"]]:
+                    referenced.update(n["op"] for n in dag if n["kind"] == "op")
+                continue
             if isinstance(item, dict):
                 rname = item["name"]
                 lhs_mlir = item["lhs"]
@@ -226,10 +232,13 @@ class EssenceSession:
             rule_objs.append(rule_obj)
             rhs_type_maps[rname] = r_vtypes
         rep = self.kernel.greedy_rewrite(
-            host, rule_objs, enable_dce=enable_dce, max_steps=max_steps
+            host, rule_objs, enable_dce=enable_dce, max_steps=max_steps,
+            schemas=[schemas[k] for k in sorted(referenced) if k in schemas],
+            value_types=vtypes,
         )
         # Preserve syntactic MLIR types for any hygienically renamed internal RHS SSA values
         merged_vtypes = dict(vtypes)
+        merged_vtypes.update(rep["generatedTypes"])
         for step_idx, applied_name in enumerate(rep.get("appliedRules", [])):
             if applied_name in rhs_type_maps:
                 pfx = f"%g{step_idx}_{applied_name}_"

@@ -16,7 +16,7 @@ import os
 import re
 import subprocess
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 import eudsl_tblgen as et
 
@@ -1044,6 +1044,7 @@ def operator_to_essence_schema(
         "constantLike": False,
     }
     interfaces = {
+        "models": [],
         "isDestinationStyle": False,
         "isBufferizable": False,
         "isViewLike": False,
@@ -1128,6 +1129,18 @@ def operator_to_essence_schema(
         for tr in _flatten_traits(raw_tr):
             src_traits_total += 1
             tname = _normalize_trait_name(_get_str(tr, "trait") or tr.get_name())
+            if tr.is_sub_class_of("OpInterfaceTrait"):
+                cls = _get_str(tr, "cppInterfaceName")
+                trait = _get_str(tr, "trait")
+                if not cls and trait.endswith("::Trait"):
+                    cls = trait.removesuffix("::Trait")
+                if cls:
+                    ns = _get_str(tr, "cppNamespace").strip(":")
+                    identity = cls.lstrip(":") if cls.startswith("::") or not ns else f"{ns}::{cls}"
+                    methods = [name for m in _get_def_list(tr, "methods") if (name := _get_str(m, "name"))]
+                    model = dict(id=identity, methods=methods)
+                    if model not in interfaces["models"]:
+                        interfaces["models"].append(model)
 
             # MemoryEffects trait (includes NoMemoryEffect with empty effects list)
             if tr.is_sub_class_of("MemoryEffects"):
@@ -2078,6 +2091,20 @@ class EssenceKernel:
     def derive(self, composite: Dict[str, Any], rounds: int = 8) -> Dict[str, Any]:
         return self._call(["derive", "--rounds", str(rounds)], composite)
 
+    def inline(
+        self,
+        host: Dict[str, Any],
+        definitions: List[Any],
+        branch: Optional[Dict[str, Any]],
+        value_types: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        return self._call(["inline"], {
+            "host": host,
+            "definitions": definitions,
+            "branch": branch,
+            "valueTypes": None if value_types is None else list(value_types.items()),
+        })
+
     def check_wf(self, composite: Dict[str, Any]) -> bool:
         return bool(self._call(["check-wf"], composite)["wellFormed"])
 
@@ -2093,6 +2120,8 @@ class EssenceKernel:
         src_idx: int,
         dst_schema: Dict[str, Any],
         dst_idx: int,
+        *,
+        environment: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         return self._call(
             ["connectable"],
@@ -2101,6 +2130,7 @@ class EssenceKernel:
                 "srcIdx": src_idx,
                 "dstSchema": dst_schema,
                 "dstIdx": dst_idx,
+                "environment": environment,
             },
         )
 
@@ -2174,6 +2204,7 @@ class EssenceKernel:
         operand_vals: List[str],
         result_vals: List[str],
         name: str = "rewrite",
+        value_types: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Execute pure Lean 4 `applyGraphRewrite` (certify + hygienic splice + global WF)."""
         return self._call(
@@ -2188,6 +2219,7 @@ class EssenceKernel:
                 "endIdx": end_idx,
                 "operandVals": operand_vals,
                 "resultVals": result_vals,
+                "valueTypes": list((value_types or {}).items()),
             },
         )
 
@@ -2198,6 +2230,8 @@ class EssenceKernel:
         *,
         enable_dce: bool = True,
         max_steps: int = 16,
+        schemas: Sequence[Dict[str, Any]] = (),
+        value_types: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Execute pure Lean 4 `runGreedyRewrites` (certify + nested pattern match + DCE + WF)."""
         return self._call(
@@ -2205,6 +2239,8 @@ class EssenceKernel:
             {
                 "host": host,
                 "rules": rules,
+                "schemas": schemas,
+                "valueTypes": [[v, t] for v, t in (value_types or {}).items() if v.startswith("%")],
                 "enableDCE": enable_dce,
                 "maxSteps": max_steps,
             },
