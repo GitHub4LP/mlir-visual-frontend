@@ -283,6 +283,7 @@ def classifyDowngradeAxis (reasonKind : String) : ExactnessAxis :=
   | "opaque_affine_attr"
   | "ods.type"
   | "ods.attr"
+  | "ods.property"
   | "ods.cpp_verifier"
   | "ods.cpp_region_verifier"
   | "ods.interface_verifier"

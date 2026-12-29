@@ -44,6 +44,7 @@ from ods_to_essence import (
     EssenceKernel,
     audit_schemas_import,
     load_upstream_dialects,
+    merge_dialect_schemas,
     term_atom,
     term_ctor,
 )
@@ -99,8 +100,8 @@ class EssenceSession:
     def load_td(self, td_path: str) -> Dict[str, Dict[str, Any]]:
         """Zero-code ingest an additional `.td` file into the live session registry."""
         added = load_upstream_dialects([td_path])
+        merge_dialect_schemas(self.native_schemas, added)
         for name, schema in added.items():
-            self.native_schemas[name] = schema
             self.library.ops[name] = OpDef(schema=schema, impl=None)
         return added
 

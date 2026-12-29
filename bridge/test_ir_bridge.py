@@ -50,6 +50,42 @@ class TestMlirIrBridge(unittest.TestCase):
         )
         cls.kernel = EssenceKernel()
 
+    def test_import_distinguishes_equal_count_substitutions(self):
+        from unittest.mock import patch
+        from mlir_ir_bridge import _split_values_by_slots
+
+        src = """module { func.func @use(%a: i32, %b: i32) -> i32 {
+          %r = arith.addi %a, %b : i32
+          return %r : i32
+        }}"""
+        schemas = {name: copy.deepcopy(self.schemas[name]) for name in ("func.func", "func.return", "arith.addi")}
+        _, _, clean = parse_mlir_with_status(src, schemas)
+        self.assertTrue(clean["declarationExact"])
+
+        def swap(values, slots, sizes):
+            return list(reversed(_split_values_by_slots(values, slots, sizes)))
+
+        with patch("mlir_ir_bridge._split_values_by_slots", side_effect=swap):
+            _, _, swapped = parse_mlir_with_status(src, schemas)
+        self.assertEqual(swapped["inventory"]["sourceOperands"], swapped["inventory"]["emittedOperands"])
+        self.assertEqual(swapped["status"], "fallback")
+        self.assertTrue(any(e["kind"] == "inventory.ir" and e["nodeId"] == "n0" for e in swapped["events"]))
+
+        # Unrecognized reasons must stay on the declaration axis through IR import.
+        preds = schemas["arith.addi"]["formula"]["opaques"]
+        preds.append(dict(id="new_reason:x", termDeps=[], rangeDeps=[], intDeps=[]))
+        _, _, unknown = parse_mlir_with_status(src, schemas)
+        self.assertFalse(unknown["declarationExact"])
+        self.assertIn("new_reason", [e["kind"] for e in unknown["declarationReasons"]])
+        preds.pop()
+
+        slots = schemas["arith.addi"]["operands"]
+        slots[1]["elemVar"] = slots[0]["elemVar"]
+        _, _, changed = parse_mlir_with_status(src, schemas)
+        self.assertEqual(changed["status"], "fallback")
+        self.assertFalse(changed["declarationExact"])
+        self.assertTrue(any(e["kind"] == "inventory.slot" for e in changed["events"]))
+
     def test_01_real_mlir_arith_polymorphic_and_roundtrip(self) -> None:
         """Real .mlir function -> polymorphic principal signature + Pure/SameType + MLIR roundtrip."""
         src = """

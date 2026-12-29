@@ -538,12 +538,7 @@ class TestOdsToEssenceBridge(unittest.TestCase):
         )
 
     def test_09_variadic_result_opaques_and_source_inventory_reconciliation(self) -> None:
-        """Source-side inventory reconciliation replaces hardcoded `silentDrops = 0`:
-        - Variadic/optional results with inexact ODS type constraints (e.g. `tosa.cond_if`,
-          `async.execute`, `transform.sequence`) emit explicit `ods.type:<op>.out.*` OpaquePreds;
-        - All 25 upstream dialects reconcile with `reconciledCount == totalOps` and `silentDrops == 0`;
-        - Dropping an OpaquePred or slot from a schema immediately triggers `silentDrops > 0`;
-        - Unprovenanced hand-crafted schemas without `_importInventory` report `reconciled == False`."""
+        """Check upstream variadic obligations, loss and absent provenance."""
         import copy
         from ods_to_essence import (
             HIGH_LEVEL_UPSTREAM_DIALECTS,
@@ -582,6 +577,7 @@ class TestOdsToEssenceBridge(unittest.TestCase):
         handcrafted.pop("_importInventory", None)
         hc_audit = audit_schema_import(handcrafted)
         self.assertFalse(hc_audit["reconciled"])
+        self.assertFalse(hc_audit["declarationExact"])
 
         # Two-axis exactness via Lean 4 kernel (`audit-import`): unrecognized reason fails closed onto `declaration`
         unknown_opq = copy.deepcopy(schemas25["arith.addi"])
@@ -589,6 +585,63 @@ class TestOdsToEssenceBridge(unittest.TestCase):
         u_audit = audit_schema_import(unknown_opq)
         self.assertFalse(u_audit["declarationExact"])
         self.assertNotEqual(u_audit["status"], "exact")
+
+    def test_source_identities_and_native_properties(self):
+        from copy import deepcopy
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from ods_to_essence import audit_schema_import, audit_schemas_import
+
+        with TemporaryDirectory() as tmp:
+            td = Path(tmp) / "Slots.td"
+            td.write_text("""
+include "mlir/IR/OpBase.td"
+include "mlir/IR/Properties.td"
+def Example : Dialect { let name = "example"; }
+def Mix : Op<Example, "mix"> {
+  let arguments = (ins AnyType:$x, UnitProp:$flag, AnyType:$y, I64Attr:$size, I32Prop:$step);
+  let results = (outs AnyType);
+  let hasVerifier = 1;
+}
+""")
+            schema = load_upstream_dialects([str(td), str(td)])["example.mix"]
+            other = td.with_name("Conflict.td")
+            other.write_text(td.read_text().replace("$step", "$stride"))
+            with self.assertRaisesRegex(ValueError, "example.mix"):
+                load_upstream_dialects([str(td), str(other)])
+            with patch("ods_to_essence.et.get_requested_op_definitions", return_value=[]):
+                with self.assertRaisesRegex(ValueError, "Mix"):
+                    load_upstream_dialects([str(td)])
+
+        self.assertEqual([(p["name"], p["required"]) for p in schema["properties"]],
+                         [("flag", False), ("size", True), ("step", True)])
+        predicates = schema["formula"]["opaques"]
+        flag = next(p for p in predicates if p["id"].startswith("ods.property:") and "default=false" in p["id"])
+        self.assertEqual(flag["termDeps"], ["prop:flag"])
+        self.assertIn("prop:step", next(p for p in predicates if p["id"].startswith("ods.cpp_verifier:"))["termDeps"])
+        intact = audit_schema_import(schema, self.kernel)
+        self.assertTrue(intact["declarationExact"], intact)
+        self.assertFalse(intact["bodyModeled"])
+        miskeyed = audit_schemas_import({"example.other": schema}, self.kernel)
+        self.assertEqual(miskeyed["status"], "fallback")
+        self.assertEqual(miskeyed["discrepancies"]["example.other"][0]["kind"], "inventory.name")
+
+        for field, mutate in (
+            ("slot", lambda s: s.update(operands=[s["operands"][0]] * 2)),
+            ("slot", lambda s: s["operands"].reverse()),
+            ("slot", lambda s: s["results"][0].update(variadicity="optional")),
+            ("slot", lambda s: s["properties"][0].update(required=True)),
+            ("binding", lambda s: s["formula"]["opaques"][0].update(termDeps=["prop:step"])),
+            ("binding", lambda s: s["formula"]["opaques"].append(predicates[0])),
+            ("name", lambda s: s.update(name="other")),
+        ):
+            damaged = deepcopy(schema)
+            mutate(damaged)
+            report = audit_schema_import(damaged, self.kernel)
+            self.assertEqual(report["status"], "fallback", report)
+            self.assertFalse(report["declarationExact"])
+            self.assertIn("inventory." + field, [e["kind"] for e in report["declarationReasons"]])
 
 
 if __name__ == "__main__":

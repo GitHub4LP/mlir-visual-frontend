@@ -15,6 +15,8 @@ import json
 import os
 import re
 import subprocess
+from collections import Counter
+from itertools import zip_longest
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
@@ -841,6 +843,47 @@ def _parse_implicit_terminator(trait_name: str) -> Optional[str]:
     return m.group(1).strip() if m else None
 
 
+_SLOT_GROUPS = ("operands", "results", "properties", "regions", "successors")
+
+
+def _source_slots(rec: et.Record) -> Dict[str, list]:
+    """Read the raw DAGs independently of Operator's projected slot lists."""
+    slots = {k: [] for k in _SLOT_GROUPS}
+    for field, group, stem, variadic in (
+        ("arguments", "operands", "arg", "Variadic"), ("results", "results", "res", "Variadic"),
+        ("regions", "regions", "region", "VariadicRegion"), ("successors", "successors", "succ", "VariadicSuccessor"),
+    ):
+        dag = rec.get_value(field).get_value()
+        for i in range(dag.get_num_args()):
+            name = dag.get_arg_name_str(i)
+            d = dag.get_arg(i).get_def()
+            if d.is_sub_class_of("OpVariable"):
+                d = d.get_value("constraint").get_value().get_def()
+            if field == "arguments" and (d.is_sub_class_of("Attr") or d.is_sub_class_of("Property")):
+                required = not (_get_bit(d, "isOptional") or _get_str(d, "defaultValue"))
+                slots["properties"].append(dict(name=name, required=required, termVar=f"prop:{name}"))
+                continue
+            name = name or f"{stem}{len(slots[group])}"
+            mode = "optional" if d.is_sub_class_of("Optional") else "single"
+            if d.is_sub_class_of(variadic):
+                mode = "variadic"
+            slot = dict(name=name, variadicity=mode)
+            if group == "regions":
+                slot.update(entryArgRange=f"reg_entry:{name}", yieldedRange=f"reg_yield:{name}")
+            elif group == "successors":
+                slot.update(argRange=f"succ:{name}")
+            else:
+                side = "in" if group == "operands" else "out"
+                slot.update(rangeVar=f"{side}_r:{name}", elemVar=f"{side}:{name}" if mode == "single" else None)
+            slots[group].append(slot)
+    return slots
+
+
+def _opaque_key(pred: Dict[str, Any]) -> str:
+    return json.dumps([pred.get("id"), *(pred.get(k, []) for k in ("termDeps", "intDeps", "rangeDeps"))],
+                      separators=(",", ":"))
+
+
 def operator_to_essence_schema(
     rec: et.Record,
     cpp_type_map: Optional[Dict[str, Tuple[str, str]]] = None,
@@ -857,7 +900,7 @@ def operator_to_essence_schema(
     opaques: List[Dict[str, Any]] = []
     fresh_ctr: List[int] = [0]
 
-    # Source-side inventory counters for genuine reconciliation (never hardcoded silentDrops=0)
+    # Translation coverage counts supplement the independent DAG inventory.
     src_inexact_type_constraints = 0
     src_inexact_attr_constraints = 0
     src_traits_total = 0
@@ -970,36 +1013,48 @@ def operator_to_essence_schema(
     fn_type_prop_var: Optional[str] = None
     sym_name_prop_var: Optional[str] = None
 
-    src_non_derived_attrs = 0
-    for i in range(op.get_num_attributes()):
-        na = op.get_attribute(i)
-        attr = na.attr
-        if attr.is_derived_attr():
+    # Operator keeps attributes and native properties in separate arrays.
+    # Walk its argument mapping to preserve their original interleaving.
+    for i in range(op.get_num_args()):
+        arg = op.get_arg_to_operand_attr_or_prop(i)
+        if arg.kind() == arg.Kind.Operand:
             continue
-        src_non_derived_attrs += 1
-        aname = na.name
+        idx = arg.operand_or_attribute_index()
+        native = arg.kind() == arg.Kind.Property
+        if native:
+            prop = op.get_property(idx)
+            aname, attr = prop.name, prop.prop
+            tag, definition = "ods.property", attr.get_property_def_name()
+            atc, attr_exact = tc_any(), False
+        else:
+            na = op.get_attribute(idx)
+            aname, attr = na.name, na.attr
+            tag, definition = "ods.attr", attr.get_def_name()
+            atc, attr_exact = translate_attr_constraint(attr, core, fresh_ctr)
+        default = attr.get_default_value() if attr.has_default_value() else ""
         pvar = f"prop:{aname}"
-        required = not (attr.is_optional() or attr.has_default_value())
         properties.append({
             "name": aname,
-            "required": required,
+            "required": not (default or (not native and attr.is_optional())),
             "defaultVal": None,
             "termVar": pvar,
         })
         slot_elem_var[aname] = pvar
         all_term_vars.append(pvar)
-        atc, attr_exact = translate_attr_constraint(attr, core, fresh_ctr)
-        if not attr_exact:
-            src_inexact_attr_constraints += 1
         if atc.get("kind") != "any":
             core.append({"kind": "termSat", "var": pvar, "constraint": atc})
-        if not attr_exact:
+        # A C++ default expression is evidence to retain, not a literal MLIR term.
+        if not attr_exact or default:
+            src_inexact_attr_constraints += 1
+            suffix = f":default={default}" if default else ""
             opaques.append({
-                "id": f"ods.attr:{full_name}:{aname}:{attr.get_def_name()}",
+                "id": f"{tag}:{full_name}:{aname}:{definition}{suffix}",
                 "termDeps": [pvar],
                 "intDeps": [],
                 "rangeDeps": [],
             })
+        if native:
+            continue
         if attr.is_symbol_ref_attr() or attr.get_def_name() in ("FlatSymbolRefAttr", "SymbolRefAttr"):
             sym_ref_prop_names.append(aname)
         if aname == "function_type" or (attr.is_type_attr() and "function" in (attr.get_summary() or "").lower()):
@@ -1707,36 +1762,22 @@ def operator_to_essence_schema(
                         "rangeDeps": list(all_range_vars),
                     })
 
-    # 7. Source-side vs emitted inventory reconciliation (genuine silent-drop detection)
+    # 7. Preserve the source identities separately from the translation snapshot.
     emitted_type_opaques = sum(1 for oq in opaques if str(oq.get("id", "")).startswith("ods.type:"))
-    emitted_attr_opaques = sum(1 for oq in opaques if str(oq.get("id", "")).startswith("ods.attr:"))
+    emitted_attr_opaques = sum(1 for oq in opaques if str(oq.get("id", "")).startswith(("ods.attr:", "ods.property:")))
     emitted_verifier_opaques = sum(
         1 for oq in opaques
         if str(oq.get("id", "")).startswith(("ods.cpp_verifier:", "ods.cpp_region_verifier:", "ods.interface_verifier:"))
     )
     accounted_traits = traits_modeled + traits_non_verifying + traits_opaque + traits_deferred_iface_verifier
-    unaccounted_count = (
-        max(0, op.get_num_operands() - len(operands))
-        + max(0, op.get_num_results() - len(results))
-        + max(0, src_non_derived_attrs - len(properties))
-        + max(0, op.get_num_regions() - len(regions))
-        + max(0, op.get_num_successors() - len(successors))
-        + max(0, src_inexact_type_constraints - emitted_type_opaques)
-        + max(0, src_inexact_attr_constraints - emitted_attr_opaques)
-        + max(0, src_traits_total - accounted_traits)
-        + max(0, src_verifiers_total - emitted_verifier_opaques)
-    )
+    dialect_rec = rec.get_value("opDialect").get_value().get_def()
     inventory = {
-        "sourceOperands": op.get_num_operands(),
-        "emittedOperands": len(operands),
-        "sourceResults": op.get_num_results(),
-        "emittedResults": len(results),
-        "sourceNonDerivedAttrs": src_non_derived_attrs,
-        "emittedProperties": len(properties),
-        "sourceRegions": op.get_num_regions(),
-        "emittedRegions": len(regions),
-        "sourceSuccessors": op.get_num_successors(),
-        "emittedSuccessors": len(successors),
+        "sourceRecord": rec.get_name(),
+        "sourceName": ".".join(filter(None, (_get_str(dialect_rec, "name"), _get_str(rec, "opName")))),
+        "sourceSlots": _source_slots(rec),
+        # A translation snapshot detects later loss or rebinding, independently
+        # of the source counts. It does not prove the predicate translation.
+        "opaqueBindings": [_opaque_key(pred) for pred in opaques],
         "sourceInexactTypeConstraints": src_inexact_type_constraints,
         "emittedTypeOpaques": emitted_type_opaques,
         "sourceInexactAttrConstraints": src_inexact_attr_constraints,
@@ -1749,7 +1790,12 @@ def operator_to_essence_schema(
         "traitsDeferredIfaceVerifier": traits_deferred_iface_verifier,
         "sourceVerifiers": src_verifiers_total,
         "emittedVerifierOpaques": emitted_verifier_opaques,
-        "unaccountedCount": unaccounted_count,
+        "unaccountedCount": (
+            max(0, src_traits_total - accounted_traits)
+            + max(0, src_inexact_type_constraints - emitted_type_opaques)
+            + max(0, src_inexact_attr_constraints - emitted_attr_opaques)
+            + max(0, src_verifiers_total - emitted_verifier_opaques)
+        ),
     }
 
     return {
@@ -1841,6 +1887,10 @@ def load_dialect_schemas(td_path: str, include_dirs: Optional[List[str]] = None)
         if cls and ns:
             cpp_type_map[f"!iface:{ns}::{cls}"] = ("", "")
     recs = list(et.get_requested_op_definitions(rk))
+    expected = Counter(rec.get_name() for rec in rk.get_all_derived_definitions("Op"))
+    selected = Counter(rec.get_name() for rec in recs)
+    if selected != expected:
+        raise ValueError(f"{td_path}: missing Op records {expected - selected}, unexpected {selected - expected}")
     cpp_map: Dict[str, str] = {}
     dialect_cpp_map: Dict[Tuple[str, str], str] = {}
     schemas: Dict[str, Dict[str, Any]] = {}
@@ -1848,6 +1898,8 @@ def load_dialect_schemas(td_path: str, include_dirs: Optional[List[str]] = None)
         op = et.Operator(rec)
         schema = operator_to_essence_schema(rec, cpp_type_map)
         full = f"{schema['dialect']}.{schema['name']}" if schema["dialect"] else schema["name"]
+        if full in schemas:
+            raise ValueError(f"{td_path}: duplicate operation name {full!r} at {rec.get_name()}")
         schemas[full] = schema
         cpp_cls = op.get_cpp_class_name()
         qual_cls = op.get_qual_cpp_class_name()
@@ -1887,7 +1939,9 @@ def load_dialect_schemas(td_path: str, include_dirs: Optional[List[str]] = None)
     return schemas
 
 
-def _extract_schema_audit_inputs(schema: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, int], bool, int]:
+def _extract_schema_audit_inputs(
+    schema: Dict[str, Any], registry_name: Optional[str] = None,
+) -> Tuple[Dict[str, Any], Dict[str, int], bool, int]:
     """Extract raw inventory reconciliation counts and downgrade events from an OpSchema
     (pure data extraction — zero classification logic in Python)."""
     opaques = schema.get("formula", {}).get("opaques", [])
@@ -1902,27 +1956,33 @@ def _extract_schema_audit_inputs(schema: Dict[str, Any]) -> Tuple[Dict[str, Any]
             is_fallback = True
         events.append({"kind": cat, "detail": oid})
     inv = schema.get("_importInventory")
-    reconciled = isinstance(inv, dict)
+    reconciled = (
+        isinstance(inv, dict) and {"sourceName", "sourceRecord", "opaqueBindings", "unaccountedCount"} <= inv.keys()
+        and isinstance(inv.get("sourceSlots"), dict) and inv["sourceSlots"].keys() == set(_SLOT_GROUPS)
+    )
     silent_drops = 0
-    if reconciled:
-        emitted_type_opaques = categories.get("ods.type", 0)
-        emitted_attr_opaques = categories.get("ods.attr", 0)
-        emitted_verifier_opaques = (
-            categories.get("ods.cpp_verifier", 0)
-            + categories.get("ods.cpp_region_verifier", 0)
-            + categories.get("ods.interface_verifier", 0)
-        )
-        silent_drops = (
-            int(inv.get("unaccountedCount", 0))
-            + max(0, int(inv.get("sourceOperands", 0)) - len(schema.get("operands", [])))
-            + max(0, int(inv.get("sourceResults", 0)) - len(schema.get("results", [])))
-            + max(0, int(inv.get("sourceNonDerivedAttrs", 0)) - len(schema.get("properties", [])))
-            + max(0, int(inv.get("sourceRegions", 0)) - len(schema.get("regions", [])))
-            + max(0, int(inv.get("sourceSuccessors", 0)) - len(schema.get("successors", [])))
-            + max(0, int(inv.get("sourceInexactTypeConstraints", 0)) - emitted_type_opaques)
-            + max(0, int(inv.get("sourceInexactAttrConstraints", 0)) - emitted_attr_opaques)
-            + max(0, int(inv.get("sourceVerifiers", 0)) - emitted_verifier_opaques)
-        )
+    if not reconciled:
+        events.append({"kind": "inventory.missing", "detail": "no source identities"})
+    else:
+        silent_drops = inv["unaccountedCount"]
+        source = inv["sourceName"]
+        if silent_drops:
+            events.append({"kind": "inventory.unaccounted", "detail": inv["sourceRecord"]})
+        name = f"{schema.get('dialect', '')}.{schema.get('name', '')}".lstrip(".")
+        if source != name or (registry_name is not None and registry_name != source):
+            events.append({"kind": "inventory.name", "detail": f"{source} as {name} under {registry_name or name}"})
+            silent_drops += 1
+        for group, expected in inv["sourceSlots"].items():
+            for i, (want, got) in enumerate(zip_longest(expected, schema.get(group, []))):
+                if want is None or got is None or any(got.get(k) != v for k, v in want.items()):
+                    events.append({"kind": "inventory.slot", "detail": f"{source}.{group}[{i}] {want} -> {got}"})
+                    silent_drops += 1
+        expected = Counter(inv["opaqueBindings"])
+        actual = Counter(_opaque_key(p) for p in opaques if str(p.get("id")).startswith("ods."))
+        missing, extra = expected - actual, actual - expected
+        for key in sorted(missing | extra):
+            events.append({"kind": "inventory.binding", "detail": f"{expected[key]} -> {actual[key]} {key}"})
+        silent_drops += max(sum(missing.values()), sum(extra.values()))
     payload = {
         "events": events,
         "hasFallback": is_fallback,
@@ -1945,7 +2005,7 @@ def audit_schema_import(schema: Dict[str, Any], kernel: Optional["EssenceKernel"
         "bodyModeled": verdict["bodyModeled"],
         "declarationReasons": verdict["declarationReasons"],
         "bodyReasons": verdict["bodyReasons"],
-        "opaqueCount": len(payload["events"]),
+        "opaqueCount": sum(categories.values()),
         "opaqueByCategory": categories,
         "reconciled": reconciled,
         "silentDrops": silent_drops,
@@ -1962,10 +2022,11 @@ def audit_schemas_import(
     fallback_ops: List[str] = []
     by_cat: Dict[str, int] = {}
     total_silent_drops = 0
+    discrepancies = {}
     reconciled_count = 0
     unreconciled_count = 0
     names = sorted(schemas)
-    extracted = [_extract_schema_audit_inputs(schemas[name]) for name in names]
+    extracted = [_extract_schema_audit_inputs(schemas[name], name) for name in names]
     k = kernel if kernel is not None else EssenceKernel()
     verdicts = k.audit_import([item[0] for item in extracted]) if names else []
     for name, (_, categories, reconciled, silent_drops), verdict in zip(names, extracted, verdicts):
@@ -1981,6 +2042,8 @@ def audit_schemas_import(
         else:
             unreconciled_count += 1
         total_silent_drops += int(silent_drops)
+        if silent_drops or not reconciled:
+            discrepancies[name] = verdict["declarationReasons"]
         for cat, cnt in categories.items():
             by_cat[cat] = by_cat.get(cat, 0) + cnt
     overall = (
@@ -1997,6 +2060,7 @@ def audit_schemas_import(
         "reconciledCount": reconciled_count,
         "unreconciledCount": unreconciled_count,
         "silentDrops": total_silent_drops,
+        "discrepancies": discrepancies,
         "opaqueByCategory": by_cat,
     }
 
@@ -2007,6 +2071,14 @@ HIGH_LEVEL_UPSTREAM_DIALECTS: Tuple[str, ...] = (
     "shape", "quant", "sparse_tensor", "ub", "ml_program", "async",
     "pdl", "transform", "irdl", "shard",
 )
+
+
+def merge_dialect_schemas(registry: dict, added: dict) -> None:
+    """Permit repeated includes, but keep a conflicting load from replacing a declaration."""
+    conflicts = sorted(k for k in added.keys() & registry.keys() if added[k] != registry[k])
+    if conflicts:
+        raise ValueError(f"Conflicting ODS declarations for {', '.join(conflicts)}")
+    registry.update(added)
 
 
 def load_upstream_dialects(dialects: Iterable[str] = ("builtin", "arith", "tensor", "scf", "memref", "func")) -> Dict[str, Dict[str, Any]]:
@@ -2047,10 +2119,10 @@ def load_upstream_dialects(dialects: Iterable[str] = ("builtin", "arith", "tenso
     for d in dialects:
         if d in td_map:
             for td_path in td_map[d]:
-                all_schemas.update(load_dialect_schemas(td_path, inc_dirs))
+                merge_dialect_schemas(all_schemas, load_dialect_schemas(td_path, inc_dirs))
         elif os.path.isfile(d):
             # Zero-code arbitrary `.td` file ingestion!
-            all_schemas.update(load_dialect_schemas(d, [*inc_dirs, str(Path(d).resolve().parent)]))
+            merge_dialect_schemas(all_schemas, load_dialect_schemas(d, [*inc_dirs, str(Path(d).resolve().parent)]))
         else:
             raise ValueError(f"Unknown dialect shortcut or missing .td file: {d!r}")
     return all_schemas

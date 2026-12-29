@@ -13,12 +13,14 @@ Architecture invariant:
 from __future__ import annotations
 
 import re
+from itertools import zip_longest
 from typing import Any, Dict, List, Optional, Tuple
 
 import mlir.ir as ir
 
 from ods_to_essence import (
     EssenceKernel,
+    _extract_schema_audit_inputs,
     tc_eq_const,
     term_atom,
     term_ctor,
@@ -514,44 +516,45 @@ class _IRLowerer:
         self.import_events: List[Dict[str, Any]] = []
         self.fallback_ops: List[str] = []
         self.opaque_nodes: int = 0
-        # Live source-side vs emitted inventory counters for genuine reconciliation
-        self.source_ops: int = 0
-        self.emitted_ops: int = 0
-        self.source_operands: int = 0
-        self.emitted_operands: int = 0
-        self.source_results: int = 0
-        self.emitted_results: int = 0
-        self.source_attrs: int = 0
-        self.emitted_attrs: int = 0
-        self.source_regions: int = 0
-        self.emitted_regions: int = 0
-        self.source_successors: int = 0
-        self.emitted_successors: int = 0
+        self.checked_schemas: set[str] = set()
+        self.reconciled = True
+        self.inventory = {prefix + group: 0 for prefix in ("source", "emitted")
+                          for group in ("Ops", "Operands", "Results", "Attrs", "Regions", "Successors",
+                                        "OperandSegments", "ResultSegments")}
+        self.unaccounted = 0
+
+    def _account(self, nid: str, group: str, source: list, emitted: list) -> None:
+        self.inventory["source" + group] += len(source)
+        self.inventory["emitted" + group] += len(emitted)
+        for i, (want, got) in enumerate(zip_longest(source, emitted)):
+            if want != got:
+                self.unaccounted += 1
+                self.import_events.append(dict(kind="inventory.ir", nodeId=nid,
+                                               detail=f"{group}[{i}] {want} -> {got}"))
+
+    def _check_declaration(self, name: str, schema: dict, nid: str) -> None:
+        # A caller can supply a modified declaration. Keep its model separate
+        # from the claim that it still represents the original ODS record.
+        if name in self.checked_schemas:
+            return
+        self.checked_schemas.add(name)
+        payload, _, reconciled, drops = _extract_schema_audit_inputs(schema, name)
+        self.reconciled &= reconciled
+        self.unaccounted += drops
+        if payload["hasFallback"]:
+            self.fallback_ops.append(name)
+        self.import_events.extend(dict(e, op=name, nodeId=nid) for e in payload["events"])
 
     def import_status(self) -> Dict[str, Any]:
-        """Return unified IR import fidelity status with genuine source-vs-emitted reconciliation,
-        delegating two-axis exactness (`declarationExact` vs `bodyModeled`) to the Lean 4 kernel."""
-        unaccounted = (
-            max(0, self.source_ops - self.emitted_ops)
-            + max(0, self.source_operands - self.emitted_operands)
-            + max(0, self.source_results - self.emitted_results)
-            + max(0, self.source_attrs - self.emitted_attrs)
-            + max(0, self.source_regions - self.emitted_regions)
-            + max(0, self.source_successors - self.emitted_successors)
-        )
+        """Classify node-local inventory differences and opaque bodies in Lean."""
         downgrade_events: List[Dict[str, str]] = [
-            {"kind": str(ev.get("kind", "unknown")), "detail": str(ev.get("attr") or ev.get("op") or "")}
+            {"kind": str(ev.get("kind", "unknown")), "detail": str(ev.get("detail") or ev.get("attr") or ev.get("op") or "")}
             for ev in self.import_events
         ]
-        if self.opaque_nodes > 0:
-            downgrade_events.append({
-                "kind": "opaque_verifier_body",
-                "detail": f"opaque_nodes={self.opaque_nodes}",
-            })
         verdict = EssenceKernel().audit_import({
             "events": downgrade_events,
             "hasFallback": bool(self.fallback_ops),
-            "unaccountedCount": unaccounted,
+            "unaccountedCount": self.unaccounted,
         })
         return {
             "status": verdict["status"],
@@ -562,23 +565,9 @@ class _IRLowerer:
             "fallbackOps": list(dict.fromkeys(self.fallback_ops)),
             "opaqueNodeCount": self.opaque_nodes,
             "events": list(self.import_events),
-            "reconciled": True,
-            "silentDrops": unaccounted,
-            "inventory": {
-                "sourceOps": self.source_ops,
-                "emittedOps": self.emitted_ops,
-                "sourceOperands": self.source_operands,
-                "emittedOperands": self.emitted_operands,
-                "sourceResults": self.source_results,
-                "emittedResults": self.emitted_results,
-                "sourceAttrs": self.source_attrs,
-                "emittedAttrs": self.emitted_attrs,
-                "sourceRegions": self.source_regions,
-                "emittedRegions": self.emitted_regions,
-                "sourceSuccessors": self.source_successors,
-                "emittedSuccessors": self.emitted_successors,
-                "unaccountedCount": unaccounted,
-            },
+            "reconciled": self.reconciled,
+            "silentDrops": self.unaccounted,
+            "inventory": {**self.inventory, "unaccountedCount": self.unaccounted},
         }
 
     def val_id(self, v: ir.Value) -> str:
@@ -613,11 +602,9 @@ class _IRLowerer:
         op_name = op.name
         nid = f"n{self.node_counter}"
         self.node_counter += 1
-        self.source_ops += 1
 
         schema = self.schemas.get(op_name)
         if schema is None:
-            self.fallback_ops.append(op_name)
             self.import_events.append({"kind": "fallback_schema", "op": op_name, "nodeId": nid})
             schema = _fallback_schema(
                 op_name,
@@ -626,6 +613,8 @@ class _IRLowerer:
                 len(op.regions),
                 len(op.successors),
             )
+        self._check_declaration(op_name, schema, nid)
+        self._account(nid, "Ops", [op_name], [f"{schema['dialect']}.{schema['name']}".lstrip(".")])
         # Segment sizes attributes (if present)
         opnd_segs: Optional[List[int]] = None
         res_segs: Optional[List[int]] = None
@@ -638,22 +627,25 @@ class _IRLowerer:
 
         flat_opnds = [self.val_id(v) for v in op.operands]
         flat_res = [self.val_id(v) for v in op.results]
-        self.source_operands += len(flat_opnds)
-        self.source_results += len(flat_res)
         operand_vals = _split_values_by_slots(flat_opnds, schema["operands"], opnd_segs)
         result_vals = _split_values_by_slots(flat_res, schema["results"], res_segs)
-        self.emitted_operands += sum(len(grp) for grp in operand_vals)
-        self.emitted_results += sum(len(grp) for grp in result_vals)
+        self._account(nid, "Operands", flat_opnds, [v for group in operand_vals for v in group])
+        self._account(nid, "Results", flat_res, [v for group in result_vals for v in group])
+        if opnd_segs is not None:
+            self._account(nid, "OperandSegments", opnd_segs, list(map(len, operand_vals)))
+        if res_segs is not None:
+            self._account(nid, "ResultSegments", res_segs, list(map(len, result_vals)))
 
         # Separate semantic properties vs discardable attrs (L2)
         prop_names = {p["name"] for p in schema["properties"]}
         prop_terms: List[Dict[str, Any]] = []
         prop_types = []
         discardable: List[Dict[str, Any]] = []
+        attr_names = []
         for k, raw_attr in _iter_attr_map(op.attributes):
             if k in ("operandSegmentSizes", "resultSegmentSizes"):
                 continue
-            self.source_attrs += 1
+            attr_names.append(k)
             t = mlir_attr_to_term(raw_attr)
             if _contains_opaque_affine_attr(t):
                 self.import_events.append({
@@ -668,20 +660,20 @@ class _IRLowerer:
                     prop_types.append([k, mlir_type_to_term(raw_attr.type)])
             else:
                 discardable.append({"name": k, "term": t})
-        self.emitted_attrs += len(prop_terms) + len(discardable)
+        self._account(nid, "Attrs", sorted(attr_names), sorted(a["name"] for a in prop_terms + discardable))
 
         # Regions
         out_regs: List[Dict[str, Any]] = []
-        self.source_regions += len(op.regions)
+        region_ids = []
         for ri, reg in enumerate(op.regions):
             rkind = schema["regions"][ri]["kind"] if ri < len(schema["regions"]) else "ssaCFG"
+            region_ids.append(f"r{self.region_counter}")
             out_regs.append(self.lower_region(reg, kind=rkind))
-        self.emitted_regions += len(out_regs)
+        self._account(nid, "Regions", region_ids, [reg["id"] for reg in out_regs])
 
         # Successors with branch arguments
         out_succs: List[Dict[str, Any]] = []
         succ_list = list(op.successors)
-        self.source_successors += len(succ_list)
         if succ_list:
             # Python exposes successor blocks but not getSuccessorOperands.
             # Trailing groups are provisional. The hook can produce arguments internally.
@@ -702,8 +694,7 @@ class _IRLowerer:
                           "formula": {**formula, "opaques": [*formula.get("opaques", []), obligation]}}
         if schema.get("formula", {}).get("opaques"):
             self.opaque_nodes += 1
-        self.emitted_successors += len(out_succs)
-        self.emitted_ops += 1
+        self._account(nid, "Successors", [block_ids.get(b) for b in succ_list], [s["blockId"] for s in out_succs])
 
         return {
             "id": nid,
@@ -729,6 +720,7 @@ def _mlir_func_to_composite_with_status(
     op = func_op.operation
     sym_name = str(_downcast_ir(op.attributes["sym_name"]).value) if "sym_name" in op.attributes else "anon"
     lowerer = _IRLowerer(schemas)
+    lowerer._check_declaration(op.name, schemas.get(op.name, {}), "boundary")
     body_reg = lowerer.lower_region(op.regions[0], kind="ssaCFG")
 
     entry_args = body_reg["blocks"][0]["args"] if body_reg["blocks"] else []
