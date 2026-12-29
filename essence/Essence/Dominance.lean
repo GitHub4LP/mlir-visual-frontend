@@ -288,7 +288,7 @@ private theorem lookupDom_map_unique (blks : List IRBlock) (hnd : (blks.map (·.
         simp only [hbeq]
         exact ih htl_nd hmem_tl
 
-private theorem cfgEdge_iff_mem_blockPreds {r : IRRegion} {u v : BlockId} :
+theorem cfgEdge_iff_mem_blockPreds {r : IRRegion} {u v : BlockId} :
     CFGEdge r u v ↔ u ∈ blockPreds r v := by
   unfold CFGEdge blockPreds
   simp only [List.mem_map, List.mem_filter, List.contains_iff_mem]
@@ -300,7 +300,7 @@ private def domStepVal (r : IRRegion) (entryId : BlockId)
     (doms : List (BlockId × List BlockId)) (b : IRBlock) : List BlockId :=
   if b.id == entryId then [entryId]
   else match blockPreds r b.id with
-    | [] => [b.id]
+    | [] => r.blocks.map (·.id)
     | p0 :: prest =>
         [b.id] ∪
           (prest.foldl (fun acc p => acc ∩ lookupDom doms p) (lookupDom doms p0))
@@ -457,7 +457,6 @@ private theorem domComplete_init {r : IRRegion} (hnd : (r.blocks.map (·.id)).No
 
 private theorem domComplete_step {r : IRRegion} (hnd : (r.blocks.map (·.id)).Nodup)
     {entry : IRBlock} (hentry : r.blocks.head? = some entry)
-    (hreach : ∀ blk ∈ r.blocks, LocallyReachable r blk.id)
     {doms : List (BlockId × List BlockId)} (hcomp : DomComplete r doms) :
     DomComplete r (domStep r entry.id doms) := by
   intro b hb a ha hdom
@@ -470,18 +469,8 @@ private theorem domComplete_step {r : IRRegion} (hnd : (r.blocks.map (·.id)).No
     simpa [hbe] using this
   · have hne : (b.id == entry.id) = false := beq_false_of_ne hbe
     simp only [domStepVal, hne, Bool.false_eq_true, ↓reduceIte]
-    -- Since `b` is reachable and `b.id ≠ entry.id`, `blockPreds r b.id` is nonempty
-    obtain ⟨e', p, he', hp⟩ := hreach b hb
-    rw [hentry] at he'; injection he' with heq; subst heq
-    have hpred_nonempty : ∃ u, u ∈ blockPreds r b.id := by
-      generalize b.id = bid at hbe hp ⊢
-      cases hp with
-      | single _ => exact False.elim (hbe rfl)
-      | snoc _ hedge _ => exact ⟨_, cfgEdge_iff_mem_blockPreds.mp hedge⟩
     cases hps : blockPreds r b.id with
-    | nil =>
-        rcases hpred_nonempty with ⟨u, hu⟩
-        rw [hps] at hu; cases hu
+    | nil => exact ha
     | cons p0 prest =>
         dsimp only
         rw [List.mem_union_iff]
@@ -505,14 +494,33 @@ private theorem domComplete_step {r : IRRegion} (hnd : (r.blocks.map (·.id)).No
           refine ⟨hpred_dom p0 (by simp [hps]), fun q hq => hpred_dom q (by simp [hps, hq])⟩
 
 private theorem domIter_complete {r : IRRegion} (hnd : (r.blocks.map (·.id)).Nodup)
-    {entry : IRBlock} (hentry : r.blocks.head? = some entry)
-    (hreach : ∀ blk ∈ r.blocks, LocallyReachable r blk.id) :
+    {entry : IRBlock} (hentry : r.blocks.head? = some entry) :
     ∀ (m : Nat) (doms : List (BlockId × List BlockId)),
       DomComplete r doms → DomComplete r (domIter r entry.id m doms)
   | 0, _, hc => hc
   | m + 1, doms, hc =>
-      domIter_complete hnd hentry hreach m (domStep r entry.id doms)
-        (domComplete_step hnd hentry hreach hc)
+      domIter_complete hnd hentry m (domStep r entry.id doms)
+        (domComplete_step hnd hentry hc)
+
+/-- Exact even with unreachable predecessors, disconnected loops and dead exits. -/
+theorem computeDominators_exact (r : IRRegion) (hnd : (r.blocks.map (·.id)).Nodup)
+    (a : BlockId) (ha : a ∈ r.blocks.map (·.id)) (b : IRBlock) (hb : b ∈ r.blocks) :
+    blockDominates (computeDominators r) a b.id = true ↔ BlockDominatesInSSACFG r a b.id := by
+  refine ⟨computeDominators_sound r hnd a b.id, fun hdom => ?_⟩
+  cases hblks : r.blocks with
+  | nil => rw [hblks] at hb; cases hb
+  | cons e0 rest =>
+      have hinit := domComplete_init hnd (entry := e0) (by simp [hblks])
+      have hiter := domIter_complete hnd (entry := e0) (by simp [hblks])
+        (r.blocks.length + 1) _ hinit
+      have hcomp_eq : computeDominators r =
+          domIter r e0.id (r.blocks.length + 1)
+            (r.blocks.map fun blk => (blk.id, if blk.id == e0.id then [e0.id] else r.blocks.map (·.id))) := by
+        unfold computeDominators
+        simp [hblks]
+      unfold blockDominates
+      rw [hcomp_eq, List.contains_iff_mem]
+      exact hiter b hb a ha hdom
 
 /-- **Core Metatheorem (`computeDominators_complete`)**:
     On any `IRRegion` with unique block IDs whose blocks are all locally reachable from entry,
@@ -524,20 +532,8 @@ theorem computeDominators_complete (r : IRRegion) (hnd : (r.blocks.map (·.id)).
     (b : IRBlock) (hb : b ∈ r.blocks)
     (hdom : BlockDominatesInSSACFG r a b.id) :
     blockDominates (computeDominators r) a b.id = true := by
-  cases hblks : r.blocks with
-  | nil => rw [hblks] at hb; cases hb
-  | cons e0 rest =>
-      have hinit := domComplete_init hnd (entry := e0) (by simp [hblks])
-      have hiter := domIter_complete hnd (entry := e0) (by simp [hblks]) hreach
-        (r.blocks.length + 1) _ hinit
-      have hcomp_eq : computeDominators r =
-          domIter r e0.id (r.blocks.length + 1)
-            (r.blocks.map fun blk => (blk.id, if blk.id == e0.id then [e0.id] else r.blocks.map (·.id))) := by
-        unfold computeDominators
-        simp [hblks]
-      unfold blockDominates
-      rw [hcomp_eq, List.contains_iff_mem]
-      exact hiter b hb a ha hdom
+  have _ := hreach  -- Retain the named argument for callers of the reachable case.
+  exact (computeDominators_exact r hnd a ha b hb).mpr hdom
 
 /-- **Soundness & Completeness Characterization (`computeDominators_iff`)**:
     On any reachable `IRRegion` with unique block IDs, the executable iterative dataflow
@@ -692,6 +688,7 @@ theorem checkBoundaryOutputVisibility_accept_sound (r : IRRegion)
 #print axioms BlockDominatesInSSACFG.unreachable_dom
 #print axioms CFGPath.toSimple_bounded
 #print axioms computeDominators_sound
+#print axioms computeDominators_exact
 #print axioms computeDominators_complete
 #print axioms computeDominators_iff
 #print axioms blockDominates_region_sound

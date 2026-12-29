@@ -301,6 +301,34 @@ class TestMlirCppDifferentialOracle(unittest.TestCase):
                     f"[{name}] Lean 4 concrete derive false-rejected valid MLIR!",
                 )
 
+    def test_dead_predecessor_at_join(self) -> None:
+        src = """module {
+          func.func @f(%a: i32, %flag: i1) -> i32 {
+            cf.cond_br %flag, ^live, ^live
+          ^live:
+            %x = arith.addi %a, %a : i32
+            cf.br ^join
+          ^other:
+            cf.br ^join
+          ^join:
+            return %x : i32
+          }
+        }"""
+        self.assertTrue(mlir_cpp_verifies(src)[0])
+        comp, _ = parse_mlir_func(src, self.schemas)
+        before = self.kernel.derive(comp)
+        self.assertTrue(before["wellFormed"], before["wfDiagnostics"])
+
+        # Make the bypass reachable in both representations.
+        ok, error = mlir_cpp_verifies(src.replace("^live, ^live", "^live, ^other"))
+        self.assertFalse(ok)
+        self.assertIn("dominate", error)
+        entry, _, other, _ = comp["body"]["blocks"]
+        entry["nodes"][-1]["successors"][1]["blockId"] = other["id"]
+        after = self.kernel.derive(comp)
+        self.assertFalse(after["wellFormed"])
+        self.assertIn("L1", {d["law"] for d in after["wfDiagnostics"]})
+
     def test_02_valid_module_with_nested_symbols(self) -> None:
         """Real MLIR C++ verified builtin.module with private/public funcs passes Lean 4."""
         mlir_text = """

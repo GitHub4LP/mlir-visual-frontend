@@ -56,6 +56,16 @@ def transfer(name, successors=0):
     return sc
 
 
+def nested_yield(source, result, value, nodes=()):
+    parent = declaration("parent")
+    parent["regions"] = [dict(name="r", kind="ssaCFG", entryArgRange="entry", yieldedRange="yield")]
+    term = dict(dialect="decl", name="give", operands=[port("i")],
+                mechanisms=dict(flow=dict(isRegionBranchTerminator=True), placement=dict(isTerminator=True)))
+    give = dict(id="give", schema=term, operandVals=[[value]])
+    child = dict(id="sub", kind="ssaCFG", blocks=[dict(id="child", nodes=[*nodes, give])])
+    return dict(node("parent", parent, source, result), regions=[child])
+
+
 def cfg(name, nodes, inputs, outputs):
     g = graph(name, nodes, inputs, outputs)
     g["boundary"]["regionKind"] = g["body"]["kind"] = "ssaCFG"
@@ -359,20 +369,50 @@ class TestBoundary(unittest.TestCase):
             self.assertEqual(len(effect["effects"]["effects"]), int(result == "%s"))
             self.assertEqual(effect, before["schema"]["mechanisms"]["effect"])
 
+    def test_cfg_dominance_at_continuation(self):
+        body = returned_tuples(["%x"], ["%y"])
+        # Both edges select L. The other return still branches to the continuation.
+        body["body"]["blocks"][0]["nodes"][0]["successors"][1]["blockId"] = "L"
+        pre = node("pre", declaration("pre"), "%arg", "%p")
+        call = dict(id="use", schema=self.derive(body)["schema"], operandVals=[["%p"], ["%p"]], resultVals=[["%r"]])
+        post = node("post", declaration("post"), "%r", "%q")
+        loop = dict(id="again", schema=transfer("again", 2), operandVals=[["%q", "%q"]],
+                    successors=[dict(blockId="mid", args=["%q"]), dict(blockId="out", args=["%q"])])
+        start = dict(id="begin", schema=transfer("begin", 1), operandVals=[["%a"]],
+                     successors=[dict(blockId="mid", args=["%a"])])
+        wrap = nested_yield("%end", "%z", "%q")
+        ret = dict(transfer("ret"), operands=[dict(name="vs", rangeVar="vs", variadicity="variadic")])
+        vals = ["%p", "%r", "%z"]
+        end = dict(id="end", schema=ret, operandVals=[vals])
+        host = cfg("host", [start], ["%a"], vals)
+        host["body"]["blocks"] += [dict(id="mid", args=["%arg"], nodes=[pre, call, post, loop]),
+                                   dict(id="out", args=["%end"], nodes=[wrap, end])]
+        self.derive(host)
+        report = self.kernel.inline(host, [(body, [])], transfer("goto", 1))
+        self.assertEqual(report["pathVerdict"], "accept", report.get("error"))
+        out = report["host"]
+        self.derive(out)
+        _, _, _, live, _, join, _ = out["body"]["blocks"]
+        self.assertEqual(join["args"], ["%r"])
+
+        # Bypass the continuation. The prefix still dominates, but the result
+        # and the moved definition captured in the child are no longer available.
+        live["nodes"][-1]["successors"][0]["blockId"] = "out"
+        bad = self.kernel.derive(out)
+        self.assertFalse(bad["wellFormed"])
+        errors = [d for d in bad["wfDiagnostics"] if d["law"] == "L1"]
+        self.assertCountEqual([d["nodeId"] for d in errors], ["give", "end"])
+        for d in errors:
+            self.assertIn("%q" if d["nodeId"] == "give" else "%r", d["message"])
+
     def test_nested_alias_through_loop_and_shared_inputs(self):
         def jump(key, targets, value):
             return dict(id=key, schema=transfer(key, len(targets)), operandVals=[[value] * len(targets)],
                         successors=[dict(blockId=b, args=[value]) for b in targets])
 
         # The only path from the first result to x runs through the yield and the child alias.
-        parent = declaration("parent")
-        parent["regions"] = [dict(name="r", kind="ssaCFG", entryArgRange="entry", yieldedRange="yield")]
-        term = dict(dialect="decl", name="give", operands=[port("i")],
-                    mechanisms=dict(flow=dict(isRegionBranchTerminator=True), placement=dict(isTerminator=True)))
         link = node("link", declaration("link"), "%p", "%alias")
-        give = dict(id="give", schema=term, operandVals=[["%alias"]])
-        child = dict(id="sub", kind="ssaCFG", blocks=[dict(id="child", nodes=[link, give])])
-        wrap = dict(node("parent", parent, "%p", "%q"), regions=[child])
+        wrap = nested_yield("%p", "%q", "%alias", [link])
         ret = dict(transfer("ret"), operands=[dict(name="vs", rangeVar="vs", variadicity="variadic")])
         body = grouped("loop", ["%x", "%y"], ["%v", "%y"], [jump("start", ["loop"], "%x")])
         body["boundary"]["regionKind"] = body["body"]["kind"] = "ssaCFG"

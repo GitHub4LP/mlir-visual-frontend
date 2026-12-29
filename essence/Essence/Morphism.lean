@@ -9,6 +9,7 @@ import Essence.Morphism.Inline
 import Essence.Morphism.Splice
 import Essence.Morphism.CFGEquiv
 import Essence.Morphism.CFGEscape
+import Essence.Morphism.CFGDominance
 import Essence.Morphism.Convert
 
 /-!
@@ -22,7 +23,7 @@ Thin umbrella module re-exporting:
 - `Essence.Morphism.{SSA,Port,Aliasing,Redirect}`: simultaneous use redirection, constraints and effect targets
 - `Essence.Morphism.{Visibility,Diagnostics}`: output visibility and WF preservation
 - `Essence.Morphism.{Binding,Renaming,Splice}`: physical bindings and single-block formula equivalence
-- `Essence.Morphism.{Exit,Continuation,CFGSplice,CFGEquiv,CFGEscape}`: exit obligations and multi-block equivalence
+- `Essence.Morphism.{Exit,Continuation,CFGSplice,CFGEquiv,CFGEscape,CFGDominance}`: exit obligations and multi-block equivalence
 - `Essence.Morphism.Inline`: recursive expansion of graph definitions and concrete type recovery
 - `Essence.Morphism.Legality`: value-domain inference, `DynamicallyLegal`, cast cancellation, morphism splicing
 - `Essence.Morphism.Convert`: `1:1`/`1:N` function/module/`scf`/`cf` conversion and transactional `runDialectConversion`
@@ -66,6 +67,7 @@ namespace Essence
 #print axioms Inline.CFGSplice.escaping
 #print axioms Inline.CFGSplice.formula
 #print axioms Inline.CFGSplice.dominates
+#print axioms Inline.CFGSplice.dominance
 #print axioms Inline.trim_sound
 #print axioms Inline.Splice.equiv
 #print axioms Inline.CFGExpansion.parts

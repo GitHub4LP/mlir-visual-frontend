@@ -518,7 +518,9 @@ def domStep (r : IRRegion) (entryId : BlockId)
     else
       let ps := blockPreds r b.id
       match ps with
-      | [] => (b.id, [b.id])
+      -- The empty predecessor intersection is top. A dead predecessor must
+      -- not remove dominators from a reachable join.
+      | [] => (b.id, r.blocks.map (·.id))
       | p0 :: prest =>
           let common := prest.foldl (fun acc p => acc ∩ lookupDom doms p) (lookupDom doms p0)
           (b.id, [b.id] ∪ common)

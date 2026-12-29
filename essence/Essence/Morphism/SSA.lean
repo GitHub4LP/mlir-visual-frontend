@@ -335,13 +335,13 @@ theorem Routes.child (h : Routes σ u a b t) (outer : Supplies σ u s t) (d bid)
     · exact .inl ht
     · exact .inr ⟨k, eq ▸ hk, e⟩
 
-private def visible (s : List ValueId) (r : IRRegion) (d : List (BlockId × List BlockId))
+def visible (s : List ValueId) (r : IRRegion) (d : List (BlockId × List BlockId))
     (bid : BlockId) (v : ValueId) : Bool :=
   if s.contains v then true else match findDefInRegion r v with
     | none => false
     | some (k, _) => k != bid && blockDominates d k bid
 
-private theorem visible_iff (d bid v) : visible s a d bid v = true ↔
+theorem visible_iff (d bid v) : visible s a d bid v = true ↔
     v ∈ s ∨ ∃ k, (origins a.blocks v).head? = some k ∧ k ≠ bid ∧ blockDominates d k bid = true := by
   rw [← first]
   unfold visible
@@ -359,7 +359,7 @@ private theorem Routes.direct (h : Routes σ u a b t) (outer : Supplies σ u s t
     · exact .inl ht
     · exact .inr ⟨k, eq ▸ hk, e⟩
 
-private theorem mem_direct {ns : List IRNode} {v : ValueId} (h : v ∈ nodesDirectResults ns) :
+theorem mem_direct {ns : List IRNode} {v : ValueId} (h : v ∈ nodesDirectResults ns) :
     v ∈ nodesAllDefined ns := by
   induction ns with
   | nil => simp [nodesDirectResults] at h

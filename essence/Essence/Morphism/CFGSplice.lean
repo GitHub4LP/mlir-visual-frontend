@@ -34,7 +34,7 @@ structure CFGSplice (ctx : BlockContext) (n : IRNode) (piece : IRRegion) (host :
 
 variable {n : IRNode} {ctx : BlockContext} {piece : IRRegion} {host : CompositeDef}
 
-private theorem CFGSplice.layout (s : CFGSplice ctx n piece host) :
+theorem CFGSplice.layout (s : CFGSplice ctx n piece host) :
     ∃ tag enter mid,
       piece.blocks = ⟨tag, [], [enter]⟩ :: mid ++ [⟨tag ++ "_join", nodeAllResults n, []⟩] ∧
       enter.schema.mechanisms.placement.returnLike = false ∧ mid.filterMap IRBlock.returned? = [] ∧
@@ -54,7 +54,7 @@ theorem CFGSplice.boundary (s : CFGSplice ctx n piece host) : host.boundary = ct
   obtain ⟨_, _, _, _, _, _, _, out⟩ := s.layout
   rw [out]
 
-private theorem callerLast (s : CFGSplice ctx n piece host) (tag : String) :
+theorem callerLast (s : CFGSplice ctx n piece host) (tag : String) :
     blockTerminator? (ctx.focus [n]) = blockTerminator? ⟨tag, nodeAllResults n, ctx.postNodes⟩ := by
   simp only [blockTerminator?, BlockContext.focus, List.getLast?_append]
   cases h : ctx.postNodes.getLast? with
