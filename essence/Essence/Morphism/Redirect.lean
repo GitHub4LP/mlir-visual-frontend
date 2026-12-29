@@ -1,3 +1,4 @@
+import Essence.Morphism.Aliasing
 import Essence.Morphism.Port
 
 /-! Transport the host's observable effects along the same redirects as its types. -/
@@ -91,22 +92,8 @@ private theorem own (n : IRNode) : Transport σ (instantiateNodeOwnEffects n) (i
           (fun h => List.mem_flatMap.mpr ⟨e, he, h⟩)
 
 private theorem aliases (n : IRNode) : instantiateAliases (node σ n) =
-    (instantiateAliases n).map (Prod.map id (redirected σ)) := by
-  have rel (rs os : List (List ValueId)) (edges : List AliasingEdge) :
-      instantiateRelation rs (os.map (·.map (redirected σ))) edges =
-        (instantiateRelation rs os edges).map (Prod.map id (redirected σ)) := by
-    simp only [instantiateRelation, List.map_flatMap, List.getElem?_map]
-    congr 1
-    funext a
-    cases os[a.operandSlot]? <;> simp [Function.comp_def, Prod.map]
-  have eq : (node σ n).elements = n.elements := by simp [IRNode.elements, node, Function.comp_def]
-  have splitVals : singles (node σ n).operandVals =
-      (singles n.operandVals).map (·.map (redirected σ)) := by
-    simp [singles, node, List.map_flatten, Function.comp_def]
-  simp only [instantiateAliases, eq]
-  cases n.elements with
-  | none => exact rel _ _ _
-  | some e => simp only [splitVals]; exact rel _ _ _
+    (instantiateAliases n).map (Prod.map id (redirected σ)) :=
+  instantiateAliases_map id (redirected σ) rfl (by simp [node]) rfl
 
 private theorem exitEdges (n : IRNode) :
     ((node σ n).regions.flatMap fun r => r.yields.flatMap ((node σ n).resultVals.flatten.zip ·)) =

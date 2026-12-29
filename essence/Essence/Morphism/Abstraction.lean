@@ -1,3 +1,4 @@
+import Essence.Morphism.Aliasing
 import Essence.Morphism.Instantiation
 
 /-! Use a graph definition with its own private witness at an actual call site. -/
@@ -83,12 +84,7 @@ theorem IRNode.BoundTo.elements {n : IRNode} {d : CompositeDef} {k : Nat} {ρ η
   have ops := congrArg (List.map List.length) h.2.1
   have res := congrArg (List.map List.length) h.2.2
   simp [Function.comp_def] at ops res
-  have eff : n.schema.mechanisms.effect.elements = d.elementBindings (collectEscapeEdgesRegion d.body) := by
-    rw [decl]; rfl
-  rw [IRNode.elements, eff]
-  unfold CompositeDef.elementBindings
-  dsimp only
-  split <;> simp [ops, res]
+  exact IRNode.elements_of_sizes decl ops res
 
 namespace BlockContext
 

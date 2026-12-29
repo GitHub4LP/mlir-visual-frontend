@@ -359,6 +359,59 @@ class TestBoundary(unittest.TestCase):
             self.assertEqual(len(effect["effects"]["effects"]), int(result == "%s"))
             self.assertEqual(effect, before["schema"]["mechanisms"]["effect"])
 
+    def test_nested_alias_through_loop_and_shared_inputs(self):
+        def jump(key, targets, value):
+            return dict(id=key, schema=transfer(key, len(targets)), operandVals=[[value] * len(targets)],
+                        successors=[dict(blockId=b, args=[value]) for b in targets])
+
+        # The only path from the first result to x runs through the yield and the child alias.
+        parent = declaration("parent")
+        parent["regions"] = [dict(name="r", kind="ssaCFG", entryArgRange="entry", yieldedRange="yield")]
+        term = dict(dialect="decl", name="give", operands=[port("i")],
+                    mechanisms=dict(flow=dict(isRegionBranchTerminator=True), placement=dict(isTerminator=True)))
+        link = node("link", declaration("link"), "%p", "%alias")
+        give = dict(id="give", schema=term, operandVals=[["%alias"]])
+        child = dict(id="sub", kind="ssaCFG", blocks=[dict(id="child", nodes=[link, give])])
+        wrap = dict(node("parent", parent, "%p", "%q"), regions=[child])
+        ret = dict(transfer("ret"), operands=[dict(name="vs", rangeVar="vs", variadicity="variadic")])
+        body = grouped("loop", ["%x", "%y"], ["%v", "%y"], [jump("start", ["loop"], "%x")])
+        body["boundary"]["regionKind"] = body["body"]["kind"] = "ssaCFG"
+        body["body"]["blocks"] += [
+            dict(id="loop", args=["%p"], nodes=[wrap, jump("again", ["loop", "out"], "%q")]),
+            dict(id="out", args=["%v"], nodes=[dict(id="finish", schema=ret, operandVals=[["%v", "%y"]])])]
+        inputs = ["%a", "%b"]
+        for alias in (True, False):
+            link["schema"] = declaration("link", alias=alias)
+            schema = self.derive(body)["schema"]
+            for args in (inputs, ["%a", "%a"]):
+                call = dict(id="use", schema=schema, operandVals=[args], resultVals=[["%r", "%s"]])
+                for i, result in enumerate(("%r", "%s")):
+                    tail = dict(id="end", schema=transfer("end"), operandVals=[[result]])
+                    host = grouped("host", inputs, [result], [call, tail])
+                    host["boundary"]["regionKind"] = host["body"]["kind"] = "ssaCFG"
+                    report = self.kernel.inline(host, [(body, [])], transfer("goto", 1))
+                    self.assertEqual(report["pathVerdict"], "accept", report.get("error"))
+                    sources = [args[i]] if alias or i == 1 else []
+                    for g in (host, report["host"]):
+                        d = self.derive(g)
+                        self.assertEqual(set(d["escapingVals"]) & set(inputs), set(sources))
+                        effect = d["schema"]["mechanisms"]["effect"]
+                        self.assertEqual(effect["aliasing"], [dict(resultSlot=0, operandSlot=0) for _ in sources])
+                        self.assertEqual(effect["elements"]["aliasing"],
+                                         [dict(resultSlot=0, operandSlot=inputs.index(v)) for v in sources])
+
+    def test_cfg_boundary_positions_can_come_from_different_exits(self):
+        for right, expected in ((["%y", "%y"], "accept"), (["%y", "%x"], "reject")):
+            body = returned_tuples(["%x", "%x"], right)
+            body["boundary"]["results"] = grouped("pair", [], ["%x", "%y"])["boundary"]["results"]
+            call = dict(id="use", schema=self.derive(body)["schema"], operandVals=[["%a"], ["%b"]],
+                        resultVals=[["%r", "%s"]])
+            tail = dict(id="end", schema=transfer("end"), operandVals=[["%s"]])
+            host = cfg("host", [call, tail], ["%a", "%b"], ["%s"])
+            report = self.kernel.inline(host, [(body, [])], transfer("goto", 1))
+            self.assertEqual(report["pathVerdict"], expected, report.get("error"))
+            self.assertEqual("host" in report, expected == "accept")
+
     def test_join_requires_every_incoming_binding(self):
         body = two_exits(transfer("ret"), transfer("ret"))
         blocks = body["body"]["blocks"]

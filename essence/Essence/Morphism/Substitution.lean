@@ -187,11 +187,7 @@ theorem escapes_mono (ctx : BlockContext) {xs ys : List IRNode}
   | @step d s he _ ih =>
     rw [ctx.escape_edges, ← ctx.forwarding_eq xs ys edges] at he
     rcases he with he | he
-    · have path := paths d s he
-      clear he
-      induction path with
-      | seed hd => simpa only [List.mem_singleton.mp hd] using ih
-      | step h _ inner => exact .step ((ctx.escape_edges _ _).mpr (.inl h)) inner
+    · exact ih.follow (paths d s he) (fun e h => (ctx.escape_edges _ e).mpr (.inl h))
     · exact .step ((ctx.escape_edges _ _).mpr (.inr he)) ih
 
 end BlockContext
@@ -199,12 +195,6 @@ end BlockContext
 namespace SSA
 
 variable {σ} {ctx : BlockContext} {xs ys : List IRNode}
-
-private theorem extend {es : List (ValueId × ValueId)} {s : List ValueId} {v w : ValueId}
-    (start : Escapes es s v) (path : Escapes es [v] w) : Escapes es s w := by
-  induction path with
-  | seed h => simpa only [List.mem_singleton.mp h] using start
-  | step h _ ih => exact .step h ih
 
 theorem Paths.escape (paths : Paths σ xs) (edges : (ctx.focus xs).forwarded = (ctx.focus ys).forwarded)
     (aliases : BlockContext.NoNewAliases xs ys) (seeds : List ValueId) {v : ValueId}
@@ -215,11 +205,7 @@ theorem Paths.escape (paths : Paths σ xs) (edges : (ctx.focus xs).forwarded = (
     rcases redirected_mem (σ := σ) u with eq | mem
     · rwa [eq]
     · have path : Escapes (collectEscapeEdgesNodes xs) [u] (redirected σ u) := paths _ mem
-      apply extend hu
-      generalize redirected σ u = w at path ⊢
-      induction path with
-      | seed h => exact .seed h
-      | step h _ ih => exact .step ((ctx.escape_edges _ _).mpr (.inl h)) ih
+      exact hu.follow path (fun e h => (ctx.escape_edges _ e).mpr (.inl h))
   rw [body, (regionEffects σ (ctx.plug ys).body).2.2] at after
   induction after with
   | seed h =>
@@ -228,7 +214,8 @@ theorem Paths.escape (paths : Paths σ xs) (edges : (ctx.focus xs).forwarded = (
   | @step d w h _ ih =>
     obtain ⟨⟨u,t⟩, ht, eq⟩ := List.mem_map.mp h
     cases eq
-    exact follow (extend ih (ctx.escapes_mono edges aliases [u] (.step ht (.seed (by simp)))))
+    exact follow (ih.follow (ctx.escapes_mono edges aliases [u] (.step ht (.seed (by simp))))
+      (fun _ h => h))
 
 private theorem mappedRows
     (rows : (ctx.plug xs).body.returnRows = (ctx.plug ys).body.returnRows) (σ : SSAMap) :

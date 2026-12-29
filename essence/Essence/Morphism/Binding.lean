@@ -234,6 +234,43 @@ theorem defaultGroups {xs ys : List (List ValueId)} (sizes : xs.map List.length 
   rw [const]
   simpa [Function.comp_def] using congrArg (List.map (fun k => List.replicate k (Term.atom .unit))) sizes
 
+/-- Input substitution cannot bind any other name in the definition. -/
+theorem inputKey {xs ys : List (List ValueId)} (args : bindValGroups [] xs ys = some m)
+    {x : ValueId} (bound : m.lookup x ≠ none) : x ∈ xs.flatten := by
+  have one {as bs s t} (ok : bindValList s as bs = some t) (free : s.lookup x = none)
+      (absent : x ∉ as) : t.lookup x = none := by
+    induction as generalizing s bs with
+    | nil => cases bs <;> cases ok; exact free
+    | cons a as ih =>
+      cases bs with
+      | nil => contradiction
+      | cons b bs =>
+        simp only [bindValList] at ok
+        simp only [List.mem_cons, not_or] at absent
+        split at ok <;> try contradiction
+        rename_i next step
+        apply ih ok _ absent.2
+        unfold bindValPair at step
+        split at step
+        · split at step <;> cases step; exact free
+        · cases step; simp only [List.lookup_cons, beq_eq_false_iff_ne.mpr absent.1, free]
+  suffices ∀ s, bindValGroups s xs ys = some m → s.lookup x = none → x ∈ xs.flatten from
+    this [] args rfl
+  clear args
+  induction xs generalizing ys with
+  | nil => intro s ok h; cases ys <;> cases ok; contradiction
+  | cons a as ih =>
+    intro s ok h
+    cases ys with
+    | nil => contradiction
+    | cons b bs =>
+      simp only [bindValGroups] at ok
+      split at ok <;> try contradiction
+      rw [List.flatten_cons, List.mem_append]
+      by_cases missing : x ∈ a
+      · exact .inl missing
+      · exact .inr (ih _ ok (one ‹_› h missing))
+
 theorem inputOrder {xs ys : List (List ValueId)} (args : bindValGroups [] xs ys = some m)
     (sizes : xs.map List.length = ys.map List.length) (p : String) :
     xs.map (List.map (mapHygienicVal m p)) = ys := by

@@ -50,6 +50,10 @@ private theorem CFGSplice.layout (s : CFGSplice ctx n piece host) :
       Except.pure, List.nil_append, Except.ok.injEq] at applied
   simpa using applied.symm
 
+theorem CFGSplice.boundary (s : CFGSplice ctx n piece host) : host.boundary = ctx.host.boundary := by
+  obtain ⟨_, _, _, _, _, _, _, out⟩ := s.layout
+  rw [out]
+
 private theorem callerLast (s : CFGSplice ctx n piece host) (tag : String) :
     blockTerminator? (ctx.focus [n]) = blockTerminator? ⟨tag, nodeAllResults n, ctx.postNodes⟩ := by
   simp only [blockTerminator?, BlockContext.focus, List.getLast?_append]
@@ -158,10 +162,9 @@ theorem CFGSplice.formula (s : CFGSplice ctx n piece host)
     Holds strict o ρ (compositeInlinedFormula host) ↔
       Holds strict o ρ (ctx.frame [n]) ∧ Holds strict o ρ (regionFormula piece) := by
   obtain ⟨tag, enter, mid, blocks, _, _, _, out⟩ := s.layout
-  have bound : host.boundary = ctx.host.boundary := by rw [out]
   have same : host.bindingFormula = (ctx.plug [n]).bindingFormula := by
     have source : (ctx.plug [n]).boundary = ctx.host.boundary := rfl
-    simp only [CompositeDef.bindingFormula, s.returns, bound, source, defs, links]
+    simp only [CompositeDef.bindingFormula, s.returns, s.boundary, source, defs, links]
   have forward : Holds strict o ρ host.body.forwardingFormula ↔
       Holds strict o ρ (ctx.plug [n]).body.forwardingFormula ∧ Holds strict o ρ piece.forwardingFormula := by
     simp only [holdsForwarding, s.connections, or_imp, forall_and]
@@ -173,6 +176,37 @@ theorem CFGSplice.formula (s : CFGSplice ctx n piece host)
     grind
   simp only [compositeInlinedFormula, regionFormula, BlockContext.frame, same, Holds.append, forward, ns]
   grind
+
+/-- Project paths onto the frame for any visible seeds, including a single
+    result slot. A path may cross the fragment boundary repeatedly. -/
+theorem CFGSplice.paths (s : CFGSplice ctx n piece host) (visible : ValueId → Prop)
+    {inputs : List ValueId} (outputs : ∀ x ∈ inputs, visible x)
+    (frame : ∀ x y, (x, y) ∈ successorEscapeEdges (ctx.plug [n]).body ∨
+      (x, y) ∈ collectEscapeEdgesBlocks (ctx.plug []).body.blocks → visible x ∧ visible y)
+    (summary : ∀ x y, visible x → visible y → Escapes (collectEscapeEdgesRegion piece) [x] y →
+      Escapes (collectEscapeEdgesNodes [n]) [x] y)
+    {v : ValueId} (seen : visible v)
+    (esc : Escapes (collectEscapeEdgesRegion host.body) inputs v) :
+    Escapes (collectEscapeEdgesRegion (ctx.plug [n]).body) inputs v := by
+  let old := collectEscapeEdgesRegion (ctx.plug [n]).body
+  let inner := collectEscapeEdgesRegion piece
+  have follow {x y} (hx : Escapes old inputs x) (vx : visible x) (vy : visible y)
+      (path : Escapes inner [x] y) : Escapes old inputs y :=
+    hx.follow (summary x y vx vy path) (fun e he => (ctx.escape_edges _ e).mpr (.inl he))
+  have cut {y} (path : Escapes (collectEscapeEdgesRegion host.body) inputs y) :
+      ∃ x, visible x ∧ Escapes old inputs x ∧ Escapes inner [x] y := by
+    induction path with
+    | seed h => exact ⟨_, outputs _ h, .seed h, .seed (by simp)⟩
+    | @step u w he _ ih =>
+      obtain ⟨x, vx, before, localPath⟩ := ih
+      rw [s.escape_edges, ← or_assoc] at he
+      rcases he with outer | inside
+      · obtain ⟨vu, vw⟩ := frame u w outer
+        exact ⟨w, vw, .step ((ctx.escape_edges _ _).mpr (.inr outer))
+          (follow before vx vu localPath), .seed (by simp)⟩
+      · exact ⟨x, vx, before, .step inside localPath⟩
+  obtain ⟨_, vx, before, path⟩ := cut esc
+  exact follow before vx seen path
 
 /-- A fragment may contain arbitrarily many private values. Summarizing only
     paths between visible endpoints suffices even when control flow cycles
@@ -186,35 +220,9 @@ theorem CFGSplice.escaping (s : CFGSplice ctx n piece host) (visible : ValueId �
       Escapes (collectEscapeEdgesNodes [n]) [x] y)
     {v : ValueId} (seen : visible v) (esc : v ∈ host.effectSummary.escapingVals) :
     v ∈ (ctx.plug [n]).effectSummary.escapingVals := by
-  let inputs := ctx.host.boundary.results.flatMap Prod.snd ++ (ctx.plug [n]).body.returnRows.flatten
-  let old := collectEscapeEdgesRegion (ctx.plug [n]).body
-  let inner := collectEscapeEdgesRegion piece
-  have follow {x y} (hx : Escapes old inputs x) (vx : visible x) (vy : visible y)
-      (path : Escapes inner [x] y) : Escapes old inputs y := by
-    have h := summary x y vx vy path
-    clear path vy
-    induction h with
-    | seed he => simpa only [List.mem_singleton.mp he] using hx
-    | step he _ ih => exact .step ((ctx.escape_edges _ _).mpr (.inl he)) ih
-  have cut {y} (path : Escapes (collectEscapeEdgesRegion host.body) inputs y) :
-      ∃ x, visible x ∧ Escapes old inputs x ∧ Escapes inner [x] y := by
-    induction path with
-    | seed h => exact ⟨_, outputs _ h, .seed h, .seed (by simp)⟩
-    | @step u w he _ ih =>
-      obtain ⟨x, vx, before, localPath⟩ := ih
-      rw [s.escape_edges, ← or_assoc] at he
-      rcases he with outer | inside
-      · obtain ⟨vu, vw⟩ := frame u w outer
-        exact ⟨w, vw, .step ((ctx.escape_edges _ _).mpr (.inr outer))
-          (follow before vx vu localPath), .seed (by simp)⟩
-      · exact ⟨x, vx, before, .step inside localPath⟩
-  have bound : host.boundary = ctx.host.boundary := by
-    obtain ⟨_, _, _, _, _, _, _, out⟩ := s.layout
-    rw [out]
   simp only [CompositeDef.effectSummary, List.mem_eraseDups, mem_computeEscapingValues_iff,
-    bound, s.returns] at esc ⊢
-  obtain ⟨_, vx, before, path⟩ := cut esc
-  exact follow before vx seen path
+    s.boundary, s.returns] at esc ⊢
+  exact s.paths visible outputs frame summary seen esc
 
 /-- Every path into a fresh body block or the continuation passes through
     the original call block. A loop may cross that block more than once. -/

@@ -296,7 +296,7 @@ The [theorem index](THEOREMS.md) records the exact hypotheses. The laws quantify
 
 1. **Boundary formulas.** At a fixed boundary assignment and oracle, the inlined and derived formulas agree on existential acceptance, universal rejection and the remaining unknown case. At a [hygienic use](MODEL_AUDIT.md), the host formula decomposes into independent caller and definition witnesses sharing the declared boundary and ordered group types. For a flat single block under the [splice premises](MODEL_AUDIT.md), physical expansion preserves both formula decisions by transporting private witnesses in both directions. For a checked return removal, retained constraints must recover all exit witnesses jointly with the returned types fixed. In a multi-block split, the renamed CFG edges and return equations account for the continuation forwarding constraints. Under the [multi-block premises](MODEL_AUDIT.md), the original use is equivalent to the caller frame with the renamed retained nodes and forwarding equations. A joint witness check for all inserted branches extends this result to the complete host.
 2. **Principal signature.** An unsatisfiable result excludes every model. Each accepted assignment has a derived witness with the same external observations and compatible port projections.
-3. **Derived facts.** Isolation tracks free captures. Purity requires known empty effects and unconditional speculation. Escape analysis depends on declared aliases. Derived type ties do not establish native interface registration.
+3. **Derived facts.** Isolation tracks free captures. Purity requires known empty effects and unconditional speculation. Escape analysis depends on declared aliases. Under the [structural conditions](MODEL_AUDIT.md), a multi-block splice preserves visible escapes and both alias lists when each output position has a corresponding return. Derived type ties do not establish native interface registration.
 4. **Substitution.** With the [local and host conditions](MODEL_AUDIT.md), one SSA map preserves diagnostic evidence, contextual refinement and the host effect bound. Bypassing a pure node requires type, path and projection evidence. The empty map covers dead code.
 
 ---
@@ -391,6 +391,7 @@ essence/
 │   │   ├── SSA.lean     -- Simultaneous use redirection and dominance
 │   │   ├── Core.lean    -- Graph morphisms, block contexts and SSA wiring
 │   │   ├── Port.lean    -- Formula transport under SSA equations
+│   │   ├── Aliasing.lean -- Instantiated aliases at SSA positions
 │   │   ├── Redirect.lean -- Effect targets and escape paths
 │   │   ├── Visibility.lean -- Boundary outputs across CFG exits
 │   │   ├── Diagnostics.lean -- Diagnostic preservation and dead node deletion
@@ -401,6 +402,8 @@ essence/
 │   │   ├── Exit.lean    -- Joint recovery of removed return constraints
 │   │   ├── Continuation.lean -- CFG splitting and positional forwarding
 │   │   ├── CFGSplice.lean -- Caller frame, dominance and escape paths
+│   │   ├── CFGEquiv.lean -- Multi-block formula equivalence
+│   │   ├── CFGEscape.lean -- Visible paths and caller aliases
 │   │   ├── Splice.lean  -- Single-block formula equivalence
 │   │   ├── Inline.lean  -- Hygienic graph expansion
 │   │   ├── Context.lean -- Host refinement, symbol lookup and local witnesses

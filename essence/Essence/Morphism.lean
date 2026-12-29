@@ -8,6 +8,7 @@ import Essence.Morphism.Legality
 import Essence.Morphism.Inline
 import Essence.Morphism.Splice
 import Essence.Morphism.CFGEquiv
+import Essence.Morphism.CFGEscape
 import Essence.Morphism.Convert
 
 /-!
@@ -18,10 +19,10 @@ Thin umbrella module re-exporting:
 - `Essence.Morphism.DRR`: guarded lowering of declarative patterns to root rewrites
 - `Essence.Morphism.Rewrite`: hygienic remapping, nested-region/DAG matcher, `runGreedyRewrites` + DCE
 - `Essence.Morphism.{Instantiation,Abstraction,Substitution,Nesting}`: schema use and nested substitution
-- `Essence.Morphism.{SSA,Port,Redirect}`: simultaneous use redirection, constraints and effect targets
+- `Essence.Morphism.{SSA,Port,Aliasing,Redirect}`: simultaneous use redirection, constraints and effect targets
 - `Essence.Morphism.{Visibility,Diagnostics}`: output visibility and WF preservation
 - `Essence.Morphism.{Binding,Renaming,Splice}`: physical bindings and single-block formula equivalence
-- `Essence.Morphism.{Exit,Continuation,CFGSplice,CFGEquiv}`: exit obligations and multi-block equivalence
+- `Essence.Morphism.{Exit,Continuation,CFGSplice,CFGEquiv,CFGEscape}`: exit obligations and multi-block equivalence
 - `Essence.Morphism.Inline`: recursive expansion of graph definitions and concrete type recovery
 - `Essence.Morphism.Legality`: value-domain inference, `DynamicallyLegal`, cast cancellation, morphism splicing
 - `Essence.Morphism.Convert`: `1:1`/`1:N` function/module/`scf`/`cf` conversion and transactional `runDialectConversion`
@@ -35,6 +36,9 @@ namespace Essence
 #print axioms resultTypeSource_sound
 #print axioms inferIntermediateTypes_fresh
 #print axioms mapHygienicVal_private
+#print axioms instantiateAliases_map
+#print axioms IRNode.aliases_iff
+#print axioms Inline.inputKey
 #print axioms Inline.realizes
 #print axioms Inline.splice_values
 #print axioms Inline.Realizes.splice_formula
@@ -53,9 +57,12 @@ namespace Essence
 #print axioms Inline.splitCFG_types
 #print axioms Inline.splitCFG_layout
 #print axioms Inline.splitCFG_nodes
+#print axioms Inline.splitCFG_blocks
+#print axioms Inline.splitCFG_escape_edges
 #print axioms Inline.CFGSplice.connections
 #print axioms Inline.CFGSplice.returns
 #print axioms Inline.CFGSplice.escape_edges
+#print axioms Inline.CFGSplice.paths
 #print axioms Inline.CFGSplice.escaping
 #print axioms Inline.CFGSplice.formula
 #print axioms Inline.CFGSplice.dominates
@@ -64,6 +71,13 @@ namespace Essence
 #print axioms Inline.CFGExpansion.parts
 #print axioms Inline.CFGExpansion.frame_equiv
 #print axioms Inline.CFGExpansion.equiv
+#print axioms Inline.CFGExpansion.use
+#print axioms Inline.CFGExpansion.represented
+#print axioms Inline.CFGUse.cover
+#print axioms Inline.CFGUse.no_new_escapes
+#print axioms Inline.CFGUse.paths_iff
+#print axioms Inline.CFGUse.escaping_iff
+#print axioms Inline.CFGUse.aliasing
 #print axioms Inline.inferTypes_forced
 #print axioms Inline.run_checked
 #print axioms Inline.run_core_equiv
