@@ -176,6 +176,45 @@ class TestGraphMorphism(unittest.TestCase):
         self.assertFalse(bad_arity["valid"])
         self.assertIn("boundary", {v["dimension"] for v in bad_arity["violations"]})
 
+    def test_independent_input_and_result_materialization(self):
+        from ods_to_essence import term_int
+
+        lhs, types = parse_mlir_func("""module { func.func @src(%a: i32, %b: i32) -> i32 {
+          %v = arith.muli %a, %b : i32
+          return %v : i32
+        }}""", self.schemas)
+        rhs, _ = parse_mlir_func("""module { func.func @dst(%a: i32, %c: i1, %b: i32) -> (i32, i32) {
+          %s = arith.select %c, %a, %b : i32
+          %v = arith.addi %a, %s : i32
+          return %s, %v : i32, i32
+        }}""", self.schemas)
+        boundary = dict(operandArities=[1, 1], resultArities=[1], createdOperands=[1], createdResults=[0])
+        rule = dict(name="grow", lhs=lhs, rhs=rhs, boundary=boundary)
+        target = dict(mode="partial", legalDialects=["arith", "func"], illegalOps=["arith.muli"])
+        cast = self.schemas["builtin.unrealized_conversion_cast"]
+        rep = self.kernel.dialect_convert(lhs, target, [rule], cast)
+        self.assertEqual((rep["status"], rep["pathVerdict"], rep["contractVerdict"]),
+                         ("castResidue", "unknown", "unknown"))
+        self.assertEqual(rep["appliedMorphisms"], ["grow"])
+        self.assertFalse(rep["castFree"])
+        block = rep["host"]["body"]["blocks"][0]
+        bridge, select, add, ret = block["nodes"]
+        cond, temp = bridge["resultVals"][0], select["resultVals"][0]
+        self.assertEqual(bridge["operandVals"], [[]])
+        self.assertEqual(select["operandVals"], [cond, *[[v] for v in block["args"]]])
+        self.assertEqual(add["operandVals"][1], temp)
+        self.assertEqual(ret["operandVals"], add["resultVals"])
+        pending = [o for o in bridge["schema"]["formula"]["opaques"] if o["id"] == "tau.create.input:grow:1"]
+        self.assertEqual([o["rangeDeps"] for o in pending], [[bridge["schema"]["results"][0]["rangeVar"]]])
+        types.update({cond[0]: term_int(1), temp[0]: term_int(32)})
+        with ir.Context():
+            self.assertTrue(ir.Module.parse(composite_to_mlir_generic(rep["host"], types)).operation.verify())
+
+        strict = self.kernel.dialect_convert(lhs, dict(target, mode="full", atomic=True), [rule], cast)
+        self.assertTrue(strict["rolledBack"])
+        self.assertEqual(strict["remainingIllegalOps"], ["builtin.unrealized_conversion_cast"])
+        self.assertEqual(strict["host"]["body"]["blocks"][0]["nodes"][0]["schema"]["name"], "muli")
+
     def test_05_apply_certified_rewrite_in_context_and_mlir_cpp_verify(self) -> None:
         """Apply a Lean 4-certified rewrite inside a host MLIR function and verify
         the rewritten native `.mlir` with upstream LLVM MLIR C++ `Operation.verify()`."""

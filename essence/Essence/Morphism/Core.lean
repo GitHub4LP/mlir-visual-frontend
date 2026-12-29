@@ -723,6 +723,10 @@ theorem partial_conversion_preserves_boundary_cast (tc : TypeConverter) (srcType
 structure BoundaryMorphism where
   operandArities      : List Nat
   resultArities       : List Nat
+  /-- Zero-based RHS positions with no source. All other targets are
+      linked in order, independently on each side. -/
+  createdOperands     : List Nat := []
+  createdResults      : List Nat := []
   changesTypes        : Bool := false
   operandCastMask     : List Bool := []
   resultCastMask      : List Bool := []
@@ -750,14 +754,22 @@ def BoundaryMorphism.sideLinksAndDrops (side : PortSide) :
         let hereLinks := (List.range ar).map fun j => (⟨side, srcIdx⟩, ⟨side, tgtOff + j⟩)
         (hereLinks ++ restLinks, restDrops)
 
-/-- Project a `BoundaryMorphism` into a first-class relational `Tau src tgt` correspondence,
-    unifying `BoundaryMorphism` with `Essence.Tau` (zero two-skins). -/
+/-- Reserve the created slots before placing the ordered source groups. -/
+private def linkedPositions (count : Nat) (created : List Nat) : List Nat :=
+  (List.range count).filter fun i => !created.contains i
+
+private def placeLinks (count : Nat) (created : List Nat) (links : List (PortRef × PortRef)) :=
+  if created.isEmpty then links else
+  let positions := linkedPositions count created
+  links.map fun (p, q) => (p, { q with index := positions[q.index]?.getD count })
+
 def BoundaryMorphism.toTau (m : BoundaryMorphism) (src tgt : CompositeBoundary) : Tau src tgt :=
-  let (inLinks, inDrops)   := BoundaryMorphism.sideLinksAndDrops .input 0 0 m.operandArities
-  let (outLinks, outDrops) := BoundaryMorphism.sideLinksAndDrops .output 0 0 m.resultArities
-  { links      := inLinks ++ outLinks
-    dropped    := inDrops ++ outDrops
-    created    := []
+  let (ins, inDrops) := sideLinksAndDrops .input 0 0 m.operandArities
+  let (outs, outDrops) := sideLinksAndDrops .output 0 0 m.resultArities
+  { links := placeLinks tgt.operands.length m.createdOperands ins ++
+             placeLinks tgt.results.length m.createdResults outs
+    dropped := inDrops ++ outDrops
+    created := m.createdOperands.map (PortRef.mk .input) ++ m.createdResults.map (PortRef.mk .output)
     provenance := "BoundaryMorphism.toTau" }
 
 private theorem BoundaryMorphism.sideLinksAndDrops_replicate_one (side : PortSide) :
@@ -796,7 +808,7 @@ theorem BoundaryMorphism.toTau_identity_relEquiv (b : CompositeBoundary) :
 
 /-- Check whether `m` is the exact `1:1` same-type identity boundary mapping. -/
 def BoundaryMorphism.isIdentity (m : BoundaryMorphism) (opCount resCount : Nat) : Bool :=
-  !m.changesTypes &&
+  m.createdOperands.isEmpty && m.createdResults.isEmpty && !m.changesTypes &&
   m.targetOpDomains.isEmpty &&
   m.targetResDomains.isEmpty &&
   m.allowedAddedEffects.isEmpty &&
@@ -936,25 +948,6 @@ def TypeConverterSpec.induceBoundary (τ : TypeConverterSpec)
     allowedAddedEffects := allowedAddedEffects
     allowWeakerSpec     := allowWeakerSpec }
 
-/-- Check that a manually specified `BoundaryMorphism` is consistent with a first-class
-    `TypeConverterSpec` `τ` on every LHS operand/result port matched by `τ`. -/
-def TypeConverterSpec.checkBoundaryConsistent (τ : TypeConverterSpec)
-    (lhsOpDoms lhsResDoms : List TermConstraint) (b : BoundaryMorphism) :
-    List RefinementViolation :=
-  if τ.rules.isEmpty then []
-  else
-    let checkSide (kind : String) (srcDoms : List TermConstraint) (arities : List Nat) :
-        List RefinementViolation :=
-      (srcDoms.zip arities).zipIdx.filterMap fun ((d, ar), idx) =>
-        match matchTypeConversionMany τ.rules d with
-        | some tgtDoms =>
-            if ar == tgtDoms.length then none
-            else some { dimension := "type_converter",
-                        message := s!"{kind} port {idx} arity ({ar}) disagrees with τ target arity ({tgtDoms.length})" }
-        | none => none
-    checkSide "operand" lhsOpDoms b.operandArities ++
-    checkSide "result" lhsResDoms b.resultArities
-
 /-- **Theorem (`TypeConverterSpec.induceBoundary` Soundness)**:
     Whenever `τ.rules = []` (`τ = id`) and no extra effects/spec-weakening are licensed,
     `τ.induceBoundary lhsOpDoms lhsResDoms` is identically `BoundaryMorphism.identity`. -/
@@ -1016,7 +1009,14 @@ def GraphMorphism.effectiveBoundary (gm : GraphMorphism) (dL : DerivedComposite)
       if gm.boundary.operandArities.isEmpty && gm.boundary.resultArities.isEmpty && !τ.rules.isEmpty then
         let lhsOpDoms  := dL.schema.operands.map fun s => (s.elemVar?.map (lookupPortDomain dL.schema.formula.core)).getD .any
         let lhsResDoms := dL.schema.results.map  fun s => (s.elemVar?.map (lookupPortDomain dL.schema.formula.core)).getD .any
-        τ.induceBoundary lhsOpDoms lhsResDoms gm.boundary.allowedAddedEffects gm.boundary.allowWeakerSpec
+        let b := gm.boundary
+        let inferred := τ.induceBoundary lhsOpDoms lhsResDoms b.allowedAddedEffects b.allowWeakerSpec
+        if b.createdOperands.isEmpty && b.createdResults.isEmpty then inferred else
+          -- Converter domains describe linked positions only. Check them
+          -- separately from any constraints on the entire RHS.
+          { inferred with
+            createdOperands := b.createdOperands, createdResults := b.createdResults
+            targetOpDomains := b.targetOpDomains, targetResDomains := b.targetResDomains }
       else gm.boundary
   | none => gm.boundary
 
@@ -1063,12 +1063,47 @@ def checkTargetDomains (core : List Constraint) (slots : List PortSlot)
           else some { dimension := "target_domains",
                       message := s!"RHS variadic {kind} '{slot.name}' cannot certify non-any single target domain" }
 
+/-- Three-valued domain agreement between a supplied value domain `dSup` and an expected
+    target domain `dExp`:
+    - `.reject`  when `meetTermC dSup dExp = none` (provably disjoint across all models);
+    - `.accept`  when `dSup ≠ .any` and `termCSubsumes dSup dExp` (every model of `dSup`
+      semantically satisfies `dExp`);
+    - `.unknown` otherwise (unconstrained `.any` or overlapping non-subsuming domains). -/
+def domainAgreementVerdict (dSup dExp : TermConstraint) : Verdict :=
+  if (meetTermC dSup dExp).isNone then .reject
+  else if dSup != .any && termCSubsumes dSup dExp then .accept
+  else .unknown
+
+def Tau.targetIndices {src tgt} (τ : Tau src tgt) (side : PortSide) (i : Nat) : List Nat :=
+  τ.links.filterMap fun (p, q) => if p == ⟨side, i⟩ then some q.index else none
+
+/-- The converter constrains only linked targets, in group order. A manual
+    arity cannot bypass a converter's domain requirements. -/
+def TypeConverterSpec.boundaryChecks {src tgt} (tc : TypeConverterSpec)
+    (lhs rhs : OpSchema) (τ : Tau src tgt) : List (Verdict × RefinementViolation) :=
+  let dom := fun (schema : OpSchema) (slot : PortSlot) =>
+    (slot.elemVar?.map (lookupPortDomain schema.formula.core)).getD .any
+  let checkSide (kind : String) (side : PortSide) (fromSlots toSlots : List PortSlot) :
+      List (Verdict × RefinementViolation) :=
+    fromSlots.zipIdx.flatMap fun (slot, i) =>
+      match matchTypeConversionMany tc.rules (dom lhs slot) with
+      | none => []
+      | some expected =>
+        let indices := τ.targetIndices side i
+        if indices.length != expected.length then
+          [(Verdict.reject, { dimension := "type_converter", message := s!"{kind} port {i} disagrees with converter arity" })]
+        else (indices.zip expected).map fun (j, d) =>
+          let actual := (toSlots[j]?.map (dom rhs)).getD .any
+          let msg := s!"RHS {kind} {j} conflicts with converter target for source {i}"
+          (domainAgreementVerdict actual d, { dimension := "target_domains", message := msg })
+  checkSide "operand" .input lhs.operands rhs.operands ++
+  checkSide "result" .output lhs.results rhs.results
+
 /-- Certified checker for a general `GraphMorphism`:
     - When `boundary` is `1:1` same-type identity (`τ = id`), reduces identically to `checkGraphRewrite`
       (full 7-family + port-domain + cross-port relational refinement).
     - For general `1:1` cross-type, `1:N`, or `0:1` boundaries, enforces deep WF, satisfiability,
-      boundary arity conservation (`sum operandArities = rhs.operands.length`,
-      `sum resultArities = rhs.results.length`), `IsolatedFromAbove`, effect accounting
+      exact accounting of linked, dropped and created ports, `IsolatedFromAbove`, effect accounting
       (only explicitly licensed `allowedAddedEffects`), speculatability, and certified
       `targetOpDomains`/`targetResDomains` via `portDomainRefines`. -/
 def checkGraphMorphism (gm : GraphMorphism) : GraphMorphismReport :=
@@ -1087,11 +1122,11 @@ def checkGraphMorphism (gm : GraphMorphism) : GraphMorphismReport :=
       violations := rep.refinement.violations }
   else
     let opLenOk  := effB.operandArities.length == dL.schema.operands.length
-    let opSumOk  := effB.operandArities.sum == dR.schema.operands.length
+    let opSumOk  := effB.operandArities.sum + effB.createdOperands.length == dR.schema.operands.length
     let resLenOk := effB.resultArities.length == dL.schema.results.length
-    let resSumOk := effB.resultArities.sum == dR.schema.results.length
-    let tauVerd  := (effB.toTau gm.lhs.boundary gm.rhs.boundary).verdict
-    let tauOk    := tauVerd == .accept
+    let resSumOk := effB.resultArities.sum + effB.createdResults.length == dR.schema.results.length
+    let τ := effB.toTau gm.lhs.boundary gm.rhs.boundary
+    let tauOk := τ.verdict == .accept && effB.createdOperands.Nodup && effB.createdResults.Nodup
     let isoOk    := !(dL.schema.mechanisms.placement.isolatedFromAbove && !dR.schema.mechanisms.placement.isolatedFromAbove)
     let effOk    := effectSetSubsumesWithAllowed dR.schema.mechanisms.effect.effects
                       dL.schema.mechanisms.effect.effects effB.allowedAddedEffects
@@ -1099,18 +1134,13 @@ def checkGraphMorphism (gm : GraphMorphism) : GraphMorphismReport :=
                       specLe dL.schema.mechanisms.effect.speculatability dR.schema.mechanisms.effect.speculatability
     let opDomViols  := checkTargetDomains dR.schema.formula.core dR.schema.operands effB.targetOpDomains "operand"
     let resDomViols := checkTargetDomains dR.schema.formula.core dR.schema.results effB.targetResDomains "result"
-    let tcViols :=
-      match gm.typeConverter? with
-      | some τ =>
-          let lhsOpDoms  := dL.schema.operands.map fun s => (s.elemVar?.map (lookupPortDomain dL.schema.formula.core)).getD .any
-          let lhsResDoms := dL.schema.results.map  fun s => (s.elemVar?.map (lookupPortDomain dL.schema.formula.core)).getD .any
-          τ.checkBoundaryConsistent lhsOpDoms lhsResDoms effB
-      | none => []
+    let tcChecks := gm.typeConverter?.toList.flatMap (·.boundaryChecks dL.schema dR.schema τ)
+    let tcViols := tcChecks.filterMap fun (v, issue) => if v == .reject then some issue else none
     let viols : List RefinementViolation :=
       (if opLenOk then [] else [{ dimension := "boundary", message := "operandArities length mismatch with LHS" }]) ++
-      (if opSumOk then [] else [{ dimension := "boundary", message := "sum(operandArities) mismatch with RHS operands" }]) ++
+      (if opSumOk then [] else [{ dimension := "boundary", message := "linked and created operand counts mismatch RHS" }]) ++
       (if resLenOk then [] else [{ dimension := "boundary", message := "resultArities length mismatch with LHS" }]) ++
-      (if resSumOk then [] else [{ dimension := "boundary", message := "sum(resultArities) mismatch with RHS results" }]) ++
+      (if resSumOk then [] else [{ dimension := "boundary", message := "linked and created result counts mismatch RHS" }]) ++
       (if tauOk then [] else [{ dimension := "tau", message := "BoundaryMorphism does not induce an accepted relational Tau correspondence" }]) ++
       (if isoOk then [] else [{ dimension := "placement", message := "RHS loses IsolatedFromAbove" }]) ++
       (if effOk then [] else [{ dimension := "effect", message := "RHS introduces unlicensed memory effects beyond LHS" }]) ++
@@ -1120,7 +1150,9 @@ def checkGraphMorphism (gm : GraphMorphism) : GraphMorphismReport :=
     let unaccountedOpaques := dR.schema.formula.opaques.filter (fun o => !dL.schema.formula.opaques.contains o)
     let covered := dR.schema.dependencies.all dL.schema.dependencies.contains &&
       dR.schema.mechanisms.symbol.symbolUses.all dL.schema.mechanisms.symbol.symbolUses.contains
-    let checks := refinementVerdict viols.isEmpty (unaccountedOpaques.isEmpty && covered)
+    -- A source-free input still needs a materialization at the match site.
+    let checks := refinementVerdict viols.isEmpty (unaccountedOpaques.isEmpty && covered &&
+      effB.createdOperands.isEmpty && tcChecks.all (·.1 == .accept))
     { valid      := ok
       verdict    := Verdict.and (graphPairVerdict dL dR) checks
       isIdentity := false
@@ -1163,6 +1195,25 @@ theorem checkGraphMorphism_verdict_accept_valid (gm : GraphMorphism)
     have ok (x : Bool) (h : ¬ x = false) : x = true := by simpa using h
     rw [Bool.and_eq_true]
     exact ⟨ok _ hn.1, ok _ hn.2⟩
+
+/-- The non-identity driver can only schedule complete, disjoint correspondences. -/
+theorem checkGraphMorphism_tau (gm : GraphMorphism) (ok : (checkGraphMorphism gm).valid = true)
+    (general : (checkGraphMorphism gm).isIdentity = false) :
+    let b := gm.effectiveBoundary (deriveComposite gm.lhs gm.rounds)
+    (b.toTau gm.lhs.boundary gm.rhs.boundary).Accepted ∧
+      b.createdOperands.Nodup ∧ b.createdResults.Nodup := by
+  unfold checkGraphMorphism at ok general
+  dsimp only at ok general ⊢
+  split at ok
+  · rename_i h
+    simp [h] at general
+  · simp only [Bool.and_eq_true, List.isEmpty_iff, List.append_eq_nil_iff] at ok
+    have tau := ok.2.1.1.1.1.1.1.2
+    split at tau
+    · rename_i h
+      simp only [beq_iff_eq, decide_eq_true_eq] at h
+      exact ⟨(Tau.verdict_accept_iff _).mp h.1.1, h.1.2, h.2⟩
+    · contradiction
 
 /-- **Theorem 9a (Identity Boundary Reduction)**:
     When a `GraphMorphism` uses the `1:1` identity boundary (`τ = id`), `checkGraphMorphism`

@@ -138,7 +138,7 @@
 | 62 | `full_conversion_eliminates_all_casts` | Core Metatheorem | Full conversion eliminates 100% of `UnrealizedConversionCast` bridges across all edges. |
 | 63 | `partial_conversion_preserves_boundary_cast` | Core Metatheorem | Partial conversion retains the exact boundary cast where converted and unconverted regions meet. |
 | 64 | `graphMorphism_id_reduces_to_rewrite` | Core Metatheorem | `GraphMorphism` with `τ = id` reduces exactly to `GraphRewrite`. |
-| 65 | `checkGraphMorphism_sound` | Core Metatheorem | Valid `GraphMorphism` certifies WF and preserves/strengthens `Pure` and `IsolatedFromAbove`. |
+| 65 | `checkGraphMorphism_sound` / `checkGraphMorphism_tau` | Core Metatheorem | Validity implies WF and isolation preservation, plus purity preservation without effect or speculation relaxations. Non-identity mappings account for all ports and declare each creation once. |
 | 66 | `checkGraphMorphism_effects_sound` | Core Metatheorem | Valid `GraphMorphism` prevents introducing unauthorized escaping/unknown effects. |
 | 67 | `checkGraphMorphism_targetDomains_sound` | Core Metatheorem | Valid `GraphMorphism` guarantees RHS ports lie semantically inside declared target domains in every model. |
 | 68 | `applyGraphRewrite_sound` | Driver Guard Theorem | Successful splicing requires a valid rule, WF and consistent instance checks. The original host bounds the new effects, speculation and aliases. |

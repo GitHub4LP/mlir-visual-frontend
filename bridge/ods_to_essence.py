@@ -2240,6 +2240,8 @@ class EssenceKernel:
         name: str = "morphism",
         *,
         type_converter: Optional[Any] = None,
+        created_operands: Optional[List[int]] = None,
+        created_results: Optional[List[int]] = None,
         changes_types: bool = False,
         operand_cast_mask: Optional[List[bool]] = None,
         result_cast_mask: Optional[List[bool]] = None,
@@ -2253,6 +2255,10 @@ class EssenceKernel:
             "operandArities": operand_arities if operand_arities is not None else [],
             "resultArities": result_arities if result_arities is not None else [],
         }
+        if created_operands is not None:
+            boundary["createdOperands"] = created_operands
+        if created_results is not None:
+            boundary["createdResults"] = created_results
         if changes_types:
             boundary["changesTypes"] = True
         if operand_cast_mask is not None:

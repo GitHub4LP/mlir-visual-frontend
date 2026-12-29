@@ -1034,16 +1034,15 @@ decreasing_by
   have := n.val.sizeOf_regions_lt
   omega
 
-def freshPrefix (cur : CompositeDef) (base : String) : String :=
+def freshPrefix (cur : CompositeDef) (base : String) (preferBase : Bool := false) : String :=
   let used := occupiedNames cur.body ++ cur.boundary.operands.flatMap Prod.snd
+  let taken (tag : String) := used.any (fun n => n.startsWith (tag ++ "_") || n.startsWith ("%" ++ tag ++ "_"))
   let rec go : Nat → String
     | 0 => base
     | i + 1 =>
       let tag := s!"{base}{i}"
-      if used.any (fun n => n.startsWith (tag ++ "_") || n.startsWith ("%" ++ tag ++ "_")) then
-        go i
-      else tag
-  go (used.length + 1)
+      if taken tag then go i else tag
+  if preferBase && !taken base then base else go (used.length + 1)
 
 /-- Match the requested window and boundary just as in the greedy driver.
     A correct rule alone cannot certify an arbitrary caller-supplied slice. -/

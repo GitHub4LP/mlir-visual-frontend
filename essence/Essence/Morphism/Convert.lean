@@ -440,7 +440,7 @@ private def collectDialectConvSteps (targetSpec : ConversionTargetSpec)
     (cur : CompositeDef) : List (CheckedStep × IRRegion × List (ValueId × ValueId)) :=
   let (tgt, valDom) := targetForHost targetSpec cur
   let boundaryRes := cur.boundary.results.foldl (fun acc (_, vs) => acc ++ vs) []
-  let stepTag := s!"c{step}"
+  let stepTag := freshPrefix cur s!"c{step}" (preferBase := true)
   let morphCands :=
     (collectConversionsInRegion tgt valDom certified castSchema stepTag boundaryRes cur.body).map
       fun (mname, newBody) => (mname, newBody, [])

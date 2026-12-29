@@ -1225,6 +1225,70 @@ class TestBoundary(unittest.TestCase):
             else:
                 self.assertEqual((report["stepsApplied"], report["status"]), (0, "blocked"), case)
 
+    def test_creation_without_a_source_port(self):
+        start = dict(id="from", schema=dict(declaration("empty"), operands=[], results=[]))
+        lhs = graph("from", [start], [], [])
+        producer = dict(id="to", schema=dict(declaration("new"), operands=[], formula=pinned("o")),
+                        resultVals=[["%r"]])
+        rhs = graph("to", [producer], [], ["%r"])
+        rule = dict(name="grow", lhs=lhs, rhs=rhs, boundary=dict(createdResults=[0]))
+        target = dict(mode="full", legalDialects=["decl"], illegalOps=["decl.empty"])
+        report = self.kernel.check_morphism(lhs, rhs, created_results=[0])
+        self.assertEqual((report["verdict"], report["isIdentity"]), ("accept", False))
+        for indices in ([], [1], [0, 0]):
+            self.assertFalse(self.kernel.check_morphism(lhs, rhs, created_results=indices)["valid"])
+
+        # A new result is private, even if the caller already uses the preferred ID.
+        used = "%c0_grow_tc_0"
+        host = graph("host", [node("prior", declaration("prior"), "%x", used), start], ["%x"], [used])
+        rep = self.kernel.dialect_convert(host, target, [rule], declaration("cast"))
+        self.assertEqual((rep["status"], rep["pathVerdict"], rep["contractVerdict"]),
+                         ("converged", "accept", "accept"))
+        self.assertTrue(rep["castFree"])
+        old, new = rep["host"]["body"]["blocks"][0]["nodes"]
+        self.assertEqual(old["resultVals"], [[used]])
+        self.assertNotEqual(new["resultVals"], old["resultVals"])
+        self.assertEqual(rep["host"]["boundary"]["results"][0]["vals"], [used])
+
+    def test_creation_inside_a_converter_group(self):
+        from ods_to_essence import load_upstream_dialects
+
+        def tc(width):
+            return tc_eq_const(term_int(width))
+
+        cast = load_upstream_dialects(("builtin",))["builtin.unrealized_conversion_cast"]
+        src = dict(declaration("src"), formula=pinned("i"))
+        lhs = graph("from", [node("x", src, "%x", "%y")], ["%x"], ["%y"])
+        terms = [dict(kind="termSat", var=v, constraint=tc(w)) for v, w in zip("abc", (16, 8, 32))]
+        dst = dict(declaration("dst"), operands=[port(v) for v in "abc"], formula=dict(core=terms, opaques=[]))
+        use = dict(id="use", schema=dst, operandVals=[["%a"], ["%b"], ["%c"]], resultVals=[["%r"]])
+        # A private result may have the same spelling as the preferred cast temporary.
+        aux = node("aux", declaration("aux"), "%b", "%sc_1")
+        rhs = graph("to", [aux, use], ["%a", "%b", "%c"], ["%r"])
+        tc_spec = dict(rules=[dict(sourceDomain=tc(8), targetDomains=[tc(16), tc(32)])])
+        rule = dict(name="expand", lhs=lhs, rhs=rhs, boundary=dict(createdOperands=[1]), typeConverter=tc_spec)
+        target = dict(mode="partial", legalDialects=["decl"], illegalOps=["decl.src"])
+        rep = self.kernel.dialect_convert(lhs, target, [rule], cast)
+        self.assertEqual(rep["appliedMorphisms"], ["expand"])
+        split, create, aux, use = rep["host"]["body"]["blocks"][0]["nodes"]
+        self.assertEqual(aux["operandVals"], create["resultVals"])
+        self.assertNotEqual(aux["resultVals"], create["resultVals"])
+        lo, hi = split["resultVals"][0]
+        self.assertEqual(split["operandVals"], [["%x"]])
+        self.assertEqual(create["operandVals"], [[]])
+        self.assertEqual(use["operandVals"], [[lo], create["resultVals"][0], [hi]])
+        self.assertEqual(use["resultVals"], [["%y"]])
+        self.assertEqual(rep["pathVerdict"], "unknown")
+        self.assertFalse(self.kernel.check_morphism(lhs, rhs, [1], [1], created_operands=[1, 1])["valid"])
+        mismatch = self.kernel.check_morphism(lhs, rhs, type_converter=tc_spec, created_operands=[1],
+                                              target_op_domains=[tc(16), tc(64), tc(32)])
+        self.assertEqual(mismatch["verdict"], "reject")
+        terms[2]["constraint"] = tc(8)
+        for arities in ((), ([2], [1])):
+            bad = self.kernel.check_morphism(lhs, rhs, *arities, type_converter=tc_spec, created_operands=[1])
+            self.assertEqual(bad["verdict"], "reject")
+            self.assertIn("target_domains", {v["dimension"] for v in bad["violations"]})
+
     def test_conversion_contract(self):
         cast = declaration("cast")
 

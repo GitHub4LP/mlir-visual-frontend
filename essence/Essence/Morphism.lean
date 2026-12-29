@@ -129,6 +129,7 @@ namespace Essence
 #print axioms partial_conversion_preserves_boundary_cast
 #print axioms graphMorphism_id_reduces_to_rewrite
 #print axioms checkGraphMorphism_sound
+#print axioms checkGraphMorphism_tau
 #print axioms checkGraphMorphism_verdict_reject_iff
 #print axioms checkGraphMorphism_verdict_accept_valid
 #print axioms checkGraphMorphism_effects_sound

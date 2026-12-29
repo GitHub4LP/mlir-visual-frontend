@@ -97,6 +97,12 @@ Lean checks every supported guard on the matched values and attributes. These co
 For compiled rules, `guardCount` counts the guards. `check` and `mode` describe graph certification (`generic`, `per_match` or `rejected`). When only type obligations remain, `per_match` requires models of both cores with the same concrete SSA types and type-preserving redirects. Inspect `pathVerdict` separately from convergence.
 
 
+## Conversion boundaries
+
+In a morphism's `boundary`, `createdOperands` and `createdResults` list zero-based RHS positions with no source. Source arities fill the remaining positions in order. For example, `operandArities: [2]` with `createdOperands: [1]` links one input to slots 0 and 2. Target domains cover the whole RHS.
+
+The [driver](essence/Essence/Morphism/Legality.lean) splices single-block rules with one SSA value per port. Creation requires distinct RHS bindings and locally defined results. New results stay private. A new input uses a zero-input cast and keeps an `unknown` obligation until materialized.
+
 ## Quick Verification
 
 On Linux the full suite builds the [branch adapter](bridge/successors.cpp) with a C++20 compiler, Python headers and an `mlir-wheel` matching the exact `mlir-python-bindings` build. Run `python bridge/successors.py` to build it separately. Without the adapter, imports keep successor mappings unresolved and treat all branch operands as possible sources.

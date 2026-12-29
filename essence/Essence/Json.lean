@@ -1164,6 +1164,8 @@ instance : FromJson BoundaryMorphism where
     return
       { operandArities      := opArities
         resultArities       := resArities
+        createdOperands     := ← getOpt j "createdOperands" []
+        createdResults      := ← getOpt j "createdResults" []
         changesTypes        := ← getOpt j "changesTypes" false
         operandCastMask     := ← getOpt j "operandCastMask" []
         resultCastMask      := ← getOpt j "resultCastMask" []

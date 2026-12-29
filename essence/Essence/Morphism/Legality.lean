@@ -802,11 +802,6 @@ def materializeBoundaryCast (castSchema : OpSchema) (nid : NodeId)
   else
     mkCastNode castSchema nid tgtVals [srcVal] tgtDoms [srcDom]
 
-/-- Partition a flat list of values according to a list of consecutive arities. -/
-private def splitByArities : List Nat → List α → List (List α)
-  | [], _ => []
-  | k :: ks, vs => vs.take k :: splitByArities ks (vs.drop k)
-
 /-- Extract flat per-port domains from a derived `OpSchema`'s slots. -/
 def flatSlotDomains (core : List Constraint) (slots : List PortSlot) : List TermConstraint :=
   slots.map fun s =>
@@ -828,84 +823,84 @@ structure CertifiedMorphism where
 def pickDom (primary fallback : TermConstraint) : TermConstraint :=
   if primary != .any then primary else fallback
 
-/-- Splice a certified `GraphMorphism` (`1:1` same-type, `1:1` cross-type, `1:N`, or `0:1`)
-    at a matched DAG subgraph, materializing domain-specialized `builtin.unrealized_conversion_cast`
-    bridges only on boundary ports whose type or arity changes under `gm.boundary`. -/
+/-- The checked correspondence supplies RHS positions for values, fresh
+    names and domains alike. A created port never consumes a matched value. -/
+private def spliceSide {src tgt : CompositeBoundary} (τ : Tau src tgt) (side : PortSide)
+    (castSchema : OpSchema) (pfx : String) (valDom : ValueId → TermConstraint)
+    (gm : GraphMorphism) (host rhs : List ValueId) (lhsDom rhsDom declared : List TermConstraint)
+    (mask : List Bool) (changesTypes : Bool) : Option (List IRNode × SSAMap) := do
+  let input := side == .input
+  let tag := if input then "src" else "tgt"
+  let fresh := fun i => if input then s!"%{pfx}_sc_{i}" else s!"%{pfx}_tc_{i}"
+  let domain := fun i => pickDom (rhsDom[i]?.getD .any) (declared[i]?.getD .any)
+  let mut casts := []
+  let mut bindings := []
+  for (v, i) in host.zipIdx do
+    let positions := τ.targetIndices side i
+    if positions.isEmpty then continue
+    let values ← positions.mapM (fun j => rhs[j]?)
+    -- Creation alone leaves 1:1 links unchanged. Preserve the legacy
+    -- cast default for arity-only morphisms with no created ports.
+    if values.length == 1 && !(mask[i]?.getD (changesTypes || τ.created.isEmpty)) then
+      bindings := bindings ++ values.zip [v]
+    else
+      let temps := positions.map fresh
+      let source := lhsDom[i]?.getD .any
+      let dom := pickDom source (valDom v)
+      let mut targets := positions.map domain
+      if let some expected := gm.typeConverter?.bind (fun tc => matchTypeConversionMany tc.rules source) then
+        targets ← (targets.zip expected).mapM fun (d, e) => meetTermC d e
+      casts := casts ++ [materializeBoundaryCast castSchema s!"{pfx}_{tag}_cast_{i}"
+        input v temps dom targets]
+      bindings := bindings ++ values.zip temps
+  for q in τ.created do
+    if q.side != side then continue
+    let i := q.index
+    let value ← rhs[i]?
+    -- Created results are supplied by the RHS itself and remain private.
+    -- Only inputs need an external provider. A nullary cast is provisional.
+    if input then
+      let cast := mkCastNode castSchema s!"{pfx}_create_{i}" [] [fresh i] [] [domain i]
+      let slot ← castSchema.results.head?
+      let pending := OpaquePred.mk s!"tau.create.input:{gm.name}:{i}" [] [] [slot.rangeVar]
+      let φ := cast.schema.formula
+      casts := casts ++ [{ cast with schema := { cast.schema with
+        formula := { φ with opaques := φ.opaques ++ [pending] } } }]
+    bindings := bindings ++ [(value, fresh i)]
+  return (casts, bindings)
+
+/-- Splice one matched DAG. The non-identity path needs singleton SSA
+    bindings per port. Never split a flattened group at a port index. -/
 private def spliceMatchedMorphism (cm : CertifiedMorphism) (valDom : ValueId → TermConstraint)
     (castSchema : OpSchema) (pfx : String) (blkNodes : List IRNode) (matchedIdxs : List Nat)
-    (hOps hRes : List ValueId) : Option (List IRNode) :=
+    (hOps hRes : List ValueId) : Option (List IRNode) := do
   let gm := cm.gm
-  let b  := cm.effBoundary
-  match gm.rhs.body.blocks with
-  | [rhsBlk] =>
-      let rhsOpFlat  := gm.rhs.boundary.operands.foldl (fun acc (_, vs) => acc ++ vs) []
-      let rhsResFlat := gm.rhs.boundary.results.foldl (fun acc (_, vs) => acc ++ vs) []
-      if b.isIdentity hOps.length hRes.length &&
-         rhsOpFlat.length == hOps.length && rhsResFlat.length == hRes.length then
-        -- 1:1 same-type direct boundary conversion (no casts needed)
-        let vmap := rhsOpFlat.zip hOps ++ rhsResFlat.zip hRes
-        let bodyNodes := rhsBlk.nodes.filter (fun nd =>
-          !nd.schema.mechanisms.placement.returnLike && nd.schema.fullName != "essence.type_pin")
-        let spliced := remapNodesHygienic vmap pfx bodyNodes
-        let matchedNodes := matchedIdxs.filterMap (fun i => blkNodes[i]?)
-        match applyPropTransforms matchedNodes gm.propTransforms spliced with
-        | some finalSpliced => some (replaceMatchedIndices blkNodes matchedIdxs finalSpliced)
-        | none => none
-      else
-        -- General 1:1 cross-type / 1:N / 0:1 boundary conversion: materialize casts per mask/arity
-        let srcCastRes := (List.range rhsOpFlat.length).map (fun i => s!"%{pfx}_sc_{i}")
-        let tgtCastIn  := (List.range rhsResFlat.length).map (fun i => s!"%{pfx}_tc_{i}")
-        let rhsOpGroups  := splitByArities b.operandArities rhsOpFlat
-        let castOpGroups := splitByArities b.operandArities srcCastRes
-        let rhsOpDomFlat := (List.range rhsOpFlat.length).map fun k =>
-          pickDom (cm.rhsOpDom[k]?.getD .any) (b.targetOpDomains[k]?.getD .any)
-        let rhsOpDomGroups := splitByArities b.operandArities rhsOpDomFlat
-        let opBuilt := (hOps.zipIdx).foldl (fun (casts, vm) (hv, i) =>
-          let rGrp := rhsOpGroups[i]?.getD []
-          let cGrp := castOpGroups[i]?.getD []
-          let shouldCast := (rGrp.length != 1) || (b.operandCastMask[i]?.getD true)
-          if !shouldCast then
-            match rGrp with
-            | [rOp] => (casts, vm ++ [(rOp, hv)])
-            | _     => (casts, vm)
-          else if cGrp.isEmpty then
-            (casts, vm)
-          else
-            let inDom := pickDom (cm.lhsOpDom[i]?.getD .any) (valDom hv)
-            let outDoms := rhsOpDomGroups[i]?.getD []
-            (casts ++ [materializeBoundaryCast castSchema s!"{pfx}_src_cast_{i}" true hv cGrp inDom outDoms],
-             vm ++ rGrp.zip cGrp)) ([], [])
-
-        let rhsResGroups  := splitByArities b.resultArities rhsResFlat
-        let castResGroups := splitByArities b.resultArities tgtCastIn
-        let rhsResDomFlat := (List.range rhsResFlat.length).map fun k =>
-          pickDom (cm.rhsResDom[k]?.getD .any) (b.targetResDomains[k]?.getD .any)
-        let rhsResDomGroups := splitByArities b.resultArities rhsResDomFlat
-        let resBuilt := (hRes.zipIdx).foldl (fun (casts, vm) (hv, j) =>
-          let rGrp := rhsResGroups[j]?.getD []
-          let cGrp := castResGroups[j]?.getD []
-          let shouldCast := (rGrp.length != 1) || (b.resultCastMask[j]?.getD true)
-          if !shouldCast then
-            match rGrp with
-            | [rRes] => (casts, vm ++ [(rRes, hv)])
-            | _      => (casts, vm)
-          else if cGrp.isEmpty then
-            (casts, vm)
-          else
-            let outDom := pickDom (cm.lhsResDom[j]?.getD .any) (valDom hv)
-            let inDoms := rhsResDomGroups[j]?.getD []
-            (casts ++ [materializeBoundaryCast castSchema s!"{pfx}_tgt_cast_{j}" false hv cGrp outDom inDoms],
-             vm ++ rGrp.zip cGrp)) ([], [])
-
-        let vmap := opBuilt.2 ++ resBuilt.2
-        let bodyNodes := rhsBlk.nodes.filter (fun nd =>
-          !nd.schema.mechanisms.placement.returnLike && nd.schema.fullName != "essence.type_pin")
-        let spliced := remapNodesHygienic vmap pfx bodyNodes
-        let matchedNodes := matchedIdxs.filterMap (fun i => blkNodes[i]?)
-        match applyPropTransforms matchedNodes gm.propTransforms spliced with
-        | some finalSpliced => some (replaceMatchedIndices blkNodes matchedIdxs (opBuilt.1 ++ finalSpliced ++ resBuilt.1))
-        | none => none
-  | _ => none
+  let b := cm.effBoundary
+  let [rhsBlk] := gm.rhs.body.blocks | none
+  let lhs := gm.lhs.boundary
+  let rhs := gm.rhs.boundary
+  let ops := rhs.operands.flatMap Prod.snd
+  let res := rhs.results.flatMap Prod.snd
+  let body := rhsBlk.nodes.filter fun n =>
+    !n.schema.mechanisms.placement.returnLike && n.schema.fullName != "essence.type_pin"
+  let (before, vmap, after) ←
+    if b.isIdentity lhs.operands.length lhs.results.length then do
+      guard (ops.length == hOps.length && res.length == hRes.length)
+      pure ([], ops.zip hOps ++ res.zip hRes, [])
+    else do
+      guard ((lhs.operands ++ lhs.results ++ rhs.operands ++ rhs.results).all (·.2.length == 1))
+      let τ := b.toTau lhs rhs
+      if !τ.created.isEmpty then
+        guard (decide (ops ++ res).Nodup && res.all (nodesDirectResults body).contains)
+      let (pre, ins) ← spliceSide τ .input castSchema pfx valDom gm hOps ops
+        cm.lhsOpDom cm.rhsOpDom b.targetOpDomains b.operandCastMask b.changesTypes
+      let (post, outs) ← spliceSide τ .output castSchema pfx valDom gm hRes res
+        cm.lhsResDom cm.rhsResDom b.targetResDomains b.resultCastMask b.changesTypes
+      pure (pre, ins ++ outs, post)
+  let matched := matchedIdxs.filterMap (fun i => blkNodes[i]?)
+  let privatePrefix := if b.createdOperands.isEmpty && b.createdResults.isEmpty then pfx else pfx ++ "_body"
+  let spliced ← applyPropTransforms matched gm.propTransforms (remapNodesHygienic vmap privatePrefix body)
+  return replaceMatchedIndices blkNodes matchedIdxs (before ++ spliced ++ after)
 
 /-- Collect all illegal DAG subgraph matches in a block across all certified `GraphMorphism`s. -/
 private def collectMorphismMatchesInBlock (tgt : ConversionTarget) (valDom : ValueId → TermConstraint)
@@ -1006,17 +1001,6 @@ def substBoundaryResults (subst : List (ValueId × ValueId)) (b : CompositeBound
 -- ============================================================================
 -- Unified Three-Valued Co-Conversion Obligations (Call-Site / Region / Successor)
 -- ============================================================================
-
-/-- Three-valued domain agreement between a supplied value domain `dSup` and an expected
-    target domain `dExp`:
-    - `.reject`  when `meetTermC dSup dExp = none` (provably disjoint across all models);
-    - `.accept`  when `dSup ≠ .any` and `termCSubsumes dSup dExp` (every model of `dSup`
-      semantically satisfies `dExp`);
-    - `.unknown` otherwise (unconstrained `.any` or overlapping non-subsuming domains). -/
-def domainAgreementVerdict (dSup dExp : TermConstraint) : Verdict :=
-  if (meetTermC dSup dExp).isNone then .reject
-  else if dSup != .any && termCSubsumes dSup dExp then .accept
-  else .unknown
 
 /-- **Core Metatheorem (`domainAgreementVerdict_sound`)**:
     Two-sided semantic soundness of `domainAgreementVerdict`:
