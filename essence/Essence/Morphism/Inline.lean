@@ -1,4 +1,4 @@
-import Essence.Morphism.Binding
+import Essence.Morphism.Exit
 import Essence.Morphism.Legality
 
 /-! Inlining a graph-defined operation. A definition may carry the concrete SSA
@@ -8,7 +8,6 @@ namespace Essence.Inline
 
 abbrev Types := List (ValueId × Term)
 abbrev Registry := List (CompositeDef × Types)
-abbrev Failure := Verdict × String
 
 private structure Trace where
   types : Types
@@ -48,8 +47,12 @@ decreasing_by
   have h₃ := List.sizeOf_lt_of_mem child.property
   omega
 
-private def branchTo (schema : OpSchema) (id dst : String) (vs : List ValueId) : IRNode :=
-  { id, schema, operandVals := [vs], successors := [(dst, vs)] }
+private def branchTo (schema : OpSchema) (id dst : String) (vs : List ValueId) : M IRNode := do
+  let t : IRNode := { id, schema, operandVals := [vs], successors := [(dst, vs)] }
+  if schema.mechanisms.placement.returnLike then
+    throw (.reject, s!"return-like branch to {dst}")
+  liftM (checkTransfer t)
+  return t
 
 /-- Forward every return to one continuation, even when each exit returns a
     different SSA value. Entry arguments were substituted at the call site. -/
@@ -57,7 +60,7 @@ private def split (br : OpSchema) (tag : String) (body : IRRegion)
     (results : List ValueId) : M IRRegion := do
   let entry :: rest := body.blocks | throw (.reject, "empty CFG")
   let join := tag ++ "_join"
-  let start : IRBlock := { id := tag, nodes := [branchTo br (tag ++ "_enter") entry.id []] }
+  let start : IRBlock := { id := tag, nodes := [← branchTo br (tag ++ "_enter") entry.id []] }
   let blocks ← ({ entry with args := [] } :: rest).mapM fun b => do
     let some t := b.nodes.getLast? | throw (.reject, s!"empty block {b.id}")
     if !t.successors.isEmpty then return b
@@ -65,7 +68,8 @@ private def split (br : OpSchema) (tag : String) (body : IRRegion)
       throw (.unknown, s!"unsupported exit in {b.id}")
     if (nodeAllOperands t).length != results.length || !(nodeAllResults t).isEmpty then
       throw (.reject, s!"invalid return in {b.id}")
-    let exit := branchTo br t.id join (nodeAllOperands t)
+    liftM (checkTransfer t)
+    let exit ← branchTo br t.id join (nodeAllOperands t)
     return { b with nodes := b.nodes.dropLast ++ [exit] }
   return { body with blocks := start :: blocks ++ [{ id := join, args := results }] }
 
@@ -112,16 +116,12 @@ private def splice (branch : Option OpSchema) (base : String) (dest : RegionKind
     redirects, steps := s.steps + 1, types := extra ++ s.types
     verdict := Verdict.and s.verdict wf.verdict }
   if single then
-    let mut nodes := entry.nodes
-    if let some t := nodes.getLast? then
-      if t.schema.mechanisms.placement.returnLike then
-        if nodeAllOperands t != outputs || !t.successors.isEmpty || !(nodeAllResults t).isEmpty then
-          throw (.reject, s!"return binding mismatch on {name}")
-        nodes := nodes.dropLast
+    let nodes ← liftM (trim d entry.nodes)
     return { d.body with blocks := [{ id := tag, nodes := remapNodesHygienic bindings pfx nodes }] }
   if dest != .ssaCFG || d.body.kind != .ssaCFG then
     throw (.unknown, s!"CFG inlining requires an SSACFG region for {name}")
   let some br := branch | throw (.unknown, s!"missing branch schema for {name}")
+  liftM (dischargeCFGExits d)
   split br tag (remapRegionHygienic inputs pfx d.body) results
 
 /-- Acyclic definitions require at most the registry depth. Siblings do not

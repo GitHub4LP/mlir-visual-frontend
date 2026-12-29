@@ -47,6 +47,35 @@ def grouped(name, inputs, outputs, nodes=()):
     return g
 
 
+def transfer(name, successors=0):
+    sc = dict(declaration(name), results=[], successors=[
+        dict(name=f"edge{i}", argRange=f"edge{i}") for i in range(successors)])
+    if successors:
+        sc["operands"] = [dict(name="args", rangeVar="xs", variadicity="variadic")]
+    sc["mechanisms"]["placement"] = dict(returnLike=not successors, isTerminator=True)
+    return sc
+
+
+def cfg(name, nodes, inputs, outputs):
+    g = graph(name, nodes, inputs, outputs)
+    g["boundary"]["regionKind"] = g["body"]["kind"] = "ssaCFG"
+    return g
+
+
+def two_exits(left, right):
+    fork = dict(id="start", schema=transfer("fork", 2), operandVals=[["%x", "%x"]],
+                successors=[dict(blockId=b, args=["%x"]) for b in ("L", "R")])
+    body = cfg("choice", [fork], ["%x"], ["%l"])
+    body["body"]["blocks"] += [
+        dict(id="L", args=["%l"], nodes=[dict(id="left", schema=left, operandVals=[["%l"]])]),
+        dict(id="R", args=["%r"], nodes=[dict(id="right", schema=right, operandVals=[["%r"]])])]
+    return body
+
+
+def pinned(v):
+    return dict(core=[dict(kind="termSat", var=v, constraint=tc_eq_const(term_int(8)))], opaques=[])
+
+
 class TestBoundary(unittest.TestCase):
     kernel = EssenceKernel()
 
@@ -156,6 +185,84 @@ class TestBoundary(unittest.TestCase):
         self.assertEqual(len({"%a", *results}), 9)
         self.assertEqual(results[3::4], ["%b", "%c"])
         self.assertEqual([n["operandVals"][0][0] for n in nodes], ["%a", *results[:-1]])
+
+    def test_inline_exit_requires_the_same_witness(self):
+        def checked(v):
+            return dict(core=[], opaques=[dict(id="verify", termDeps=[v])])
+
+        def expand(producer, check):
+            op = dict(declaration("producer"), formula=producer)
+            end = dict(id="exit", schema=dict(transfer("ret"), formula=check), operandVals=[["%y"]])
+            body = cfg("wrap", [node("n", op, "%x", "%y"), end], ["%x"], ["%y"])
+            call = node("call", self.derive(body)["schema"], "%a", "%b")
+            return self.kernel.inline(graph("caller", [call], ["%a"], ["%b"]), [(body, [])], None)
+
+        self.assertEqual(expand(pinned("o"), pinned("i"))["pathVerdict"], "accept")
+        lost = expand(dict(core=[], opaques=[]), pinned("i"))
+        self.assertEqual(lost["pathVerdict"], "reject")
+        self.assertNotIn("host", lost)
+        # The verifier ID alone cannot equate checks on different SSA values.
+        same = expand(checked("o"), checked("i"))
+        self.assertEqual(same["pathVerdict"], "unknown")
+        hooks = self.derive(same["host"])["schema"]["formula"]["opaques"]
+        self.assertEqual([h["id"] for h in hooks], ["verify"])
+        different = expand(checked("i"), checked("i"))
+        self.assertEqual(different["pathVerdict"], "unknown")
+        self.assertIn("verify", different["error"])
+        self.assertNotIn("host", different)
+
+    def test_inline_checks_each_removed_and_inserted_transfer(self):
+        write = dict(kind="known", effects=[dict(kind="write", resource="pool", target=dict(kind="global"))])
+        for where in ("single", "right", "branch"):
+            for effects, expected in [(None, "accept"), (write, "reject"), (dict(kind="unknown"), "unknown")]:
+                with self.subTest(where=where, effects=effects):
+                    ret, branch = transfer("ret"), transfer("goto", 1)
+                    changed, keep = deepcopy(ret), declaration("keep")
+                    if effects:
+                        # The host already has the identical summary, masking a change in either direction.
+                        keep["mechanisms"]["effect"]["effects"] = effects
+                        target = branch if where == "branch" else changed
+                        target["mechanisms"]["effect"]["effects"] = effects
+                    if where == "single":
+                        end = dict(id="single", schema=changed, operandVals=[["%x"]])
+                        body = cfg("pass", [end], ["%x"], ["%x"])
+                    else:
+                        body = two_exits(ret, changed)
+                    call = node("site", self.derive(body)["schema"], "%y", "%b")
+                    tail = dict(id="tail", schema=ret, operandVals=[["%b"]])
+                    host = cfg("outer", [node("p", keep, "%a", "%y"), call, tail], ["%a"], ["%b"])
+                    report = self.kernel.inline(host, [(body, [])], branch)
+                    self.assertEqual(report["pathVerdict"], expected, report.get("error"))
+                    self.assertEqual("host" in report, effects is None)
+                    if effects:
+                        self.assertIn("goto" if where == "branch" else where, report["error"])
+
+    def test_exit_constraints_use_retained_cfg_evidence(self):
+        ret = transfer("ret")
+        right = dict(ret, formula=pinned("i"))
+        for source, expected in [("entry", "accept"), ("other exit", "reject"), ("none", "reject")]:
+            with self.subTest(source=source):
+                left = right if source == "other exit" else ret
+                body = two_exits(left, right)
+                if source == "entry":
+                    producer = dict(declaration("producer"), formula=pinned("o"))
+                    entry = body["body"]["blocks"][0]
+                    body["boundary"]["operands"][0]["vals"] = entry["args"] = ["%in"]
+                    entry["nodes"].insert(0, node("n", producer, "%in", "%x"))
+                call = node("site", self.derive(body)["schema"], "%a", "%b")
+                tail = dict(id="tail", schema=ret, operandVals=[["%b"]])
+                host = cfg("outer", [call, tail], ["%a"], ["%b"])
+                report = self.kernel.inline(host, [(body, [])], transfer("goto", 1))
+                self.assertEqual(report["pathVerdict"], expected, report.get("error"))
+                if expected == "accept":
+                    blocks = report["host"]["body"]["blocks"]
+                    self.assertEqual(blocks[-1]["args"], ["%b"])
+                    for b in blocks[-3:-1]:
+                        self.assertEqual(b["nodes"][-1]["successors"],
+                                         [dict(blockId=blocks[-1]["id"], args=b["args"])])
+                else:
+                    self.assertNotIn("host", report)
+                    self.assertIn("right", report["error"])
 
     def test_inline_keeps_private_verifier_arguments(self):
         op = declaration("checked")

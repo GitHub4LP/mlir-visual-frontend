@@ -40,6 +40,10 @@ namespace Essence
 #print axioms Inline.Renaming.formula
 #print axioms Inline.Realizes.push
 #print axioms Inline.pull
+#print axioms Inline.checkTransfer_sound
+#print axioms Inline.checkExits_restore
+#print axioms Inline.cfgExits_equiv
+#print axioms Inline.trim_sound
 #print axioms Inline.Splice.equiv
 #print axioms Inline.inferTypes_forced
 #print axioms Inline.run_checked
