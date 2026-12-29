@@ -179,7 +179,7 @@ private theorem FlatBlock.body (h : FlatBlock d ns keptNodes) :
     | none => rfl
     | some t => simp [(h.flat t (List.mem_of_getLast? last)).successors]
   simp [compositeInlinedFormula, regionFormula, IRRegion.forwardingFormula,
-    successorEscapeEdges, block, edges, blocksFormula, Formula.append, Formula.empty]
+    successorEdges, successorFacts, block, edges, blocksFormula, Formula.append, Formula.empty]
 
 private theorem ValueBoundary.call {k} (h : ValueBoundary d)
     (decl : n.schema = (deriveComposite d k).schema) (reg : n.regions = []) (succ : n.successors = []) :

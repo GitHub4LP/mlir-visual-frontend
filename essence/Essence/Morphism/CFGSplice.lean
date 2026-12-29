@@ -68,9 +68,10 @@ private theorem absent {a b : IRRegion} {dst vs} (sep : SeparateTargets a b)
 
 /-- Fusing the first block and resuming at the join changes neither side's
     branch bindings. This includes branches into and out of the caller block. -/
-theorem CFGSplice.connections (s : CFGSplice ctx n piece host) (e : ValueId × ValueId) :
-    e ∈ successorEscapeEdges host.body ↔ e ∈ successorEscapeEdges (ctx.plug [n]).body ∨
-      e ∈ successorEscapeEdges piece := by
+theorem CFGSplice.connections (s : CFGSplice ctx n piece host)
+    {project : SuccessorFlow → List ValueId → List α} (e : α) :
+    e ∈ successorFacts host.body project ↔ e ∈ successorFacts (ctx.plug [n]).body project ∨
+      e ∈ successorFacts piece project := by
   obtain ⟨tag, enter, mid, blocks, _, _, start, out⟩ := s.layout
   let join : IRBlock := ⟨tag ++ "_join", nodeAllResults n, ctx.postNodes⟩
   let tail : IRBlock := ⟨tag ++ "_join", nodeAllResults n, []⟩
@@ -140,17 +141,11 @@ theorem CFGSplice.escape_edges (s : CFGSplice ctx n piece host) (e : ValueId × 
       e ∈ successorEscapeEdges (ctx.plug [n]).body ∨
       e ∈ collectEscapeEdgesBlocks (ctx.plug []).body.blocks ∨ e ∈ collectEscapeEdgesRegion piece := by
   obtain ⟨tag, enter, mid, blocks, _, _, _, out⟩ := s.layout
-  simp only [collectEscapeEdgesRegion, List.mem_append, s.connections]
+  simp only [collectEscapeEdgesRegion, successorEscapeEdges, successorEdges, List.mem_append, s.connections]
   rw [out, blocks]
   simp only [BlockContext.plug, List.append_nil, BlockContext.escapeBlocks_append, collectEscapeEdgesBlocks,
     BlockContext.escapeNodes_append, List.mem_append, collectEscapeEdgesNodes]
   grind
-
-private theorem holdsForwarding (strict : Bool) (o : ExtOracle) (ρ : Env) (r : IRRegion) :
-    Holds strict o ρ r.forwardingFormula ↔
-      ∀ e ∈ successorEscapeEdges r, satConstraint ρ (forwardingEq e) := by
-  cases strict <;> simp only [Holds, IRRegion.forwardingFormula, Formula.Accepts, Formula.Rejects,
-    satCore, List.forall_mem_map] <;> simp [evalOpaques]
 
 /-- At one assignment, expansion factors into the original frame and the
     complete split fragment. This keeps every inserted branch constraint. -/
@@ -167,7 +162,10 @@ theorem CFGSplice.formula (s : CFGSplice ctx n piece host)
     simp only [CompositeDef.bindingFormula, s.returns, s.boundary, source, defs, links]
   have forward : Holds strict o ρ host.body.forwardingFormula ↔
       Holds strict o ρ (ctx.plug [n]).body.forwardingFormula ∧ Holds strict o ρ piece.forwardingFormula := by
-    simp only [holdsForwarding, s.connections, or_imp, forall_and]
+    simp only [holdsForwarding]
+    simp only [checksHold, IRRegion.forwardingFormula, successorEdges,
+      satCore, List.forall_mem_map, s.connections, or_imp, forall_and]
+    grind
   have ns : Holds strict o ρ (blocksFormula host.body.blocks) ↔
       Holds strict o ρ (blocksFormula (ctx.plug []).body.blocks) ∧ Holds strict o ρ (blocksFormula piece.blocks) := by
     rw [out, blocks]
@@ -236,8 +234,7 @@ theorem CFGSplice.dominates (s : CFGSplice ctx n piece host)
       x = ctx.blockId ∨ inside x := by
     obtain ⟨b, hb, rfl, he⟩ := edge
     have outer (old : b ∈ (ctx.plug [n]).body.blocks) : False := by
-      have succ : blockSuccIds b = b.forwarded.map Prod.fst := by
-        unfold blockSuccIds IRBlock.forwarded; cases blockTerminator? b <;> rfl
+      have succ : blockSuccIds b = b.forwarded.map Prod.fst := blockSuccIds_forwarded b
       rw [succ] at he
       obtain ⟨⟨dst, vs⟩, mem, rfl⟩ := List.mem_map.mp he
       obtain ⟨t, ht, eq⟩ := hy

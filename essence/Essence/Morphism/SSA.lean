@@ -145,7 +145,7 @@ theorem blocks (bs : List IRBlock) : substValsBlocks σ bs = bs.map (block σ) :
   | cons b bs ih => cases b; simp [substValsBlocks, block, ih]
 
 @[simp] theorem operands (n : IRNode) : nodeAllOperands (node σ n) = (nodeAllOperands n).map (redirected σ) := by
-  simp [nodeAllOperands, node, List.map_flatten, Function.comp_def]
+  simp [nodeAllOperands, node, List.map_flatten, Function.comp_def, SuccessorArgs.map]
 
 @[simp] theorem direct (ns : List IRNode) : nodesDirectResults (substValsNodes σ ns) = nodesDirectResults ns := by
   induction ns <;> simp [substValsNodes, nodesDirectResults, nodeAllResults, *]
@@ -529,9 +529,8 @@ private theorem targets (r : IRRegion) (n : IRNode) :
   congr 1
   funext p
   rcases p with ⟨id, vs⟩
-  simp only [List.find?_map, Function.comp_def, List.length_map]
-  change (match (r.blocks.find? (fun b => b.id == id)).map (block σ) with
-    | none => false | some b => vs.length == b.args.length) = _
+  simp only [List.find?_map, Function.comp_def, SuccessorArgs.fits, SuccessorArgs.map, List.length_map]
+  simp only [block]
   cases r.blocks.find? (fun b => b.id == id) <;> rfl
 
 theorem terminators (noTerm : Bool) (r : IRRegion) :
@@ -683,7 +682,7 @@ termination_by sizeOf bs
   | cons n ns =>
     have := n.sizeOf_regions_lt
     rw [substValsNodes, nilRegions, nilNodes]
-    simp [show redirected [] = id from rfl]
+    simp [show redirected [] = id from rfl, SuccessorArgs.map]
     cases n; rfl
 termination_by sizeOf ns
 

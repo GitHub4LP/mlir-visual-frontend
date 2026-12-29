@@ -185,7 +185,7 @@ theorem escapes_mono (ctx : BlockContext) {xs ys : List IRNode}
   induction hv with
   | seed h => exact .seed h
   | @step d s he _ ih =>
-    rw [ctx.escape_edges, ← ctx.forwarding_eq xs ys edges] at he
+    rw [ctx.escape_edges, successorEscapeEdges, successorEdges, ← ctx.forwarding_eq xs ys edges] at he
     rcases he with he | he
     · exact ih.follow (paths d s he) (fun e h => (ctx.escape_edges _ e).mpr (.inl h))
     · exact .step ((ctx.escape_edges _ _).mpr (.inr he)) ih

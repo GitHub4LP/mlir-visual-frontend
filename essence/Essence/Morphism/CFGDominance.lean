@@ -72,8 +72,7 @@ private theorem separate {a b : IRRegion} {x y : BlockId} (sep : SeparateTargets
     (e : CFGEdge a x y) (hb : Has b y) : False := by
   obtain ⟨src, hs, _, edge⟩ := e
   obtain ⟨dst, hd, rfl⟩ := hb
-  have eq : blockSuccIds src = src.forwarded.map Prod.fst := by
-    unfold blockSuccIds IRBlock.forwarded; cases blockTerminator? src <;> rfl
+  have eq := blockSuccIds_forwarded src
   rw [eq] at edge
   obtain ⟨⟨k, vs⟩, h, he⟩ := List.mem_map.mp edge
   exact sep k vs (List.mem_flatMap.mpr ⟨_, hs, h⟩) dst hd he.symm

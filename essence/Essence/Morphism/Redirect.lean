@@ -107,7 +107,7 @@ theorem regionEffects (r : IRRegion) :
     collectEscapeEdgesRegion (substValsRegion σ r) =
       (collectEscapeEdgesRegion r).map (Prod.map id (redirected σ)) := by
   obtain ⟨e, spec, edges⟩ := blockEffects r.blocks
-  simp only [effectiveEffectsRegion, effectiveSpecRegion, collectEscapeEdgesRegion, successors, List.map_append]
+  simp only [effectiveEffectsRegion, effectiveSpecRegion, collectEscapeEdgesRegion, successorEscapeEdges, successors, List.map_append]
   simp only [substValsRegion, spec, edges, e, and_self]
 termination_by sizeOf r
 

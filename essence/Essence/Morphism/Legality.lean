@@ -33,7 +33,6 @@ def collectAllValsInNodes : List IRNode → List ValueId
   | n :: ns =>
       have := n.sizeOf_regions_lt
       nodeAllOperands n ++ nodeAllResults n ++
-      (n.successors.foldl (fun acc (_, vs) => acc ++ vs) []) ++
       collectAllValsInRegions n.regions ++ collectAllValsInNodes ns
 termination_by ns => sizeOf ns
 
@@ -1182,10 +1181,8 @@ def regionOpCoConvVerdictNode (valDom : ValueId → TermConstraint) (n : IRNode)
                   Verdict.all ((yVals.zip parentRes).map fun (yv, rv) =>
                     domainAgreementVerdict (valDom yv) (valDom rv))))
 
-/-- Check one CFG block's successor co-conversion obligation in `r`:
-    every outgoing successor edge `(targetBid, fwdVals)` of the block's terminator must
-    resolve to a target block `tb ∈ r.blocks` with `fwdVals.length = tb.args.length` and
-    agreeing `(valDom fv, valDom ba)` across all forwarded values. -/
+/-- Resolve the destination even when forwarding is unknown. A known
+    produced prefix contributes to arity but has no source operand. -/
 def successorCoConvVerdictBlock (r : IRRegion) (valDom : ValueId → TermConstraint)
     (b : IRBlock) : Verdict :=
   match r.kind with
@@ -1198,16 +1195,14 @@ def successorCoConvVerdictBlock (r : IRRegion) (valDom : ValueId → TermConstra
             match r.blocks.find? (fun tb => tb.id == targetBid) with
             | none => .reject
             | some tb =>
-                if fwdVals.length != tb.args.length then .reject
+                if !fwdVals.fits tb.args.length then .reject
+                else if fwdVals.mode != .exact then .unknown
                 else
-                  Verdict.all ((fwdVals.zip tb.args).map fun (fv, ba) =>
+                  Verdict.all ((fwdVals.values.zip (tb.args.drop fwdVals.produced)).map fun (fv, ba) =>
                     domainAgreementVerdict (valDom fv) (valDom ba)))
 
-/-- **Core Metatheorem (`successorCoConvVerdictBlock_accept_sound`)**:
-    In an `ssaCFG` region, whenever `successorCoConvVerdictBlock r valDom b = .accept` and
-    `blockTerminator? b = some term`, EVERY successor edge `(targetBid, fwdVals)` resolves to
-    a block `tb ∈ r.blocks` with `fwdVals.length = tb.args.length` AND for every paired
-    `(fv, ba)`, every model of `valDom fv` semantically satisfies `valDom ba`! -/
+/-- Acceptance entails a resolved mapping with the right total arity and
+    semantic domain inclusion for each explicitly forwarded argument. -/
 theorem successorCoConvVerdictBlock_accept_sound (r : IRRegion)
     (valDom : ValueId → TermConstraint) (b : IRBlock) (term : IRNode)
     (hcfg : r.kind = .ssaCFG)
@@ -1215,8 +1210,8 @@ theorem successorCoConvVerdictBlock_accept_sound (r : IRRegion)
     (hacc : successorCoConvVerdictBlock r valDom b = .accept) :
     ∀ edge ∈ term.successors,
       ∃ tb, r.blocks.find? (fun x => x.id == edge.1) = some tb ∧
-        edge.2.length = tb.args.length ∧
-        ∀ p ∈ edge.2.zip tb.args,
+        edge.2.mode = .exact ∧ edge.2.produced + edge.2.values.length = tb.args.length ∧
+        ∀ p ∈ edge.2.values.zip (tb.args.drop edge.2.produced),
           ∀ ρ t, satTermC ρ t (valDom p.1) → satTermC ρ t (valDom p.2) := by
   intro edge hedge
   unfold successorCoConvVerdictBlock at hacc
@@ -1232,9 +1227,13 @@ theorem successorCoConvVerdictBlock_accept_sound (r : IRRegion)
       split at h1
       · cases h1
       · rename_i hlen
-        simp only [bne_iff_ne, Decidable.not_not] at hlen
+        split at h1
+        · cases h1
+        rename_i mode
+        simp only [bne_iff_ne, Decidable.not_not] at mode
+        simp [SuccessorArgs.fits, mode] at hlen
         rw [Verdict.all_accept_iff] at h1
-        refine ⟨tb, rfl, hlen, ?_⟩
+        refine ⟨tb, rfl, mode, hlen, ?_⟩
         intro p hp ρ t hsat
         have hpV := h1 _ (List.mem_map.mpr ⟨p, hp, rfl⟩)
         exact (domainAgreementVerdict_sound (valDom p.1) (valDom p.2)).1 hpV ρ t hsat

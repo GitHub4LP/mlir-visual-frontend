@@ -11,13 +11,12 @@ private theorem destination {a b : ValueId} (h : (a, b) ∈ successorEscapeEdges
     ∃ src ∈ r.blocks, ∃ dst ∈ r.blocks, dst.id ∈ blockSuccIds src ∧ a ∈ dst.args := by
   obtain ⟨src, hs, h⟩ := List.mem_flatMap.mp h
   obtain ⟨⟨bid, vs⟩, he, pair⟩ := List.mem_flatMap.mp h
-  have ha := (List.of_mem_zip pair).1
+  have ha := SuccessorFlow.destination pair
   cases found : r.blocks.find? (·.id == bid) with
   | none => simp [found] at ha
   | some dst =>
     have eq : dst.id = bid := by simpa using List.find?_some found
-    have succ : blockSuccIds src = src.forwarded.map Prod.fst := by
-      unfold blockSuccIds IRBlock.forwarded; cases blockTerminator? src <;> rfl
+    have succ : blockSuccIds src = src.forwarded.map Prod.fst := blockSuccIds_forwarded src
     exact ⟨src, hs, dst, List.mem_of_find?_eq_some found,
       by rw [succ]; exact List.mem_map.mpr ⟨_, he, eq.symm⟩, by simpa [found] using ha⟩
 
@@ -50,7 +49,7 @@ mutual
 private theorem mapRegion (r : IRRegion) : Mapped m p (regionAllDefined r)
     (collectEscapeEdgesRegion r) (collectEscapeEdgesRegion (remapRegionHygienic m p r)) := by
   obtain ⟨eq, defs⟩ := mapBlocks r.blocks
-  rw [Mapped, collectEscapeEdgesRegion, collectEscapeEdgesRegion, regionAllDefined, renamedEdges,
+  rw [Mapped, collectEscapeEdgesRegion, collectEscapeEdgesRegion, regionAllDefined, successorEscapeEdges, renamedEdges,
     List.map_append]
   refine ⟨by rw [remapRegionHygienic]; exact congrArg (_ ++ ·) eq, ?_⟩
   intro a b h
@@ -123,7 +122,7 @@ private theorem unbound (p : String) (unique : d.unambiguousInputs = true)
     simpa only [List.flatMap_def] using inputKey bind h
   rw [collectEscapeEdgesRegion] at edge
   cases bs : d.body.blocks with
-  | nil => simp [successorEscapeEdges, bs, collectEscapeEdgesBlocks] at edge
+  | nil => simp [successorEscapeEdges, successorEdges, successorFacts, bs, collectEscapeEdgesBlocks] at edge
   | cons b rest =>
     simp only [CompositeDef.unambiguousInputs, bs, List.all_eq_true, Bool.and_eq_true] at unique
     have free : x ∉ nodesAllDefined b.nodes ++ blocksAllDefined rest := by
@@ -152,8 +151,8 @@ theorem splitCFG_escape_edges (kind : r.kind = .ssaCFG) (many : r.blocks.length 
     (x, y) ∈ collectEscapeEdgesRegion piece ↔
       (∃ a b, (a, b) ∈ collectEscapeEdgesRegion r ∧ f a = x ∧ f b = y) ∨
       ∃ row ∈ r.returnRows, ∃ v, (x, v) ∈ results.zip row ∧ f v = y := by
-  have cfg := (splitCFG_connections kind many entry ok).2
-  simp only [collectEscapeEdgesRegion, splitCFG_blocks ok, List.mem_append, cfg,
+  have cfg := (splitCFG_connections .escape kind many entry ok).2
+  simp only [collectEscapeEdgesRegion, successorEscapeEdges, splitCFG_blocks ok, List.mem_append, cfg,
     remapRegionHygienic, (mapBlocks m (tag ++ "_body") r.blocks).1,
     List.zip_map_right, List.mem_map, Prod.exists, Prod.map, Prod.mk.injEq, id_eq]
   grind

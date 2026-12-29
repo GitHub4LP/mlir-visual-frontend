@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import unittest
+from unittest.mock import patch
 from typing import Dict, List
 
 import mlir.ir as ir
@@ -168,6 +169,51 @@ module {
             ctx.allow_unregistered_dialects = True
             reparsed = ir.Module.parse(emitted)
             self.assertIn("cf.cond_br", str(reparsed))
+
+    def test_native_successor_ranges_and_missing_interface(self):
+        from mlir_ir_bridge import read_edges
+        from test_mlir_oracle import mlir_cpp_verifies
+
+        self.assertIsNotNone(read_edges, "Build the adapter with python bridge/successors.py")
+        cast = self.schemas["builtin.unrealized_conversion_cast"]
+        target = dict(mode="partial", legalDialects=["cf", "func"])
+        for count in (1, 2, 3):
+            cases = ", ".join((str(i) if i else "default") + f": ^b{i}(%a{i} : i32)" for i in range(count))
+            blocks = " ".join(f"^b{i}(%r{i}: i32): return %r{i} : i32" for i in range(count))
+            src = ("module { func.func @probe(%i: i32, %a0: i32, %a1: i32, %a2: i32) -> i32 { "
+                   f"cf.switch %i : i32, [{cases}] {blocks} }} }}")
+            ok, err = mlir_cpp_verifies(src)
+            self.assertTrue(ok, err)
+            for reader in (read_edges, None):
+                with self.subTest(count=count, native=bool(reader)), patch("mlir_ir_bridge.read_edges", reader):
+                    comp, types, status = parse_mlir_with_status(src, self.schemas)
+                    self.assertEqual(status["silentDrops"], 0)
+                    term = comp["body"]["blocks"][0]["nodes"][0]
+                    self.assertTrue(term["schema"]["mechanisms"]["segment"]["nestedOperandSegments"])
+                    d = self.kernel.derive(comp)
+                    self.assertTrue(d["wellFormed"], d["wfDiagnostics"])
+                    self.assertFalse(d["unsat"])
+                    self.assertEqual(d["wfVerdict"], "unknown")
+                    aliases = d["schema"]["mechanisms"]["effect"]["aliasing"]
+                    self.assertEqual({a["operandSlot"] for a in aliases}, set(range(1 if reader else 0, count + 1)))
+                    linked = {i for i in range(4) if _has_eq(d["interPortEqs"], f"ext:arg{i}", "ext:res0")}
+                    self.assertEqual(linked, set(range(1, count + 1)) if reader else set())
+                    hooks = [o for o in d["schema"]["formula"]["opaques"] if "getSuccessorOperands" in o["id"]]
+                    self.assertEqual(len(hooks), 1 if reader else count)
+                    if not reader:
+                        self.assertEqual(len({o["id"] for o in hooks}), count)
+                        self.assertTrue(all(len(o["termDeps"]) == count + 2 for o in hooks))
+                    rep = self.kernel.dialect_convert(comp, target, [], cast, value_types=types)
+                    self.assertEqual(rep["coConversion"]["successorVerdict"], "accept" if reader else "unknown")
+                    self.assertEqual(rep["contractVerdict"], "unknown")
+                    if reader:
+                        # Earlier imports attached the mapping hook to speculative trailing groups.
+                        for edge in term["successors"]:
+                            del edge["mode"]
+                            edge["args"] = ["%v0"]
+                        legacy = self.kernel.derive(comp)
+                        self.assertEqual(legacy["wfVerdict"], "unknown")
+                        self.assertFalse(legacy["interPortEqs"])
 
     def test_03_real_mlir_scf_if_local_alloc_and_subview_escape(self) -> None:
         """Real .mlir scf.if with local memref.alloc -> NoMemoryEffect;

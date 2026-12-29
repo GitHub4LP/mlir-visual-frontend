@@ -18,6 +18,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import mlir.ir as ir
 
+from successors import read_edges
+
 from ods_to_essence import (
     EssenceKernel,
     _extract_schema_audit_inputs,
@@ -675,24 +677,43 @@ class _IRLowerer:
         out_succs: List[Dict[str, Any]] = []
         succ_list = list(op.successors)
         if succ_list:
-            # Python exposes successor blocks but not getSuccessorOperands.
-            # Trailing groups are provisional. The hook can produce arguments internally.
-            n_succ = len(succ_list)
-            succ_arg_slots = operand_vals[-n_succ:] if len(operand_vals) >= n_succ else [[] for _ in succ_list]
+            rows = read_edges(op._CAPIPtr) if read_edges else None
+            inventory = schema.get("_importInventory", {})
+            exact = inventory.get("sourceName") == op_name and inventory.get("successorTypeEquality") is True
+            if rows is not None and len(rows) != len(succ_list):
+                raise ValueError(f"{op_name}: interface successor count mismatch")
             for si, sb in enumerate(succ_list):
-                bid = block_ids.get(sb, f"ext_bb{si}")
-                out_succs.append({"blockId": bid, "args": succ_arg_slots[si]})
-            if any(s.arguments for s in succ_list) or any(succ_arg_slots):
-                hook = "BranchOpInterface.getSuccessorOperands"
-                self.import_events.append(dict(kind="opaque_interface_body", op=op_name, nodeId=nid, hook=hook))
-                formula = schema.get("formula", {})
-                ranges = [s["rangeVar"] for s in schema["operands"]] + [s["argRange"] for s in schema["successors"]]
-                obligation = dict(id=f"ir.{hook}:{op_name}", termDeps=[], intDeps=[], rangeDeps=ranges)
-                query = dict(kind="interface", dialect=schema["dialect"], name=schema["name"],
-                             id="mlir::BranchOpInterface", method="getSuccessorOperands")
-                schema = {**schema, "dependencies": [*schema.get("dependencies", []), query],
-                          "formula": {**formula, "opaques": [*formula.get("opaques", []), obligation]}}
-        if schema.get("formula", {}).get("opaques"):
+                edge = dict(blockId=block_ids.get(sb, f"ext_bb{si}"), args=[], mode="unresolved")
+                if rows is not None:
+                    produced, start, size = rows[si]
+                    if start + size > len(flat_opnds):
+                        raise ValueError(f"{op_name}: invalid successor operand range")
+                    edge.update(args=flat_opnds[start:start + size], produced=produced,
+                                mode="exact" if exact or not size else "compatible")
+                    if size:
+                        edge["operandStart"] = start
+                out_succs.append(edge)
+            # The observed mapping is for this instance. Keep the dependency on the
+            # native method when the graph is abstracted or instantiated again.
+            if rows is None or any(s.arguments for s in succ_list) or any(e["args"] for e in out_succs):
+                methods = ["getSuccessorOperands"]
+                if any(e["mode"] == "compatible" for e in out_succs):
+                    methods.append("areTypesCompatible")
+                deps = list(schema.get("dependencies", []))
+                for method in methods:
+                    self.import_events.append(dict(kind="opaque_interface_body", op=op_name, nodeId=nid,
+                                                   hook=f"BranchOpInterface.{method}", instanceMapping=rows is not None))
+                    deps.append(dict(kind="interface", dialect=schema["dialect"], name=schema["name"],
+                                     id="mlir::BranchOpInterface", method=method))
+                schema = {**schema, "dependencies": deps}
+                # Lean binds missing mappings and custom compatibility to the actual source and target values.
+                if rows is not None:
+                    formula = schema.get("formula", {})
+                    ranges = [s["rangeVar"] for s in schema["operands"]] + [s["argRange"] for s in schema["successors"]]
+                    obligation = dict(id=f"ir.BranchOpInterface.getSuccessorOperands:{op_name}",
+                                      termDeps=[], intDeps=[], rangeDeps=ranges)
+                    schema["formula"] = {**formula, "opaques": [*formula.get("opaques", []), obligation]}
+        if schema.get("formula", {}).get("opaques") or any(e["mode"] != "exact" for e in out_succs):
             self.opaque_nodes += 1
         self._account(nid, "Successors", [block_ids.get(b) for b in succ_list], [s["blockId"] for s in out_succs])
 

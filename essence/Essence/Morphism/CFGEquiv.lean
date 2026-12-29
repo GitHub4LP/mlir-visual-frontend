@@ -94,7 +94,8 @@ private theorem push (bound : n.BoundTo d ρ η) (frame : Holds strict o ρ (ctx
     ⟨edges.core, by rw [types]; exact (returnBindings_iff ..).mp rows⟩
   simp only [branchFrame, Holds.append]
   exact ⟨γ, ext, (Holds.congr (Formula.congr_support _ o hf)).mp frame,
-    (Holds.congr (maps.flat_formula s.flat o)).mpr kept, Holds.of_accepts ⟨forward, rfl⟩⟩
+    (Holds.congr (maps.flat_formula s.flat o)).mpr kept, (holdsForwarding ..).mpr ⟨forward,
+      (splitCFG_checks s.kind s.many s.entry s.split maps.values strict o).mpr ((holdsForwarding ..).mp edges).2⟩⟩
 
 /-- The representative row recovers the old result types without assuming
     the call is bound. Every other exit must agree with this same row. -/
@@ -125,7 +126,8 @@ private theorem pull (frame : Holds strict o ρ (branchFrame ctx n d m tag piece
   have site := s.boundary.attach s.decl s.regions s.successors names bound fits o
   have retained : Holds strict o η (cfgFrame d (partitionExits d.body.blocks).1) :=
     Holds.append.mpr ⟨Holds.append.mpr ⟨(Holds.congr (Formula.congr_support _ o fixed)).mp nodes,
-      Holds.of_accepts ⟨old, rfl⟩⟩, Holds.of_accepts (s.boundary.bindings fits ret o)⟩
+      (holdsForwarding ..).mpr ⟨old, (splitCFG_checks s.kind s.many s.entry s.split vals strict o).mp
+        ((holdsForwarding ..).mp edges).2⟩⟩, Holds.of_accepts (s.boundary.bindings fits ret o)⟩
   obtain ⟨ζ, obs, full⟩ := retained.transport (cfgExits_equiv d s.exits).symm
   have publicVars : Env.agreeOnExt d.extVars η ζ := ⟨fun v hv => obs.1 v (List.mem_append_left _ hv), obs.2⟩
   have result := n.bound_groups s.decl s.shape (agree bound.1 publicVars)

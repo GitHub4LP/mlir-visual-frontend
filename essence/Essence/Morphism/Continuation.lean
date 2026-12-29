@@ -6,7 +6,7 @@ import Essence.Morphism.Exit
 namespace Essence.Inline
 
 private def branchNode (schema : OpSchema) (id dst : String) (vs : List ValueId) : IRNode :=
-  { id, schema, operandVals := [vs], successors := [(dst, vs)] }
+  { id, schema, operandVals := [vs], successors := [(dst, { values := vs })] }
 
 private def branchTo (schema : OpSchema) (id dst : String) (vs : List ValueId) : Except Failure IRNode := do
   let t := branchNode schema id dst vs
@@ -65,7 +65,7 @@ private theorem route_ok (h : route br join arity b = .ok c) :
     c.nodes = (partitionBlock b.nodes).1 ++ (partitionBlock b.nodes).2.map (toJoin br join) ∧
     collectEscapeEdgesNodes c.nodes = collectEscapeEdgesNodes b.nodes ∧
     c.id = b.id ∧ c.args = b.args ∧
-    c.forwarded = b.forwarded ++ b.returned?.toList.map (join, ·) ∧
+    c.forwarded = b.forwarded ++ b.returned?.toList.map (fun vs => (join, { values := vs })) ∧
     (∀ vs ∈ b.returned?, vs.length = arity) ∧ c.returned? = none := by
   unfold route at h
   split at h <;> try contradiction
@@ -110,7 +110,7 @@ private theorem routes {bs cs} (h : List.mapM (route br join arity) bs = .ok cs)
     collectEscapeEdgesBlocks cs = collectEscapeEdgesBlocks bs ∧
     cs.filterMap IRBlock.returned? = [] ∧ ports cs = ports bs ∧
     (∀ row ∈ bs.filterMap IRBlock.returned?, row.length = arity) ∧
-    ∀ e, e ∈ wires cs ↔ e ∈ wires bs ∨ ∃ row ∈ bs.filterMap IRBlock.returned?, e = (join, row) := by
+    ∀ e, e ∈ wires cs ↔ e ∈ wires bs ∨ ∃ row ∈ bs.filterMap IRBlock.returned?, e = (join, { values := row }) := by
   induction bs generalizing cs with
   | nil => cases h; simp [ports, wires]
   | cons b bs ih =>
@@ -138,8 +138,8 @@ private theorem shape {entry rest} (bs : r.blocks = entry :: rest)
     collectEscapeEdgesBlocks out.blocks = collectEscapeEdgesBlocks r.blocks ∧
     ports out.blocks = (tag, []) :: (entry.id, []) :: ports rest ++ [(tag ++ "_join", results)] ∧
     (∀ row ∈ r.blocks.filterMap IRBlock.returned?, row.length = results.length) ∧
-    ∀ e, e ∈ wires out.blocks ↔ e = (entry.id, []) ∨ e ∈ wires r.blocks ∨
-      ∃ row ∈ r.blocks.filterMap IRBlock.returned?, e = (tag ++ "_join", row) := by
+    ∀ e, e ∈ wires out.blocks ↔ e = (entry.id, {}) ∨ e ∈ wires r.blocks ∨
+      ∃ row ∈ r.blocks.filterMap IRBlock.returned?, e = (tag ++ "_join", { values := row }) := by
   simp only [splitCFG, bs, bind, Except.bind, pure, Except.pure] at ok
   split at ok <;> try contradiction
   rename_i enter he
@@ -148,7 +148,7 @@ private theorem shape {entry rest} (bs : r.blocks = entry :: rest)
   cases ok
   obtain ⟨same, closed, p, len, edges⟩ := routes hcs
   have args : ports cs = (entry.id, []) :: ports rest := p
-  have start : (IRBlock.mk tag [] [enter]).forwarded = [(entry.id, [])] := by
+  have start : (IRBlock.mk tag [] [enter]).forwarded = [(entry.id, {})] := by
     simp [IRBlock.forwarded, blockTerminator?, (branch_ok he).1, branchNode]
   have last : (IRBlock.mk (tag ++ "_join") results []).forwarded = [] := rfl
   refine ⟨⟨enter, cs, rfl, (branch_ok he).2, closed⟩, ?_, ?_, by rw [bs]; exact len, ?_⟩
@@ -162,7 +162,7 @@ private theorem shape {entry rest} (bs : r.blocks = entry :: rest)
     rw [args]
   · intro edge
     have e : edge ∈ wires cs ↔ edge ∈ wires r.blocks ∨
-        ∃ row ∈ r.blocks.filterMap IRBlock.returned?, edge = (tag ++ "_join", row) := by
+        ∃ row ∈ r.blocks.filterMap IRBlock.returned?, edge = (tag ++ "_join", { values := row }) := by
       rw [bs]; exact edges edge
     simp [wires, start, last] at e ⊢
     rw [e]
@@ -175,9 +175,9 @@ theorem splitCFG_blocks (ok : splitCFG br tag r results = .ok out) :
   | nil => simp [splitCFG, bs] at ok
   | cons _ _ => rw [← bs]; exact (shape bs ok).2.1
 
-theorem CFG.edges (r : IRRegion) (e : ValueId × ValueId) :
-    e ∈ successorEscapeEdges r ↔ ∃ dst vs, (dst, vs) ∈ wires r.blocks ∧
-      e ∈ (((ports r.blocks).lookup dst).getD []).zip vs := by
+theorem CFG.edges {project : SuccessorFlow → List ValueId → List α} (r : IRRegion) (e : α) :
+    e ∈ successorFacts r project ↔ ∃ dst vs, (dst, vs) ∈ wires r.blocks ∧
+      e ∈ project vs (((ports r.blocks).lookup dst).getD []) := by
   have eq (bs : List IRBlock) (dst : String) : (ports bs).lookup dst =
       (bs.find? (·.id == dst)).map (·.args) := by
     induction bs with
@@ -185,19 +185,20 @@ theorem CFG.edges (r : IRRegion) (e : ValueId × ValueId) :
     | cons b bs ih =>
       simp only [ports, List.map_cons, List.lookup_cons, List.find?_cons] at ih ⊢
       split <;> split <;> simp_all <;> grind
-  simp only [eq, successorEscapeEdges, wires, List.mem_flatMap, Prod.exists]
+  simp only [eq, successorFacts, wires, List.mem_flatMap, Prod.exists]
   grind
 
 /-- Splitting contributes precisely the positional edges of the continuation.
     The new entry has no arguments. No original branch may reenter it. -/
-private theorem splitCFG_edges {entry rest} (bs : r.blocks = entry :: rest)
+private theorem splitCFG_edges (project : SuccessorFlow → List ValueId → List α)
+    (empty : ∀ args, project {} args = []) {entry rest} (bs : r.blocks = entry :: rest)
     (fresh : ∀ b ∈ r.blocks, b.id ≠ tag ++ "_join")
     (targets : ∀ dst vs, (dst, vs) ∈ wires r.blocks →
       dst ≠ tag ∧ dst ≠ tag ++ "_join" ∧ dst ≠ entry.id)
     (ok : splitCFG br tag r results = .ok out) :
     (∀ row ∈ r.blocks.filterMap IRBlock.returned?, row.length = results.length) ∧
-    ∀ e, e ∈ successorEscapeEdges out ↔ e ∈ successorEscapeEdges r ∨
-      ∃ row ∈ r.blocks.filterMap IRBlock.returned?, e ∈ results.zip row := by
+    ∀ e, e ∈ successorFacts out project ↔ e ∈ successorFacts r project ∨
+      ∃ row ∈ r.blocks.filterMap IRBlock.returned?, e ∈ project { values := row } results := by
   obtain ⟨_, _, layout, len, routes⟩ := shape bs ok
   have absent : (ports r.blocks).lookup (tag ++ "_join") = none := by
     simp [List.lookup_eq_none_iff, ports]
@@ -223,12 +224,12 @@ private theorem splitCFG_edges {entry rest} (bs : r.blocks = entry :: rest)
   constructor
   · rintro ⟨dst, vs, he, mem⟩
     rcases (routes _).mp he with eq | h | ⟨row, hr, eq⟩
-    · cases eq; simp at mem
+    · cases eq; simp [empty] at mem
     · rw [old _ _ h] at mem; exact .inl ⟨_, _, h, mem⟩
     · cases eq; rw [join] at mem; exact .inr ⟨_, hr, mem⟩
   · rintro (⟨dst, vs, h, mem⟩ | ⟨row, hr, mem⟩)
     · exact ⟨dst, vs, (routes _).mpr (.inr (.inl h)), by rwa [old _ _ h]⟩
-    · exact ⟨_, _, (routes _).mpr (.inr (.inr ⟨row, hr, rfl⟩)), by rwa [join]⟩
+    · exact ⟨_, _, (routes _).mpr (.inr (.inr ⟨row, hr, rfl⟩)), by rw [join]; exact mem⟩
 
 variable (m : SSAMap) (p : String)
 
@@ -244,13 +245,17 @@ private theorem renamedBlocks (r : IRRegion) : (remapRegionHygienic m p r).block
   | cons b bs ih => cases b; simp [remapBlocksHygienic, renamedBlock, ih]
 
 private theorem renamedTransfers (b : IRBlock) :
-    (renamedBlock m p b).forwarded = b.forwarded.map (Prod.map (p ++ "_" ++ ·) (List.map (mapHygienicVal m p))) ∧
+    (renamedBlock m p b).forwarded = b.forwarded.map (Prod.map (p ++ "_" ++ ·) (·.map (mapHygienicVal m p))) ∧
     (renamedBlock m p b).returned? = b.returned?.map (List.map (mapHygienicVal m p)) := by
   simp only [IRBlock.forwarded, IRBlock.returned?, blockTerminator?, renamedBlock, renamedNodes, List.getLast?_map]
   cases b.nodes.getLast? with
   | none => exact ⟨rfl, rfl⟩
   | some t =>
-    refine ⟨rfl, ?_⟩
+    constructor
+    · simp only [Option.map_some, rename, List.zipIdx_map, List.map_map, Function.comp_def]
+      apply List.map_congr_left
+      intro e _
+      simp [Prod.map, SuccessorFlow.map, SuccessorArgs.map] <;> split <;> simp
     cases a : t.schema.mechanisms.placement.returnLike <;> cases b : t.successors <;>
       simp [rename, guard, a, b, List.map_flatten] <;> rfl
 
@@ -280,10 +285,11 @@ theorem renamedYields (r : IRRegion) :
     cases h : t.schema.mechanisms.flow.isRegionBranchTerminator <;>
       simp [rename, guard, h, List.map_flatten] <;> rfl
 
-theorem renamedEdges (r : IRRegion) :
-    successorEscapeEdges (remapRegionHygienic m p r) = (successorEscapeEdges r).map
-      (Prod.map (mapHygienicVal m p) (mapHygienicVal m p)) := by
-  simp only [successorEscapeEdges, renamedBlocks, List.flatMap_map, List.map_flatMap,
+private theorem renamedFacts (r : IRRegion) (project : SuccessorFlow → List ValueId → List α)
+    (push : α → α) (law : ∀ (s : SuccessorFlow) (args : List ValueId),
+      project (s.map (mapHygienicVal m p)) (args.map (mapHygienicVal m p)) = (project s args).map push) :
+    successorFacts (remapRegionHygienic m p r) project = (successorFacts r project).map push := by
+  simp only [successorFacts, renamedBlocks, List.flatMap_map, List.map_flatMap,
     (renamedTransfers m p _).1, List.find?_map, Option.map_map, Function.comp_def, Prod.map]
   congr 1
   funext b
@@ -292,7 +298,14 @@ theorem renamedEdges (r : IRRegion) :
   have eq (x : IRBlock) : ((renamedBlock m p x).id == p ++ "_" ++ e.1) = (x.id == e.1) := by
     apply Bool.eq_iff_iff.mpr; simp [renamedBlock]
   simp only [eq]
-  cases r.blocks.find? (·.id == e.1) <;> simp [renamedBlock, List.zip_map]
+  cases r.blocks.find? (·.id == e.1) with
+  | none => simpa using law e.2 []
+  | some t => exact law e.2 t.args
+
+theorem renamedEdges {use : EdgeUse} (r : IRRegion) :
+    successorEdges (remapRegionHygienic m p r) use = (successorEdges r use).map
+      (Prod.map (mapHygienicVal m p) (mapHygienicVal m p)) :=
+  renamedFacts m p r (·.pairs use) _ fun s args => s.pairs_map use args _ _
 
 private theorem distinct (tag b : String) :
     (tag ++ "_body" ++ "_" ++ b) ≠ tag ∧ (tag ++ "_body" ++ "_" ++ b) ≠ tag ++ "_join" := by
@@ -318,17 +331,17 @@ theorem entry_not_target {first rest} (bs : r.blocks = first :: rest)
   have : b.id ∈ blockPreds r first.id := List.mem_map.mpr ⟨b, List.mem_filter.mpr ⟨hb, by simpa using bad⟩, rfl⟩
   simp [nil] at this
 
-/-- The actual SSA-renamed split has exactly the original CFG connections
-    and the new continuation inputs. This also characterizes the backward
-    escape edges from the fresh continuation to every returned value. -/
-theorem splitCFG_connections (kind : r.kind = .ssaCFG) (many : r.blocks.length > 1)
-    (entry : entryBlockHasNoPreds r = true)
+private theorem splitFacts (project : SuccessorFlow → List ValueId → List α)
+    (empty : ∀ args, project {} args = []) (push : α → α)
+    (law : ∀ (s : SuccessorFlow) (args : List ValueId),
+      let f := mapHygienicVal m (tag ++ "_body")
+      project (s.map f) (args.map f) = (project s args).map push)
+    (kind : r.kind = .ssaCFG) (many : r.blocks.length > 1) (entry : entryBlockHasNoPreds r = true)
     (ok : splitCFG br tag (remapRegionHygienic m (tag ++ "_body") r) results = .ok out) :
     let f := mapHygienicVal m (tag ++ "_body")
     (∀ row ∈ r.returnRows, row.length = results.length) ∧
-    ∀ e, e ∈ successorEscapeEdges out ↔
-      e ∈ (successorEscapeEdges r).map (Prod.map f f) ∨
-      ∃ row ∈ r.returnRows, e ∈ results.zip (row.map f) := by
+    ∀ e, e ∈ successorFacts out project ↔ e ∈ (successorFacts r project).map push ∨
+      ∃ row ∈ r.returnRows, e ∈ project { values := row.map f } results := by
   let p := tag ++ "_body"
   let body := remapRegionHygienic m p r
   obtain ⟨first, rest, bs⟩ := List.exists_cons_of_ne_nil (show r.blocks ≠ [] by
@@ -348,20 +361,65 @@ theorem splitCFG_connections (kind : r.kind = .ssaCFG) (many : r.blocks.length >
     cases eq
     refine ⟨(distinct tag id).1, (distinct tag id).2, ?_⟩
     have no := entry_not_target bs entry hb
-    have succ : blockSuccIds b = b.forwarded.map Prod.fst := by
-      unfold blockSuccIds IRBlock.forwarded; cases blockTerminator? b <;> rfl
+    have succ : blockSuccIds b = b.forwarded.map Prod.fst := blockSuccIds_forwarded b
     intro h
     have eq : id = first.id := (String.append_right_inj _).mp h
     exact no (by rw [succ]; exact List.mem_map.mpr ⟨_, he, eq⟩)
-  obtain ⟨lengths, eq⟩ := splitCFG_edges start fresh targets ok
+  obtain ⟨lengths, eq⟩ := splitCFG_edges project empty start fresh targets ok
   simp only [body, renamedRows, List.forall_mem_map, List.length_map] at lengths
-  simp only [body, renamedEdges, renamedRows] at eq
+  simp only [body, renamedFacts m p r project push law, renamedRows] at eq
   have rows : r.returnRows = r.blocks.filterMap IRBlock.returned? := by simp [IRRegion.returnRows, kind]
   rw [rows]
   refine ⟨lengths, fun e => ?_⟩
   rw [eq]
   simp only [List.mem_map]
   grind
+
+/-- Only the new continuation links are added to either edge relation. -/
+theorem splitCFG_connections (use : EdgeUse) (kind : r.kind = .ssaCFG) (many : r.blocks.length > 1)
+    (entry : entryBlockHasNoPreds r = true)
+    (ok : splitCFG br tag (remapRegionHygienic m (tag ++ "_body") r) results = .ok out) :
+    let f := mapHygienicVal m (tag ++ "_body")
+    (∀ row ∈ r.returnRows, row.length = results.length) ∧
+    ∀ e, e ∈ successorEdges out use ↔ e ∈ (successorEdges r use).map (Prod.map f f) ∨
+      ∃ row ∈ r.returnRows, e ∈ results.zip (row.map f) := by
+  let f := mapHygienicVal m (tag ++ "_body")
+  have explicit (vs args) : (SuccessorFlow.mk { values := vs } [] "").pairs use args = args.zip vs := by
+    cases use <;> simp [SuccessorFlow.pairs, List.product]
+  simpa only [successorEdges, explicit] using splitFacts (fun s => s.pairs use)
+    (fun args => by simp [explicit]) (Prod.map f f) (fun s args => s.pairs_map use args f f) kind many entry ok
+
+def checksHold (strict : Bool) (o : ExtOracle) (ρ : Env) (r : IRRegion) :=
+  ∀ c ∈ successorFacts r SuccessorFlow.checks, Holds strict o ρ ⟨[], [c.pred]⟩
+
+theorem holdsForwarding (strict : Bool) (o : ExtOracle) (ρ : Env) (r : IRRegion) :
+    Holds strict o ρ r.forwardingFormula ↔ satCore ρ r.forwardingFormula.core ∧ checksHold strict o ρ r := by
+  have hooks (cs : List SuccessorCheck) : Holds strict o ρ ⟨[], cs.map SuccessorCheck.pred⟩ ↔
+      ∀ c ∈ cs, Holds strict o ρ ⟨[], [c.pred]⟩ := by
+    induction cs with
+    | nil => cases strict <;> simp [Holds, Formula.Accepts, Formula.Rejects, satCore, evalOpaques]
+    | cons c cs ih =>
+      change Holds strict o ρ ((Formula.mk [] [c.pred]).append ⟨[], cs.map SuccessorCheck.pred⟩) ↔ _
+      simp [Holds.append, ih]
+  unfold checksHold
+  rw [← hooks]
+  cases strict <;> simp [Holds, Formula.Accepts, Formula.Rejects, IRRegion.forwardingFormula, satCore]
+
+theorem splitCFG_checks (kind : r.kind = .ssaCFG) (many : r.blocks.length > 1)
+    (entry : entryBlockHasNoPreds r = true)
+    (ok : splitCFG br tag (remapRegionHygienic m (tag ++ "_body") r) results = .ok out)
+    (vals : ∀ v, ρ.tVal (valTVar (mapHygienicVal m (tag ++ "_body") v)) = η.tVal (valTVar v))
+    (strict : Bool) (o : ExtOracle) : checksHold strict o ρ out ↔ checksHold strict o η r := by
+  let f := mapHygienicVal m (tag ++ "_body")
+  have mem := (splitFacts SuccessorFlow.checks (fun _ => rfl) (·.map f f)
+    (fun s args => s.checks_map args f f) kind many entry ok).2
+  have none (vs) : (SuccessorFlow.mk { values := vs } [] "").checks results = [] := rfl
+  have same (c : SuccessorCheck) :
+      Holds strict o ρ ⟨[], [(c.map f f).pred]⟩ ↔ Holds strict o η ⟨[], [c.pred]⟩ := by
+    cases strict <;> simp [Holds, Formula.Accepts, Formula.Rejects, evalOpaques,
+      SuccessorCheck.pred, SuccessorCheck.map, OpaquePred.eval, Function.comp_def, f, vals, satCore]
+  simp only [checksHold, mem, none, List.not_mem_nil, and_false, exists_false, or_false,
+    List.forall_mem_map, same]
 
 /-- Keep the continuation types independent of the source result bindings.
     In reverse, the representative exit recovers those bindings. -/
@@ -372,7 +430,7 @@ theorem splitCFG_types (kind : d.body.kind = .ssaCFG) (many : d.body.blocks.leng
     satCore ρ out.forwardingFormula.core ↔ satCore η d.body.forwardingFormula.core ∧
       ∀ row ∈ d.body.returnRows, row.map (η.tVal ∘ valTVar) = (nodeAllResults n).map (ρ.tVal ∘ valTVar) := by
   let f := mapHygienicVal m (tag ++ "_body")
-  obtain ⟨sizes, eq⟩ := splitCFG_connections kind many entry ok
+  obtain ⟨sizes, eq⟩ := splitCFG_connections .equality kind many entry ok
   have original (e : ValueId × ValueId) :
       satConstraint ρ (forwardingEq (Prod.map f f e)) ↔ satConstraint η (forwardingEq e) := by
     simp only [satConstraint, forwardingEq, Prod.map, f, vals]

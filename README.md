@@ -99,6 +99,8 @@ For compiled rules, `guardCount` counts the guards. `check` and `mode` describe 
 
 ## Quick Verification
 
+On Linux the full suite builds the [branch adapter](bridge/successors.cpp) with a C++20 compiler, Python headers and an `mlir-wheel` matching the exact `mlir-python-bindings` build. Run `python bridge/successors.py` to build it separately. Without the adapter, imports keep successor mappings unresolved and treat all branch operands as possible sources.
+
 ```bash
 bash scripts/check_all.sh
 ```

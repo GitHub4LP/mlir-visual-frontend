@@ -112,10 +112,7 @@ theorem WellPlaced.outputs {ctx : BlockContext} {xs ys : List IRNode} {σ : SSAM
   have ids : a.blocks.map (·.id) = c.blocks.map (·.id) := by
     simp [a, c, b, plug, substValsRegion, blocks, block, Function.comp_def]
   have exit : isExitBlock (ctx.focus xs) = isExitBlock (ctx.focus ys) := by
-    have aux (z : IRBlock) : blockSuccIds z = z.forwarded.map Prod.fst := by
-      unfold blockSuccIds IRBlock.forwarded
-      cases blockTerminator? z <;> rfl
-    simp only [isExitBlock, aux, wf.forwarding]
+    simp only [isExitBlock, blockSuccIds_forwarded, wf.forwarding]
   have ex : (exitBlocks a).map (·.id) = (exitBlocks c).map (·.id) := by
     rw [exits_subst]
     unfold focus at exit

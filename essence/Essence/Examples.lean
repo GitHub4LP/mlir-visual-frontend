@@ -895,7 +895,7 @@ private def branchObligation (formula : Formula) : Option Verdict := do
     body.blocks := [
       { id := "entry", nodes := [{
         id := "jump", schema := { br with name := "jump", formula := Formula.empty }
-        operandVals := [[]], successors := [("exit", [])] }] },
+        operandVals := [[]], successors := [("exit", {})] }] },
       { id := "exit", nodes := [{ id := "ret", schema := ret, operandVals := [["in"]] }] }]
     boundary.results := [(output, ["in"])] }
   let call : IRNode := {
@@ -918,7 +918,7 @@ private def branchObligation (formula : Formula) : Option Verdict := do
 
 -- Each kind of use alone keeps the result live. The redirect reaches all of them.
 #guard (let edge : IRNode := { id := "jump", schema := { dialect := "test", name := "branch" }
-                               successors := [("exit", ["old"])] }
+                               successors := [("exit", { values := ["old"] })] }
         let child := enclosing.plug [readVal "old"]
         let tail : IRBlock := { id := "exit", args := ["arg"], nodes := [readVal "old"] }
         let cs := [{ site with postNodes := [edge] }, { site with postNodes := [child] },
@@ -935,7 +935,7 @@ private def branchObligation (formula : Formula) : Option Verdict := do
 
 -- A closed cycle has no exit. Redirecting to a different internal value
 -- keeps visibility pending, while an input has independent evidence.
-#guard (let jump : IRNode := { id := "j", successors := [("loop", [])], schema := {
+#guard (let jump : IRNode := { id := "j", successors := [("loop", {})], schema := {
           dialect := "test", name := "branch", successors := [{ name := "to", argRange := "args" }]
           mechanisms.placement.isTerminator := true } }
         let c := { site with

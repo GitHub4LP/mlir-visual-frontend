@@ -839,6 +839,122 @@ class TestBoundary(unittest.TestCase):
         self.assertEqual(unknown["wfVerdict"], "unknown")
         self.assertTrue(unknown["schema"]["formula"]["opaques"])
 
+    def test_successor_evidence(self):
+        edge = dict(blockId="end", args=["%x"], produced=1, operandStart=1, mode="exact")
+        branch = dict(id="fork", schema=transfer("go", 1), operandVals=[["%c", "%x"]], successors=[edge])
+        body = cfg("edge", [branch], ["%c", "%x"], ["%a"])
+        ret = dict(id="ret", schema=transfer("ret"), operandVals=[["%a"]])
+        body["body"]["blocks"].append(dict(id="end", args=["%p", "%a"], nodes=[ret]))
+
+        def verdict():
+            rep = self.kernel.dialect_convert(body, dict(mode="partial", legalDialects=["decl"]), [],
+                                              declaration("cast"), value_types={"%c": term_int(1), "%x": term_int(8)})
+            return rep["coConversion"]["successorVerdict"]
+
+        for mode in ("exact", "compatible", "unresolved"):
+            edge["mode"] = mode
+            d = self.derive(body)
+            self.assertEqual(bool(d["interPortEqs"]), mode == "exact")
+            if mode == "compatible":
+                self.assertEqual(d["schema"]["formula"]["opaques"][0]["termDeps"], ["a1", "b0"])
+            aliases = d["schema"]["mechanisms"]["effect"]["aliasing"]
+            self.assertEqual({a["operandSlot"] for a in aliases}, {0, 1} if mode == "unresolved" else {1})
+            self.assertEqual(verdict(), "accept" if mode == "exact" else "unknown")
+        edge.update(mode="exact", operandStart=0)
+        with self.assertRaisesRegex(RuntimeError, "does not match the stated operand range"):
+            self.kernel.derive(body)
+        edge.update(mode="compatible", produced=0, operandStart=1)
+        self.assertEqual(self.kernel.derive(body)["wfVerdict"], "reject")
+        self.assertEqual(verdict(), "reject")
+        edge.update(mode="unresolved", blockId="missing")
+        self.assertEqual(self.kernel.derive(body)["wfVerdict"], "reject")
+        self.assertEqual(verdict(), "reject")
+        edge.update(mode="exact", produced=1, blockId="end")
+        ret["operandVals"] = [["%p"]]
+        body["boundary"]["results"][0]["vals"] = ["%p"]
+        d = self.derive(body)
+        self.assertFalse(d["interPortEqs"])
+        self.assertEqual({a["operandSlot"] for a in d["schema"]["mechanisms"]["effect"]["aliasing"]}, {0, 1})
+
+    def test_successor_hooks_are_independent(self):
+        g = two_exits(transfer("ret"), transfer("ret"))
+        fork = g["body"]["blocks"][0]["nodes"][0]
+        left, right = fork["successors"]
+        left["mode"] = "unresolved"
+        right["mode"] = "compatible"
+        d = self.derive(g)
+        hooks = d["schema"]["formula"]["opaques"]
+        self.assertEqual({p["id"]: p["termDeps"] for p in hooks}, {
+            "ir.BranchOpInterface.getSuccessorOperands:decl.fork#0/2": ["a0", "a0", "b0"],
+            "ir.BranchOpInterface.areTypesCompatible:decl.fork": ["a0", "b0"],
+        })
+        call = node("site", d["schema"], "%a", "%b")
+        tail = dict(id="tail", schema=transfer("ret"), operandVals=[["%b"]])
+        host = cfg("outer", [call, tail], ["%a"], ["%b"])
+        report = self.kernel.inline(host, [(g, [])], transfer("goto", 1))
+        self.assertEqual(report["pathVerdict"], "unknown")
+        for graph in (host, report["host"]):
+            self.assertEqual(self.derive(graph)["schema"]["formula"]["opaques"], hooks)
+        self.assertFalse(d["interPortEqs"])
+        self.assertFalse(d["schema"]["mechanisms"]["effect"]["forwarding"])
+
+    def test_successor_conversion_uses_positions(self):
+        from ods_to_essence import load_upstream_dialects
+
+        cast = load_upstream_dialects(("builtin",))["builtin.unrealized_conversion_cast"]
+        edge = dict(blockId="end", args=["%x"], operandStart=1, mode="exact")
+        other = dict(edge, blockId="stay", operandStart=2)
+        branch = dict(id="fork", schema=transfer("go", 2), operandVals=[["%x"] * 3], successors=[edge, other])
+        body = cfg("edge", [branch], ["%x"], ["%a"])
+        ret = dict(id="ret", schema=dict(transfer("ret"), formula=pinned("i")), operandVals=[["%a"]])
+        body["body"]["blocks"].append(dict(id="end", args=["%a"], nodes=[ret]))
+        tail = dict(id="tail", schema=transfer("tail"), operandVals=[["%b"]])
+        body["body"]["blocks"].append(dict(id="stay", args=["%b"], nodes=[tail]))
+        rule = dict(sourceDomain=tc_eq_const(term_int(8)))
+        target = dict(mode="partial", legalDialects=["decl", "builtin"], typeConversions=[rule])
+
+        def convert(size, changed=None):
+            rule["targetDomains"] = [tc_eq_const(term_int(w)) for w in (16, 32)[:size]]
+            rep = self.kernel.dialect_convert(body, target, [], cast, max_steps=1, value_types={"%x": term_int(8)})
+            self.assertEqual("structural:cfg_block_args" in rep["appliedMorphisms"], changed is not None)
+            src, *targets = rep["host"]["body"]["blocks"]
+            term = src["nodes"][-1]
+            if changed is None:
+                self.assertEqual(term["operandVals"], branch["operandVals"])
+            else:
+                forwarded = term["successors"][changed]["args"]
+                self.assertEqual(len(forwarded), size)
+                self.assertNotIn("%x", forwarded)
+                expected = ["%x"] * 3
+                expected[1 + changed:2 + changed] = forwarded
+                self.assertEqual(term["operandVals"], [expected])
+                self.assertEqual(term["successors"][1]["operandStart"], 1 + len(term["successors"][0]["args"]))
+            for i, original in enumerate(("%a", "%b")):
+                if i == changed:
+                    self.assertEqual(len(targets[i]["args"]), size)
+                    self.assertNotIn(original, targets[i]["args"])
+                else:
+                    self.assertEqual(targets[i]["args"], [original])
+            if edge["mode"] != "exact":
+                self.assertEqual(rep["coConversion"]["successorVerdict"], "unknown")
+                self.assertEqual(rep["contractVerdict"], "unknown")
+
+        convert(2, 0)
+        other["operandStart"] = 1
+        convert(2)
+        other["operandStart"] = 2
+        branch["schema"]["mechanisms"]["segment"] = dict(nestedOperandSegments=True)
+        convert(1, 0)
+        convert(2)
+        # With known disjoint ranges, the second edge can still be converted.
+        edge["mode"] = "compatible"
+        convert(1, 1)
+        edge["mode"] = "unresolved"
+        convert(1)
+        edge["mode"] = "exact"
+        del edge["operandStart"]
+        convert(1)
+
     def test_successor_range_is_bound_at_each_use(self):
         sc = dict(dialect="decl", name="B", successors=[dict(name="out", argRange="edge")],
                   mechanisms=dict(placement=dict(isTerminator=True)))

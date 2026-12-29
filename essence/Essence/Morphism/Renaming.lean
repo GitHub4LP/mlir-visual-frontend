@@ -37,7 +37,7 @@ def rename (m : SSAMap) (p : String) (n : IRNode) : IRNode :=
            operandVals := n.operandVals.map (List.map (mapHygienicVal m p))
            resultVals := n.resultVals.map (List.map (mapHygienicVal m p))
            regions := remapRegionsHygienic m p n.regions
-           successors := n.successors.map (Prod.map (p ++ "_" ++ ·) (List.map (mapHygienicVal m p))) }
+           successors := n.successors.map (Prod.map (p ++ "_" ++ ·) (·.map (mapHygienicVal m p))) }
 
 theorem renamedNodes (m : SSAMap) (p : String) (ns : List IRNode) :
     remapNodesHygienic m p ns = ns.map (rename m p) := by
@@ -91,7 +91,10 @@ private theorem successors (priv : ρ.under (p ++ "_" ++ n.id) = η.under n.id)
   · simp [satCore]
   simp only [rename, List.zip_map_right, List.flatMap_map, satCore, List.forall_mem_flatMap,
     Prod.map, id]
-  exact forall_congr' fun x => forall_congr' fun _ => range priv vals x.1.argRange x.2.2
+  apply forall_congr' fun x => forall_congr' fun _ => ?_
+  by_cases h : x.2.2.mode == .unresolved <;> simp only [SuccessorArgs.map, h, ite_true]
+  · simp
+  · exact range priv vals x.1.argRange x.2.2.values
 
 private theorem flow (flat : FlatNode n) (priv : ρ.under (p ++ "_" ++ n.id) = η.under n.id)
     (o : ExtOracle) :
@@ -109,14 +112,7 @@ private theorem flow (flat : FlatNode n) (priv : ρ.under (p ++ "_" ++ n.id) = �
       simp [fixedRegions, rename, flat.regions, remapRegionsHygienic]
     simp only [pendingFlow, eq, reg, show (rename m p n).schema = n.schema from rfl,
       show (rename m p n).id = p ++ "_" ++ n.id from rfl]
-    induction n.schema.mechanisms.flow.regionBranches with
-    | nil =>
-      cases h : fixedRegions n <;> cases k : fixedSuccessors n <;>
-        simp [evalOpaques, OpaquePred.eval, List.map_flatMap, Function.comp_def, g]
-    | cons a as ih =>
-      by_cases h : a.compatMode == .exact <;>
-        simp only [List.filterMap_cons, h, Bool.false_eq_true, ite_true, ite_false, List.cons_append,
-          evalOpaques, OpaquePred.eval, List.map_cons, List.map_nil, g, ih]
+    rw [evalOpaques_prefix, evalOpaques_prefix, priv]
 
 theorem Renaming.flat_formula (h : Renaming m p ns ρ η) (flat : ∀ n ∈ ns, FlatNode n) (o : ExtOracle) :
     let src := nodesFormula ns

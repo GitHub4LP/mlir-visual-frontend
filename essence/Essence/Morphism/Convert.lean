@@ -252,6 +252,25 @@ end
 private def setAtIdx (xs : List α) (idx : Nat) (v : α) : List α :=
   (xs.zipIdx).map (fun (x, i) => if i == idx then v else x)
 
+/-- An edit needs the physical operand positions on every predecessor.
+    Repeated SSA values are fine, overlapping ranges are not independent.
+    Resizing a nested group would also need a new segment property. -/
+private def canRewriteEdges (blocks : List IRBlock) (target : IRBlock)
+    (changes : List (Nat × List TermConstraint)) : Bool :=
+  blocks.all fun b =>
+    match blockTerminator? b with
+    | none => true
+    | some t =>
+      if !t.successors.any (·.1 == target.id) then true else
+      let ops := t.operandVals.flatten
+      let positions := t.successors.flatMap fun (_, s) =>
+        s.operandStart?.toList.flatMap fun i => List.range' i s.values.length
+      positions.Nodup && t.successors.all fun (dst, s) =>
+        s.mode != .unresolved &&
+        (s.values.isEmpty || s.operandStart?.any fun i => (ops.drop i).take s.values.length == s.values) &&
+        (dst != target.id || (s.mode == .exact && s.fits target.args.length &&
+          changes.all fun (i, ts) => i >= s.produced && (ts.length == 1 || !t.schema.mechanisms.segment.nestedOperandSegments)))
+
 /-- Helper: convert one block (if it is the target block `tbi`) and rewrite its terminator
     if it branches to `tgtBid`, supporting both `1:1` and `1:N` unpacking. -/
 private def convertOneCfgBlockStep (valDom : ValueId → TermConstraint) (castSchema : OpSchema)
@@ -279,30 +298,30 @@ private def convertOneCfgBlockStep (valDom : ValueId → TermConstraint) (castSc
     | [] => (blk1, [])
     | termOp :: revInit =>
         if termOp.successors.any (fun s => s.1 == tgtBid) then
-          let nSucc := termOp.successors.length
-          let opPrefixLen := termOp.operandVals.length - nSucc
-          let (newSuccs, newOpVals, preCasts, sCv) :=
-            (termOp.successors.zipIdx).foldl (fun (aS, aOps, aCs, aCv) ((dstId, sArgs), si) =>
-              if dstId != tgtBid then
-                (aS ++ [(dstId, sArgs)], aOps, aCs, aCv)
-              else
-                let (newSArgs, castsHere, cvHere) :=
-                  (sArgs.zipIdx).foldl (fun (bA, bC, bCv) (sv, ai) =>
-                    match convArgs.find? (fun p => p.1 == ai) with
-                    | some (_, tgtDoms) =>
-                        let svsNew :=
-                          if tgtDoms.length == 1 then [s!"%{pfx}_csu_{bi}_{si}_{ai}"]
-                          else (List.range tgtDoms.length).map (fun j => s!"%{pfx}_csu_{bi}_{si}_{ai}_{j}")
-                        let cNode := materializeBoundaryCast castSchema s!"{pfx}_csu_cast_{bi}_{si}_{ai}" true sv svsNew (valDom sv) tgtDoms
-                        let cvPairs := svsNew.map (fun vn => (vn, sv))
-                        (bA ++ svsNew, bC ++ [cNode], bCv ++ cvPairs)
-                    | none => (bA ++ [sv], bC, bCv)) ([], [], [])
-                let aOps' :=
-                  if opPrefixLen + si < aOps.length then
-                    setAtIdx aOps (opPrefixLen + si) newSArgs
-                  else aOps
-                (aS ++ [(dstId, newSArgs)], aOps', aCs ++ castsHere, aCv ++ cvHere))
-              ([], termOp.operandVals, [], [])
+          let (edits, preCasts, sCv) := termOp.successors.zipIdx.foldl
+            (fun acc ((dst, s), si) =>
+              if dst != tgtBid then acc else
+              s.values.zipIdx.foldl (fun (es, cs, cv) (sv, j) =>
+                let ai := s.produced + j
+                match s.operandStart?, convArgs.lookup ai with
+                | some start, some doms =>
+                  let name := s!"%{pfx}_csu_{bi}_{si}_{ai}"
+                  let vs := if doms.length == 1 then [name] else
+                    (List.range doms.length).map fun k => s!"{name}_{k}"
+                  let cast := materializeBoundaryCast castSchema s!"{pfx}_csu_cast_{bi}_{si}_{ai}"
+                    true sv vs (valDom sv) doms
+                  ((start + j, vs) :: es, cs ++ [cast], cv ++ vs.map (·, sv))
+                | _, _ => (es, cs, cv)) acc) ([], [], [])
+          let update := fun (i : Nat) (vs : List ValueId) =>
+            (vs.zipIdx i).flatMap fun (v, j) => (edits.lookup j).getD [v]
+          let (_, newOpVals) := termOp.operandVals.foldl (fun (i, groups) vs =>
+            (i + vs.length, groups ++ [update i vs])) (0, [])
+          let newSuccs := termOp.successors.map fun (dst, s) =>
+            match s.operandStart? with
+            | none => (dst, s)
+            | some i =>
+              let start := (update 0 (termOp.operandVals.flatten.take i)).length
+              (dst, { s with values := update i s.values, operandStart? := some start })
           let newTerm := { termOp with operandVals := newOpVals, successors := newSuccs }
           ({ blk1 with nodes := revInit.reverse ++ preCasts ++ [newTerm] }, sCv)
         else (blk1, [])
@@ -324,7 +343,7 @@ def convertOneCfgBlockInList (typeRules : List TypeConversionRule)
           let convArgs :=
             (b.args.zipIdx).filterMap fun (a, ai) =>
               (matchTypeConversionMany typeRules (valDom a)).map (fun tds => (ai, tds))
-          if convArgs.isEmpty then none else some (bi, b, convArgs)
+          if convArgs.isEmpty || !canRewriteEdges blks b convArgs then none else some (bi, b, convArgs)
       match targetBlk? with
       | none => none
       | some (tbi, tblk, convArgs) =>

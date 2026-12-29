@@ -1088,6 +1088,7 @@ def operator_to_essence_schema(
         "attrSizedResultSegments": False,
         "attrSizedRegionSegments": False,
         "attrSizedSuccessorSegments": False,
+        "nestedOperandSegments": any(op.get_operand(i).is_variadic_of_variadic() for i in range(op.get_num_operands())),
         "sameVariadicOperandSize": False,
         "sameVariadicResultSize": False,
     }
@@ -1123,6 +1124,7 @@ def operator_to_essence_schema(
     has_view_like = False
     has_dps_iface = False
     has_region_branch_iface = False
+    successor_type_equality = False
     has_infer_type_iface = False
     op_level_effects: List[Dict[str, Any]] = []
     pred_idx = 0
@@ -1521,6 +1523,16 @@ def operator_to_essence_schema(
                 interfaces["isLoopLike"] = True
             elif tname == "BranchOpInterface::Trait":
                 interfaces["isBranchOp"] = True
+                # A successful check on concrete types cannot establish this polymorphic law.
+                successor_type_equality = (
+                    _get_str(tr, "cppNamespace").strip(":") == "mlir"
+                    and "areTypesCompatible" not in _get_str_list(tr, "alwaysOverriddenMethods")
+                    and "areTypesCompatible" not in _get_str(rec, "extraClassDeclaration")
+                    and any(_get_str(m, "name") == "areTypesCompatible"
+                            and not _get_str(m, "body").strip()
+                            and _get_str(m, "defaultBody").strip() == "return lhs == rhs;"
+                            for m in _get_def_list(tr, "methods"))
+                )
             elif tname in ("InferShapedTypeOpInterface::Trait", "ReifyRankedShapedTypeOpInterface::Trait"):
                 interfaces["isInferShapedType"] = True
             elif tname == "ValueBoundsOpInterface::Trait":
@@ -1773,6 +1785,7 @@ def operator_to_essence_schema(
     dialect_rec = rec.get_value("opDialect").get_value().get_def()
     inventory = {
         "sourceRecord": rec.get_name(),
+        "successorTypeEquality": successor_type_equality,
         "sourceName": ".".join(filter(None, (_get_str(dialect_rec, "name"), _get_str(rec, "opName")))),
         "sourceSlots": _source_slots(rec),
         # A translation snapshot detects later loss or rebinding, independently

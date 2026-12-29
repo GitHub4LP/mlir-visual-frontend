@@ -28,4 +28,5 @@ if [ -x ".venv/bin/python" ]; then
 fi
 
 echo "==> [3/3] Running thin eudsl-tblgen -> Lean 4 Essence bridge tests..."
+"$PY" bridge/successors.py
 PYTHONPATH=bridge "$PY" -m unittest discover -s bridge -v

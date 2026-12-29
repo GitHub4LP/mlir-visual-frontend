@@ -340,7 +340,7 @@ private theorem nodes (ns : List IRNode) :
   | nil => simp [remapNodesHygienic, collectUsedValsNodes, nodesAllDefined]
   | cons n ns =>
     have := n.sizeOf_regions_lt
-    simp [remapNodesHygienic, collectUsedValsNodes, nodesAllDefined, nodeAllOperands, nodeAllResults,
+    simp [remapNodesHygienic, collectUsedValsNodes, nodesAllDefined, nodeAllOperands, SuccessorArgs.map, nodeAllResults,
       List.map_flatten, Function.comp_def, (children n.regions).1, (children n.regions).2,
       (nodes ns).1, (nodes ns).2]
 termination_by sizeOf ns

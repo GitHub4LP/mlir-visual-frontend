@@ -82,6 +82,7 @@ structure RegionSlot where
 structure SuccessorSlot where
   name        : String
   variadicity : PortVariadicity := .single
+  /-- Types of explicitly forwarded operands, excluding any produced prefix. -/
   argRange    : VarId
   deriving DecidableEq, Repr
 
@@ -311,6 +312,7 @@ def EffectMech.isPure (e : EffectMech) : Bool :=
 
 -- Family 5: Variadic & Segment Layout
 structure SegmentMech where
+  nestedOperandSegments      : Bool := false
   attrSizedOperandSegments   : Bool := false
   attrSizedResultSegments    : Bool := false
   attrSizedRegionSegments    : Bool := false
@@ -411,6 +413,26 @@ def UseEnvironment.registerSchema (env : UseEnvironment) (s : OpSchema) : UseEnv
 
 abbrev SignatureDomains := List TermConstraint × List TermConstraint
 
+/-- A native branch may produce a prefix itself. Only explicit forwarding
+    supplies SSA identities, and only the default type rule implies equality. -/
+inductive SuccessorMode where
+  | exact | compatible | unresolved
+  deriving DecidableEq, Repr
+
+structure SuccessorArgs where
+  values : List ValueId := []
+  produced : Nat := 0
+  mode : SuccessorMode := .exact
+  /-- Start in the flattened operand list, when supplied by the interface. -/
+  operandStart? : Option Nat := none
+  deriving Repr
+
+def SuccessorArgs.map (s : SuccessorArgs) (f : ValueId → ValueId) : SuccessorArgs :=
+  { s with values := s.values.map f }
+
+def SuccessorArgs.fits (s : SuccessorArgs) (arity : Nat) : Bool :=
+  s.mode == .unresolved || s.produced + s.values.length == arity
+
 mutual
 structure IRNode where
   id               : NodeId
@@ -423,7 +445,7 @@ structure IRNode where
   /-- Converted callable slots awaiting concrete type evidence. -/
   signatureDomains? : Option SignatureDomains := none
   regions          : List IRRegion                     := []
-  successors       : List (BlockId × List ValueId)     := []
+  successors       : List (BlockId × SuccessorArgs)     := []
   discardableAttrs : List (String × Term)              := []
   /-- Stable layout binding supplied by the host, independent of hygienic SSA names. -/
   layoutScope?     : Option String := none
@@ -545,7 +567,7 @@ def blockDominates (doms : List (BlockId × List BlockId)) (a b : BlockId) : Boo
   (lookupDom doms b).contains a
 
 def nodeAllOperands (n : IRNode) : List ValueId :=
-  n.operandVals.flatten ++ (n.successors.map Prod.snd).flatten
+  n.operandVals.flatten ++ (n.successors.map (·.2.values)).flatten
 
 def nodeAllResults (n : IRNode) : List ValueId :=
   n.resultVals.flatten
@@ -808,7 +830,7 @@ def checkBlockSuccessors_L4 (r : IRRegion) (last : IRNode) : Bool :=
   last.successors.all fun (targetBid, passArgs) =>
     match r.blocks.find? (fun b => b.id == targetBid) with
     | none => false
-    | some targetBlk => passArgs.length == targetBlk.args.length
+    | some targetBlk => passArgs.fits targetBlk.args.length
 
 def checkNoMidBlockTerminators_L4 : List IRNode → Bool
   | [] => true
@@ -1145,15 +1167,74 @@ def instantiateAliases (n : IRNode) : List (ValueId × ValueId) :=
   | some e => instantiateRelation (singles n.resultVals) (singles n.operandVals) e.aliasing
   | none => instantiateRelation n.resultVals n.operandVals n.schema.mechanisms.effect.aliasing
 
-def IRBlock.forwarded (b : IRBlock) : List (BlockId × List ValueId) :=
-  ((blockTerminator? b).map (·.successors)).getD []
+/-- Internally produced values have no explicit provider. Absent a stronger
+    alias contract, conservatively retain all inputs for those positions. -/
+structure SuccessorFlow extends SuccessorArgs where
+  inputs : List ValueId := []
+  hook : String := ""
 
-/-- CFG forwarding pairs (destination argument, incoming value) serve both
-    type constraints and escape analysis. L4 checks arity independently. -/
-def successorEscapeEdges (r : IRRegion) : List (ValueId × ValueId) :=
-  r.blocks.flatMap fun b => b.forwarded.flatMap fun (bid, vs) =>
-    let args := (r.blocks.find? (·.id == bid)).map (·.args)
-    (args.getD []).zip vs
+def SuccessorFlow.map (s : SuccessorFlow) (f : ValueId → ValueId) : SuccessorFlow :=
+  ⟨s.toSuccessorArgs.map f, s.inputs.map f, s.hook⟩
+
+def IRBlock.forwarded (b : IRBlock) : List (BlockId × SuccessorFlow) :=
+  match blockTerminator? b with
+  | none => []
+  | some t => t.successors.zipIdx.map fun ((bid, s), i) =>
+    let hook := match s.mode with
+      | .exact => ""
+      | .compatible => s!"ir.BranchOpInterface.areTypesCompatible:{t.schema.fullName}"
+      | .unresolved => s!"ir.BranchOpInterface.getSuccessorOperands:{t.schema.fullName}#{i}"
+    (bid, ⟨s, if s.mode == .unresolved || s.produced != 0 then t.operandVals.flatten else [], hook⟩)
+
+theorem blockSuccIds_forwarded (b : IRBlock) : blockSuccIds b = b.forwarded.map Prod.fst := by
+  unfold blockSuccIds IRBlock.forwarded
+  cases blockTerminator? b with
+  | none => rfl
+  | some t =>
+    have eq (xs : List (BlockId × SuccessorArgs)) (i : Nat) :
+        (xs.zipIdx i).map (·.1.1) = xs.map Prod.fst := by induction xs generalizing i <;> simp [*]
+    simp [Function.comp_def, eq]
+
+inductive EdgeUse where
+  | escape | equality
+  deriving DecidableEq
+
+def SuccessorFlow.pairs (s : SuccessorFlow) (use : EdgeUse) (args : List ValueId) :
+    List (ValueId × ValueId) :=
+  let explicit := (args.drop s.produced).zip s.values
+  match use with
+  | .equality => if s.mode == .exact then explicit else []
+  | .escape => if s.mode == .unresolved then args.product s.inputs else
+      (args.take s.produced).product s.inputs ++ explicit
+
+theorem SuccessorFlow.pairs_map (s : SuccessorFlow) (use : EdgeUse) (args : List ValueId)
+    (f g : ValueId → ValueId) :
+    (s.map g).pairs use (args.map f) = (s.pairs use args).map (Prod.map f g) := by
+  cases h : s.mode <;> cases use <;>
+    simp [pairs, map, SuccessorArgs.map, h, ← List.map_drop, ← List.map_take, List.zip_map,
+      List.product, List.map_flatMap, List.flatMap_map, Function.comp_def]
+
+theorem SuccessorFlow.destination {s : SuccessorFlow} {use : EdgeUse} {args : List ValueId}
+    {x y : ValueId} (h : (x, y) ∈ s.pairs use args) : x ∈ args := by
+  have left {as bs : List ValueId} (mem : (x, y) ∈ as.product bs) : x ∈ as := by
+    simp only [List.product, List.mem_flatMap, List.mem_map, Prod.mk.injEq] at mem
+    grind
+  cases use <;> simp only [pairs] at h <;> split at h
+  · exact left h
+  · rcases List.mem_append.mp h with a | b
+    · exact List.mem_of_mem_take (left a)
+    · exact List.mem_of_mem_drop (List.of_mem_zip b).1
+  · exact List.mem_of_mem_drop (List.of_mem_zip h).1
+  · contradiction
+
+/-- Resolve every branch against the current destination, including after a splice. -/
+def successorFacts (r : IRRegion) (project : SuccessorFlow → List ValueId → List α) : List α :=
+  r.blocks.flatMap fun b => b.forwarded.flatMap fun (bid, s) =>
+    project s (((r.blocks.find? (·.id == bid)).map (·.args)).getD [])
+
+def successorEdges (r : IRRegion) (use : EdgeUse) := successorFacts r (·.pairs use)
+
+abbrev successorEscapeEdges (r : IRRegion) := successorEdges r .escape
 
 def IRBlock.returned? (b : IRBlock) : Option (List ValueId) := do
   let t ← blockTerminator? b
@@ -1322,7 +1403,9 @@ def IRRegion.explicitForwarding (r : IRRegion) : List (ValueId × ValueId) :=
     match blockTerminator? b with
     | none => []
     | some t =>
-      if fixedSuccessors t && checkBlockSuccessors_L4 r t && t.schema.formula.opaques.isEmpty &&
+      if fixedSuccessors t && checkBlockSuccessors_L4 r t &&
+          t.successors.all (fun e => e.2.mode == .exact && e.2.produced == 0) &&
+          t.schema.formula.opaques.isEmpty &&
           t.schema.dependencies.isEmpty then [] else t.successors.map Prod.fst
   let blocked := (r.blocks.filter fun b => pending.contains b.id).flatMap (·.args)
   (successorEscapeEdges r).filter fun e => !blocked.contains e.1
@@ -1689,7 +1772,7 @@ def fixedRegions (n : IRNode) : Bool :=
 def bindNodeSuccessors (n : IRNode) : List Constraint :=
   if !fixedSuccessors n then [] else
   (n.schema.successors.zip n.successors).flatMap fun (s, _, vs) =>
-    bindValues (nsVar n.id s.argRange) vs
+    if vs.mode == .unresolved then [] else bindValues (nsVar n.id s.argRange) vs.values
 
 /-- Exact branch links constrain the full range. A compatibility check
     needs its own evidence and cannot be strengthened to type equality. -/
@@ -1707,13 +1790,13 @@ def bindNodeRegionBranches (n : IRNode) : List Constraint :=
 def pendingFlow (n : IRNode) : List OpaquePred :=
   let compat := n.schema.mechanisms.flow.regionBranches.filterMap fun e =>
     if e.compatMode == .exact then none else
-      some (OpaquePred.mk "flow.compatShape" [] [] [nsVar n.id e.srcRangeVar, nsVar n.id e.dstRangeVar])
+      some (OpaquePred.mk "flow.compatShape" [] [] [e.srcRangeVar, e.dstRangeVar])
   let regions := if fixedRegions n then [] else
     [OpaquePred.mk "flow.regionGroups" [] []
-      (n.schema.regions.flatMap fun r => [nsVar n.id r.entryArgRange, nsVar n.id r.yieldedRange])]
+      (n.schema.regions.flatMap fun r => [r.entryArgRange, r.yieldedRange])]
   let successors := if fixedSuccessors n then [] else
-    [OpaquePred.mk "flow.successorGroups" [] [] (n.schema.successors.map fun s => nsVar n.id s.argRange)]
-  compat ++ regions ++ successors
+    [OpaquePred.mk "flow.successorGroups" [] [] (n.schema.successors.map fun s => s.argRange)]
+  (compat ++ regions ++ successors).map (OpaquePred.prefixVars n.id)
 
 /-- Constraints contributed by the actual bindings, separate from the reusable schema. -/
 def IRNode.bindingFormula (n : IRNode) (scope : List String) : Formula :=
@@ -1738,8 +1821,31 @@ theorem IRNode.bindingFormula_regions (n : IRNode) (s : List String) {xs ys : Li
 def forwardingEq (edge : ValueId × ValueId) : Constraint :=
   .termEq (valTVar edge.2) (valTVar edge.1)
 
+/-- Keep the two sides separate until the actual SSA bindings are known. -/
+structure SuccessorCheck where
+  id : String
+  sources : List ValueId
+  targets : List ValueId
+
+def SuccessorCheck.map (c : SuccessorCheck) (f g : ValueId → ValueId) : SuccessorCheck :=
+  ⟨c.id, c.sources.map g, c.targets.map f⟩
+
+def SuccessorCheck.pred (c : SuccessorCheck) : OpaquePred :=
+  ⟨c.id, (c.sources ++ c.targets).map valTVar, [], []⟩
+
+def SuccessorFlow.checks (s : SuccessorFlow) (args : List ValueId) : List SuccessorCheck :=
+  match s.mode with
+  | .exact => []
+  | .unresolved => [⟨s!"{s.hook}/{s.inputs.length}", s.inputs, args⟩]
+  | .compatible => (s.values.zip (args.drop s.produced)).map fun (v, a) => ⟨s.hook, [v], [a]⟩
+
+theorem SuccessorFlow.checks_map (s : SuccessorFlow) (args : List ValueId) (f g : ValueId → ValueId) :
+    (s.map g).checks (args.map f) = (s.checks args).map (·.map f g) := by
+  cases h : s.mode <;> simp [checks, h, map, SuccessorArgs.map, SuccessorCheck.map,
+    ← List.map_drop, List.zip_map, Function.comp_def]
+
 def IRRegion.forwardingFormula (r : IRRegion) : Formula :=
-  ⟨(successorEscapeEdges r).map forwardingEq, []⟩
+  ⟨(successorEdges r .equality).map forwardingEq, (successorFacts r SuccessorFlow.checks).map SuccessorCheck.pred⟩
 
 mutual
 /-- Flatten an entire nested IRRegion into its exact inlined `Formula`. -/
@@ -2391,12 +2497,15 @@ def blockYieldsBoundary (b : IRBlock) (expectedArity : Nat) : Bool :=
   | none => false
 
 def IRNode.hasPendingChecks (n : IRNode) : Bool :=
-  n.signatureDomains?.isSome || !n.schema.formula.opaques.isEmpty || !(pendingFlow n).isEmpty
+  n.signatureDomains?.isSome || !n.schema.formula.opaques.isEmpty || !(pendingFlow n).isEmpty ||
+    !(n.successors.map (·.2.mode)).all (· == .exact)
 
 theorem IRNode.hasPendingChecks_congr {a b : IRNode} (id : a.id = b.id) (schema : a.schema = b.schema)
     (sig : a.signatureDomains? = b.signatureDomains?) (regs : a.regions.length = b.regions.length)
-    (succ : a.successors.length = b.successors.length) : a.hasPendingChecks = b.hasPendingChecks := by
-  simp only [hasPendingChecks, pendingFlow, fixedRegions, fixedSuccessors, id, schema, sig, regs, succ]
+    (succ : a.successors.map (·.2.mode) = b.successors.map (·.2.mode)) :
+    a.hasPendingChecks = b.hasPendingChecks := by
+  have len : a.successors.length = b.successors.length := by simpa using congrArg List.length succ
+  simp only [hasPendingChecks, pendingFlow, fixedRegions, fixedSuccessors, id, schema, sig, regs, succ, len]
   rfl
 
 /-- Find opaque predicates or unresolved callable signatures, including in nested regions. -/

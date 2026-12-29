@@ -1666,7 +1666,9 @@ def focus (ctx : BlockContext) (ns : List IRNode) : IRBlock :=
 /-- Only the forwarding list of the edited block can change CFG bindings. -/
 theorem forwarding_eq (ctx : BlockContext) (xs ys : List IRNode)
     (h : (ctx.focus xs).forwarded = (ctx.focus ys).forwarded) :
-    successorEscapeEdges (ctx.plug xs).body = successorEscapeEdges (ctx.plug ys).body := by
+    ∀ {α : Type} (f : SuccessorFlow → List ValueId → List α),
+      successorFacts (ctx.plug xs).body f = successorFacts (ctx.plug ys).body f := by
+  intro α f
   have args (bid : BlockId) :
       ((ctx.plug xs).body.blocks.find? (·.id == bid)).map (·.args) =
       ((ctx.plug ys).body.blocks.find? (·.id == bid)).map (·.args) := by
@@ -1674,7 +1676,7 @@ theorem forwarding_eq (ctx : BlockContext) (xs ys : List IRNode)
     cases ctx.preBlocks.find? (·.id == bid) with
     | some _ => rfl
     | none => cases ctx.blockId == bid <;> rfl
-  unfold successorEscapeEdges
+  unfold successorFacts
   simp only [args]
   unfold focus at h
   simp only [plug, List.flatMap_append, List.flatMap_cons, h]
@@ -1705,7 +1707,7 @@ theorem frame_eq (ctx : BlockContext) (xs ys : List IRNode)
     (links : (ctx.plug xs).delegation.formula = (ctx.plug ys).delegation.formula) :
     ctx.frame xs = ctx.frame ys := by
   have bound (ns) : (ctx.plug ns).boundary = ctx.host.boundary := rfl
-  simp only [frame, IRRegion.forwardingFormula, ctx.forwarding_eq xs ys edges,
+  simp only [frame, IRRegion.forwardingFormula, successorEdges, ctx.forwarding_eq xs ys edges,
     CompositeDef.bindingFormula, bound, rows, defs, links]
 
 theorem nodes_append (xs ys : List IRNode) (scope : List String) :

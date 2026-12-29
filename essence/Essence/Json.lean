@@ -456,6 +456,20 @@ instance : FromJson RegionBranchTarget where
     | "parentExit"  => return .parentExit
     | other         => throw s!"Unknown RegionBranchTarget: {other}"
 
+instance : ToJson SuccessorMode where
+  toJson
+    | .exact => "exact"
+    | .compatible => "compatible"
+    | .unresolved => "unresolved"
+
+instance : FromJson SuccessorMode where
+  fromJson? j := do
+    match ← j.getStr? with
+    | "exact" => return .exact
+    | "compatible" => return .compatible
+    | "unresolved" => return .unresolved
+    | other => throw s!"Unknown successor mode {other}"
+
 instance : ToJson CompatMode where
   toJson
     | .exact       => "exact"
@@ -675,7 +689,8 @@ instance : FromJson EffectMech where
 
 instance : ToJson SegmentMech where
   toJson m := mkObj
-    [ ("attrSizedOperandSegments", toJson m.attrSizedOperandSegments)
+    [ ("nestedOperandSegments", toJson m.nestedOperandSegments)
+    , ("attrSizedOperandSegments", toJson m.attrSizedOperandSegments)
     , ("attrSizedResultSegments", toJson m.attrSizedResultSegments)
     , ("attrSizedRegionSegments", toJson m.attrSizedRegionSegments)
     , ("attrSizedSuccessorSegments", toJson m.attrSizedSuccessorSegments)
@@ -685,7 +700,8 @@ instance : ToJson SegmentMech where
 instance : FromJson SegmentMech where
   fromJson? j := do
     return
-      { attrSizedOperandSegments   := ← getOpt j "attrSizedOperandSegments" false
+      { nestedOperandSegments      := ← getOpt j "nestedOperandSegments" false
+        attrSizedOperandSegments   := ← getOpt j "attrSizedOperandSegments" false
         attrSizedResultSegments    := ← getOpt j "attrSizedResultSegments" false
         attrSizedRegionSegments    := ← getOpt j "attrSizedRegionSegments" false
         attrSizedSuccessorSegments := ← getOpt j "attrSizedSuccessorSegments" false
@@ -860,6 +876,9 @@ instance : FromJson UseEnvironment where
     let schemas ← getOpt j "declarations" ([] : List OpSchema)
     return schemas.foldl UseEnvironment.registerSchema ⟨⟨models⟩, layouts⟩
 
+private def hasMappingHook (s : OpSchema) :=
+  s.formula.opaques.any (·.id.startsWith "ir.BranchOpInterface.getSuccessorOperands:")
+
 mutual
 partial def irNodeToJson (n : IRNode) : Json :=
   mkObj
@@ -873,8 +892,12 @@ partial def irNodeToJson (n : IRNode) : Json :=
     , ("propTerms", Json.arr (n.propTerms.toArray.map fun (k, v?) =>
         mkObj [("name", toJson k), ("term", optJson v?)]))
     , ("regions", Json.arr (n.regions.toArray.map irRegionToJson))
-    , ("successors", Json.arr (n.successors.toArray.map fun (bid, args) =>
-        mkObj [("blockId", toJson bid), ("args", toJson args)]))
+    , ("successors", Json.arr (n.successors.toArray.map fun (bid, s) =>
+        let base := [("blockId", toJson bid), ("args", toJson s.values)]
+        if s.mode == .exact && s.produced == 0 && s.operandStart?.isNone && !hasMappingHook n.schema then
+          mkObj base
+        else mkObj (base ++ [("mode", toJson s.mode), ("produced", toJson s.produced),
+                             ("operandStart", optJson s.operandStart?)])))
     , ("discardableAttrs", Json.arr (n.discardableAttrs.toArray.map fun (k, v) =>
         mkObj [("name", toJson k), ("term", toJson v)])) ]
 
@@ -898,19 +921,30 @@ partial def irNodeFromJson (j : Json) : Except String IRNode := do
     let term? ← getOptOption pj "term"
     return (name, term?)) j "propTerms"
   let regions ← getOptListWith irRegionFromJson j "regions"
+  let schema ← j.getObjValAs? OpSchema "schema"
+  let operands : List (List ValueId) ← getOpt j "operandVals" []
+  -- Old IR imports attached this hook to provisional trailing groups.
+  let tentative := hasMappingHook schema
   let successors ← getOptListWith (fun sj => do
     let bid ← sj.getObjValAs? String "blockId"
-    let args ← getOpt sj "args" []
-    return (bid, args)) j "successors"
+    let args ← getOptOption (α := List ValueId) sj "args"
+    let mode ← getOpt sj "mode" (if tentative || args.isNone then SuccessorMode.unresolved else .exact)
+    if mode == .unresolved then return (bid, { mode : SuccessorArgs })
+    let some values := args | throw s!"missing forwarded values for successor '{bid}'"
+    let start ← getOptOption sj "operandStart"
+    if let some i := start then
+      unless i ≤ operands.flatten.length && (operands.flatten.drop i).take values.length == values do
+        throw s!"successor '{bid}' does not match the stated operand range"
+    return (bid, { values, mode, produced := ← getOpt sj "produced" 0, operandStart? := start })) j "successors"
   let discardableAttrs ← getOptListWith (fun aj => do
     let name ← aj.getObjValAs? String "name"
     let term ← aj.getObjValAs? Term "term"
     return (name, term)) j "discardableAttrs"
   return
     { id               := ← j.getObjValAs? String "id"
-      schema           := ← j.getObjValAs? OpSchema "schema"
+      schema           := schema
       layoutScope?     := ← getOptOption j "layoutScope"
-      operandVals      := ← getOpt j "operandVals" []
+      operandVals      := operands
       resultVals       := ← getOpt j "resultVals" []
       propTerms        := propTerms
       propTypes        := ← getOpt j "propTypes" []

@@ -83,22 +83,23 @@ private theorem concat_prefix (p : String) (ρ : Env) : ∀ (cs : List RangeCons
     simp only [RangeConstraint.prefixVarsList, satRangeConcat, range_prefix p ρ c, concat_prefix p ρ cs]
 end
 
+theorem evalOpaques_prefix (p : String) (ρ : Env) (o : ExtOracle) (ps : List OpaquePred) : evalOpaques o ρ (ps.map (OpaquePred.prefixVars p)) =
+    evalOpaques o (ρ.under p) ps := by
+  induction ps with
+  | nil => rfl
+  | cons q qs ih =>
+    have eq : (q.prefixVars p).eval o ρ = q.eval o (ρ.under p) := by
+      simp only [OpaquePred.eval, OpaquePred.prefixVars, List.map_map, Function.comp_def, int_prefix]
+      rfl
+    simp only [List.map_cons, evalOpaques, eq, ih]
+
 theorem Formula.prefixVars_spec (p : String) (ρ : Env) (o : ExtOracle) (f : Formula) :
     ((f.prefixVars p).Accepts o ρ ↔ f.Accepts o (ρ.under p)) ∧
     ((f.prefixVars p).Rejects o ρ ↔ f.Rejects o (ρ.under p)) := by
   have core (c : Constraint) : satConstraint ρ (c.prefixVars p) ↔ satConstraint (ρ.under p) c := by
     cases c <;> simp only [Constraint.prefixVars, satConstraint, term_prefix, range_prefix, int_prefix] <;> rfl
-  have hooks (ps : List OpaquePred) : evalOpaques o ρ (ps.map (OpaquePred.prefixVars p)) =
-      evalOpaques o (ρ.under p) ps := by
-    induction ps with
-    | nil => rfl
-    | cons q qs ih =>
-      have eq : (q.prefixVars p).eval o ρ = q.eval o (ρ.under p) := by
-        simp only [OpaquePred.eval, OpaquePred.prefixVars, List.map_map, Function.comp_def, int_prefix]
-        rfl
-      simp only [List.map_cons, evalOpaques, eq, ih]
   simp only [Formula.Accepts, Formula.Rejects, Formula.prefixVars, satCore, List.forall_mem_map,
-    core, hooks, iff_self, and_self]
+    core, evalOpaques_prefix, iff_self, and_self]
 
 namespace BoundaryContract
 

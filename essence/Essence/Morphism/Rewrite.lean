@@ -203,25 +203,28 @@ theorem bindValGroups_extends (env env' : List (ValueId × ValueId)) :
   | [], _ :: _, h | _ :: _, [], h => by simp [bindValGroups] at h
 
 def bindSuccessors (env : List (ValueId × ValueId)) :
-    List (BlockId × List ValueId) → List (BlockId × List ValueId) → Option (List (ValueId × ValueId))
+    List (BlockId × SuccessorArgs) → List (BlockId × SuccessorArgs) → Option (List (ValueId × ValueId))
   | [], [] => some env
   | (_, pa) :: ps, (_, ha) :: hs =>
-      match bindValList env pa ha with
+      if pa.mode == .unresolved || pa.mode != ha.mode || pa.produced != ha.produced ||
+          pa.operandStart? != ha.operandStart? then none else
+      match bindValList env pa.values ha.values with
       | none => none
       | some env' => bindSuccessors env' ps hs
   | _, _ => none
 
 theorem bindSuccessors_extends (env env' : List (ValueId × ValueId)) :
-    ∀ (ps hs : List (BlockId × List ValueId)),
+    ∀ (ps hs : List (BlockId × SuccessorArgs)),
       bindSuccessors env ps hs = some env' → envExtends env env'
   | [], [], h => by simp [bindSuccessors] at h; subst h; exact envExtends_refl _
   | (_, pa) :: ps, (_, ha) :: hs, hres => by
       simp only [bindSuccessors] at hres
-      cases hp : bindValList env pa ha with
+      split at hres <;> try contradiction
+      cases hp : bindValList env pa.values ha.values with
       | none => rw [hp] at hres; cases hres
       | some env₁ =>
           rw [hp] at hres
-          exact envExtends_trans (bindValList_extends _ _ pa ha hp) (bindSuccessors_extends _ _ ps hs hres)
+          exact envExtends_trans (bindValList_extends _ _ pa.values ha.values hp) (bindSuccessors_extends _ _ ps hs hres)
   | [], _ :: _, h | _ :: _, [], h => by simp [bindSuccessors] at h
 
 private def matchPropTerms (pProps hProps : List (String × Option Term)) : Bool :=

@@ -54,6 +54,7 @@ namespace Essence
 #print axioms Inline.checkExits_equiv
 #print axioms Inline.cfgExits_equiv
 #print axioms Inline.splitCFG_connections
+#print axioms Inline.splitCFG_checks
 #print axioms Inline.splitCFG_forwarding
 #print axioms Inline.splitCFG_types
 #print axioms Inline.splitCFG_layout
