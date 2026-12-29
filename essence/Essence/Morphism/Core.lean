@@ -994,6 +994,8 @@ structure GraphMorphism where
   lhs            : CompositeDef
   rhs            : CompositeDef
   boundary       : BoundaryMorphism
+  /-- Instance evidence for newly generated values only. -/
+  rhsTypes       : List (ValueId × Term) := []
   typeConverter? : Option TypeConverterSpec := none
   rounds         : Nat := 8
   propTransforms : List PropTransform := []

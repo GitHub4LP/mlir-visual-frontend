@@ -1076,9 +1076,13 @@ def _fmt_term_attr(term: Dict[str, Any]) -> str:
 def composite_to_mlir_generic(
     comp: Dict[str, Any],
     val_types: Dict[str, Dict[str, Any]],
+    *,
+    require_types: bool = False,
 ) -> str:
     """Emit a single-region Essence `CompositeDef` as valid MLIR generic assembly."""
     def vtype(vid: str) -> str:
+        if require_types and vid not in val_types:
+            raise ValueError(f"missing concrete type for {vid}")
         return term_to_mlir_type_str(val_types.get(vid, term_index()))
 
     def emit_region(reg: Dict[str, Any], indent: str) -> List[str]:

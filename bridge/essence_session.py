@@ -35,6 +35,7 @@ from mlir import ir
 
 from composite_lib import CompositeLibrary, OpDef
 from mlir_ir_bridge import (
+    affine_map_to_term,
     composite_to_mlir_generic,
     parse_mlir_func,
     parse_mlir_module,
@@ -73,9 +74,12 @@ def tensor_to_memref_type(term: Dict[str, Any]) -> Dict[str, Any]:
         and len(term.get("params", [])) >= 2
     ):
         shape, elem = term["params"][0], term["params"][1]
-        return term_ctor(
-            "builtin", "memref", [shape, elem, term_atom("unit"), term_atom("int", value=0)]
-        )
+        layout = term_atom("unit")
+        if shape.get("name") == "shape":
+            # The native MLIR reader represents the default ranked layout explicitly.
+            with ir.Context():
+                layout = affine_map_to_term(ir.AffineMap.get_identity(len(shape["params"][0]["elems"])))
+        return term_ctor("builtin", "memref", [shape, elem, layout, term_atom("int", value=0)])
     return term
 
 
@@ -265,7 +269,7 @@ class EssenceSession:
         max_steps: int = 16,
         verify_cpp: bool = True,
         emit_partial_mlir: bool = True,
-        type_map: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
+        type_map: Optional[Callable[[Dict[str, Any]], dict | List[dict]]] = None,
     ) -> Tuple[Optional[str], Dict[str, Any]]:
         """Certify `1:1` (same- or cross-type), `1:N`, and `0:1` morphisms and run Lean 4
         `runDialectConversion` (value-domain inference for `DynamicallyLegal`, universal
@@ -279,16 +283,15 @@ class EssenceSession:
         Each entry in `morphisms` may be either:
         - a 5-tuple `(name, lhs_mlir, rhs_mlir, operand_arities, result_arities)`, or
         - a dict `{"name", "lhs", "rhs", "operandArities", "resultArities", ...}` with
-          optional `changesTypes`, `operandCastMask`, `resultCastMask`, `targetOpDomains`,
+          optional `createdOperands`, `createdResults`, `changesTypes`, `operandCastMask`, `resultCastMask`, `targetOpDomains`,
           `targetResDomains`, `allowedAddedEffects`, `allowWeakerSpec`, `propTransforms`.
 
         When `target` specifies `typeConversions` (e.g. `builtin.tensor ↦ builtin.memref`),
         supply `type_map` (e.g. `tensor_to_memref_type`) to map concrete MLIR types for the
         structurally converted SSA values reported in `report["convertedValues"]`.
 
-        Returns `(mlir_out_or_none, report)`. Returns `None` for `mlir_out` when an atomic
-        conversion rolls back (`report["rolledBack"] == True`). Otherwise emits valid MLIR
-        (and verifies via real LLVM MLIR C++ `Operation.verify()` when `verify_cpp=True`).
+        Returns `(mlir_out_or_none, report)`. Rollback or a rejected contract suppresses
+        emission. Emission requires concrete SSA types and runs MLIR verification by default.
         """
         schemas = self.library.schema_map()
         host, vtypes = (
@@ -297,7 +300,6 @@ class EssenceSession:
             else parse_mlir_func(host_mlir, schemas)
         )
         morph_objs = []
-        rhs_meta: Dict[str, Tuple[List[str], List[str], Dict[str, Dict[str, Any]]]] = {}
         for item in morphisms:
             prop_transforms = []
             if isinstance(item, dict):
@@ -310,6 +312,8 @@ class EssenceSession:
                     "resultArities": item.get("resultArities", []),
                 }
                 for opt_k in (
+                    "createdOperands",
+                    "createdResults",
                     "changesTypes",
                     "operandCastMask",
                     "resultCastMask",
@@ -330,13 +334,11 @@ class EssenceSession:
                 type_converter = None
             lhs, _ = parse_mlir_func(lhs_mlir, schemas)
             rhs, r_vtypes = parse_mlir_func(rhs_mlir, schemas)
-            rhs_op_flat = [v for o in rhs["boundary"]["operands"] for v in o["vals"]]
-            rhs_res_flat = [v for r in rhs["boundary"]["results"] for v in r["vals"]]
-            rhs_meta[mname] = (rhs_op_flat, rhs_res_flat, r_vtypes)
             mobj: Dict[str, Any] = {
                 "name": mname,
                 "lhs": lhs,
                 "rhs": rhs,
+                "rhsTypes": list(r_vtypes.items()),
                 "boundary": boundary,
             }
             if type_converter is not None:
@@ -348,51 +350,31 @@ class EssenceSession:
         rep = self.kernel.dialect_convert(
             host, target, morph_objs, cast_schema, max_steps=max_steps, value_types=vtypes
         )
-        # Preserve syntactic MLIR types for materialized cast SSA values, internal RHS values,
-        # and structurally converted SSA values reported by Lean 4 `convertedValues`.
+        # Only committed steps supply generated SSA identities.
         merged_vtypes = dict(vtypes)
-        # Lean 4 `dialectConvLoop` step index `step` excludes initial `structural:func_sig` /
-        # `structural:module_sig` steps run inside `initConversionState`.
-        loop_step = 0
-        for mname in rep.get("appliedMorphisms", []):
-            if mname in ("structural:func_sig", "structural:module_sig"):
-                continue
-            if mname in rhs_meta:
-                rhs_op_flat, rhs_res_flat, r_vtypes = rhs_meta[mname]
-                pfx = f"%c{loop_step}_{mname}"
-                for i, rv in enumerate(rhs_op_flat):
-                    if rv in r_vtypes:
-                        merged_vtypes.setdefault(f"{pfx}_sc_{i}", r_vtypes[rv])
-                for j, rv in enumerate(rhs_res_flat):
-                    if rv in r_vtypes:
-                        merged_vtypes.setdefault(f"{pfx}_tc_{j}", r_vtypes[rv])
-                for rv, rty in r_vtypes.items():
-                    bare = rv[1:] if rv.startswith("%") else rv
-                    merged_vtypes.setdefault(f"{pfx}_{bare}", rty)
-            loop_step += 1
-        if type_map is not None:
-            # Resolve transitive convertedValues chains (1:1 or 1:N unpacking where
-            # `type_map` may return either a single Term dict or a list of Term dicts).
-            unpack_counts: Dict[str, int] = {}
-            changed = True
-            while changed:
-                changed = False
-                for entry in rep.get("convertedValues", []):
-                    new_v, orig_v = entry["newVal"], entry["origVal"]
-                    if new_v not in merged_vtypes and orig_v in merged_vtypes:
-                        mapped = type_map(merged_vtypes[orig_v])
-                        if isinstance(mapped, list):
-                            idx = unpack_counts.get(orig_v, 0)
-                            merged_vtypes[new_v] = mapped[idx % len(mapped)]
-                            unpack_counts[orig_v] = idx + 1
-                        else:
-                            merged_vtypes[new_v] = mapped
-                        changed = True
+        merged_vtypes.update(rep["generatedTypes"])
+        if type_map is not None and rep["convertedValues"]:
+            # Each occurrence is ordered by Lean, including repeated SSA uses.
+            groups = {}
+            for entry in rep["convertedValues"]:
+                src = entry["origVal"]
+                if src not in groups:
+                    mapped = type_map(merged_vtypes[src])
+                    groups[src] = mapped if isinstance(mapped, list) else [mapped]
+                group = groups[src]
+                if len(group) != entry["arity"]:
+                    raise ValueError(f"type_map returned {len(group)} types for {src}, expected {entry['arity']}")
+                merged_vtypes[entry["newVal"]] = group[entry["position"]]
+            # The callback's bindings are available only after Lean identifies
+            # the groups. Recheck the conversion with them before emitting IR.
+            rep = self.kernel.dialect_convert(
+                host, target, morph_objs, cast_schema, max_steps=max_steps, value_types=merged_vtypes
+            )
         mlir_out: Optional[str] = None
-        if not rep.get("rolledBack", False) and (
+        if not rep["rolledBack"] and rep["contractVerdict"] != "reject" and (
             rep["castFree"] or (emit_partial_mlir and rep["converted"])
         ):
-            mlir_out = composite_to_mlir_generic(rep["host"], merged_vtypes)
+            mlir_out = composite_to_mlir_generic(rep["host"], merged_vtypes, require_types=True)
             if verify_cpp:
                 verify_mlir_cpp(mlir_out)
         return mlir_out, rep

@@ -236,6 +236,7 @@ namespace Essence
 #print axioms context_plug_preserves_L5_deep
 #print axioms context_plug_preserves_checkCompositeWF
 #print axioms castRoundTripLegal_sound
+#print axioms castRedirectVerdict_accept_sound
 #print axioms isDeadPureEligible_false_of_token
 #print axioms BlockContext.Wiring.of_dead
 #print axioms BlockContext.erase_dead

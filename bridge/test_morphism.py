@@ -2315,6 +2315,34 @@ class TestGraphMorphism(unittest.TestCase):
         self.assertEqual(rep_conv["appliedMorphisms"], ["morph_good_alt"], rep_conv)
         self.assertTrue(rep_conv["wfReport"]["wellFormed"], rep_conv)
 
+    def test_cross_block_cast_redirects_and_fanout(self):
+        for fanout in (False, True):
+            args = "%y, %m : i8, index" if fanout else "%y : i8"
+            params = "%z: i8, %n: index" if fanout else "%z: i8"
+            src = f"""module {{ func.func @through(%x: i8) -> i8 {{
+              %m = builtin.unrealized_conversion_cast %x : i8 to index
+              cf.br ^next
+            ^next:
+              %y = builtin.unrealized_conversion_cast %m : index to i8
+              cf.br ^end({args})
+            ^end({params}):
+              return %z : i8
+            }} }}"""
+            host, types = parse_mlir_func(src, self.schemas)
+            entry, middle, _ = host["body"]["blocks"]
+            x, y = entry["args"][0], middle["nodes"][0]["resultVals"][0][0]
+            cast = self.schemas["builtin.unrealized_conversion_cast"]
+            symbolic = self.kernel.dialect_convert(host, dict(mode="partial"), [], cast)
+            self.assertEqual(symbolic["castsCancelled"], 0)
+            rep = self.kernel.dialect_convert(host, dict(mode="partial"), [], cast, value_types=types)
+            self.assertEqual(rep["castRedirects"], [dict(redirects=[[y, x]], verdict="accept")])
+            self.assertEqual(rep["castFree"], not fanout)
+            branch = rep["host"]["body"]["blocks"][1]["nodes"][-1]
+            self.assertEqual(branch["operandVals"][0][0], x)
+            self.assertEqual(branch["successors"][0]["args"], branch["operandVals"][0])
+            with ir.Context():
+                self.assertTrue(ir.Module.parse(composite_to_mlir_generic(rep["host"], types)).operation.verify())
+
     def test_23_cast_roundtrip_legality_prevents_mismatched_cancel(self) -> None:
         """Verifies `castRoundTripLegal`: a type-mismatched cast pair (`int -> index -> float`)
         must NOT be silently canceled, whereas a matching round-trip (`int -> index -> int`)
@@ -2410,6 +2438,9 @@ class TestGraphMorphism(unittest.TestCase):
         host_ok = mk_cast_chain_host(int_tc, idx_tc, idx_tc, int_tc)
         rep_ok = self.kernel.dialect_convert(host_ok, target, [], cast_schema, max_steps=4)
         self.assertEqual(rep_ok["castsCancelled"], 1, rep_ok)
+        # Equal type families alone cannot prove the widths agree.
+        self.assertEqual(rep_ok["castRedirects"][0]["verdict"], "unknown")
+        self.assertEqual(rep_ok["pathVerdict"], "unknown")
         self.assertTrue(rep_ok["castFree"], rep_ok)
         self.assertTrue(rep_ok["wfReport"]["wellFormed"], rep_ok)
 

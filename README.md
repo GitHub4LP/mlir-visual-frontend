@@ -103,6 +103,8 @@ In a morphism's `boundary`, `createdOperands` and `createdResults` list zero-bas
 
 The [driver](essence/Essence/Morphism/Legality.lean) splices single-block rules with one SSA value per port. Creation requires distinct RHS bindings and locally defined results. New results stay private. A new input uses a zero-input cast and keeps an `unknown` obligation until materialized.
 
+`EssenceSession.convert` uses Lean's `generatedTypes` and the position and arity of each structural transfer in `convertedValues`. A supplied `type_map` must match each group. Lean rechecks these bindings before emission. Missing concrete types block emission. Inspect `castRedirects` and `pathVerdict` for provisional cancellations, even on a cast-free output.
+
 ## Quick Verification
 
 On Linux the full suite builds the [branch adapter](bridge/successors.cpp) with a C++20 compiler, Python headers and an `mlir-wheel` matching the exact `mlir-python-bindings` build. Run `python bridge/successors.py` to build it separately. Without the adapter, imports keep successor mappings unresolved and treat all branch operands as possible sources.

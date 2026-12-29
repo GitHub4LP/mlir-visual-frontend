@@ -135,7 +135,7 @@
 | 59 | `TypeConverter.compose_assoc` | Core Metatheorem | Associativity law for `TypeConverter` composition (category law). |
 | 60 | `TypeConverter.convertTypes_compose` | Core Metatheorem | Functoriality: `convertTypes (tc₂ ∘ tc₁) = convertTypes tc₂ ∘ convertTypes tc₁`. |
 | 61 | `cancelEdgeCastPair_full_coverage` | Core Metatheorem | Under full conversion coverage, adjacent `UnrealizedConversionCast` bridges cancel pairwise. |
-| 62 | `full_conversion_eliminates_all_casts` | Core Metatheorem | Full conversion eliminates 100% of `UnrealizedConversionCast` bridges across all edges. |
+| 62 | `full_conversion_eliminates_all_casts` | Core Metatheorem | In the abstract edge model, converting both endpoints with the same converter leaves no residual pairs. |
 | 63 | `partial_conversion_preserves_boundary_cast` | Core Metatheorem | Partial conversion retains the exact boundary cast where converted and unconverted regions meet. |
 | 64 | `graphMorphism_id_reduces_to_rewrite` | Core Metatheorem | `GraphMorphism` with `τ = id` reduces exactly to `GraphRewrite`. |
 | 65 | `checkGraphMorphism_sound` / `checkGraphMorphism_tau` | Core Metatheorem | Validity implies WF and isolation preservation, plus purity preservation without effect or speculation relaxations. Non-identity mappings account for all ports and declare each creation once. |
@@ -196,7 +196,7 @@
 | 95 | `context_plug_preserves_L3_placement_L4` | Core Metatheorem | **Combined constructive structural WF**: unifies L3, Placement, and L4 preservation for arbitrary outer contexts `C[LHS] ↦ C[RHS]`. |
 | 96 | `checkRegionWF_L1_scope_congr` / `context_plug_preserves_L1_ssaCFG` / `context_plug_preserves_L1_graphRegion` / `context_plug_preserves_L1` | Core Metatheorem | **Constructive multi-block L1 dominance preservation**: proves `checkRegionWF_L1` scope-membership congruence and algebraically preserves `checkRegionWF_L1` across arbitrary multi-block `ssaCFG` (including cyclic CFGs) and `graphRegion` contexts without any runtime WF guard. |
 | 97 | `context_plug_preserves_L5_deep` / `context_plug_preserves_checkCompositeWF` | Core Metatheorem | Local checks preserve structural WF. Replacement definitions must be unique and disjoint from retained definitions and boundary inputs. |
-| 98 | `castRoundTripLegal_sound` | Core Metatheorem | **Round-trip cast legality**: whenever `castRoundTripLegal c1 c2 = true`, every typed outer port of `c1` and `c2` is semantically domain-compatible (`d1 ⊑ d2 ∨ d2 ⊑ d1`), blocking disjoint type-changing cast cancellation. |
+| 98 | `castRoundTripLegal_sound` / `castRedirectVerdict_accept_sound` | Core Metatheorem | Round-trip legality compares declared domains. An accepted redirect separately entails every ordered endpoint type equation in every model of the checked core. |
 | 99 | `isDeadPureEligible_false_of_token` | Core Metatheorem | A result recognized by `nodeProducesToken` blocks pure DCE. |
 | 99a | `BlockContext.Wiring.of_dead` / `.erase_dead` | Core Metatheorem | The driver’s deletion criterion supplies wiring and excludes symbol definitions. With matching region kinds and stable forwarding, effect projections and delegation, deletion preserves diagnostic WF, contextual refinement and the host effect guard. |
 | 100 | `runGreedyRewrites_status_converged_iff` / `runGreedyRewrites_blocked_not_converged` | Driver Guard Theorem | **6-state honest rewrite status**: `status = .converged ↔ converged = true`; `.blocked`, `.skipped`, `.partialProgress`, and `.fuelExhausted` never report converged. |

@@ -86,14 +86,17 @@ private def updateBlockAt (idx : Nat) (f : IRBlock → IRBlock) : List IRBlock �
 structure CheckedStep where
   name : String
   verdict : Verdict
+  generatedTypes : List (ValueId × Term) := []
 
 /-- Only committed candidates contribute to the path judgment. -/
 structure ExecutionTrace where
   names : List String := []
   verdict : Verdict
+  generatedTypes : List (ValueId × Term) := []
 
 def ExecutionTrace.record (t : ExecutionTrace) (step : CheckedStep) (wf : WFReport) : ExecutionTrace :=
   { names := t.names ++ [step.name]
+    generatedTypes := step.generatedTypes ++ t.generatedTypes
     verdict := Verdict.and t.verdict (Verdict.and step.verdict wf.verdict) }
 
 theorem ExecutionTrace.record_accept_iff (t : ExecutionTrace) (step : CheckedStep) (wf : WFReport) :
@@ -654,21 +657,18 @@ structure RootReplacement where
 private structure RewriteStep extends CheckedStep where
   redirects : List (ValueId × ValueId) := []
   instanceOK : Bool := true
-  generatedTypes : List (ValueId × Term) := []
   boundaryVerdict : Verdict := .unknown
 
 /-- Only committed replacements extend the type evidence used by later matches. -/
 private structure GreedyTrace extends ExecutionTrace where
   initialTypes : List (ValueId × Term) := []
-  generatedTypes : List (ValueId × Term) := []
 
 private def RewriteStep.effectiveVerdict (s : RewriteStep) : Verdict :=
   Verdict.and s.verdict s.boundaryVerdict
 
 private def GreedyTrace.commit (t : GreedyTrace) (step : RewriteStep) (wf : WFReport) : GreedyTrace :=
   { toExecutionTrace := t.toExecutionTrace.record { step.toCheckedStep with verdict := step.effectiveVerdict } wf
-    initialTypes := t.initialTypes
-    generatedTypes := step.generatedTypes ++ t.generatedTypes }
+    initialTypes := t.initialTypes }
 
 /-- A root rewrite observes producers but never moves or erases them. Follow the
     already bound SSA edges backwards, independent of sibling order and intervening effects. -/

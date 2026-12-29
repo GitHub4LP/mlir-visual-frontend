@@ -176,6 +176,68 @@ class TestEssenceSession(unittest.TestCase):
         self.assertIn("arith.muli", mlir_out)
         self.assertIn("arith.addi", mlir_out)
 
+    def test_conversion_preserves_the_requested_signature(self):
+        target = dict(mode="partial", legalDialects=["func", "builtin"])
+        for width in (8, 16):
+            src = f"""module {{ func.func @f(%x: i8) -> i{width} {{
+              %m = builtin.unrealized_conversion_cast %x : i8 to index
+              %r = builtin.unrealized_conversion_cast %m : index to i{width}
+              return %r : i{width}
+            }} }}"""
+            out, rep = self.session.convert(src, target, [])
+            self.assertIn(f"function_type = (i8) -> (i{width})", out)
+            self.assertEqual(rep["castsCancelled"], int(width == 8))
+            self.assertEqual(rep["castFree"], width == 8)
+            if width == 8:
+                self.assertEqual(rep["castRedirects"][0]["verdict"], "accept")
+
+    def test_created_and_private_values_use_the_actual_splice(self):
+        lhs = """module { func.func @src(%a: i32, %b: i32) -> i32 {
+          %v = arith.muli %a, %b : i32
+          return %v : i32
+        }}"""
+        rhs = """module { func.func @dst(%a: i32, %c: i1, %b: i32) -> (i32, i32) {
+          %s = arith.select %c, %a, %b : i32
+          %p = arith.addi %a, %s : i32
+          %v = arith.addi %p, %a : i32
+          return %s, %v : i32, i32
+        }}"""
+        rule = dict(name="grow", lhs=lhs, rhs=rhs, createdOperands=[1], createdResults=[0],
+                    operandArities=[1, 1], resultArities=[1])
+        target = dict(mode="partial", legalDialects=["func", "arith"], illegalOps=["arith.muli"])
+        out, rep = self.session.convert(lhs, target, [rule])
+        self.assertEqual((rep["status"], rep["pathVerdict"]), ("castResidue", "unknown"))
+        self.assertIn("() -> (i1)", out)
+        create, select, private, _, _ = rep["host"]["body"]["blocks"][0]["nodes"]
+        generated = dict(rep["generatedTypes"])
+        for n, width in ((create, 1), (select, 32), (private, 32)):
+            self.assertEqual(generated[n["resultVals"][0][0]], term_int(width))
+        out, rep = self.session.convert(lhs, dict(target, mode="full", atomic=True), [rule])
+        self.assertIsNone(out)
+        self.assertTrue(rep["rolledBack"])
+        self.assertEqual(rep["generatedTypes"], [])
+
+    def test_ordered_structural_transfers(self):
+        src = "module { func.func @f(%x: i8) -> (i8, i8) { return %x, %x : i8, i8 } }"
+        rule = dict(sourceDomain=tc_eq_const(term_int(8)),
+                    targetDomains=[tc_eq_const(term_int(i)) for i in (16, 32)])
+        target = dict(mode="full", convertSignature=True, legalDialects=["func"], typeConversions=[rule])
+        out, rep = self.session.convert(src, target, [], type_map=lambda _: [term_int(16), term_int(32)])
+        self.assertEqual([e["position"] for e in rep["convertedValues"]], [0, 1] * 3)
+        self.assertEqual([e["verdict"] for e in rep["castRedirects"]], ["accept", "accept"])
+        self.assertIn("function_type = (i16, i32) -> (i16, i32, i16, i32)", out)
+        self.assertEqual(self.session.convert(src, target, [])[0], out)
+        with self.assertRaisesRegex(ValueError, "expected 2"):
+            self.session.convert(src, target, [], type_map=lambda _: term_int(16))
+        out, bad = self.session.convert(src, dict(target, atomic=True), [],
+                                        type_map=lambda _: [term_int(32), term_int(16)])
+        self.assertIsNone(out)
+        self.assertTrue(bad["rolledBack"])
+        self.assertEqual(bad["contractVerdict"], "reject")
+        rule["targetDomains"] = [tc_base("builtin", "int")] * 2
+        with self.assertRaisesRegex(ValueError, "missing concrete type"):
+            self.session.convert(src, target, [])
+
     def test_03_rewrite_and_convert_end_to_end_cpp_verified(self) -> None:
         """`EssenceSession.rewrite` and `EssenceSession.convert` run Lean 4 executable
         engines and pass LLVM MLIR C++ `Operation.verify()`."""

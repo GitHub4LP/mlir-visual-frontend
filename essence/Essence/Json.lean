@@ -1296,6 +1296,7 @@ instance : FromJson GraphMorphism where
         lhs            := lhs
         rhs            := rhs
         boundary       := boundary
+        rhsTypes       := ← getOpt j "rhsTypes" []
         typeConverter? := typeConverter?
         rounds         := rounds
         propTransforms := propTransforms }
@@ -1383,11 +1384,15 @@ instance : ToJson DialectConversionReport where
     , ("rolledBack", toJson r.rolledBack)
     , ("stepsApplied", toJson r.stepsApplied)
     , ("castsCancelled", toJson r.castsCancelled)
+    , ("castRedirects", Json.arr (r.castRedirects.toArray.map fun (σ, v) =>
+        mkObj [("redirects", toJson σ), ("verdict", toJson v)]))
+    , ("generatedTypes", toJson r.generatedTypes)
     , ("appliedMorphisms", toJson r.appliedMorphisms)
     , ("rejectedMorphisms", toJson r.rejectedMorphisms)
     , ("remainingIllegalOps", toJson r.remainingIllegalOps)
-    , ("convertedValues", Json.arr (r.convertedValues.toArray.map fun (nv, ov) =>
-        mkObj [("newVal", toJson nv), ("origVal", toJson ov)]))
+    , ("convertedValues", toJson (r.convertedValues.flatMap fun (src, dst) =>
+        dst.zipIdx.map fun (v, i) => mkObj [("newVal", toJson v), ("origVal", toJson src),
+          ("position", toJson i), ("arity", toJson dst.length)]))
     , ("host", toJson r.host)
     , ("wfReport", toJson r.wfReport) ]
 

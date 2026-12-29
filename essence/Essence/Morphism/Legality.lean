@@ -587,159 +587,71 @@ theorem castRoundTripLegal_sound (c1 c2 : IRNode)
   · exact Or.inl (fun ρ t hs => termCSubsumes_sound ρ t _ _ hsub12 hs)
   · exact Or.inr (fun ρ t hs => termCSubsumes_sound ρ t _ _ hsub21 hs)
 
-mutual
-/-- Cancel one nested consumer `builtin.unrealized_conversion_cast` inside `r` that consumes
-    `midVals` and satisfies `castRoundTripLegal c1 c2`, substituting `c2Res ↦ srcVals`
-    in the remainder of that nested block and returning `(newRegion, subst)`. -/
-private def cancelNestedCastInRegion (c1 : IRNode) (srcVals midVals : List ValueId) (r : IRRegion) :
-    Option (IRRegion × List (ValueId × ValueId)) :=
-  match cancelNestedCastInBlocks c1 srcVals midVals r.blocks [] with
-  | some (newBlks, subst) => some ({ r with blocks := newBlks }, subst)
-  | none => none
+/-- Match producers by the complete ordered SSA tuple, independently of
+    block layout. Structural WF supplies unique definitions across regions. -/
+private def castNodes (r : IRRegion) : List IRNode :=
+  r.blocks.attach.flatMap fun b => b.val.nodes.attach.flatMap fun n =>
+    (if isUnrealizedCastNode n.val && n.val.regions.isEmpty then [n.val] else []) ++
+      n.val.regions.attach.flatMap fun child => castNodes child.val
 termination_by sizeOf r
+decreasing_by
+  have h₁ := r.sizeOf_blocks_lt
+  have h₂ := b.val.sizeOf_nodes_lt
+  have h₃ := n.val.sizeOf_regions_lt
+  have h₄ := List.sizeOf_lt_of_mem b.property
+  have h₅ := List.sizeOf_lt_of_mem n.property
+  have h₆ := List.sizeOf_lt_of_mem child.property
+  omega
 
-private def cancelNestedCastInBlocks (c1 : IRNode) (srcVals midVals : List ValueId) :
-    List IRBlock → List IRBlock → Option (List IRBlock × List (ValueId × ValueId))
-  | [], _ => none
-  | b :: bs, prev =>
-      have := b.sizeOf_nodes_lt
-      match cancelNestedCastInBlockNodes c1 srcVals midVals b.nodes [] with
-      | some (newNodes, subst) => some (prev ++ ({ b with nodes := newNodes } :: bs), subst)
-      | none => cancelNestedCastInBlocks c1 srcVals midVals bs (prev ++ [b])
-termination_by bs => sizeOf bs
-
-private def cancelNestedCastInBlockNodes (c1 : IRNode) (srcVals midVals : List ValueId) :
-    List IRNode → List IRNode → Option (List IRNode × List (ValueId × ValueId))
-  | [], _ => none
-  | n :: ns, prev =>
-      have := n.sizeOf_regions_lt
-      let nOps := nodeAllOperands n
-      let nRes := nodeAllResults n
-      if isUnrealizedCastNode n && nOps == midVals && srcVals.length == nRes.length &&
-         castRoundTripLegal c1 n then
-        let subst := nRes.zip srcVals
-        some (prev ++ substValsNodes subst ns, subst)
+private def eraseCastDefs (dead : List ValueId) (r : IRRegion) : IRRegion :=
+  let blocks := r.blocks.attach.map fun b =>
+    let nodes := b.val.nodes.attach.filterMap fun n =>
+      if isUnrealizedCastNode n.val && (nodeAllResults n.val).any dead.contains then none
       else
-        match cancelNestedCastInRegions c1 srcVals midVals n.regions [] with
-        | some (newRegs, subst) => some (prev ++ ({ n with regions := newRegs } :: ns), subst)
-        | none => cancelNestedCastInBlockNodes c1 srcVals midVals ns (prev ++ [n])
-termination_by ns => sizeOf ns
-
-private def cancelNestedCastInRegions (c1 : IRNode) (srcVals midVals : List ValueId) :
-    List IRRegion → List IRRegion → Option (List IRRegion × List (ValueId × ValueId))
-  | [], _ => none
-  | r :: rs, prev =>
-      match cancelNestedCastInRegion c1 srcVals midVals r with
-      | some (newR, subst) => some (prev ++ (newR :: rs), subst)
-      | none => cancelNestedCastInRegions c1 srcVals midVals rs (prev ++ [r])
-termination_by rs => sizeOf rs
-end
-
-/-- Collect all candidate inverse pair (or fan-out / cross-region consumer) cancellations of
-    `builtin.unrealized_conversion_cast` nodes in a block, gated by `castRoundTripLegal c1 c2`,
-    returning `(newNodes, subst)` for each:
-    - Same-block sole consumer: drops BOTH `c1` and `c2`, substitutes `c2Res ↦ srcVals` in `after2`.
-    - Same-block fan-out / partial consumer: drops `c2` (keeping `c1`), substitutes `c2Res ↦ srcVals`.
-    - Nested-region consumer inside `after1`: drops inner `c2`, substitutes `c2Res ↦ srcVals`,
-      and also drops `c1` if `midVals` now has zero remaining uses. -/
-private def collectCastCancelsInBlock (blkNodes : List IRNode) (outerUsed : List ValueId) :
-    List (List IRNode × List (ValueId × ValueId)) :=
-  let rec findC1 (before1 : List IRNode) : List IRNode → List (List IRNode × List (ValueId × ValueId))
-    | [] => []
-    | c1 :: after1 =>
-        let rest := findC1 (before1 ++ [c1]) after1
-        if !isUnrealizedCastNode c1 then
-          rest
-        else
-          let srcVals := nodeAllOperands c1
-          let midVals := nodeAllResults c1
-          if midVals.isEmpty then
-            rest
-          else
-            let rec findC2 (between : List IRNode) : List IRNode → List (List IRNode × List (ValueId × ValueId))
-              | [] => []
-              | c2 :: after2 =>
-                  let c2Ops := nodeAllOperands c2
-                  let c2Res := nodeAllResults c2
-                  let here :=
-                    if isUnrealizedCastNode c2 && c2Ops == midVals && srcVals.length == c2Res.length &&
-                       castRoundTripLegal c1 c2 then
-                      let otherUses :=
-                        collectUsedValsNodes before1 ++ collectUsedValsNodes between ++
-                        collectUsedValsNodes after2 ++ outerUsed
-                      let subst := c2Res.zip srcVals
-                      let newAfter2 := substValsNodes subst after2
-                      if midVals.all (fun v => !otherUses.contains v) then
-                        [(before1 ++ between ++ newAfter2, subst)]
-                      else
-                        [(before1 ++ [c1] ++ between ++ newAfter2, subst)]
-                    else []
-                  here ++ findC2 (between ++ [c2]) after2
-            let sameBlk := findC2 [] after1
-            let nested :=
-              match cancelNestedCastInBlockNodes c1 srcVals midVals after1 [] with
-              | some (newAfter1, subst) =>
-                  let remUses := collectUsedValsNodes before1 ++ collectUsedValsNodes newAfter1 ++ outerUsed
-                  if midVals.all (fun v => !remUses.contains v) then
-                    [(before1 ++ newAfter1, subst)]
-                  else
-                    [(before1 ++ [c1] ++ newAfter1, subst)]
-              | none => []
-            sameBlk ++ nested ++ rest
-  findC1 [] blkNodes
-
-mutual
-/-- Recursively collect all candidate inverse `builtin.unrealized_conversion_cast` pair
-    cancellations in a region, returning `(newRegion, subst)` so WF-failing candidates
-    can be skipped via backtracking. -/
-def collectCastCancelsInRegion (outerUsed : List ValueId) (r : IRRegion) :
-    List (IRRegion × List (ValueId × ValueId)) :=
-  (collectCastCancelsInBlocks outerUsed r.blocks []).map fun (newBlocks, subst) =>
-    ({ r with blocks := newBlocks }, subst)
+        let children := n.val.regions.attach.map fun child => eraseCastDefs dead child.val
+        some { n.val with regions := children }
+    { b.val with nodes := nodes }
+  { r with blocks }
 termination_by sizeOf r
+decreasing_by
+  have h₁ := r.sizeOf_blocks_lt
+  have h₂ := b.val.sizeOf_nodes_lt
+  have h₃ := n.val.sizeOf_regions_lt
+  have h₄ := List.sizeOf_lt_of_mem b.property
+  have h₅ := List.sizeOf_lt_of_mem n.property
+  have h₆ := List.sizeOf_lt_of_mem child.property
+  omega
 
-def collectCastCancelsInBlocks (outerUsed : List ValueId) :
-    List IRBlock → List IRBlock → List (List IRBlock × List (ValueId × ValueId))
-  | [], _ => []
-  | b :: bs, prev =>
-      have := b.sizeOf_nodes_lt
-      let otherUses := collectUsedValsBlocks prev ++ collectUsedValsBlocks bs ++ outerUsed
-      let here :=
-        (collectCastCancelsInBlock b.nodes otherUses).map fun (newNodes, subst) =>
-          (prev ++ ({ b with nodes := newNodes } :: bs), subst)
-      let nested :=
-        (collectCastCancelsInNodes otherUses b.nodes []).map fun (newNodes, subst) =>
-          (prev ++ ({ b with nodes := newNodes } :: bs), subst)
-      here ++ nested ++ collectCastCancelsInBlocks outerUsed bs (prev ++ [b])
-termination_by bs => sizeOf bs
-
-def collectCastCancelsInNodes (outerUsed : List ValueId) :
-    List IRNode → List IRNode → List (List IRNode × List (ValueId × ValueId))
-  | [], _ => []
-  | n :: ns, prev =>
-      have := n.sizeOf_regions_lt
-      let sibUses := collectUsedValsNodes prev ++ collectUsedValsNodes ns ++ outerUsed
-      let nested :=
-        (collectCastCancelsInRegions sibUses n.regions []).map fun (newRegs, subst) =>
-          (prev ++ ({ n with regions := newRegs } :: ns), subst)
-      nested ++ collectCastCancelsInNodes outerUsed ns (prev ++ [n])
-termination_by ns => sizeOf ns
-
-def collectCastCancelsInRegions (outerUsed : List ValueId) :
-    List IRRegion → List IRRegion → List (List IRRegion × List (ValueId × ValueId))
-  | [], _ => []
-  | r :: rs, prev =>
-      let here :=
-        (collectCastCancelsInRegion outerUsed r).map fun (newR, subst) =>
-          (prev ++ (newR :: rs), subst)
-      here ++ collectCastCancelsInRegions outerUsed rs (prev ++ [r])
-termination_by rs => sizeOf rs
-end
+/-- Remove the consumer, preserving a producer with any other reader.
+    Apply the same redirect to every use, including successor arguments,
+    nested captures and uses in a different block. -/
+def collectCastCancelsInRegion (outerUsed : List ValueId) (r : IRRegion)
+    (core : List Constraint := []) :
+    List (IRRegion × SSAMap) :=
+  let casts := castNodes r
+  let reads := collectUsedValsRegion r ++ outerUsed
+  casts.filterMap fun c2 => do
+    let mid := nodeAllOperands c2
+    let dst := nodeAllResults c2
+    guard (!mid.isEmpty && !dst.isEmpty)
+    let c1 ← casts.find? (fun n => nodeAllResults n == mid)
+    let src := nodeAllOperands c1
+    guard (castRoundTripLegal c1 c2 && !src.any dst.contains && !mid.any dst.contains)
+    let dead := if mid.all (fun v => reads.count v == 1) then dst ++ mid else dst
+    let σ := dst.zip src
+    -- An imported cast has no implicit inverse. A typed materialization
+    -- pair may still be attempted conditionally under its declared domains.
+    let specialized (n : IRNode) :=
+      (List.range (nodeAllOperands n).length).any (fun i => castInputDomain n i != .any) ||
+      (List.range (nodeAllResults n).length).any (fun i => castOutputDomain n i != .any)
+    guard ((specialized c1 && specialized c2) ||
+      σ.all (fun (x,y) => coreForcesEq core (valTVar x) (valTVar y)))
+    return (substValsRegion σ (eraseCastDefs dead r), σ)
 
 /-- Backwards-compatible single-step cast cancellation (first candidate). -/
 def cancelOneCastPairInRegion (outerUsed : List ValueId) (r : IRRegion) :
     Option (IRRegion × List (ValueId × ValueId)) :=
-  (collectCastCancelsInRegion outerUsed r).head?
+  (collectCastCancelsInRegion outerUsed r (regionFormula r).core).head?
 
 mutual
 /-- Strip dangling internal `TermVar`/`IntVar` references from a `TermConstraint` before
@@ -873,7 +785,7 @@ private def spliceSide {src tgt : CompositeBoundary} (τ : Tau src tgt) (side : 
     bindings per port. Never split a flattened group at a port index. -/
 private def spliceMatchedMorphism (cm : CertifiedMorphism) (valDom : ValueId → TermConstraint)
     (castSchema : OpSchema) (pfx : String) (blkNodes : List IRNode) (matchedIdxs : List Nat)
-    (hOps hRes : List ValueId) : Option (List IRNode) := do
+    (hOps hRes : List ValueId) : Option (CheckedStep × List IRNode) := do
   let gm := cm.gm
   let b := cm.effBoundary
   let [rhsBlk] := gm.rhs.body.blocks | none
@@ -900,7 +812,13 @@ private def spliceMatchedMorphism (cm : CertifiedMorphism) (valDom : ValueId →
   let matched := matchedIdxs.filterMap (fun i => blkNodes[i]?)
   let privatePrefix := if b.createdOperands.isEmpty && b.createdResults.isEmpty then pfx else pfx ++ "_body"
   let spliced ← applyPropTransforms matched gm.propTransforms (remapNodesHygienic vmap privatePrefix body)
-  return replaceMatchedIndices blkNodes matchedIdxs (before ++ spliced ++ after)
+  -- Reuse the actual hygienic substitution, including private names and
+  -- interleaved target positions. Never specialize a retained host binding.
+  let fresh := nodesAllDefined (before ++ spliced)
+  let types := gm.rhsTypes.filterMap fun (v, ty) =>
+    let w := mapHygienicVal vmap privatePrefix v
+    if fresh.contains w && !hRes.contains w then some (w, ty) else none
+  return (⟨gm.name, cm.verdict, types⟩, replaceMatchedIndices blkNodes matchedIdxs (before ++ spliced ++ after))
 
 /-- Collect all illegal DAG subgraph matches in a block across all certified `GraphMorphism`s. -/
 private def collectMorphismMatchesInBlock (tgt : ConversionTarget) (valDom : ValueId → TermConstraint)
@@ -920,7 +838,7 @@ private def collectMorphismMatchesInBlock (tgt : ConversionTarget) (valDom : Val
                     let matchedNodes := (blkNodes.zipIdx.filter (fun (_, i) => matchedIdxs.contains i)).map Prod.fst
                     if matchedNodes.any (fun n => !tgt.isNodeLegal n) then
                       match spliceMatchedMorphism cm valDom castSchema (stepTag ++ "_" ++ gm.name) blkNodes matchedIdxs hOps hRes with
-                      | some newNodes => [(⟨gm.name, cm.verdict⟩, newNodes)]
+                      | some hit => [hit]
                       | none => []
                     else []
                 | none => []

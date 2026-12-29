@@ -286,7 +286,10 @@ def runDialectConvertCLI : IO UInt32 := do
         let morphisms ← j.getObjValAs? (List GraphMorphism) "morphisms"
         let castSchema ← j.getObjValAs? OpSchema "castSchema"
         let maxSteps := (j.getObjValAs? Nat "maxSteps").toOption.getD 16
-        return runDialectConversion host targetSpec morphisms castSchema maxSteps
+        let types ← match j.getObjVal? "valueTypes" with
+          | .ok v => fromJson? (α := List (ValueId × Term)) v
+          | .error _ => pure []
+        return runDialectConversion host targetSpec morphisms castSchema maxSteps types
       match res with
       | .error e =>
           IO.eprintln s!"dialect-convert request decode error: {e}"

@@ -2347,7 +2347,7 @@ class EssenceKernel:
         max_steps: int = 16,
         value_types: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Specialize only the host inputs. Results and rule patterns remain inferred."""
+        """Specialize host inputs and retain instance types for checking cast redirects."""
         if value_types:
             boundary = host["boundary"]
             inputs = [v for slot in boundary.get("operands", []) for v in slot["vals"]]
@@ -2361,6 +2361,7 @@ class EssenceKernel:
                 "target": target,
                 "morphisms": morphisms,
                 "castSchema": cast_schema,
+                "valueTypes": list((value_types or {}).items()),
                 "maxSteps": max_steps,
             },
         )
