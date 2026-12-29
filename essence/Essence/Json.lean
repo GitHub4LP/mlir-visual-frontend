@@ -1371,12 +1371,16 @@ instance : ToJson CoConversionReport where
     , ("successorVerdict", toJson c.successorVerdict) ]
 
 instance : ToJson DialectConversionReport where
-  toJson r := mkObj
+  toJson r :=
+    let defs := r.host.boundary.operands.flatMap Prod.snd ++ regionAllDefined r.host.body
+    let provider (v : ValueId) := Option.guard defs.contains (r.castRedirects.resolve v)
+    mkObj
     [ ("pathVerdict", toJson r.pathVerdict)
     , ("status", toJson r.status.toString)
     , ("constraintVerdict", toJson r.constraintVerdict)
     , ("contractVerdict", toJson r.contractVerdict)
     , ("legalityVerdict", toJson r.legalityVerdict)
+    , ("signatureVerdict", toJson r.signatureVerdict)
     , ("coConversion", toJson r.coConversion)
     , ("converted", toJson r.converted)
     , ("fullyLegal", toJson r.fullyLegal)
@@ -1392,7 +1396,7 @@ instance : ToJson DialectConversionReport where
     , ("remainingIllegalOps", toJson r.remainingIllegalOps)
     , ("convertedValues", toJson (r.convertedValues.flatMap fun (src, dst) =>
         dst.zipIdx.map fun (v, i) => mkObj [("newVal", toJson v), ("origVal", toJson src),
-          ("position", toJson i), ("arity", toJson dst.length)]))
+          ("position", toJson i), ("arity", toJson dst.length), ("finalVal", toJson (provider v))]))
     , ("host", toJson r.host)
     , ("wfReport", toJson r.wfReport) ]
 

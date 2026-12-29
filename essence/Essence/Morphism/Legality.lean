@@ -910,11 +910,7 @@ def convertOnceInRegion (tgt : ConversionTarget) (valDom : ValueId → TermConst
 /-- Substitute SSA value IDs in `CompositeBoundary.results` after inverse cast cancellation. -/
 def substBoundaryResults (subst : List (ValueId × ValueId)) (b : CompositeBoundary) :
     CompositeBoundary :=
-  let rep (v : ValueId) : ValueId :=
-    match subst.find? (fun kv => kv.1 == v) with
-    | some (_, v') => v'
-    | none => v
-  { b with results := b.results.map (fun (s, vs) => (s, vs.map rep)) }
+  { b with results := b.results.map (fun (s, vs) => (s, vs.map (redirected subst))) }
 
 -- ============================================================================
 -- Unified Three-Valued Co-Conversion Obligations (Call-Site / Region / Successor)

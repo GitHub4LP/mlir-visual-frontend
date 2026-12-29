@@ -217,6 +217,34 @@ class TestEssenceSession(unittest.TestCase):
         self.assertTrue(rep["rolledBack"])
         self.assertEqual(rep["generatedTypes"], [])
 
+    def test_signature_providers_after_each_cancellation(self):
+        src = "module { func.func @f(%x: i8, %y: index) -> (i8, index, i8) { return %x, %y, %x : i8, index, i8 } }"
+        rule = dict(sourceDomain=tc_eq_const(term_int(8)),
+                    targetDomains=[tc_eq_const(term_int(i)) for i in (16, 32)])
+        target = dict(mode="full", convertSignature=True, legalDialects=["func", "builtin"],
+                      typeConversions=[rule])
+        for steps in range(3):
+            out, rep = self.session.convert(src, target, [], max_steps=steps)
+            self.assertIsNotNone(out)
+            self.assertEqual(rep["signatureVerdict"], "accept")
+            self.assertEqual(rep["castsCancelled"], steps)
+            entries = rep["convertedValues"]
+            args, first, second = [e["newVal"] for e in entries[:2]], entries[2:4], entries[4:]
+            providers = [args if i < steps else [e["newVal"] for e in group]
+                         for i, group in enumerate((first, second))]
+            self.assertEqual([e["finalVal"] for e in entries], args + providers[0] + providers[1])
+            block = rep["host"]["body"]["blocks"][0]
+            expected = providers[0] + [block["args"][-1]] + providers[1]
+            self.assertEqual(block["nodes"][-1]["operandVals"], [expected])
+            self.assertEqual([s["vals"][0] for s in rep["host"]["boundary"]["results"]], expected)
+
+        out, rep = self.session.convert(src, dict(target, atomic=True, legalDialects=["func"]), [], max_steps=1)
+        self.assertIsNone(out)
+        self.assertTrue(rep["rolledBack"])
+        self.assertEqual(rep["castsCancelled"], 1)
+        self.assertEqual(rep["convertedValues"], [])
+        self.assertEqual(rep["generatedTypes"], [])
+
     def test_ordered_structural_transfers(self):
         src = "module { func.func @f(%x: i8) -> (i8, i8) { return %x, %x : i8, i8 } }"
         rule = dict(sourceDomain=tc_eq_const(term_int(8)),

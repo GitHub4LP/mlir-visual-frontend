@@ -26,6 +26,7 @@ Thin umbrella module re-exporting:
 - `Essence.Morphism.{Exit,Continuation,CFGSplice,CFGEquiv,CFGEscape,CFGDominance}`: exit obligations and multi-block equivalence
 - `Essence.Morphism.Inline`: recursive expansion of graph definitions and concrete type recovery
 - `Essence.Morphism.Legality`: value-domain inference, `DynamicallyLegal`, cast cancellation, morphism splicing
+- `Essence.Morphism.Transfer`: ordered signature providers and typed cast redirects
 - `Essence.Morphism.Convert`: `1:1`/`1:N` function/module/`scf`/`cf` conversion and transactional `runDialectConversion`
 
 All metatheorems depend solely on standard Lean axioms `[propext, Classical.choice, Quot.sound]`.
@@ -237,6 +238,10 @@ namespace Essence
 #print axioms context_plug_preserves_checkCompositeWF
 #print axioms castRoundTripLegal_sound
 #print axioms castRedirectVerdict_accept_sound
+#print axioms CastRedirects.resolve_append
+#print axioms castContext_check_sound
+#print axioms runDialectConversion_redirects
+#print axioms runDialectConversion_signature
 #print axioms isDeadPureEligible_false_of_token
 #print axioms BlockContext.Wiring.of_dead
 #print axioms BlockContext.erase_dead

@@ -103,7 +103,9 @@ In a morphism's `boundary`, `createdOperands` and `createdResults` list zero-bas
 
 The [driver](essence/Essence/Morphism/Legality.lean) splices single-block rules with one SSA value per port. Creation requires distinct RHS bindings and locally defined results. New results stay private. A new input uses a zero-input cast and keeps an `unknown` obligation until materialized.
 
-`EssenceSession.convert` uses Lean's `generatedTypes` and the position and arity of each structural transfer in `convertedValues`. A supplied `type_map` must match each group. Lean rechecks these bindings before emission. Missing concrete types block emission. Inspect `castRedirects` and `pathVerdict` for provisional cancellations, even on a cast-free output.
+`EssenceSession.convert` uses Lean's `generatedTypes` and ordered `convertedValues`. Each entry records the materialized `newVal` and its provider after cancellation (`finalVal`, null if eliminated without a surviving definition). Lean rechecks each `type_map` group before emission. Missing concrete types block emission.
+
+`signatureVerdict` checks the entry and first return against the requested port mapping for single-value function slots. Null means the check did not apply or run. Inspect `castRedirects` and `pathVerdict` separately for provisional cancellations.
 
 ## Quick Verification
 

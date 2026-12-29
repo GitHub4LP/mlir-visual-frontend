@@ -1289,6 +1289,33 @@ class TestBoundary(unittest.TestCase):
             self.assertEqual(bad["verdict"], "reject")
             self.assertIn("target_domains", {v["dimension"] for v in bad["violations"]})
 
+    def test_signature_cannot_silently_skip_a_split(self):
+        from ods_to_essence import load_upstream_dialects
+
+        old = "%sig_arg_0_0"
+        end = dict(id="return", schema=transfer("return"), operandVals=[[old]])
+        host = cfg("host", [end], [old], [old])
+        host["boundary"]["inputTypes"] = [[old, term_int(8)]]
+        rule = dict(sourceDomain=tc_eq_const(term_int(8)),
+                    targetDomains=[tc_eq_const(term_int(i)) for i in (16, 32)])
+        target = dict(convertSignature=True, typeConversions=[rule], atomic=True)
+        cast = load_upstream_dialects(("builtin",))["builtin.unrealized_conversion_cast"]
+
+        # A fixed-arity return cannot receive two values.
+        bad = self.kernel.dialect_convert(host, target, [], cast)
+        self.assertEqual(bad["signatureVerdict"], "reject")
+        self.assertFalse(bad["converted"])
+        self.assertTrue(bad["rolledBack"])
+
+        end["schema"]["operands"] = [dict(name="vs", rangeVar="vs", variadicity="variadic")]
+        good = self.kernel.dialect_convert(host, target, [], cast)
+        self.assertTrue(good["converted"])
+        self.assertEqual(good["signatureVerdict"], "accept")
+        args = good["host"]["body"]["blocks"][0]["args"]
+        self.assertNotIn(old, args)
+        self.assertEqual(len(args), 2)
+        self.assertEqual([e["finalVal"] for e in good["convertedValues"]], args * 2)
+
     def test_conversion_contract(self):
         cast = declaration("cast")
 
