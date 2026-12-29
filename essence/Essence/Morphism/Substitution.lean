@@ -178,22 +178,6 @@ namespace BlockContext
 def NoNewAliases (xs ys : List IRNode) : Prop :=
   ∀ d s, (d, s) ∈ collectEscapeEdgesNodes ys → Escapes (collectEscapeEdgesNodes xs) [d] s
 
-theorem escape_edges (ctx : BlockContext) (ns : List IRNode) (edge : ValueId × ValueId) :
-    edge ∈ collectEscapeEdgesRegion (ctx.plug ns).body ↔
-      edge ∈ collectEscapeEdgesNodes ns ∨ edge ∈ successorEscapeEdges (ctx.plug ns).body ∨
-        edge ∈ collectEscapeEdgesBlocks (ctx.plug []).body.blocks := by
-  have nodes (a b : List IRNode) : collectEscapeEdgesNodes (a ++ b) =
-      collectEscapeEdgesNodes a ++ collectEscapeEdgesNodes b := by
-    induction a <;> simp [collectEscapeEdgesNodes, *, List.append_assoc]
-  have blocks (a b : List IRBlock) : collectEscapeEdgesBlocks (a ++ b) =
-      collectEscapeEdgesBlocks a ++ collectEscapeEdgesBlocks b := by
-    induction a with
-    | nil => simp [collectEscapeEdgesBlocks]
-    | cons b _ ih => cases b; simp [collectEscapeEdgesBlocks, ih, List.append_assoc]
-  simp only [collectEscapeEdgesRegion, plug, List.append_nil, blocks, collectEscapeEdgesBlocks,
-    nodes, List.mem_append]
-  grind
-
 theorem escapes_mono (ctx : BlockContext) {xs ys : List IRNode}
     (edges : (ctx.focus xs).forwarded = (ctx.focus ys).forwarded) (paths : NoNewAliases xs ys)
     (seeds : List ValueId) {v : ValueId} (hv : Escapes (collectEscapeEdgesRegion (ctx.plug ys).body) seeds v) :

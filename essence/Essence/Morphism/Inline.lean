@@ -30,11 +30,9 @@ private def expandRegion (replace : RegionKind → IRNode → M (Option IRRegion
         let regions ← n.val.regions.attach.mapM fun child => expandRegion replace child.val
         cur := { cur with nodes := cur.nodes ++ [{ n.val with regions }] }
       | some piece =>
-        let first :: rest := piece.blocks | throw (.reject, "empty inline body")
-        cur := { cur with nodes := cur.nodes ++ first.nodes }
-        for next in rest do
-          blocks := blocks.push cur
-          cur := next
+        let (done, tail) ← liftM (insertPiece blocks cur piece)
+        blocks := done
+        cur := tail
     blocks := blocks.push cur
   return { r with blocks := blocks.toList }
 termination_by sizeOf r

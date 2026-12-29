@@ -314,6 +314,32 @@ class TestBoundary(unittest.TestCase):
             self.assertEqual(report["pathVerdict"], "accept", report.get("error"))
             self.assertEqual(self.derive(report["host"])["schema"]["mechanisms"]["effect"], effect)
 
+    def test_cfg_splice_keeps_caller_escape_paths(self):
+        def forward(key, dst, value):
+            return dict(id=key, schema=transfer("goto", 1), operandVals=[[value]],
+                        successors=[dict(blockId=dst, args=[value])])
+
+        body = returned_tuples(["%x", "%x"], ["%x", "%y"])
+        call = dict(id="use", schema=self.derive(body)["schema"], operandVals=[["%u"], ["%tmp"]],
+                    resultVals=[["%r"], ["%s"]])
+        new = node("new", declaration("new", allocate=True), None, "%tmp")
+        end = dict(id="end", schema=transfer("ret"), operandVals=[["%end"]])
+        for result in ("%r", "%s"):
+            tail = forward("leave", "finish", result)
+            host = cfg("host", [forward("begin", "mid", "%a")], ["%a"], ["%end"])
+            host["body"]["blocks"] += [dict(id="mid", args=["%u"], nodes=[new, call, tail]),
+                                       dict(id="finish", args=["%end"], nodes=[end])]
+            before = self.derive(host)
+            report = self.kernel.inline(host, [(body, [])], transfer("goto", 1))
+            self.assertEqual(report["pathVerdict"], "accept", report.get("error"))
+            blocks = report["host"]["body"]["blocks"]
+            self.assertEqual(blocks[-2]["nodes"][-1]["successors"], tail["successors"])
+            after = self.derive(report["host"])
+            self.assertEqual("%tmp" in after["escapingVals"], result == "%s")
+            effect = after["schema"]["mechanisms"]["effect"]
+            self.assertEqual(len(effect["effects"]["effects"]), int(result == "%s"))
+            self.assertEqual(effect, before["schema"]["mechanisms"]["effect"])
+
     def test_join_requires_every_incoming_binding(self):
         body = two_exits(transfer("ret"), transfer("ret"))
         blocks = body["body"]["blocks"]

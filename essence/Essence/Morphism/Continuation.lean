@@ -36,19 +36,20 @@ def splitCFG (br : OpSchema) (tag : String) (body : IRRegion)
 variable {br : OpSchema} {join : BlockId} {arity : Nat} {b c : IRBlock}
 
 private theorem branch_ok {id dst vs t} (h : branchTo br id dst vs = .ok t) :
-    t.successors = [(dst, vs)] ∧ t.operandVals = [vs] ∧ checkTransfer t = .ok () := by
+    t.successors = [(dst, vs)] ∧ t.operandVals = [vs] ∧ checkTransfer t = .ok () ∧
+    t.schema.mechanisms.placement.returnLike = false := by
   unfold branchTo at h
   dsimp only at h
   split at h <;> try contradiction
   simp only [bind, Except.bind, pure, Except.pure] at h
   split at h <;> try contradiction
   cases h
-  exact ⟨rfl, rfl, by assumption⟩
+  exact ⟨rfl, rfl, by assumption, by simpa using ‹¬br.mechanisms.placement.returnLike = true›⟩
 
 private theorem route_ok (h : route br join arity b = .ok c) :
     c.id = b.id ∧ c.args = b.args ∧
     c.forwarded = b.forwarded ++ b.returned?.toList.map (join, ·) ∧
-    ∀ vs ∈ b.returned?, vs.length = arity := by
+    (∀ vs ∈ b.returned?, vs.length = arity) ∧ c.returned? = none := by
   unfold route at h
   split at h <;> try contradiction
   rename_i t last
@@ -73,11 +74,14 @@ private theorem route_ok (h : route br join arity b = .ok c) :
     yes, nodeAllOperands, guard] at shape ⊢
   exact shape.1
 
-private def ports (bs : List IRBlock) := bs.map fun b => (b.id, b.args)
-private def wires (bs : List IRBlock) := bs.flatMap IRBlock.forwarded
+def CFG.ports (bs : List IRBlock) := bs.map fun b => (b.id, b.args)
+def CFG.wires (bs : List IRBlock) := bs.flatMap IRBlock.forwarded
+
+open CFG
 
 private theorem routes {bs cs} (h : List.mapM (route br join arity) bs = .ok cs) :
-    ports cs = ports bs ∧ (∀ row ∈ bs.filterMap IRBlock.returned?, row.length = arity) ∧
+    cs.filterMap IRBlock.returned? = [] ∧ ports cs = ports bs ∧
+    (∀ row ∈ bs.filterMap IRBlock.returned?, row.length = arity) ∧
     ∀ e, e ∈ wires cs ↔ e ∈ wires bs ∨ ∃ row ∈ bs.filterMap IRBlock.returned?, e = (join, row) := by
   induction bs generalizing cs with
   | nil => cases h; simp [ports, wires]
@@ -89,16 +93,18 @@ private theorem routes {bs cs} (h : List.mapM (route br join arity) bs = .ok cs)
     split at h <;> try contradiction
     rename_i tail ht
     cases h
-    obtain ⟨id, args, fwd, len⟩ := route_ok hc
-    obtain ⟨ps, lens, edges⟩ := ih ht
+    obtain ⟨id, args, fwd, len, closed⟩ := route_ok hc
+    obtain ⟨empty, ps, lens, edges⟩ := ih ht
     simp only [ports, List.map_cons, id, args] at ps ⊢
     simp only [wires, List.flatMap_cons, List.mem_append, fwd] at edges ⊢
-    cases ret : b.returned? <;> simp [ret, ps, edges] at len ⊢ <;> grind
+    cases ret : b.returned? <;> simp [ret, ps, edges, closed, empty] at len ⊢ <;> grind
 
 variable {tag : String} {r out : IRRegion} {results : List ValueId}
 
 private theorem shape {entry rest} (bs : r.blocks = entry :: rest)
     (ok : splitCFG br tag r results = .ok out) :
+    (∃ enter mid, out.blocks = ⟨tag, [], [enter]⟩ :: mid ++ [⟨tag ++ "_join", results, []⟩] ∧
+      enter.schema.mechanisms.placement.returnLike = false ∧ mid.filterMap IRBlock.returned? = []) ∧
     ports out.blocks = (tag, []) :: (entry.id, []) :: ports rest ++ [(tag ++ "_join", results)] ∧
     (∀ row ∈ r.blocks.filterMap IRBlock.returned?, row.length = results.length) ∧
     ∀ e, e ∈ wires out.blocks ↔ e = (entry.id, []) ∨ e ∈ wires r.blocks ∨
@@ -109,12 +115,12 @@ private theorem shape {entry rest} (bs : r.blocks = entry :: rest)
   split at ok <;> try contradiction
   rename_i cs hcs
   cases ok
-  obtain ⟨p, len, edges⟩ := routes hcs
+  obtain ⟨closed, p, len, edges⟩ := routes hcs
   have args : ports cs = (entry.id, []) :: ports rest := p
   have start : (IRBlock.mk tag [] [enter]).forwarded = [(entry.id, [])] := by
     simp [IRBlock.forwarded, blockTerminator?, (branch_ok he).1]
   have last : (IRBlock.mk (tag ++ "_join") results []).forwarded = [] := rfl
-  refine ⟨?_, by rw [bs]; exact len, ?_⟩
+  refine ⟨⟨enter, cs, rfl, (branch_ok he).2.2.2, closed⟩, ?_, by rw [bs]; exact len, ?_⟩
   · simp only [ports, List.map_append, List.map_cons, List.map_nil] at args ⊢
     rw [args]
   · intro edge
@@ -124,7 +130,7 @@ private theorem shape {entry rest} (bs : r.blocks = entry :: rest)
     simp [wires, start, last] at e ⊢
     rw [e]
 
-private theorem edges (r : IRRegion) (e : ValueId × ValueId) :
+theorem CFG.edges (r : IRRegion) (e : ValueId × ValueId) :
     e ∈ successorEscapeEdges r ↔ ∃ dst vs, (dst, vs) ∈ wires r.blocks ∧
       e ∈ (((ports r.blocks).lookup dst).getD []).zip vs := by
   have eq (bs : List IRBlock) (dst : String) : (ports bs).lookup dst =
@@ -147,7 +153,7 @@ private theorem splitCFG_edges {entry rest} (bs : r.blocks = entry :: rest)
     (∀ row ∈ r.blocks.filterMap IRBlock.returned?, row.length = results.length) ∧
     ∀ e, e ∈ successorEscapeEdges out ↔ e ∈ successorEscapeEdges r ∨
       ∃ row ∈ r.blocks.filterMap IRBlock.returned?, e ∈ results.zip row := by
-  obtain ⟨layout, len, routes⟩ := shape bs ok
+  obtain ⟨_, layout, len, routes⟩ := shape bs ok
   have absent : (ports r.blocks).lookup (tag ++ "_join") = none := by
     simp [List.lookup_eq_none_iff, ports]
     exact fun b h => (fresh b h).symm
@@ -338,5 +344,39 @@ theorem splitCFG_forwarding (kind : d.body.kind = .ssaCFG) (many : d.body.blocks
     · obtain ⟨u, hu, rfl⟩ := List.mem_map.mp prev
       exact (original u).mpr (old _ hu)
     · exact (exits row hr).mpr (ret row hr) _ (List.mem_map.mpr ⟨_, edge, rfl⟩)
+
+/-- Append a nonempty expansion at the current cursor. Only completed blocks
+    are emitted. Remaining caller nodes go into the last block of the piece. -/
+def insertPiece (done : Array IRBlock) (cur : IRBlock) (piece : IRRegion) :
+    Except Failure (Array IRBlock × IRBlock) :=
+  match piece.blocks with
+  | [] => .error (.reject, "empty inline body")
+  | first :: rest => .ok (rest.foldl (fun s b => (s.1.push s.2, b))
+      (done, {cur with nodes := cur.nodes ++ first.nodes}))
+
+/-- A renamed split has a branch at its start, no surviving returns and no
+    edges back to the placeholder that will merge into the caller. -/
+theorem splitCFG_layout (cut : splitCFG br tag (remapRegionHygienic m (tag ++ "_body") r)
+    results = .ok out) :
+    ∃ enter mid, out.blocks = ⟨tag, [], [enter]⟩ :: mid ++ [⟨tag ++ "_join", results, []⟩] ∧
+      enter.schema.mechanisms.placement.returnLike = false ∧ mid.filterMap IRBlock.returned? = [] ∧
+      ∀ vs, (tag, vs) ∉ wires out.blocks := by
+  cases bs : r.blocks with
+  | nil => simp [splitCFG, renamedBlocks, bs] at cut
+  | cons b bs' =>
+    have body : (remapRegionHygienic m (tag ++ "_body") r).blocks =
+        renamedBlock m (tag ++ "_body") b :: bs'.map (renamedBlock m (tag ++ "_body")) := by
+      rw [renamedBlocks, bs, List.map_cons]
+    obtain ⟨⟨enter, mid, blocks, no, closed⟩, _, _, edges⟩ := shape body cut
+    refine ⟨enter, mid, blocks, no, closed, ?_⟩
+    intro vs bad
+    rcases (edges _).mp bad with first | old | ⟨_, _, last⟩
+    · exact (distinct tag b.id).1 (congrArg Prod.fst first.symm)
+    · simp only [wires, renamedBlocks, List.flatMap_map, List.mem_flatMap,
+        (renamedTransfers _ _ _).1, List.mem_map] at old
+      obtain ⟨_, _, ⟨dst, _⟩, _, eq⟩ := old
+      exact (distinct tag dst).1 (congrArg Prod.fst eq)
+    · have eq : tag = tag ++ "_join" := congrArg Prod.fst last
+      simpa using eq.symm
 
 end Essence.Inline

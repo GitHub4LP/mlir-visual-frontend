@@ -294,7 +294,7 @@ From `(G, Φ_derived)`, automatically synthesize `C.mechanisms` by universal com
 
 The [theorem index](THEOREMS.md) records the exact hypotheses. The laws quantify over declarations and graphs.
 
-1. **Boundary formulas.** At a fixed boundary assignment and oracle, the inlined and derived formulas agree on existential acceptance, universal rejection and the remaining unknown case. At a [hygienic use](MODEL_AUDIT.md), the host formula decomposes into independent caller and definition witnesses sharing the declared boundary and ordered group types. For a flat single block under the [splice premises](MODEL_AUDIT.md), physical expansion preserves both formula decisions by transporting private witnesses in both directions. For a checked return removal, retained constraints must recover all exit witnesses jointly with the returned types fixed. In a multi-block split, the renamed CFG edges and return equations account for the continuation forwarding constraints. Other branch constraints remain separate obligations.
+1. **Boundary formulas.** At a fixed boundary assignment and oracle, the inlined and derived formulas agree on existential acceptance, universal rejection and the remaining unknown case. At a [hygienic use](MODEL_AUDIT.md), the host formula decomposes into independent caller and definition witnesses sharing the declared boundary and ordered group types. For a flat single block under the [splice premises](MODEL_AUDIT.md), physical expansion preserves both formula decisions by transporting private witnesses in both directions. For a checked return removal, retained constraints must recover all exit witnesses jointly with the returned types fixed. In a multi-block split, the renamed CFG edges and return equations account for the continuation forwarding constraints. At a [separated insertion](MODEL_AUDIT.md), the expanded formula splits into the caller frame and the fragment. Other branch constraints remain separate obligations.
 2. **Principal signature.** An unsatisfiable result excludes every model. Each accepted assignment has a derived witness with the same external observations and compatible port projections.
 3. **Derived facts.** Isolation tracks free captures. Purity requires known empty effects and unconditional speculation. Escape analysis depends on declared aliases. Derived type ties do not establish native interface registration.
 4. **Substitution.** With the [local and host conditions](MODEL_AUDIT.md), one SSA map preserves diagnostic evidence, contextual refinement and the host effect bound. Bypassing a pure node requires type, path and projection evidence. The empty map covers dead code.
@@ -400,6 +400,7 @@ essence/
 │   │   ├── Renaming.lean -- Private type witnesses
 │   │   ├── Exit.lean    -- Joint recovery of removed return constraints
 │   │   ├── Continuation.lean -- CFG splitting and positional forwarding
+│   │   ├── CFGSplice.lean -- Caller frame, dominance and escape paths
 │   │   ├── Splice.lean  -- Single-block formula equivalence
 │   │   ├── Inline.lean  -- Hygienic graph expansion
 │   │   ├── Context.lean -- Host refinement, symbol lookup and local witnesses
