@@ -258,6 +258,26 @@ module {
         self.assertEqual(effs["kind"], "known")
         self.assertTrue(any(e["kind"] == "alloc" for e in effs["effects"]))
 
+    def test_scoped_ssa_names_are_distinct_ir_values(self):
+        from test_mlir_oracle import mlir_cpp_verifies
+
+        add = "%y = arith.addi %x, %x : i8"
+        fn = f"func.func @f(%x: i8) -> i8 {{ {add} return %y : i8 }}"
+        bad = "module { " + fn.replace(add, f"{add} {add}") + " }"
+        self.assertFalse(mlir_cpp_verifies(bad)[0])
+        src = "module { " + fn + fn.replace("@f", "@g") + " }"
+        ok, err = mlir_cpp_verifies(src)
+        self.assertTrue(ok, err)
+        comp, _ = parse_mlir_module(src, self.schemas)
+        self.assertTrue(self.kernel.derive(comp)["wellFormed"])
+        first, second = [n["regions"][0]["blocks"][0] for n in comp["body"]["blocks"][0]["nodes"]]
+        self.assertNotEqual(first["args"], second["args"])
+        result = first["nodes"][0]["resultVals"][0][0]
+        self.assertNotEqual(result, second["nodes"][0]["resultVals"][0][0])
+        second["nodes"][0]["resultVals"] = [[result]]
+        second["nodes"][1]["operandVals"] = [[result]]
+        self.assertEqual(self.kernel.diagnose_wf(comp)["verdict"], "reject")
+
     def test_04_real_mlir_module_symbol_table_resolution(self) -> None:
         """Real .mlir module with private @helper + caller resolves @helper cleanly in Lean 4."""
         src = """

@@ -689,8 +689,13 @@ theorem wellformedness_implies_L1_L3_L4_L5 (c : CompositeDef)
     checkRegionTerminators_L4_deep (c.boundary.regionKind == .graphRegion) c.body = true ∧
     checkRegionSymbols_L5_deep c.boundary.isSymbolTable c.body = true := by
   simp only [checkCompositeWF, Bool.and_eq_true] at hwf
-  rcases hwf with ⟨⟨⟨⟨hl1, hl3⟩, hpl⟩, hl4⟩, hl5⟩
+  rcases hwf with ⟨⟨⟨⟨⟨_, hl1⟩, hl3⟩, hpl⟩, hl4⟩, hl5⟩
   exact ⟨hl1, hl3, hpl, hl4, hl5⟩
+
+theorem checkCompositeWF_uniqueSSA (c : CompositeDef) (h : checkCompositeWF c = true) :
+    c.unambiguousInputs = true ∧ (regionAllDefined c.body).Nodup := by
+  simp only [checkCompositeWF, CompositeDef.uniqueSSA, Bool.and_eq_true, decide_eq_true_eq] at h
+  exact h.1.1.1.1.1
 
 /-- Soundness of structured well-formedness diagnostics: `wellFormed = true` implies
     both empty diagnostics and deep recursive `checkCompositeWF = true`. -/
@@ -703,7 +708,7 @@ theorem diagnoseCompositeWF_sound (c : CompositeDef)
 theorem diagnoseCompositeWF_verdict_reject_iff (c : CompositeDef) :
     (diagnoseCompositeWF c).verdict = .reject ↔ (diagnoseCompositeWF c).wellFormed = false := by
   simp only [diagnoseCompositeWF, diagnoseDefinitionWF]
-  grind
+  cases h : checkCompositeWF c <;> simp <;> grind
 
 theorem diagnoseCompositeWF_verdict_unknown_iff (c : CompositeDef) :
     (diagnoseCompositeWF c).verdict = .unknown ↔
@@ -712,7 +717,7 @@ theorem diagnoseCompositeWF_verdict_unknown_iff (c : CompositeDef) :
         c.environmentVerdict ≠ .accept ∨ c.delegation.formula.opaques.isEmpty = false) := by
   simp only [diagnoseCompositeWF, diagnoseDefinitionWF, List.map_map, Function.comp_def,
     CompositeDef.environmentVerdict, UseEnvironment.check]
-  grind
+  cases h : checkCompositeWF c <;> simp <;> grind
 
 theorem diagnoseCompositeWF_verdict_accept_iff (c : CompositeDef) :
     (diagnoseCompositeWF c).verdict = .accept ↔
@@ -721,7 +726,7 @@ theorem diagnoseCompositeWF_verdict_accept_iff (c : CompositeDef) :
       c.environmentVerdict = .accept ∧ c.delegation.formula.opaques.isEmpty = true := by
   simp only [diagnoseCompositeWF, diagnoseDefinitionWF, List.map_map, Function.comp_def,
     CompositeDef.environmentVerdict, UseEnvironment.check, ← List.isEmpty_iff]
-  grind
+  cases h : checkCompositeWF c <;> simp <;> grind
 
 theorem diagnoseCompositeWF_environment (c : CompositeDef) (h : (diagnoseCompositeWF c).verdict = .accept) :
     ∀ q ∈ c.environmentUses, q.resolve c.boundary.environment = .accept := by
@@ -903,6 +908,7 @@ theorem synth_inferShapedType_sound (c : CompositeDef) (rounds : Nat := 8)
 #print axioms synth_inferableResultSlot_at
 #print axioms synth_inferableResultSlots_functional
 #print axioms wellformedness_implies_L1_L3_L4_L5
+#print axioms checkCompositeWF_uniqueSSA
 #print axioms synth_delegated_bindings
 #print axioms diagnoseCompositeWF_bad_binding
 #print axioms diagnoseCompositeWF_sound

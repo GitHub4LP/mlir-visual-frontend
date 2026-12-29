@@ -102,37 +102,13 @@ def activeTable (c : CompositeDef) := if c.boundary.isSymbolTable then some c.bo
 
 def nodeChecks (ctx : BlockContext) (ns : List IRNode) : Prop :=
   let p := ctx.host.boundary.enclosingOp?
-  diagNodesStruct p (match p with | some op => [op] | none => []) (activeTable (ctx.plug ns)) ctx.blockId ns = [] ∧
-    ∀ v ∈ ctx.host.boundary.operands.flatMap Prod.snd, v ∉ nodesAllDefined ns
+  diagNodesStruct p (match p with | some op => [op] | none => []) (activeTable (ctx.plug ns)) ctx.blockId ns = []
 
 private def allNodes (c : CompositeDef) : Prop :=
   let p := c.boundary.enclosingOp?
   diagBlocksStruct p (match p with | some op => [op] | none => []) (activeTable c) c.body.blocks = []
 
 variable {ctx : BlockContext} {xs ys : List IRNode} {σ : SSAMap}
-
-private theorem inputs (site : ctx.nodeChecks ys) (src : (ctx.plug xs).unambiguousInputs = true) :
-    (redirectResults (ctx.plug ys) σ).unambiguousInputs = true := by
-  have ns (a b) : nodesAllDefined (a ++ b) = nodesAllDefined a ++ nodesAllDefined b := by
-    induction a <;> simp [nodesAllDefined, *, List.append_assoc]
-  have bs (a b) : blocksAllDefined (a ++ b) = blocksAllDefined a ++ blocksAllDefined b := by
-    induction a with
-    | nil => simp [blocksAllDefined]
-    | cons x => cases x; simp [blocksAllDefined, *, List.append_assoc]
-  have fresh := site.2
-  rw [CompositeDef.unambiguousInputs, body, (redirectResults_boundary ..).1, substValsRegion]
-  cases pre : ctx.preBlocks with
-  | nil =>
-    simp only [CompositeDef.unambiguousInputs, plug, pre, List.nil_append, List.cons_append,
-      substValsBlocks, (readsNodes σ _).2, (readsBlocks σ _).2, ns, List.all_eq_true,
-      Bool.and_eq_true, Bool.not_eq_true', Bool.eq_false_iff] at src ⊢
-    grind
-  | cons b rest =>
-    cases b
-    simp only [CompositeDef.unambiguousInputs, plug, pre, List.cons_append, substValsBlocks,
-      (readsNodes σ _).2, (readsBlocks σ _).2, bs, blocksAllDefined, ns, List.all_eq_true,
-      Bool.and_eq_true, Bool.not_eq_true', Bool.eq_false_iff] at src ⊢
-    grind
 
 private theorem frameChecks (defs : SameDefinitions xs ys) (site : ctx.nodeChecks ys)
     (src : allNodes (ctx.plug xs)) : allNodes (redirectResults (ctx.plug ys) σ) := by
@@ -166,11 +142,11 @@ private theorem frameChecks (defs : SameDefinitions xs ys) (site : ctx.nodeCheck
     simp only [plug, SSA.blocks_append, diagBlocksStruct, SSA.nodes_append, List.append_nil, List.append_eq_nil_iff]
   obtain ⟨⟨pre, ⟨head, _⟩, tail⟩, post⟩ := (splitAt xs (activeTable (ctx.plug xs))).mp src
   exact (splitAt ys (activeTable (ctx.plug ys))).mpr
-    ⟨⟨(hb _).mpr pre, ⟨(hn _).mpr head, site.1⟩, (hn _).mpr tail⟩, (hb _).mpr post⟩
+    ⟨⟨(hb _).mpr pre, ⟨(hn _).mpr head, site⟩, (hn _).mpr tail⟩, (hb _).mpr post⟩
 
 /-- Obligations independent of structural WF and output visibility. -/
 private def sideConditions (c : CompositeDef) (strict : Bool) : Prop :=
-  c.unambiguousInputs = true ∧ c.environmentVerdict ≠ .reject ∧ c.delegation.errors = [] ∧ (strict = true →
+  c.environmentVerdict ≠ .reject ∧ c.delegation.errors = [] ∧ (strict = true →
     regionHasOpaques c.body = false ∧ c.hasPendingSymbols = false ∧ c.environmentVerdict = .accept ∧
     c.delegation.formula.opaques.isEmpty = true)
 
@@ -183,9 +159,10 @@ private theorem checked (c : CompositeDef) (strict : Bool) :
     rw [checkRegionTerminators_L4_deep, Bool.and_eq_true] at term
     rw [checkRegionSymbols_L5_deep, Bool.and_eq_true] at symbols
     have diags : (diagnoseCompositeWF c).diagnostics = [] ↔
-        c.unambiguousInputs = true ∧ c.environmentVerdict ≠ .reject ∧ (checkBoundaryOutputs c).diagnostics = [] ∧
+        c.environmentVerdict ≠ .reject ∧ (checkBoundaryOutputs c).diagnostics = [] ∧
           c.delegation.errors = [] ∧ allNodes c := by
-      simp only [diagnoseCompositeWF, diagnoseDefinitionWF, diagRegionL1_empty _ _ dom, diagRegionStruct_iff,
+      simp only [diagnoseCompositeWF, diagnoseDefinitionWF, h, ite_true, diagRegionL1_empty _ _ dom,
+        diagRegionStruct_iff,
         List.append_eq_nil_iff, List.map_eq_nil_iff, List.map_map, Function.comp_def, term.1, symbols.1,
         allNodes, activeTable, CompositeDef.environmentVerdict, UseEnvironment.check, wfGuard_empty,
         bne_iff_ne]
@@ -243,7 +220,7 @@ theorem WellPlaced.diagnose (wf : ctx.WellPlaced xs ys σ) (defs : SameDefinitio
     (decided : strict = true → (diagnoseCompositeWF (ctx.plug xs)).verdict = .accept) :
     let report := diagnoseCompositeWF (redirectResults (ctx.plug ys) σ)
     report.wellFormed = true ∧ (strict = true → report.verdict = .accept) := by
-  obtain ⟨structural, nodes, out, safe, env, errors, pending⟩ := (checked _ strict).mp ⟨src, decided⟩
+  obtain ⟨structural, nodes, out, env, errors, pending⟩ := (checked _ strict).mp ⟨src, decided⟩
   have he : (redirectResults (ctx.plug ys) σ).boundary.environment = (ctx.plug xs).boundary.environment := by
     cases σ <;> rfl
   have deps' := ctx.environment_mono xs ys deps
@@ -253,7 +230,7 @@ theorem WellPlaced.diagnose (wf : ctx.WellPlaced xs ys σ) (defs : SameDefinitio
   have registry := UseEnvironment.check_mono deps'
   apply (checked _ strict).mpr
   refine ⟨wf.redirect structural (by rw [defs.entries]), frameChecks defs site nodes, wf.outputs strict out,
-    inputs site safe, ?_, by rw [← links]; exact errors, ?_⟩
+    ?_, by rw [← links]; exact errors, ?_⟩
   · unfold CompositeDef.environmentVerdict
     rw [he]
     exact mt (registry.2 _) env
@@ -403,13 +380,14 @@ theorem bypass {n : IRNode} (ok : ctx.canBypass n σ = true)
       · simpa [focus, hs] using eraseMiddle ctx.preNodes n t ts (by simpa [focus, hs] using (Bool.and_eq_true_iff.mp h).1)
   have wf : ctx.WellPlaced [n] [] σ := by
     refine ⟨?_, by rw [checkNodesSegments_L3_deep], by simp [checkNodesPlacement_deep],
-      by rw [checkNodesTermChildren_L4], by rw [checkNodesSymbols_L5_deep], wire, ?_,
+      by rw [checkNodesTermChildren_L4], by rw [checkNodesSymbols_L5_deep],
+      by simp [FreshDefinitions, nodesAllDefined, List.Disjoint], wire, ?_,
       fun hk => (cfg hk).1, fun hk => (cfg hk).2⟩
     · cases ctx.host.body.kind <;> simp [substValsNodes, checkNodesDominanceL1, checkNodesChildrenL1]
     · cases hk : ctx.host.body.kind with
       | graphRegion => exact edges hk
       | ssaCFG => rw [IRBlock.forwarded, IRBlock.forwarded, (cfg hk).1]
-  apply redirected_substitution rule effects wf (by simp [nodeChecks, diagNodesStruct, nodesAllDefined]) links stable
+  apply redirected_substitution rule effects wf (by simp [nodeChecks, diagNodesStruct]) links stable
     _ paths ports (by simp [resolved]) src
   change BoundaryContract.Hygienic ⟨f.support.tVars, f.support.rVars, f⟩ _ _ _
   rw [formula]

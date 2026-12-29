@@ -63,7 +63,7 @@ private def splice (branch : Option OpSchema) (base : String) (dest : RegionKind
   -- The defining environment is not the use site. The enclosing expansion
   -- checks the actual host before and after the splice, including layout scopes.
   let wf := diagnoseDefinitionWF d
-  if !wf.wellFormed || !(regionAllDefined d.body).Nodup ||
+  if !wf.wellFormed ||
       !(collectFreeCapturesRegion (b.operands.flatMap Prod.snd) d.body).isEmpty then
     throw (.reject, s!"invalid definition or capture in {name}")
   let s ← get
@@ -151,7 +151,7 @@ structure Report where
 private def propose (host : CompositeDef) (defs : Registry) (branch : Option OpSchema)
     (types : Types) : Except Failure (CompositeDef × Trace) := do
   let wf := diagnoseCompositeWF host
-  if !wf.wellFormed || !(regionAllDefined host.body).Nodup then
+  if !wf.wellFormed then
     throw (.reject, "invalid host or ambiguous SSA names")
   let step := expand defs branch (freshPrefix host "inl") [] defs.length
   let values := collectAllValsInHost host
@@ -179,8 +179,6 @@ def run (host : CompositeDef) (defs : Registry) (branch : Option OpSchema)
       .error (bad.verdict, s!"inline refinement: {reason}")
     else if frame == .reject then
       .error (.reject, "inline changed external dependencies")
-    else if !(regionAllDefined out.body).Nodup then
-      .error (.reject, "duplicate SSA definitions after inlining")
     else
       let φ := out.instanceFormula s.types
       if types.isSome && (canonicalize (hostAllValExtVars out) φ).unsat then
@@ -202,6 +200,7 @@ theorem run_checked (host : CompositeDef) (defs : Registry) (branch : Option OpS
   unfold run at h
   split at h
   · contradiction
+  rename_i out _ _
   dsimp only at h
   split at h
   · contradiction
@@ -210,15 +209,13 @@ theorem run_checked (host : CompositeDef) (defs : Registry) (branch : Option OpS
   · contradiction
   split at h
   · contradiction
-  rename_i fresh
-  split at h
-  · contradiction
   split at h
   · contradiction
   rename_i complete
   cases h
   simp at checks
-  refine ⟨checks.1, checks.2, by simpa using fresh, ?_⟩
+  have ok := (checkGraphRewrite_sound { name := "inline", lhs := host, rhs := out } checks.1).1.2
+  refine ⟨checks.1, checks.2, (checkCompositeWF_uniqueSSA _ ok).2, ?_⟩
   intro ht v hv
   have hm := List.find?_eq_none.mp complete v hv
   simpa [ht] using hm
@@ -248,7 +245,7 @@ theorem run_context_equiv (host : CompositeDef) (defs : Registry) (branch : Opti
   unfold run at h
   split at h <;> try contradiction
   dsimp only at h
-  iterate 5 split at h <;> try contradiction
+  iterate 4 split at h <;> try contradiction
   cases h
   simp only [Verdict.and_accept_iff] at ha
   obtain ⟨_, ⟨ab, ba⟩, fwd, rev⟩ := ha

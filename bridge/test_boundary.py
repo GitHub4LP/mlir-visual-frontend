@@ -177,6 +177,25 @@ class TestBoundary(unittest.TestCase):
         sc["mechanisms"]["effect"].update(forwarding=effect["aliasing"], aliasing=[])
         self.assertEqual(self.kernel.derive(target)["wfVerdict"], "reject")
 
+    def test_duplicate_definitions_reject_before_inlining(self):
+        nodes = [node(key, declaration("F"), "%x", "%private") for key in ("first", "second")]
+        body = graph("dup", nodes, ["%x"], ["%x"])
+        exits = two_exits(transfer("ret"), transfer("ret"))
+        right = exits["body"]["blocks"][2]
+        right["args"] = right["nodes"][0]["operandVals"][0] = ["%l"]
+        for g, value in ((body, "%private"), (exits, "%l")):
+            with self.subTest(value=value):
+                report = self.kernel.diagnose_wf(g)
+                self.assertEqual(report["verdict"], "reject")
+                self.assertTrue(any(d["law"] == "L1" and value in d["message"] for d in report["diagnostics"]))
+                self.assertEqual(self.kernel.derive(g)["wfVerdict"], "reject")
+                self.assertEqual(self.kernel.inline(g, [], None)["pathVerdict"], "reject")
+
+        # Repeated uses of the entry argument, including an export, remain valid.
+        nodes[1]["resultVals"] = [["%other"]]
+        self.assertEqual(self.derive(body)["wfVerdict"], "accept")
+        self.assertEqual(self.kernel.inline(body, [], None)["pathVerdict"], "accept")
+
     def test_inline_binding_hygiene(self):
         valid = graph("pass", [], ["%x"], ["%x"])
         self.assertTrue(self.derive(valid)["schema"]["mechanisms"]["effect"]["forwarding"])

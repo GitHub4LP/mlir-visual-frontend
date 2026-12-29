@@ -2410,6 +2410,57 @@ theorem context_plug_preserves_L5_deep (ctx : BlockContext) (isSymTab : Bool)
     rcases hdeepL with ⟨⟨hpreB, ⟨hpreN, _⟩, hpostN⟩, hpostB⟩
     exact ⟨⟨hpreB, ⟨hpreN, hrhs⟩, hpostN⟩, hpostB⟩
 
+namespace BlockContext
+open SSA
+
+/-- Replacement IDs may reuse removed definitions. They must be distinct
+    from each other, the retained frame and every external input. -/
+def FreshDefinitions (ctx : BlockContext) (ys : List IRNode) : Prop :=
+  (nodesAllDefined ys).Nodup ∧
+  (nodesAllDefined ys).Disjoint (regionAllDefined (ctx.plug []).body) ∧
+  (nodesAllDefined ys).Disjoint (ctx.host.boundary.operands.flatMap Prod.snd)
+
+private theorem FreshDefinitions.redirect {ctx : BlockContext} {xs ys : List IRNode} {σ : SSAMap}
+    (site : ctx.FreshDefinitions ys) (src : (ctx.plug xs).uniqueSSA = true) :
+    (redirectResults (ctx.plug ys) σ).uniqueSSA = true := by
+  have ns (a b) : nodesAllDefined (a ++ b) = nodesAllDefined a ++ nodesAllDefined b := by
+    induction a <;> simp [nodesAllDefined, *, List.append_assoc]
+  have bs (a b) : blocksAllDefined (a ++ b) = blocksAllDefined a ++ blocksAllDefined b := by
+    induction a with
+    | nil => simp [blocksAllDefined]
+    | cons x => cases x; simp [blocksAllDefined, *, List.append_assoc]
+  simp only [CompositeDef.uniqueSSA, Bool.and_eq_true, decide_eq_true_eq] at src ⊢
+  obtain ⟨src, nd⟩ := src
+  obtain ⟨localDefs, apart, inputs⟩ := site
+  refine ⟨?_, ?_⟩
+  · have fresh : ∀ v ∈ ctx.host.boundary.operands.flatMap Prod.snd, v ∉ nodesAllDefined ys :=
+      fun _ hv h => inputs h hv
+    rw [CompositeDef.unambiguousInputs, body, (redirectResults_boundary ..).1, substValsRegion]
+    cases pre : ctx.preBlocks with
+    | nil =>
+      simp only [CompositeDef.unambiguousInputs, plug, pre, List.nil_append, List.cons_append,
+        substValsBlocks, (readsNodes σ _).2, (readsBlocks σ _).2, ns, List.all_eq_true,
+        Bool.and_eq_true, Bool.not_eq_true', Bool.eq_false_iff] at src ⊢
+      grind
+    | cons b rest =>
+      cases b
+      simp only [CompositeDef.unambiguousInputs, plug, pre, List.cons_append, substValsBlocks,
+        (readsNodes σ _).2, (readsBlocks σ _).2, bs, blocksAllDefined, ns, List.all_eq_true,
+        Bool.and_eq_true, Bool.not_eq_true', Bool.eq_false_iff] at src ⊢
+      grind
+  · let before := blocksAllDefined ctx.preBlocks ++ ctx.blockArgs ++ nodesAllDefined ctx.preNodes
+    let after := nodesAllDefined ctx.postNodes ++ blocksAllDefined ctx.postBlocks
+    have defs (zs) : regionAllDefined (ctx.plug zs).body = before ++ nodesAllDefined zs ++ after := by
+      simp [regionAllDefined, plug, before, after, ns, bs, blocksAllDefined, List.append_assoc]
+    rw [body, (reads σ _).2, defs]
+    rw [defs] at nd apart
+    simp only [nodesAllDefined, List.append_nil] at apart
+    simp only [List.nodup_append, ← List.disjoint_iff_ne, List.disjoint_append_left] at nd ⊢
+    obtain ⟨left, right⟩ := List.disjoint_append_right.mp apart
+    exact ⟨⟨nd.1.1, localDefs, fun _ h k => left k h⟩, nd.2.1, nd.2.2.1, right⟩
+
+end BlockContext
+
 /-- Structural premises of the multi-block WF theorem at the splice site. -/
 structure BlockContext.WellPlaced (ctx : BlockContext) (xs ys : List IRNode) (σ : SSAMap := []) : Prop where
   dominance :
@@ -2426,6 +2477,7 @@ structure BlockContext.WellPlaced (ctx : BlockContext) (xs ys : List IRNode) (σ
     checkNodesPlacement_deep parent (match parent with | some p => [p] | none => []) ys = true
   terminators : checkNodesTermChildren_L4 ys = true
   symbols : checkNodesSymbols_L5_deep ys = true
+  fresh : ctx.FreshDefinitions ys
   wiring : ctx.Wiring xs ys σ (ctx.host.boundary.operands.flatMap Prod.snd)
   forwarding : (ctx.focus xs).forwarded = (ctx.focus ys).forwarded
   last : ctx.host.body.kind = .ssaCFG → blockTerminator? (ctx.focus xs) = blockTerminator? (ctx.focus ys)
@@ -2456,8 +2508,8 @@ theorem BlockContext.WellPlaced.redirect {ctx : BlockContext} {lhsNodes rhsNodes
   unfold checkCompositeWF at hlhs ⊢
   simp only [boundary_inputs, Bool.and_eq_true] at hlhs
   simp only [boundary_inputs, SSA.body, (redirectResults_boundary c σ).1, p, k, t, h₁, h₃, h₄, Bool.and_eq_true]
-  rcases hlhs with ⟨⟨⟨⟨hL1, hL3⟩, hPl⟩, hL4⟩, hL5⟩
-  refine ⟨⟨⟨⟨wf.wiring.dominance wf.last hL1 wf.dominance, ?_⟩, ?_⟩, ?_⟩, ?_⟩
+  rcases hlhs with ⟨⟨⟨⟨⟨ids, hL1⟩, hL3⟩, hPl⟩, hL4⟩, hL5⟩
+  refine ⟨⟨⟨⟨⟨wf.fresh.redirect ids, wf.wiring.dominance wf.last hL1 wf.dominance⟩, ?_⟩, ?_⟩, ?_⟩, ?_⟩
   · exact context_plug_preserves_L3_deep ctx lhsNodes rhsNodes hL3 wf.segments
   · exact h₂.trans (context_plug_preserves_placement_deep ctx _ _ lhsNodes rhsNodes hPl wf.placement)
   · cases hk : ctx.host.body.kind with
@@ -2484,6 +2536,7 @@ theorem BlockContext.WellPlaced.preserves {ctx : BlockContext} {xs ys : List IRN
 theorem context_plug_preserves_checkCompositeWF (ctx : BlockContext)
     (lhsNodes rhsNodes : List IRNode)
     (hlhs : checkCompositeWF (ctx.plug lhsNodes) = true)
+    (fresh : ctx.FreshDefinitions rhsNodes)
     (hrhs_L1 :
       let boundInputs := ctx.host.boundary.operands.foldl (fun acc (_, vs) => acc ++ vs) []
       match ctx.host.body.kind with
@@ -2514,7 +2567,7 @@ theorem context_plug_preserves_checkCompositeWF (ctx : BlockContext)
     simp only [IRBlock.forwarded, BlockContext.focus, hterm]
   rw [boundary_inputs ctx.host] at hrhs_L1
   exact BlockContext.WellPlaced.preserves ⟨by simpa only [SSA.nilNodes, SSA.nilRegion] using hrhs_L1,
-    hrhs_L3, hrhs_Pl, hrhs_L4, hrhs_L5, .of_reads (fun v _ => hdefs v),
+    hrhs_L3, hrhs_Pl, hrhs_L4, hrhs_L5, fresh, .of_reads (fun v _ => hdefs v),
     edges, fun _ => hterm, fun _ => hnoMid⟩ hlhs hsyms
 
 end Essence

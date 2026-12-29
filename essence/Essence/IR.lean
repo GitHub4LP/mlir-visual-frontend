@@ -2443,8 +2443,13 @@ theorem diagRegionStruct_iff (p anc nt sym tab r) :
       simp only [wfGuard_empty, List.append_eq_nil_iff, Bool.and_eq_true, ↓reduceIte, Bool.false_eq_true,
         true_and, false_and, List.cons_ne_nil]
 
+/-- Value IDs denote IR identities throughout a graph, including nested
+    regions. Boundary uses do not introduce new definitions. -/
+def CompositeDef.uniqueSSA (c : CompositeDef) : Bool :=
+  c.unambiguousInputs && decide (regionAllDefined c.body).Nodup
+
 /-- Full deep recursive intrinsic structural well-formedness check across
-    L1 (dominance/isolation), Placement (`HasParent`/`HasAncestor`),
+    L1 (unique definitions, dominance and isolation), Placement (`HasParent`/`HasAncestor`),
     L3 (segments/`SingleBlock`), L4 (terminators/successors/`RegionBranchTerminator`),
     and L5 (recursive `SymbolTable` uniqueness). -/
 def checkCompositeWF (c : CompositeDef) : Bool :=
@@ -2455,7 +2460,7 @@ def checkCompositeWF (c : CompositeDef) : Bool :=
   let pl := checkRegionPlacement_deep c.boundary.enclosingOp? initAnc c.body
   let l4 := checkRegionTerminators_L4_deep (c.boundary.regionKind == .graphRegion) c.body
   let l5 := checkRegionSymbols_L5_deep c.boundary.isSymbolTable c.body
-  l1 && l3 && pl && l4 && l5
+  c.uniqueSSA && l1 && l3 && pl && l4 && l5
 
 /-- A block in `r` is an exit block iff it has no outgoing CFG successor edges. -/
 def isExitBlock (b : IRBlock) : Bool :=
@@ -2577,6 +2582,15 @@ def diagBoundaryOutputExits (c : CompositeDef) : List WFDiagnostic :=
 def CompositeDef.hasPendingSymbols (c : CompositeDef) : Bool :=
   (collectUnresolvedSymUsesRegion c.boundary.isSymbolTable c.body).any (·.scope?.isSome)
 
+private def diagSSA (c : CompositeDef) : List WFDiagnostic :=
+  if !c.unambiguousInputs then
+    [{ law := "L1", message := "a boundary input is redefined inside the body" }]
+  else
+    let defs := regionAllDefined c.body
+    match defs.find? (fun v => defs.count v > 1) with
+    | none => []
+    | some v => [{ law := "L1", message := s!"duplicate SSA definition '{v}'" }]
+
 /-- Check a definition before substitution. Its caller supplies the scoped
     checks only after the graph has been placed in the host. -/
 def diagnoseDefinitionWF (c : CompositeDef) (checks : List (EnvironmentUse × Verdict) := []) : WFReport :=
@@ -2585,16 +2599,16 @@ def diagnoseDefinitionWF (c : CompositeDef) (checks : List (EnvironmentUse × Ve
   let boundary := checkBoundaryOutputs c
   let links := c.delegation
   let evidence := Verdict.all (checks.map Prod.snd)
+  let structural := checkCompositeWF c
   let diags :=
     wfGuard (evidence != .reject) "Environment" none none
       "incompatible use-site environment" ++
-    wfGuard c.unambiguousInputs "L1" none none
-      "a boundary input is redefined inside the body" ++
+    (if structural then [] else diagSSA c) ++
     diagRegionL1 boundInputs c.body ++ boundary.diagnostics ++
     (links.errors.map fun msg => { law := "Boundary", message := msg }) ++
     diagRegionStruct c.boundary.enclosingOp? initAnc
       (c.boundary.regionKind == .graphRegion) c.boundary.isSymbolTable none c.body
-  let wf := checkCompositeWF c && diags.isEmpty
+  let wf := structural && diags.isEmpty
   let verdict := if !wf then Verdict.reject
                  else if boundary.unresolved || regionHasOpaques c.body || c.hasPendingSymbols ||
                    evidence != .accept ||
