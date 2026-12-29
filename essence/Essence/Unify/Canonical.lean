@@ -909,11 +909,11 @@ def CompositeDef.effectSummary (c : CompositeDef) : EffectSummary :=
     | .unknown =>
       let (known, unresolved) := (allocationSources boundInputs c.body).partition Prod.snd
       ((known.map Prod.fst).eraseDups, unresolved.map Prod.fst)
-  let boundaryOutputs := c.boundary.results.foldl (fun acc (_, vs) => acc ++ vs) []
+  let boundaryOutputs := c.boundary.results.flatMap Prod.snd ++ c.body.returnRows.flatten
   let escapeEdges := collectEscapeEdgesRegion c.body
-  let escapingVals := computeEscapingValues escapeEdges boundaryOutputs
+  let escapingVals := (computeEscapingValues escapeEdges boundaryOutputs).eraseDups
   let projection := c.effectProjection
-  let aliases := boundaryAliases c.boundary escapeEdges
+  let aliases := boundaryAliases c.boundary escapeEdges c.body.returnRows
   let netEffects := exportEffects projection (eliminateLocalEffects rawEffects localAllocs escapingVals projection.edges)
   let netSpec := effectiveSpecRegion c.body
   let effMech : EffectMech :=

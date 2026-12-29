@@ -20,6 +20,21 @@ theorem yields (r : IRRegion) : (substValsRegion σ r).yields =
   | some n => cases hk : n.schema.mechanisms.flow.isRegionBranchTerminator <;>
     simp [node, hk, List.map_flatten, guard] <;> rfl
 
+theorem returnRows (r : IRRegion) : (substValsRegion σ r).returnRows =
+    r.returnRows.map (List.map (redirected σ)) := by
+  simp only [IRRegion.returnRows, substValsRegion, blocks]
+  split
+  · rw [List.filterMap_map, List.map_filterMap]
+    congr 1
+    funext b
+    simp only [Function.comp_def, IRBlock.returned?, blockTerminator?, block, nodes, List.getLast?_map]
+    cases b.nodes.getLast? with
+    | none => rfl
+    | some n =>
+      cases a : n.schema.mechanisms.placement.returnLike <;> cases b : n.successors <;>
+        simp [node, guard, a, b, List.map_flatten] <;> rfl
+  · rfl
+
 theorem forwarded (b : IRBlock) : (block σ b).forwarded =
     b.forwarded.map (fun (bid, vs) => (bid, vs.map (redirected σ))) := by
   simp only [IRBlock.forwarded, blockTerminator?, block, nodes, List.getLast?_map]
@@ -126,7 +141,7 @@ private theorem binding (h : satCore ρ (equalities σ)) (n : IRNode) (s : List 
 
 private theorem forwarding (h : satCore ρ (equalities σ)) (r : IRRegion) :
     Same ρ (substValsRegion σ r).forwardingFormula r.forwardingFormula := by
-  simp [Same, IRRegion.forwardingFormula, successors, Function.comp_def, satConstraint, typed h]
+  simp [Same, IRRegion.forwardingFormula, successors, forwardingEq, Function.comp_def, satConstraint, typed h]
 
 -- One traversal handles the structural signature bindings and the constraints
 -- those signatures contribute to nested symbol tables.
@@ -218,6 +233,16 @@ private theorem outputs (h : satCore ρ (equalities σ)) (c : CompositeDef) :
   | [], _ | _ :: _ :: _, _ | [_], none => simp_all only [List.map_cons, List.map_nil]
   | [_], some _ => simp_all only [List.map_cons, List.map_nil, satConstraint, typed h]
 
+private theorem returns (h : satCore ρ (equalities σ)) (results : List ValueId) (r : IRRegion) :
+    (returnBindings (results.map (redirected σ)) (substValsRegion σ r).returnRows).map (satConstraint ρ) =
+      (returnBindings results r.returnRows).map (satConstraint ρ) := by
+  simp only [returnRows, returnBindings, List.flatMap_map, List.map_flatMap, List.length_map]
+  congr 1
+  funext row
+  split
+  · simp [List.zip_map, forwardingEq, satConstraint, Function.comp_def, typed h]
+  · rfl
+
 /-- SSA type equations suffice for every operand group, forwarding edge, yield
     and export. Neither the assignment nor the opaque oracle changes. -/
 theorem formula (h : satCore ρ (equalities σ)) (c : CompositeDef)
@@ -231,8 +256,10 @@ theorem formula (h : satCore ρ (equalities σ)) (c : CompositeDef)
   rw [body]
   apply Same.append f
   have table : (redirectResults c σ).boundary.isSymbolTable = c.boundary.isSymbolTable := by rw [boundary]
+  have vs : (redirectResults c σ).boundary.results.flatMap Prod.snd =
+      (c.boundary.results.flatMap Prod.snd).map (redirected σ) := (redirectResults_boundary _ _).2
   simp only [Same, CompositeDef.bindingFormula, table, body, bindSymbolTableDefs, defs,
-    List.map_append, outputs h, links, and_self]
+    List.map_append, outputs h, links, and_self, vs, returns h]
 
 theorem linked_append (σ : SSAMap) (f g : Formula) (o : ExtOracle) (ρ : Env) :
     let a := (linked σ f).append g

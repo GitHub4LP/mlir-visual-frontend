@@ -312,8 +312,8 @@ theorem redirected_substitution {ts rs : List VarId} (rule : LocalRefines xs ys 
   have l1 := (wellformedness_implies_L1_L3_L4_L5 _ (diagnoseCompositeWF_sound _ ok).1).1
   rw [boundary_inputs] at l1
   refine ⟨ok, (diagnosed_substitution rule wf site (links.trans stable) hooks).1,
-    rule.redirect wf.forwarding links (congrArg (·.formula) stable) fresh ?_,
-    effects.redirect wf.forwarding paths ports⟩
+    rule.redirect wf.forwarding (ctx.returnRows_eq wf.last) links (congrArg (·.formula) stable) fresh ?_,
+    effects.redirect wf.forwarding (ctx.returnRows_eq wf.last) paths ports⟩
   rw [CompositeDef.captures, SSA.closed _ _ l1]
   exact List.nil_subset _
 

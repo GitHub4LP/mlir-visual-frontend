@@ -1153,6 +1153,16 @@ def successorEscapeEdges (r : IRRegion) : List (ValueId × ValueId) :=
     let args := (r.blocks.find? (·.id == bid)).map (·.args)
     (args.getD []).zip vs
 
+def IRBlock.returned? (b : IRBlock) : Option (List ValueId) := do
+  let t ← blockTerminator? b
+  guard (t.schema.mechanisms.placement.returnLike && t.successors.isEmpty)
+  return t.operandVals.flatten
+
+/-- Each top-level ReturnLike contributes a tuple, including empty returns.
+    Ordinary graph outputs and nested region interfaces have their own bindings. -/
+def IRRegion.returnRows (r : IRRegion) : List (List ValueId) :=
+  if r.kind == .ssaCFG then r.blocks.filterMap IRBlock.returned? else []
+
 /-- Each region exit contributes one group, including a zero-operand yield. -/
 def IRRegion.yields (r : IRRegion) : List (List ValueId) :=
   r.blocks.filterMap fun b => do
@@ -1240,19 +1250,26 @@ theorem mem_computeEscapingValues_iff (edges : List (ValueId × ValueId)) (seeds
           exact .seed (by simp)
         · exact .step ((List.mem_erase_of_ne hds).mpr hs) ihs
 
+/-- Partition a flat return by the declared group lengths. Equal SSA names
+    in two positions do not identify the sets of possible providers there. -/
+def CompositeBoundary.resultSlice (b : CompositeBoundary) (i : Nat) (row : List ValueId) :=
+  let sizes := b.results.map (·.2.length)
+  (row.drop (sizes.take i).sum).take (sizes[i]?.getD 0)
+
 /-- A slot edge is a may-alias relation. Without element-level evidence it
     must cover every pair of values in the two groups. -/
-def boundaryAliases (b : CompositeBoundary) (edges : List (ValueId × ValueId)) : List AliasingEdge :=
+def boundaryAliases (b : CompositeBoundary) (edges : List (ValueId × ValueId))
+    (rows : List (List ValueId)) : List AliasingEdge :=
   b.results.zipIdx.flatMap fun (result, i) =>
-    let reachable := computeEscapingValues edges result.2
+    let reachable := computeEscapingValues edges (result.2 ++ rows.flatMap (b.resultSlice i))
     b.operands.zipIdx.filterMap fun (operand, j) =>
       if operand.2.any reachable.contains then some ⟨i, j⟩ else none
 
 theorem mem_boundaryAliases_iff (b : CompositeBoundary) (edges : List (ValueId × ValueId))
-    (i j : Nat) :
-    ⟨i, j⟩ ∈ boundaryAliases b edges ↔
+    (rows : List (List ValueId)) (i j : Nat) :
+    ⟨i, j⟩ ∈ boundaryAliases b edges rows ↔
       ∃ r o, b.results[i]? = some r ∧ b.operands[j]? = some o ∧
-        ∃ v ∈ o.2, Escapes edges r.2 v := by
+        ∃ v ∈ o.2, Escapes edges (r.2 ++ rows.flatMap (b.resultSlice i)) v := by
   simp [boundaryAliases, List.mem_flatMap, List.mem_filterMap, List.mem_zipIdx_iff_getElem?,
     List.any_eq_true, mem_computeEscapingValues_iff]
   constructor
@@ -1279,15 +1296,6 @@ def CompositeDef.unambiguousInputs (c : CompositeDef) : Bool :=
     let defs := nodesAllDefined b.nodes ++ blocksAllDefined bs
     (c.boundary.operands.flatMap Prod.snd).all fun v => b.args.count v ≤ 1 && !defs.contains v
 
-/-- Follow single-value bindings in this scope. Ordinary alias, region and
-    CFG edges do not establish identity. -/
-def CompositeDef.forwardingEdges (c : CompositeDef) : List (ValueId × ValueId) :=
-  let edges := c.body.blocks.flatMap fun b => b.nodes.flatMap IRNode.instantiateForwarding
-  if edges.isEmpty || !c.unambiguousInputs then [] else
-  let defs := regionAllDefined c.body
-  let inputs := c.boundary.operands.flatMap Prod.snd
-  edges.filter fun (r, v) => defs.count r == 1 && !inputs.contains r && defs.count v ≤ 1
-
 /-- Follow only exact forwarding. A cycle supplies no provider. -/
 def forwardingOrigin (edges : List (ValueId × ValueId)) (v : ValueId) : ValueId :=
   ((computeEscapingValues edges [v]).find? fun w => (edges.lookup w).isNone).getD v
@@ -1298,6 +1306,42 @@ theorem forwardingOrigin_path (edges : List (ValueId × ValueId)) (v : ValueId) 
   cases h : (computeEscapingValues edges [v]).find? _ with
   | none => exact .seed (by simp)
   | some w => exact (mem_computeEscapingValues_iff _ _ _).mp (List.mem_of_find?_eq_some h)
+
+def fixedSuccessors (n : IRNode) : Bool :=
+  n.schema.successors.length == n.successors.length &&
+    n.schema.successors.all (·.variadicity == .single)
+
+/-- An unresolved successor mapping blocks the entire destination, even
+    when another predecessor supplies an explicit binding. -/
+def IRRegion.explicitForwarding (r : IRRegion) : List (ValueId × ValueId) :=
+  if r.kind != .ssaCFG || !entryBlockHasNoPreds r || !(r.blocks.map (·.id)).Nodup ||
+      !(regionAllDefined r).Nodup then [] else
+  let pending := r.blocks.flatMap fun b =>
+    match blockTerminator? b with
+    | none => []
+    | some t =>
+      if fixedSuccessors t && checkBlockSuccessors_L4 r t && t.schema.formula.opaques.isEmpty &&
+          t.schema.dependencies.isEmpty then [] else t.successors.map Prod.fst
+  let blocked := (r.blocks.filter fun b => pending.contains b.id).flatMap (·.args)
+  (successorEscapeEdges r).filter fun e => !blocked.contains e.1
+
+/-- A block argument forwards an exact provider only when all incoming
+    values already agree. Each productive round settles a new argument. -/
+def closeForwarding (cfg known : List (ValueId × ValueId)) : Nat → List (ValueId × ValueId)
+  | 0 => known
+  | n + 1 =>
+    let next := cfg.filter fun (p, v) => (known.lookup p).isNone &&
+      cfg.all fun (q, w) => p != q || forwardingOrigin known v == forwardingOrigin known w
+    if next.isEmpty then known else closeForwarding cfg (next ++ known) n
+
+def CompositeDef.forwardingEdges (c : CompositeDef) : List (ValueId × ValueId) :=
+  if !c.unambiguousInputs then [] else
+  let edges := c.body.blocks.flatMap fun b => b.nodes.flatMap IRNode.instantiateForwarding
+  let defs := regionAllDefined c.body
+  let inputs := c.boundary.operands.flatMap Prod.snd
+  let direct := edges.filter fun (r, v) => defs.count r == 1 && !inputs.contains r && defs.count v ≤ 1
+  let cfg := c.body.explicitForwarding
+  closeForwarding cfg direct cfg.length
 
 /-- Reads, writes and frees follow the provider. An allocation cannot
     change its defining SSA value. -/
@@ -1311,14 +1355,23 @@ structure EffectProjection where
   boundary : CompositeBoundary
   edges : List (ValueId × ValueId)
   unambiguousInputs : Bool
+  rows : List (List ValueId)
 
 def CompositeDef.effectProjection (c : CompositeDef) : EffectProjection :=
   let es := c.forwardingEdges
   let results := c.boundary.results.map fun (s, vs) => (s, vs.map (forwardingOrigin es))
-  ⟨{ c.boundary with results }, es, c.unambiguousInputs⟩
+  ⟨{ c.boundary with results }, es, c.unambiguousInputs, c.body.returnRows.map (List.map (forwardingOrigin es))⟩
 
+/-- Publishing a private effect on a result requires that target on every
+    path. Allocations additionally need unique ownership on each path. -/
 def EffectProjection.publish (p : EffectProjection) (e : EffectInstance) : EffectInstance :=
-  exportEffect p.boundary { e with target := effectOrigin p.edges e }
+  let target := effectOrigin p.edges e
+  let out := exportEffect p.boundary { e with target }
+  match target, out.target with
+  | .val v, .resultSlot i =>
+    if p.rows.all fun row => (p.boundary.resultSlice i row).contains v &&
+        (e.kind != .alloc || row.count v == 1) then out else { out with target := .global }
+  | _, _ => out
 
 def exportEffects (p : EffectProjection) : EffectSet → EffectSet
   | .unknown => .unknown
@@ -1331,7 +1384,8 @@ def EffectProjection.forwarding (p : EffectProjection) (aliases : List AliasingE
     match p.boundary.results[a.resultSlot]?, p.boundary.operands[a.operandSlot]? with
     | some (r, [v]), some (o, [w]) =>
       p.unambiguousInputs && r.variadicity == .single && o.variadicity == .single && v == w &&
-        (p.boundary.operands.flatMap Prod.snd).count w == 1
+        (p.boundary.operands.flatMap Prod.snd).count w == 1 &&
+        p.rows.all fun row => p.boundary.resultSlice a.resultSlot row == [w]
     | _, _ => false
 
 def CompositeBoundary.elements (b : CompositeBoundary) : CompositeBoundary :=
@@ -1350,7 +1404,7 @@ def CompositeBoundary.grouped (b : CompositeBoundary) :=
 def CompositeDef.elementBindings (c : CompositeDef) (edges : List (ValueId × ValueId)) : Option ElementBindings :=
   let b := c.boundary
   if !b.grouped then none else
-  let aliases := boundaryAliases b.elements edges
+  let aliases := boundaryAliases b.elements edges c.body.returnRows
   let p := c.effectProjection
   some ⟨b.operands.map (·.2.length), b.results.map (·.2.length), aliases,
     EffectProjection.forwarding { p with boundary := p.boundary.elements } aliases⟩
@@ -1627,10 +1681,6 @@ def bindNodeProps (n : IRNode) : List Constraint :=
         | some dt => some (.termSat (nsVar n.id pslot.termVar) (.eqConst dt))
         | none    => none
 
-def fixedSuccessors (n : IRNode) : Bool :=
-  n.schema.successors.length == n.successors.length &&
-    n.schema.successors.all (·.variadicity == .single)
-
 def fixedRegions (n : IRNode) : Bool :=
   n.schema.regions.length == n.regions.length && n.schema.regions.all (·.variadicity == .single)
 
@@ -1683,8 +1733,11 @@ theorem IRNode.bindingFormula_regions (n : IRNode) (s : List String) {xs ys : Li
   simp only [bindingFormula, bindNodeRegionBranches, pendingFlow, fixedRegions, len, h]
   rfl
 
+def forwardingEq (edge : ValueId × ValueId) : Constraint :=
+  .termEq (valTVar edge.2) (valTVar edge.1)
+
 def IRRegion.forwardingFormula (r : IRRegion) : Formula :=
-  ⟨(successorEscapeEdges r).map fun (param, arg) => .termEq (valTVar arg) (valTVar param), []⟩
+  ⟨(successorEscapeEdges r).map forwardingEq, []⟩
 
 mutual
 /-- Flatten an entire nested IRRegion into its exact inlined `Formula`. -/
@@ -1860,10 +1913,18 @@ def boundaryBindings (b : CompositeBoundary) : List Constraint :=
     if inputs.contains v then some (Constraint.termSat (valTVar v) (.eqConst t)) else none
   bindSide b.operands ++ bindSide b.results ++ typed
 
+/-- The same positional equations as a branch to a common continuation.
+    A zip alone would silently truncate an ill-sized return. -/
+def returnBindings (results : List ValueId) (rows : List (List ValueId)) : List Constraint :=
+  rows.flatMap fun row =>
+    if results.length = row.length then (results.zip row).map forwardingEq
+    else [.intRel .eq (.const results.length) (.const row.length)]
+
 def CompositeDef.bindingFormula (c : CompositeDef) : Formula :=
   let symDefCs := bindSymbolTableDefs c.boundary.isSymbolTable c.body
   let links := c.delegation.formula
-  ⟨boundaryBindings c.boundary ++ symDefCs ++ links.core, links.opaques⟩
+  let exits := returnBindings (c.boundary.results.flatMap Prod.snd) c.body.returnRows
+  ⟨boundaryBindings c.boundary ++ symDefCs ++ (exits ++ links.core), links.opaques⟩
 
 /-- Exact inlined formula of a composite definition `c`. -/
 def compositeInlinedFormula (c : CompositeDef) : Formula :=

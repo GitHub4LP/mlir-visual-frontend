@@ -1,4 +1,4 @@
-import Essence.Morphism.Exit
+import Essence.Morphism.Continuation
 import Essence.Morphism.Legality
 
 /-! Inlining a graph-defined operation. A definition may carry the concrete SSA
@@ -46,32 +46,6 @@ decreasing_by
   have h₂ := List.sizeOf_lt_of_mem n.property
   have h₃ := List.sizeOf_lt_of_mem child.property
   omega
-
-private def branchTo (schema : OpSchema) (id dst : String) (vs : List ValueId) : M IRNode := do
-  let t : IRNode := { id, schema, operandVals := [vs], successors := [(dst, vs)] }
-  if schema.mechanisms.placement.returnLike then
-    throw (.reject, s!"return-like branch to {dst}")
-  liftM (checkTransfer t)
-  return t
-
-/-- Forward every return to one continuation, even when each exit returns a
-    different SSA value. Entry arguments were substituted at the call site. -/
-private def split (br : OpSchema) (tag : String) (body : IRRegion)
-    (results : List ValueId) : M IRRegion := do
-  let entry :: rest := body.blocks | throw (.reject, "empty CFG")
-  let join := tag ++ "_join"
-  let start : IRBlock := { id := tag, nodes := [← branchTo br (tag ++ "_enter") entry.id []] }
-  let blocks ← ({ entry with args := [] } :: rest).mapM fun b => do
-    let some t := b.nodes.getLast? | throw (.reject, s!"empty block {b.id}")
-    if !t.successors.isEmpty then return b
-    if !t.schema.mechanisms.placement.returnLike then
-      throw (.unknown, s!"unsupported exit in {b.id}")
-    if (nodeAllOperands t).length != results.length || !(nodeAllResults t).isEmpty then
-      throw (.reject, s!"invalid return in {b.id}")
-    liftM (checkTransfer t)
-    let exit ← branchTo br t.id join (nodeAllOperands t)
-    return { b with nodes := b.nodes.dropLast ++ [exit] }
-  return { body with blocks := start :: blocks ++ [{ id := join, args := results }] }
 
 private def splice (branch : Option OpSchema) (base : String) (dest : RegionKind)
     (call : IRNode) (d : CompositeDef) (source : Types) : M IRRegion := do
@@ -122,7 +96,7 @@ private def splice (branch : Option OpSchema) (base : String) (dest : RegionKind
     throw (.unknown, s!"CFG inlining requires an SSACFG region for {name}")
   let some br := branch | throw (.unknown, s!"missing branch schema for {name}")
   liftM (dischargeCFGExits d)
-  split br tag (remapRegionHygienic inputs pfx d.body) results
+  liftM (splitCFG br tag (remapRegionHygienic inputs pfx d.body) results)
 
 /-- Acyclic definitions require at most the registry depth. Siblings do not
     consume one another's budget. -/

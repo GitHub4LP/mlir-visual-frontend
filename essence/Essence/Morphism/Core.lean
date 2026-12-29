@@ -1679,6 +1679,18 @@ theorem forwarding_eq (ctx : BlockContext) (xs ys : List IRNode)
   unfold focus at h
   simp only [plug, List.flatMap_append, List.flatMap_cons, h]
 
+/-- Only the terminator of the edited SSA block can change the returned tuples. -/
+theorem returnRows_eq (ctx : BlockContext) {xs ys : List IRNode}
+    (last : ctx.host.body.kind = .ssaCFG → blockTerminator? (ctx.focus xs) = blockTerminator? (ctx.focus ys)) :
+    (ctx.plug xs).body.returnRows = (ctx.plug ys).body.returnRows := by
+  by_cases hk : ctx.host.body.kind = .ssaCFG
+  · have same : (ctx.focus xs).returned? = (ctx.focus ys).returned? := by
+      unfold IRBlock.returned?; rw [last hk]
+    unfold focus at same
+    simp only [IRRegion.returnRows, plug, List.filterMap_append,
+      List.filterMap_cons, same]
+  · simp [IRRegion.returnRows, plug, hk]
+
 /-- The untouched constraints include all siblings, CFG forwarding, symbol
     definitions and delegated links. -/
 def frame (ctx : BlockContext) (ns : List IRNode) : Formula :=
@@ -1687,13 +1699,14 @@ def frame (ctx : BlockContext) (ns : List IRNode) : Formula :=
 
 theorem frame_eq (ctx : BlockContext) (xs ys : List IRNode)
     (edges : (ctx.focus xs).forwarded = (ctx.focus ys).forwarded)
+    (rows : (ctx.plug xs).body.returnRows = (ctx.plug ys).body.returnRows)
     (defs : bindSymbolTableDefs ctx.host.boundary.isSymbolTable (ctx.plug xs).body =
       bindSymbolTableDefs ctx.host.boundary.isSymbolTable (ctx.plug ys).body)
     (links : (ctx.plug xs).delegation.formula = (ctx.plug ys).delegation.formula) :
     ctx.frame xs = ctx.frame ys := by
   have bound (ns) : (ctx.plug ns).boundary = ctx.host.boundary := rfl
   simp only [frame, IRRegion.forwardingFormula, ctx.forwarding_eq xs ys edges,
-    CompositeDef.bindingFormula, bound, defs, links]
+    CompositeDef.bindingFormula, bound, rows, defs, links]
 
 theorem nodes_append (xs ys : List IRNode) (scope : List String) :
     nodesFormula (xs ++ ys) scope = (nodesFormula xs scope).append (nodesFormula ys scope) := by
@@ -1751,7 +1764,7 @@ theorem context_plug_derive_accepts_mono (ctx : BlockContext)
   have hs := (ctx.split_formula lhsNodes 𝒪 ρ).1.mp ha
   have edges : (ctx.focus lhsNodes).forwarded = (ctx.focus rhsNodes).forwarded := by
     simp only [IRBlock.forwarded, BlockContext.focus, hterm]
-  rw [Formula.append_accepts_iff, ctx.frame_eq _ _ edges hsym_def hlinks] at hs
+  rw [Formula.append_accepts_iff, ctx.frame_eq _ _ edges (ctx.returnRows_eq fun _ => hterm) hsym_def hlinks] at hs
   exact (Formula.append_accepts_iff ..).mpr ⟨hlocal ρ hs.1, hs.2⟩
 
 -- ============================================================================

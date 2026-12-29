@@ -191,6 +191,29 @@ class TestCompositeLibrary(unittest.TestCase):
         with ir.Context():
             self.assertTrue(ir.Module.parse(asm).operation.verify())
 
+    def test_multi_exit_shared_and_distinct_results(self):
+        lib = CompositeLibrary(self.schemas, self.kernel)
+        choice = lib.define_from_mlir("""module { func.func @choose(%c: i1, %x: i8, %y: i8) -> (i8, i8) {
+            cf.cond_br %c, ^left, ^right
+          ^left:
+            return %x, %x : i8, i8
+          ^right:
+            return %x, %y : i8, i8
+          }}""")
+        effect = choice.schema["mechanisms"]["effect"]
+        pairs = [dict(resultSlot=i, operandSlot=j) for i, j in ((0, 1), (1, 1), (1, 2))]
+        self.assertEqual(effect["aliasing"], pairs)
+        self.assertEqual(effect["forwarding"], pairs[:1])
+        host, types = parse_mlir_func("""module { func.func @caller(%c: i1, %a: i16, %b: i16) -> (i16, i16) {
+            %u, %v = "custom.choose"(%c, %a, %b) : (i1, i16, i16) -> (i16, i16)
+            return %u, %v : i16, i16
+          }}""", lib.schema_map())
+        report = lib.inline_report(host, types)
+        self.assertEqual(report["pathVerdict"], "unknown")
+        self.assertEqual(self.kernel.derive(report["host"])["schema"]["mechanisms"]["effect"], effect)
+        with ir.Context():
+            self.assertTrue(ir.Module.parse(lib.emit_native_mlir(host, types)).operation.verify())
+
     def test_returned_inputs_and_shared_results(self):
         lib = CompositeLibrary(self.schemas, self.kernel)
         lib.define_from_mlir("""module { func.func @id(%x: i8) -> i8 {

@@ -338,6 +338,32 @@ theorem synth_symbol_scoping_sound (c : CompositeDef) (rounds : Nat := 8) :
   · intro name e loc hfind hpub
     exact lookupSymbol_public_visible_anywhere (collectSymbolTableEntries c.body) name e hfind hpub loc
 
+/-- A branch and a boundary return share the same ordered SSA type equations. -/
+theorem forwardingEq_iff (ρ : Env) (xs ys : List ValueId) :
+    xs.length = ys.length ∧ satCore ρ ((xs.zip ys).map forwardingEq) ↔
+      ys.map (ρ.tVal ∘ valTVar) = xs.map (ρ.tVal ∘ valTVar) := by
+  induction xs generalizing ys with
+  | nil => cases ys <;> simp [satCore]
+  | cons x xs ih =>
+    cases ys with
+    | nil => simp
+    | cons y ys =>
+      simp only [List.zip_cons_cons, List.map_cons, List.cons.injEq, List.length_cons,
+        Nat.succ.injEq, ← ih, satCore, List.forall_mem_cons, forwardingEq, satConstraint, Function.comp_apply]
+      exact and_left_comm
+
+theorem returnBindings_iff (ρ : Env) (results : List ValueId) (rows : List (List ValueId)) :
+    satCore ρ (returnBindings results rows) ↔ ∀ row ∈ rows,
+      row.map (ρ.tVal ∘ valTVar) = results.map (ρ.tVal ∘ valTVar) := by
+  induction rows with
+  | nil => simp [returnBindings, satCore]
+  | cons row rows ih =>
+    rw [returnBindings, List.flatMap_cons, satCore_append, List.forall_mem_cons]
+    refine and_congr ?_ ih
+    rw [← forwardingEq_iff]
+    split <;> simp_all only [satCore, List.forall_mem_singleton, satConstraint, IntCmp.eval,
+      IntExpr.eval, Int.ofNat_inj, true_and, false_and]
+
 /-- Slot-only summaries cover every pair in a group. With a matching fixed
     partition the same law applies to the singleton groups at each position. -/
 theorem synth_alias_escape (c : CompositeDef) (rounds : Nat) (n : IRNode)
@@ -345,14 +371,16 @@ theorem synth_alias_escape (c : CompositeDef) (rounds : Nat) (n : IRNode)
     (i j : Nat) (r o : PortSlot × List ValueId) (x y : ValueId)
     (hr : (if n.elements.isSome then c.boundary.elements else c.boundary).results[i]? = some r)
     (ho : (if n.elements.isSome then c.boundary.elements else c.boundary).operands[j]? = some o)
-    (hpath : ∃ v ∈ o.2, Escapes (collectEscapeEdgesRegion c.body) r.2 v)
+    (hpath : ∃ v ∈ o.2, Escapes (collectEscapeEdgesRegion c.body)
+      (r.2 ++ c.body.returnRows.flatMap
+        ((if n.elements.isSome then c.boundary.elements else c.boundary).resultSlice i)) v)
     (hx : x ∈ ((if n.elements.isSome then singles n.resultVals else n.resultVals)[i]?).getD [])
     (hy : y ∈ ((if n.elements.isSome then singles n.operandVals else n.operandVals)[j]?).getD [])
     (edges : List (ValueId × ValueId)) (seeds : List ValueId)
     (hctx : ∀ e ∈ instantiateAliases n, e ∈ edges)
     (hvis : x ∈ computeEscapingValues edges seeds) :
     y ∈ computeEscapingValues edges seeds := by
-  have ha := (mem_boundaryAliases_iff _ _ i j).mpr ⟨r, o, hr, ho, hpath⟩
+  have ha := (mem_boundaryAliases_iff _ _ c.body.returnRows i j).mpr ⟨r, o, hr, ho, hpath⟩
   rw [mem_computeEscapingValues_iff] at hvis ⊢
   apply Escapes.step (hctx (x, y) ?_) hvis
   have he : n.schema.mechanisms.effect.elements = c.elementBindings (collectEscapeEdgesRegion c.body) := by
@@ -372,6 +400,34 @@ theorem synth_alias_escape (c : CompositeDef) (rounds : Nat) (n : IRNode)
     simp only [Option.filter_eq_some_iff] at e
     cases e.1
     exact List.mem_flatMap.mpr ⟨_, ha, List.mem_flatMap.mpr ⟨x, hx, List.mem_map.mpr ⟨y, hy, rfl⟩⟩⟩
+
+/-- New bindings use existing CFG edges. Every incoming value has a path
+    to the same provider before the parameter gets its own binding. -/
+theorem closeForwarding_sound (cfg known : List (ValueId × ValueId)) (fuel : Nat) :
+    let out := closeForwarding cfg known fuel
+    known ⊆ out ∧ ∀ e ∈ out, e ∈ known ∨ e ∈ cfg ∧
+      ∃ prior : List (ValueId × ValueId), prior ⊆ out ∧ prior.lookup e.1 = none ∧
+        ∀ w, (e.1, w) ∈ cfg → Escapes prior [w] (forwardingOrigin prior e.2) := by
+  induction fuel generalizing known with
+  | zero => exact ⟨fun _ h => h, fun _ h => .inl h⟩
+  | succ fuel ih =>
+    simp only [closeForwarding]
+    split
+    · exact ⟨fun _ h => h, fun _ h => .inl h⟩
+    · refine ⟨fun _ h => (ih _).1 (List.mem_append_right _ h), ?_⟩
+      rintro ⟨p, v⟩ he
+      rcases (ih _).2 _ he with added | old
+      · rcases List.mem_append.mp added with new | orig
+        · obtain ⟨mem, ok⟩ := List.mem_filter.mp new
+          simp only [Bool.and_eq_true, Option.isNone_iff_eq_none, List.all_eq_true] at ok
+          refine .inr ⟨mem, known, fun _ h => (ih _).1 (List.mem_append_right _ h), ok.1, ?_⟩
+          intro w hw
+          have same : forwardingOrigin known v = forwardingOrigin known w := by
+            simpa using ok.2 (p, w) hw
+          rw [show (p, v).2 = v from rfl, same]
+          exact forwardingOrigin_path _ _
+        · exact .inl orig
+      · exact .inr old
 
 /-- Exact bindings can never bypass the more general escape analysis. -/
 theorem CompositeDef.forwarding_subset (c : CompositeDef) :
@@ -424,7 +480,13 @@ theorem CompositeDef.forwarding_subset (c : CompositeDef) :
   split at hp
   · contradiction
   rw [collectEscapeEdgesRegion]
-  exact List.mem_append_right _ (blocks _ (List.mem_filter.mp hp).1)
+  rcases (closeForwarding_sound _ _ _).2 _ hp with h | ⟨h, _⟩
+  · exact List.mem_append_right _ (blocks _ (List.mem_filter.mp h).1)
+  · apply List.mem_append_left
+    unfold IRRegion.explicitForwarding at h
+    split at h
+    · contradiction
+    · exact (List.mem_filter.mp h).1
 
 theorem CompositeDef.escaping_origin (c : CompositeDef) (seeds : List ValueId) {v : ValueId}
     (h : Escapes (collectEscapeEdgesRegion c.body) seeds v) :
@@ -440,31 +502,36 @@ theorem CompositeDef.escaping_origin (c : CompositeDef) (seeds : List ValueId) {
 private theorem forwarding_path (b : CompositeBoundary) (p : EffectProjection)
     (es edges : List (ValueId × ValueId)) (i j : Nat)
     (hb : p.boundary = { b with results := b.results.map (Prod.map id (List.map (forwardingOrigin es))) })
-    (h : ⟨i, j⟩ ∈ p.forwarding (boundaryAliases b edges)) :
+    (rows : List (List ValueId)) (h : ⟨i, j⟩ ∈ p.forwarding (boundaryAliases b edges rows)) :
     ∃ r o v w, b.results[i]? = some (r, [v]) ∧ b.operands[j]? = some (o, [w]) ∧
-      Escapes es [v] w := by
+      Escapes es [v] w ∧ ∀ row ∈ p.rows, p.boundary.resultSlice i row = [w] := by
   obtain ⟨ha, he⟩ := List.mem_filter.mp h
-  obtain ⟨⟨r, rs⟩, ⟨o, os⟩, hr, ho, _⟩ := (mem_boundaryAliases_iff _ _ i j).mp ha
-  simp only [hb, List.getElem?_map, hr, ho, Option.map_some, Prod.map, id_eq] at he
+  obtain ⟨⟨r, rs⟩, ⟨o, os⟩, hr, ho, _⟩ := (mem_boundaryAliases_iff _ _ rows i j).mp ha
+  have res := congrArg (fun x : CompositeBoundary => x.results[i]?) hb
+  have ops := congrArg (fun x : CompositeBoundary => x.operands[j]?) hb
+  simp only [List.getElem?_map, hr, ho, Option.map_some, Prod.map, id_eq] at res ops
+  simp only [res, ops] at he
   match rs, os with
   | [v], [w] =>
-    simp only [List.map_cons, List.map_nil, Bool.and_eq_true, beq_iff_eq] at he
-    rw [← he.1.2] at ho
-    exact ⟨_, _, _, _, hr, ho, forwardingOrigin_path _ _⟩
+    simp only [List.map_cons, List.map_nil, Bool.and_eq_true, beq_iff_eq, List.all_eq_true] at he
+    obtain ⟨⟨⟨_, rfl⟩, _⟩, all⟩ := he
+    exact ⟨_, _, _, _, hr, ho, forwardingOrigin_path _ _, all⟩
   | [], _ | _ :: _ :: _, _ | [_], [] | [_], _ :: _ :: _ => simp at he
 
 /-- Both singleton slots and individual elements trace real direct bindings. -/
 theorem synth_forwarding (c : CompositeDef) (rounds i j : Nat)
     (h : ⟨i, j⟩ ∈ (deriveComposite c rounds).schema.mechanisms.effect.forwarding) :
     ∃ r o v w, c.boundary.results[i]? = some (r, [v]) ∧ c.boundary.operands[j]? = some (o, [w]) ∧
-      Escapes c.forwardingEdges [v] w :=
-  forwarding_path c.boundary c.effectProjection _ (collectEscapeEdgesRegion c.body) i j rfl h
+      Escapes c.forwardingEdges [v] w ∧ ∀ row ∈ c.effectProjection.rows,
+        c.effectProjection.boundary.resultSlice i row = [w] :=
+  forwarding_path c.boundary c.effectProjection _ (collectEscapeEdgesRegion c.body) i j rfl c.body.returnRows h
 
 theorem synth_element_forwarding (c : CompositeDef) (rounds i j : Nat) (e : ElementBindings)
     (he : (deriveComposite c rounds).schema.mechanisms.effect.elements = some e)
     (h : ⟨i, j⟩ ∈ e.forwarding) :
     ∃ r o v w, c.boundary.elements.results[i]? = some (r, [v]) ∧
-      c.boundary.elements.operands[j]? = some (o, [w]) ∧ Escapes c.forwardingEdges [v] w := by
+      c.boundary.elements.operands[j]? = some (o, [w]) ∧ Escapes c.forwardingEdges [v] w ∧
+      ∀ row ∈ c.effectProjection.rows, c.effectProjection.boundary.elements.resultSlice i row = [w] := by
   change c.elementBindings (collectEscapeEdgesRegion c.body) = some e at he
   unfold CompositeDef.elementBindings at he
   dsimp only at he
@@ -473,7 +540,7 @@ theorem synth_element_forwarding (c : CompositeDef) (rounds i j : Nat) (e : Elem
   cases he
   exact forwarding_path c.boundary.elements { c.effectProjection with boundary := c.effectProjection.boundary.elements }
     c.forwardingEdges (collectEscapeEdgesRegion c.body) i j
-    (c.boundary.elements_mapResults (forwardingOrigin c.forwardingEdges)) h
+    (c.boundary.elements_mapResults (forwardingOrigin c.forwardingEdges)) c.body.returnRows h
 
 /-- **Theorem 3c (Family 4 — Conservative Effect & Escape Soundness)**:
     1. Unknown effects in the body are never falsely eliminated to `known`;
@@ -818,9 +885,12 @@ theorem synth_inferShapedType_sound (c : CompositeDef) (rounds : Nat := 8)
 #print axioms pending_symbol_wf_unknown
 #print axioms synth_symbol_scoping_sound
 #print axioms mem_computeEscapingValues_iff
+#print axioms forwardingEq_iff
+#print axioms returnBindings_iff
 #print axioms mem_boundaryAliases_iff
 #print axioms synth_alias_escape
 #print axioms forwardingOrigin_path
+#print axioms closeForwarding_sound
 #print axioms CompositeDef.forwarding_subset
 #print axioms CompositeDef.escaping_origin
 #print axioms synth_element_forwarding

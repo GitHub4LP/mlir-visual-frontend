@@ -246,19 +246,32 @@ theorem Paths.escape (paths : Paths σ xs) (edges : (ctx.focus xs).forwarded = (
     cases eq
     exact follow (extend ih (ctx.escapes_mono edges aliases [u] (.step ht (.seed (by simp)))))
 
+private theorem mappedRows
+    (rows : (ctx.plug xs).body.returnRows = (ctx.plug ys).body.returnRows) (σ : SSAMap) :
+    (redirectResults (ctx.plug ys) σ).body.returnRows =
+      (ctx.plug xs).body.returnRows.map (List.map (redirected σ)) := by
+  rw [body, returnRows, rows]
+
 theorem Paths.aliases (paths : Paths σ xs) (edges : (ctx.focus xs).forwarded = (ctx.focus ys).forwarded)
+    (rows : (ctx.plug xs).body.returnRows = (ctx.plug ys).body.returnRows)
     (aliases : BlockContext.NoNewAliases xs ys) :
     aliasesWithin (redirectResults (ctx.plug ys) σ).effectSummary.effect (ctx.plug xs).effectSummary.effect = true := by
   have sub (before after : CompositeBoundary) (hi : after.operands = before.operands)
       (ho : after.results = before.results.map (Prod.map id (List.map (redirected σ)))) :
-      ∀ a ∈ boundaryAliases after (collectEscapeEdgesRegion (redirectResults (ctx.plug ys) σ).body),
-        a ∈ boundaryAliases before (collectEscapeEdgesRegion (ctx.plug xs).body) := by
+      ∀ a ∈ boundaryAliases after (collectEscapeEdgesRegion (redirectResults (ctx.plug ys) σ).body)
+        (redirectResults (ctx.plug ys) σ).body.returnRows,
+        a ∈ boundaryAliases before (collectEscapeEdgesRegion (ctx.plug xs).body) (ctx.plug xs).body.returnRows := by
     rintro ⟨i, j⟩ ha
-    obtain ⟨r, o, hr, hop, v, hv, h⟩ := (mem_boundaryAliases_iff _ _ i j).mp ha
+    obtain ⟨r, o, hr, hop, v, hv, h⟩ := (mem_boundaryAliases_iff _ _ _ i j).mp ha
     rw [ho, List.getElem?_map] at hr
     obtain ⟨src, hs, rfl⟩ := Option.map_eq_some_iff.mp hr
     rw [hi] at hop
-    exact (mem_boundaryAliases_iff _ _ i j).mpr ⟨src, o, hs, hop, v, hv, paths.escape edges aliases src.2 h⟩
+    have same : (redirectResults (ctx.plug ys) σ).body.returnRows.flatMap (after.resultSlice i) =
+        ((ctx.plug xs).body.returnRows.flatMap (before.resultSlice i)).map (redirected σ) := by
+      simp [mappedRows rows, CompositeBoundary.resultSlice, ho, List.flatMap_map, List.map_flatMap,
+        Function.comp_def, Prod.map]
+    simp only [same, Prod.map, ← List.map_append] at h
+    exact (mem_boundaryAliases_iff _ _ _ i j).mpr ⟨src, o, hs, hop, v, hv, paths.escape edges aliases _ h⟩
   let b := (ctx.plug xs).boundary
   let a := (redirectResults (ctx.plug ys) σ).boundary
   have mapped : a = { b with results := b.results.map (Prod.map id (List.map (redirected σ))) } :=
@@ -282,18 +295,16 @@ theorem Paths.aliases (paths : Paths σ xs) (edges : (ctx.focus xs).forwarded = 
     · simp
     · exact fine
 
-private theorem outputs (c : CompositeDef) :
-    c.boundary.results.foldl (fun acc (_, vs) => acc ++ vs) [] = c.boundary.results.flatMap Prod.snd := by
-  exact boundary_inputs { c with boundary.operands := c.boundary.results }
-
 theorem Paths.escaping (paths : Paths σ xs) (edges : (ctx.focus xs).forwarded = (ctx.focus ys).forwarded)
+    (rows : (ctx.plug xs).body.returnRows = (ctx.plug ys).body.returnRows)
     (aliases : BlockContext.NoNewAliases xs ys) :
     (redirectResults (ctx.plug ys) σ).effectSummary.escapingVals ⊆ (ctx.plug xs).effectSummary.escapingVals := by
   intro v hv
-  have lift := paths.escape edges aliases ((ctx.plug xs).boundary.results.flatMap Prod.snd) (v := v)
-  simp only [CompositeDef.effectSummary, outputs, (redirectResults_boundary _ _).2,
-    mem_computeEscapingValues_iff] at hv ⊢
-  exact lift hv
+  simp only [CompositeDef.effectSummary, List.mem_eraseDups, mem_computeEscapingValues_iff] at hv ⊢
+  apply paths.escape edges aliases
+  rw [List.map_append, List.map_flatten, rows, body]
+  rw [(redirectResults_boundary _ _).2, body, returnRows] at hv
+  exact hv
 
 end SSA
 
@@ -308,13 +319,14 @@ structure EffectRefines (xs ys : List IRNode) : Prop where
 /-- The same SSA map controls aliases, exported slots and allocation identity. -/
 theorem EffectRefines.redirect {ctx : BlockContext} {xs ys : List IRNode} {σ : SSAMap}
     (h : EffectRefines xs ys) (edges : (ctx.focus xs).forwarded = (ctx.focus ys).forwarded)
+    (rows : (ctx.plug xs).body.returnRows = (ctx.plug ys).body.returnRows)
     (paths : SSA.Paths σ xs) (ports : SSA.Ports σ (ctx.plug xs) (ctx.plug ys)) :
     hostEffectsOK (ctx.plug xs) (redirectResults (ctx.plug ys) σ) false = true := by
-  have escape := paths.escaping edges h.aliases
+  have escape := paths.escaping edges rows h.aliases
   simp only [hostEffectsOK, EffectMech.coversEffects, Bool.and_eq_true, Bool.false_or, List.all_eq_true,
     Bool.or_eq_true, Bool.not_eq_true', ← Bool.not_eq_true, List.contains_iff_mem]
   refine ⟨⟨⟨⟨EffectSet.Refines.exported rfl (h.effects.plug ctx) ports escape, ?_⟩, ports.1⟩, ?_⟩,
-    paths.aliases edges h.aliases⟩
+    paths.aliases edges rows h.aliases⟩
   · change specLe (effectiveSpecRegion (ctx.plug xs).body)
       (effectiveSpecRegion (redirectResults (ctx.plug ys) σ).body) = true
     rw [SSA.body, (SSA.regionEffects σ _).2.1]
@@ -325,10 +337,11 @@ theorem EffectRefines.redirect {ctx : BlockContext} {xs ys : List IRNode} {σ : 
     · exact .inl hv
 
 theorem effects_mono (ctx : BlockContext) {xs ys : List IRNode}
-    (edges : (ctx.focus xs).forwarded = (ctx.focus ys).forwarded) (h : EffectRefines xs ys)
+    (edges : (ctx.focus xs).forwarded = (ctx.focus ys).forwarded)
+    (rows : (ctx.plug xs).body.returnRows = (ctx.plug ys).body.returnRows) (h : EffectRefines xs ys)
     (ports : SSA.Ports [] (ctx.plug xs) (ctx.plug ys)) :
     hostEffectsOK (ctx.plug xs) (ctx.plug ys) false = true :=
-  h.redirect edges (σ := []) (by simp [SSA.Paths]) ports
+  h.redirect edges rows (σ := []) (by simp [SSA.Paths]) ports
 
 theorem Wiring.retain {ctx : BlockContext} {xs ys : List IRNode} {inputs : List ValueId}
     (w : ctx.Wiring xs ys [] inputs) : ∀ v ∈ collectFreeCapturesBlocks [] (ctx.plug []).body.blocks,
@@ -359,8 +372,8 @@ theorem substitution (ctx : BlockContext) {xs ys : List IRNode} {ts rs : List Va
     (source : checkCompositeWF (ctx.plug xs) = true) :
     checkCompositeWF (ctx.plug ys) = true ∧ (ctx.plug xs).ContextRefines (ctx.plug ys) ∧
       hostEffectsOK (ctx.plug xs) (ctx.plug ys) false = true := by
-  refine ⟨wf.preserves source ?_, ctx.context_refines rule ⟨wf.forwarding, links, fresh, ?_, captures⟩,
-    ctx.effects_mono wf.forwarding effect ports⟩
+  refine ⟨wf.preserves source ?_, ctx.context_refines rule ⟨wf.forwarding, ctx.returnRows_eq wf.last, links, fresh, ?_, captures⟩,
+    ctx.effects_mono wf.forwarding (ctx.returnRows_eq wf.last) effect ports⟩
   · rw [rule.defs.entries]
   · exact wf.wiring.retain
 

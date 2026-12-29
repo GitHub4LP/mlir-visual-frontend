@@ -536,6 +536,10 @@ module {
         split, _ = parse_mlir_func(src, schemas, "split")
         self.assertEqual(self.kernel.diagnose_wf(split)["verdict"], "accept")
         check_rule(split, "accept")
+        pinned, _ = parse_mlir_func(src, schemas, "split", preserve_concrete_types=True)
+        concrete = self.kernel.derive(pinned)
+        self.assertEqual(concrete["wfVerdict"], "accept", concrete["wfDiagnostics"])
+        self.assertFalse(concrete["unsat"])
         output = split["boundary"]["results"][0]
         output["vals"] = ["%missing"]
         bad = self.kernel.diagnose_wf(split)

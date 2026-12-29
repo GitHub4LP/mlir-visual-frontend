@@ -245,7 +245,7 @@ Given a composite definition `C = (G, B)` where `G` is a well-formed internal IR
 ### Phase B: Dependent Constraint Aggregation
 Instantiate each internal node `u ∈ G` with namespaced variables `(v_T, v_I, v_R)` from `Schema(u)`, and conjoin:
 1. All instantiated node constraints `Φ(u)` (both core and `opaque`);
-2. All intra-graph SSA wire equalities (`termEq` / `rangeEq`) and block-arg / `RegionBranch` forwarding equalities;
+2. All intra-graph SSA wire equalities (`termEq` / `rangeEq`) and block-arg / `RegionBranch` forwarding equalities, including arity and ordered type agreement for every top-level `ReturnLike` exit in an SSA CFG;
 3. All boundary bindings connecting `B`'s external `(operands, results, properties, regions, successors)` variables to internal ports;
 4. All segment layout constraints (L3).
 
@@ -281,8 +281,8 @@ From `(G, Φ_derived)`, automatically synthesize `C.mechanisms` by universal com
 3. **Symbols**: `isSymbolTable` from `B`; `symbolUses` = unresolved external refs from Phase A.
 4. **Effects & Speculation**:
    - Compute `E_raw` over all nodes in `G` (applying L6 recursively on region-bearing internal ops);
-   - Trace possible aliases, yields and CFG edges backward from the results. Escape through stores remains open.
-   - Follow exact forwarding for reads, writes, frees and exported results. Keep allocation identity fixed. Hide effects on nonescaping local providers. Use a global allocation target when multiple exports could claim it.
+   - Trace possible aliases, yields and CFG edges backward from the results and corresponding positions of every return. Escape through stores remains open.
+   - Follow exact forwarding for reads, writes, frees and exported results. Keep allocation identity fixed. Hide effects on nonescaping local providers. Require the same provider across every return and explicit incoming edge for exact forwarding. Publish a private effect globally if the result does not carry its target on every path or if multiple results could claim one allocation.
    - Compute `spec := meet_{u ∈ G} effectiveSpec(u)` (respecting `Always > Cond > Never`);
    - Synthesize **`Pure ↔ (E_final = known [] ∧ spec = Always)`**!
 5. **Segments**: Synthesize `attrSizedSegments` whenever ≥ 2 variadic/optional slots exist on a side.
@@ -294,7 +294,7 @@ From `(G, Φ_derived)`, automatically synthesize `C.mechanisms` by universal com
 
 The [theorem index](THEOREMS.md) records the exact hypotheses. The laws quantify over declarations and graphs.
 
-1. **Boundary formulas.** At a fixed boundary assignment and oracle, the inlined and derived formulas agree on existential acceptance, universal rejection and the remaining unknown case. At a [hygienic use](MODEL_AUDIT.md), the host formula decomposes into independent caller and definition witnesses sharing the declared boundary and ordered group types. For a flat single block under the [splice premises](MODEL_AUDIT.md), physical expansion preserves both formula decisions by transporting private witnesses in both directions. For a checked return removal, retained constraints must recover all exit witnesses jointly with the returned types fixed.
+1. **Boundary formulas.** At a fixed boundary assignment and oracle, the inlined and derived formulas agree on existential acceptance, universal rejection and the remaining unknown case. At a [hygienic use](MODEL_AUDIT.md), the host formula decomposes into independent caller and definition witnesses sharing the declared boundary and ordered group types. For a flat single block under the [splice premises](MODEL_AUDIT.md), physical expansion preserves both formula decisions by transporting private witnesses in both directions. For a checked return removal, retained constraints must recover all exit witnesses jointly with the returned types fixed. In a multi-block split, the renamed CFG edges and return equations account for the continuation forwarding constraints. Other branch constraints remain separate obligations.
 2. **Principal signature.** An unsatisfiable result excludes every model. Each accepted assignment has a derived witness with the same external observations and compatible port projections.
 3. **Derived facts.** Isolation tracks free captures. Purity requires known empty effects and unconditional speculation. Escape analysis depends on declared aliases. Derived type ties do not establish native interface registration.
 4. **Substitution.** With the [local and host conditions](MODEL_AUDIT.md), one SSA map preserves diagnostic evidence, contextual refinement and the host effect bound. Bypassing a pure node requires type, path and projection evidence. The empty map covers dead code.
@@ -399,6 +399,7 @@ essence/
 │   │   ├── Binding.lean -- Ordered inputs and final result providers
 │   │   ├── Renaming.lean -- Private type witnesses
 │   │   ├── Exit.lean    -- Joint recovery of removed return constraints
+│   │   ├── Continuation.lean -- CFG splitting and positional forwarding
 │   │   ├── Splice.lean  -- Single-block formula equivalence
 │   │   ├── Inline.lean  -- Hygienic graph expansion
 │   │   ├── Context.lean -- Host refinement, symbol lookup and local witnesses

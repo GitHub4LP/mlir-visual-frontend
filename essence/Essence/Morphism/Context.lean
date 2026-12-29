@@ -437,6 +437,7 @@ structure LocalRefines (xs ys : List IRNode) (ts rs : List VarId) (s : List Stri
     open property, region and successor slots. Structural WF is independent. -/
 structure Admissible (ctx : BlockContext) (xs ys : List IRNode) (ts rs : List VarId) : Prop where
   forwarding : (ctx.focus xs).forwarded = (ctx.focus ys).forwarded
+  returns : (ctx.plug xs).body.returnRows = (ctx.plug ys).body.returnRows
   links : (ctx.plug xs).delegation = (ctx.plug ys).delegation
   fresh : BoundaryContract.Hygienic ⟨ts, rs, nodesFormula ys⟩ (ctx.frame ys)
     (ctx.plug ys).extVars.tVars (ctx.plug ys).extVars.rVars
@@ -451,6 +452,7 @@ structure Admissible (ctx : BlockContext) (xs ys : List IRNode) (ts rs : List Va
 theorem LocalRefines.redirect {ctx : BlockContext} {xs ys : List IRNode} {ts rs : List VarId} {σ : SSAMap}
     (rule : LocalRefines xs ys ts rs [] σ)
     (edges : (ctx.focus xs).forwarded = (ctx.focus ys).forwarded)
+    (rows : (ctx.plug xs).body.returnRows = (ctx.plug ys).body.returnRows)
     (links : (ctx.plug xs).delegation = (ctx.plug ys).delegation)
     (stable : (ctx.plug ys).delegation.formula = (redirectResults (ctx.plug ys) σ).delegation.formula)
     (fresh : BoundaryContract.Hygienic ⟨ts, rs, SSA.linked σ (nodesFormula ys)⟩ (ctx.frame ys)
@@ -471,7 +473,7 @@ theorem LocalRefines.redirect {ctx : BlockContext} {xs ys : List IRNode} {ts rs 
     rcases List.mem_append.mp hv with hv | hv
     · exact List.mem_append_left _ hv
     · exact List.mem_append_right _ (List.filterMap_subset _ syms hv)
-  have frame := ctx.frame_eq _ _ edges (ctx.bindings_eq rule.defs _ []) (congrArg (·.formula) links)
+  have frame := ctx.frame_eq _ _ edges rows (ctx.bindings_eq rule.defs _ []) (congrArg (·.formula) links)
   have imp := rule.formula.frame fresh
   have lift (ρ δ : Env) (agree : Env.agreeOnExt (ctx.plug xs).extVars ρ δ) :
       ∃ τ, Env.agreeOnExt out.extVars ρ τ ∧ ∀ o,
@@ -510,7 +512,7 @@ theorem LocalRefines.redirect {ctx : BlockContext} {xs ys : List IRNode} {ts rs 
 theorem context_refines (ctx : BlockContext) {xs ys : List IRNode} {ts rs : List VarId}
     (rule : LocalRefines xs ys ts rs) (site : ctx.Admissible xs ys ts rs) :
     (ctx.plug xs).ContextRefines (ctx.plug ys) :=
-  rule.redirect site.forwarding site.links rfl site.fresh (ctx.captures_mono _ _ _ site.retain site.captures)
+  rule.redirect site.forwarding site.returns site.links rfl site.fresh (ctx.captures_mono _ _ _ site.retain site.captures)
 
 end BlockContext
 

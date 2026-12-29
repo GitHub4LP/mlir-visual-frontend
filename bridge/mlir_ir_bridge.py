@@ -732,12 +732,14 @@ def _mlir_func_to_composite_with_status(
     body_reg = lowerer.lower_region(op.regions[0], kind="ssaCFG")
 
     entry_args = body_reg["blocks"][0]["args"] if body_reg["blocks"] else []
-    # Find returned values from the first `ReturnLike` terminator in the function
+    # These IDs name the result positions. Lean binds every ReturnLike exit.
+    return_block = None
     ret_vals: List[str] = []
     for blk in body_reg["blocks"]:
         if blk["nodes"]:
             last = blk["nodes"][-1]
             if last["schema"]["mechanisms"]["placement"].get("returnLike"):
+                return_block = blk
                 ret_vals = [v for grp in last["operandVals"] for v in grp]
                 break
 
@@ -765,7 +767,7 @@ def _mlir_func_to_composite_with_status(
         })
 
     if preserve_concrete_types:
-        # Attach concrete types via a virtual zero-effect type-pinning node at entry
+        # Attach signature types at the use of the representative tuple.
         pin_core = []
         pin_opnds = []
         pin_vals = []
@@ -812,8 +814,7 @@ def _mlir_func_to_composite_with_status(
                 "successors": [],
                 "discardableAttrs": [],
             }
-            # Insert right before the terminator of the block that defines all return values
-            target_blk = body_reg["blocks"][-1]
+            target_blk = return_block or body_reg["blocks"][0]
             if target_blk["nodes"]:
                 target_blk["nodes"].insert(-1, pin_node)
             else:

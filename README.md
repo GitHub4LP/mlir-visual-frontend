@@ -53,7 +53,7 @@ Every `#print axioms` check depends solely on standard Lean axioms `[propext, Cl
   - `Essence/Environment.lean` — Open interface registrations and scoped layout requirements checked at each use.
   - `Essence/Interface.lean` — Open `ShapedTypeInterface`, `Callable`/`Call`, `RegionBranch`, `DestinationStyle`/`Bufferizable`/`OffsetSizeStride`, `LoopLike`/`Branch`, and `ValueBounds`.
   - `Essence/Affine.lean` — L7 `AffineMap` & `IntegerSet` evaluation, composition, and indexing-map rank consistency.
-  - `Essence/Morphism.lean` + `Essence/Morphism/{SSA,Core,Port,Redirect,DRR,Instance,Context,Instantiation,Abstraction,Substitution,Nesting,Visibility,Diagnostics,Rewrite,Binding,Renaming,Exit,Splice,Inline,Legality,Convert}.lean` — Graph morphisms, declarative rules, instance evidence, [nested substitution](spec/MODEL_AUDIT.md), rewriting, inlining and dialect conversion.
+  - `Essence/Morphism.lean` + `Essence/Morphism/{SSA,Core,Port,Redirect,DRR,Instance,Context,Instantiation,Abstraction,Substitution,Nesting,Visibility,Diagnostics,Rewrite,Binding,Renaming,Exit,Continuation,Splice,Inline,Legality,Convert}.lean` — Graph morphisms, declarative rules, instance evidence, [nested substitution](spec/MODEL_AUDIT.md), rewriting, inlining and dialect conversion.
   - `Essence/Examples.lean` — Executable cross-mechanism walkthroughs (`arith`, `tensor`, `scf`, `memref`, `func`, `builtin.module`).
   - `Essence/Json.lean` — Thin `Lean.Data.Json` wire codec (kept strictly outside the proof kernel).
   - `Essence/Main.lean` — `essence_cli` (`selftest | derive [--rounds N] | inline | check-wf | inspect-schemas | audit-import | refine | connectable | check-rewrite | check-morphism | apply-rewrite | greedy-rewrite | dialect-convert`).
@@ -73,7 +73,7 @@ For refinement, `constraintVerdict` reports boundary implication separately from
 
 ## Composite operations
 
-`EssenceSession.define_op` registers a polymorphic schema and its graph. Lean expands nested calls, forwards shared results and inputs, and joins CFG exits through a continuation. It checks the actual host in both directions before returning it.
+`EssenceSession.define_op` registers a polymorphic schema and its graph. Lean binds every return by position, unions possible aliases and requires a common source for exact forwarding. Inlining joins CFG exits through a continuation. It checks the actual host in both directions before returning it.
 
 `session.library.inline_report(graph, value_types)` exposes `forward`, `reverse`, and `pathVerdict`. Omitting types requests symbolic expansion. Concrete expansion reuses the defining SSA types only when the call's boundary types match. Other calls need evidence from constants or proven type equalities. Missing evidence blocks emission. A retained opaque check can leave a successful expansion `unknown`. An unresolved [return removal](spec/MODEL_AUDIT.md) blocks expansion and reports the source. `session.inline_to_mlir` verifies the emitted IR with upstream MLIR by default.
 

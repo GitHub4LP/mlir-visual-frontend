@@ -72,6 +72,17 @@ def two_exits(left, right):
     return body
 
 
+def returned_tuples(left, right):
+    fork = dict(id="fork", schema=transfer("fork", 2), operandVals=[[]],
+                successors=[dict(blockId=b, args=[]) for b in ("L", "R")])
+    body = cfg("choice", [fork], ["%x", "%y"], left)
+    ret = dict(transfer("ret"), operands=[dict(name="vs", rangeVar="vs", variadicity="variadic")])
+    for label, values in (("L", left), ("R", right)):
+        end = dict(id="exit" + label, schema=ret, operandVals=[values])
+        body["body"]["blocks"].append(dict(id=label, args=[], nodes=[end]))
+    return body
+
+
 def pinned(v):
     return dict(core=[dict(kind="termSat", var=v, constraint=tc_eq_const(term_int(8)))], opaques=[])
 
@@ -263,6 +274,62 @@ class TestBoundary(unittest.TestCase):
                 else:
                     self.assertNotIn("host", report)
                     self.assertIn("right", report["error"])
+
+    def test_returned_types_and_grouped_providers(self):
+        for a, b in ((["%x"], ["%y"]), (["%y"], ["%x"])):
+            body = returned_tuples(a, b)
+            body["boundary"]["inputTypes"] = [("%x", term_int(8)), ("%y", term_int(16))]
+            self.assertTrue(self.kernel.derive(body)["unsat"])
+        single = cfg("direct", [dict(id="end", schema=transfer("ret"), operandVals=[["%y"]])],
+                     ["%x", "%y"], ["%x"])
+        single["boundary"]["inputTypes"] = [("%x", term_int(8)), ("%y", term_int(16))]
+        self.assertTrue(self.kernel.derive(single)["unsat"])
+        for right in ([], ["%x", "%y"]):
+            self.assertTrue(self.kernel.derive(returned_tuples(["%x"], right))["unsat"])
+
+        body = returned_tuples(["%x", "%x"], ["%x", "%y"])
+        body["boundary"]["results"] = grouped("pair", [], ["%x", "%x"])["boundary"]["results"]
+        effect = self.derive(body)["schema"]["mechanisms"]["effect"]
+        pairs = [dict(resultSlot=i, operandSlot=j) for i, j in ((0, 0), (1, 0), (1, 1))]
+        self.assertEqual(effect["elements"]["aliasing"], pairs)
+        self.assertEqual(effect["elements"]["forwarding"], pairs[:1])
+
+    def test_allocation_returned_on_only_one_path(self):
+        for index in (0, 1):
+            rows = [["%x"], ["%x"]]
+            rows[index] = ["%tmp"]
+            body = returned_tuples(*rows)
+            alloc = node("new", declaration("new", allocate=True), None, "%tmp")
+            body["body"]["blocks"][index + 1]["nodes"].insert(0, alloc)
+            d = self.derive(body)
+            self.assertEqual(set(d["escapingVals"]), {"%tmp", "%x"})
+            effect = d["schema"]["mechanisms"]["effect"]
+            self.assertEqual(effect["forwarding"], [])
+            self.assertEqual(effect["aliasing"], [dict(resultSlot=0, operandSlot=0)])
+            self.assertEqual(effect["effects"]["effects"][0]["target"], dict(kind="global"))
+            call = dict(id="site", schema=d["schema"], operandVals=[["%a"], ["%b"]], resultVals=[["%z"]])
+            tail = dict(id="end", schema=transfer("ret"), operandVals=[["%z"]])
+            host = cfg("host", [call, tail], ["%a", "%b"], ["%z"])
+            report = self.kernel.inline(host, [(body, [])], transfer("goto", 1))
+            self.assertEqual(report["pathVerdict"], "accept", report.get("error"))
+            self.assertEqual(self.derive(report["host"])["schema"]["mechanisms"]["effect"], effect)
+
+    def test_join_requires_every_incoming_binding(self):
+        body = two_exits(transfer("ret"), transfer("ret"))
+        blocks = body["body"]["blocks"]
+        for block in blocks[1:]:
+            block["nodes"][0].update(schema=transfer("goto", 1),
+                                     successors=[dict(blockId="join", args=block["args"])])
+        blocks.append(dict(id="join", args=["%z"], nodes=[
+            dict(id="end", schema=transfer("ret"), operandVals=[["%z"]])]))
+        body["boundary"]["results"][0]["vals"] = ["%z"]
+        edge = [dict(resultSlot=0, operandSlot=0)]
+        self.assertEqual(self.derive(body)["schema"]["mechanisms"]["effect"]["forwarding"], edge)
+        blocks[2]["nodes"][0]["schema"]["formula"] = dict(core=[], opaques=[dict(id="pending", rangeDeps=["xs"])])
+        pending = self.derive(body)
+        self.assertEqual(pending["wfVerdict"], "unknown")
+        self.assertEqual(pending["schema"]["mechanisms"]["effect"]["aliasing"], edge)
+        self.assertEqual(pending["schema"]["mechanisms"]["effect"]["forwarding"], [])
 
     def test_inline_keeps_private_verifier_arguments(self):
         op = declaration("checked")
