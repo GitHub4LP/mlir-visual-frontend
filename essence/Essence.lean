@@ -7,8 +7,10 @@ import Essence.Dominance
 import Essence.Unify
 import Essence.MetaTheory
 import Essence.Composition
+import Essence.Observation
 import Essence.Query
 import Essence.Interface
 import Essence.Affine
 import Essence.Morphism
 import Essence.Examples
+import Essence.Examples.Observation

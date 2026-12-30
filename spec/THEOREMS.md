@@ -4,6 +4,8 @@ These proofs concern the supplied model. Audit them with `#print axioms` under t
 
 ## Composition
 
+The [symbolic observation audit](../essence/Essence/Observation.lean) covers substitution and relational transport. `Wiring.bind_sound` compares derived terms with direct evaluation of the same SSA wiring. `Contract.corresponds_sound` checks output equations under local premises. `Contract.free_iff` gives completeness without extra equations.
+
 [`TermProjection`](../essence/Essence/Constraints/Projection.lean) pairs each field selection with a proof of its inverse image. `bind_iff` characterizes a shared variable and `shared_iff` lifts it across groups. The proofs assume the supplied layout and slot selection.
 
 The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind the [composition laws](FOUNDATIONS.md). `Formula.derived_joint` factors a derived signature through the shared bindings. `Joint.Preserves.comp` and `Choice.Preserves.comp` lift distinct replacement conditions through a sequence. `Joint.commit_comp_iff` characterizes safe early commitment. `derived_inference_commit` applies it to reported result types.

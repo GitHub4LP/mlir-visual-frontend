@@ -59,3 +59,5 @@ Relate the boundary contracts of two graphs under a correspondence `τ`. State t
 Before each iteration, identify the missing distinction, the class of constructions it affects and the evidence that would close the gap. If the objective is stale or similar cases repeatedly require changes to the foundations, stop and correct the objective or model before proceeding.
 
 Check the law, its implementation, import fidelity and usability independently. Use held-out declarations, compositions and dialects. Track general coverage, justified extensions and unresolved obligations in the [model audit](MODEL_AUDIT.md). Test counts and fewer unknowns do not establish sufficiency.
+
+Compare new and existing models on the same tasks. When a new model preserves required capabilities and improves effectiveness and usability, retire the superseded implementation.

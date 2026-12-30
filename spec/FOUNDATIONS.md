@@ -6,7 +6,7 @@
 
 ## The proposed model
 
-**A declaration presents a theory over named, typed bindings. A graph composes theories. Its public contract is what survives hiding the private bindings.** The [Lean proofs](THEOREMS.md) currently establish parts of this construction for static formulas. The general model below remains a design target.
+**A declaration presents a theory over named, typed bindings. A graph composes theories. Its public contract is what survives hiding the private bindings.** The [Lean proofs](THEOREMS.md) cover static formulas and a fragment of symbolic observations. The general model below remains a design target.
 
 | Ingredient | Role |
 |---|---|
@@ -32,6 +32,10 @@ Each `σᵢ` selects actual bindings and observations. `Γᵢ` accounts for loca
 | Can I transform it? | Relate the two boundaries, transport the required witnesses and preserve the caller's observations. Equivalence requires both directions. The transformation determines the obligations below. |
 
 **Sufficiency.** If two definitions export the same summary but an admitted caller distinguishes them, no algorithm reading only that summary can answer the caller exactly. The [composition audit](MODEL_AUDIT.md#what-must-survive-composition) exhibits this loss. Retain joint requirements and the premises of public laws. Derive consequences on demand where enumerating them would lose information.
+
+**Deriving laws from wiring.** Suppose the observations are total functions in a fixed interpretation. Give each primitive output a symbol applied to the input tuple. Substitute along SSA definitions to obtain a [tuple of terms](../essence/Essence/Observation/Contract.lean) over public inputs. To reuse it, substitute the caller's terms for those inputs. This preserves shared symbols and removes private SSA names.
+
+Given input wiring `σ`, infer output correspondences `(i,j)` by proving `tᵢ(σ x) = tⱼ(x)`. Without additional equations, distinct terms are separated by interpreting constructors as themselves. With [local equations](../essence/Essence/Observation/Laws.lean), a successful proof holds in every interpretation satisfying them. Bounded search may leave valid equations open.
 
 ## How official mechanisms enter the model
 
