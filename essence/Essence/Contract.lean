@@ -6,47 +6,6 @@ import Essence.Composition.Bindings
 
 namespace Essence
 
-/-- All variables read by a formula, including the arguments supplied to hooks. -/
-def Formula.support (f : Formula) : ExtVars :=
-  ⟨f.core.flatMap Constraint.tVars ++ f.opaques.flatMap (·.termDeps),
-   f.core.flatMap Constraint.iVars ++ f.opaques.flatMap (·.iVars),
-   f.core.flatMap Constraint.rVars ++ f.opaques.flatMap (·.rangeDeps)⟩
-
-theorem Formula.congr_support (f : Formula) (o : ExtOracle) {ρ σ : Env}
-    (h : Env.agreeOnExt f.support ρ σ) :
-    (f.Accepts o ρ ↔ f.Accepts o σ) ∧ (f.Rejects o ρ ↔ f.Rejects o σ) := by
-  obtain ⟨ht, hi, hr⟩ := h
-  have core : satCore ρ f.core ↔ satCore σ f.core := by
-    apply forall_congr' fun c => forall_congr' fun hc => satConstraint_congr c ?_ ?_ ?_
-    · exact fun v hv => ht v (List.mem_append_left _ (List.mem_flatMap.mpr ⟨c, hc, hv⟩))
-    · exact fun v hv => hi v (List.mem_append_left _ (List.mem_flatMap.mpr ⟨c, hc, hv⟩))
-    · exact fun v hv => hr v (List.mem_append_left _ (List.mem_flatMap.mpr ⟨c, hc, hv⟩))
-  have args (p : OpaquePred) (hp : p ∈ f.opaques) : p.eval o ρ = p.eval o σ := by
-    unfold OpaquePred.eval
-    congr 1
-    · exact List.map_congr_left fun v hv => ht v (List.mem_append_right _ (List.mem_flatMap.mpr ⟨p, hp, hv⟩))
-    · apply List.map_congr_left
-      intro e he
-      apply IntExpr.eval_congr
-      intro v hv
-      apply hi v (List.mem_append_right _ (List.mem_flatMap.mpr ⟨p, hp, ?_⟩))
-      unfold OpaquePred.iVars
-      generalize p.intDeps = es at he ⊢
-      induction es with
-      | nil => contradiction
-      | cons x xs ih =>
-        rcases List.mem_cons.mp he with rfl | he
-        · exact List.mem_append_left _ hv
-        · exact List.mem_append_right _ (ih he)
-    · exact List.map_congr_left fun v hv => hr v (List.mem_append_right _ (List.mem_flatMap.mpr ⟨p, hp, hv⟩))
-  have ops : evalOpaques o ρ f.opaques = evalOpaques o σ f.opaques := by
-    generalize f.opaques = ps at args ⊢
-    induction ps with
-    | nil => rfl
-    | cons p ps ih =>
-      simp only [evalOpaques, args p (by simp), ih (fun q hq => args q (by simp [hq]))]
-  simp only [Accepts, Rejects, core, ops, iff_self, and_self]
-
 /-- Joint refinement of two complete formulas. The relation describes the
     observations that survive. One witness must work for every interpretation
     in the family, including interpretations that leave a hook undecided. -/
@@ -76,23 +35,6 @@ theorem restrict {κ : Type} (h : a.Transfers b R o) (f : κ → ι) :
   exact ⟨σ, r, fun i => ok (f i)⟩
 
 end Formula.Transfers
-
-structure BoundaryContract where
-  terms : List VarId
-  ranges : List VarId
-  formula : Formula
-
-/-- Ports are positional. Observe the same named signature variables on both
-    sides of a refinement, including when uses are reordered or removed. -/
-def OpSchema.contractOn (s : OpSchema) (uses : List SymbolUseSpec)
-    (ports : List PortSlot := s.operands ++ s.results) : BoundaryContract :=
-  { terms := ports.filterMap (·.elemVar?) ++ s.properties.map (·.termVar) ++
-      uses.filterMap (·.sigVar?)
-    ranges := ports.map (·.rangeVar) ++ s.regions.flatMap (fun r => [r.entryArgRange, r.yieldedRange]) ++
-      s.successors.map (·.argRange)
-    formula := s.formula }
-
-def OpSchema.contract (s : OpSchema) := s.contractOn s.mechanisms.symbol.symbolUses
 
 namespace BoundaryContract
 

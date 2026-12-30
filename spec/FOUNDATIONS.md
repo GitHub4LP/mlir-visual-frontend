@@ -41,15 +41,16 @@ Given input wiring `σ`, infer output correspondences `(i,j)` by proving `tᵢ(�
 
 ## How official mechanisms enter the model
 
-Many checks select tuples `B`, project fields and test a relation. A guarded [projection](../essence/Essence/Constraints/Projection.lean) `π(t,u)` reads `u` from `t` when its domain conditions hold. Pulling a predicate back along it gives an ordinary constraint.
+A [selection](../essence/Essence/Constraints/Selection.lean) pairs each actual binding `t` with a guarded [projection](../essence/Essence/Constraints/Projection.lean) `π`. A variadic port contributes every member. Let `B` collect these pairs.
 
 ```text
 pull(π,P)(t) ⇔ ∃ u. π(t,u) ∧ P(u)
 Like(P)(t)   ⇔ P(t) ∨ pull(valueContainerElement,P)(t)
-Same(π,B)    ⇔ ∃ u. ∀ t ∈ B, π(t,u)
+Each(P,B)    ⇔ ∀ (π,t) ∈ B, pull(π,P)(t)
+Same(B)      ⇔ ∃ u. ∀ (π,t) ∈ B, π(t,u)
 ```
 
-[`FloatLike`][types] instantiates `P` with `AnyFloat`. A same-element requirement uses one shared variable across the selected types. Each occurrence gets its own private witness. Projection composition and alternatives remain projections. Check group cardinality separately. Nontransitive relations such as shape compatibility need their own tuple selection.
+[`ContainerType`][types] pulls back an element predicate. [`OpSchema.requireEach` and `share`](../essence/Essence/Constraints/Shared.lean) generate ordinary formulas for individual tests and agreement. For functional reads, agreement means equality of all extracted values, as in [`verifySameOperandsAndResultElementType`][verification]. Check minimum counts separately. For multivalued reads, pairwise overlap need not give a common value.
 
 The [bridge](../bridge/element_layout.py) supplies field positions and guards for the declared constructor universe. Lean lowers them into the existing formula. The [reuse test](../bridge/test_projection.py) changes the constructor and field position without kernel changes. This covers structural checks. [`ConstantLike`][traits] also promises folding. [Structural checks][verification] alone cannot establish [elementwise behavior][traits].
 
@@ -162,7 +163,7 @@ A new observation can be derived from existing information if it agrees on all c
 
 [traits]: https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/IR/OpDefinition.h
 [verification]: https://github.com/llvm/llvm-project/blob/main/mlir/lib/IR/Operation.cpp
-[semantics]: ../essence/Essence/Unify/Meet.lean#L83-L94
+[semantics]: ../essence/Essence/Constraints/Boundary.lean
 [inference]: https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/Interfaces/InferTypeOpInterface.td
 [builders]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/DefiningDialects/Operations.md#builder-methods
 [replace]: https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/IR/PatternMatch.h
@@ -207,7 +208,7 @@ A new observation can be derived from existing information if it agrees on all c
 [tau]: ../essence/Essence/Tau.lean#L124-L134
 [adapt]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/DialectConversion.md#type-converter
 [policy]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/DialectConversion.md#modes-of-conversion
-[transfer]: ../essence/Essence/Contract.lean#L50-L68
+[transfer]: ../essence/Essence/Contract.lean#L9-L27
 [assoc]: ../essence/Essence/Tau.lean#L477-L482
 [morph]: ../essence/Essence/Morphism/Core.lean#L1238-L1244
 [driver]: ../essence/Essence/Morphism/Convert.lean#L1552-L1561

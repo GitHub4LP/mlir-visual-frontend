@@ -1,4 +1,8 @@
-import Essence.Term
+module
+
+public import Essence.Term
+
+@[expose] public section
 
 /-! Guarded projections generate ordinary term constraints. -/
 
@@ -7,20 +11,30 @@ namespace Essence
 /-- A projection can have several branches or be undefined on a term.
     Its inverse image must be expressible in the existing constraint language. -/
 structure TermProjection where
+  tVars : List VarId
   reads : Env → Term → Term → Prop
+  stable : ∀ ρ v x, v ∉ tVars → ∀ t u, reads (ρ.setT v x) t u ↔ reads ρ t u
   pull : TermConstraint → TermConstraint
   spec : ∀ ρ t p, satTermC ρ t (pull p) ↔ ∃ u, reads ρ t u ∧ satTermC ρ u p
 
 namespace TermProjection
 
 def self : TermProjection where
+  tVars := []
   reads _ t u := t = u
+  stable := by simp
   pull := id
   spec := by simp
 
 /-- Restrict a projection to the terms satisfying a domain predicate. -/
 def restrict (q : TermProjection) (domain : TermConstraint) : TermProjection where
+  tVars := domain.tVars ++ q.tVars
   reads ρ t u := satTermC ρ t domain ∧ q.reads ρ t u
+  stable := by
+    intro ρ v x fresh t u
+    simp only [List.mem_append, not_or] at fresh
+    exact and_congr (satTermC_congr domain t (Env.agreeOn_setT_not_mem
+      (iV := []) (rV := []) fresh.1).1 (fun _ _ => rfl)) (q.stable ρ v x fresh.2 t u)
   pull p := .allOf [domain, q.pull p]
   spec := by
     intro ρ t p
@@ -60,15 +74,30 @@ private theorem params_iff (ρ : Env) (ts : List Term) (l r : List TermConstrain
 /-- Select a constructor field. The surrounding predicates fix its position,
     check the other fields and enforce the exact constructor arity. -/
 def field (dialect name : String) (before after : List TermConstraint) : TermProjection where
+  tVars := TermConstraint.tVarsList before ++ TermConstraint.tVarsList after
   reads ρ t u := ∃ xs ys, t = .ctor dialect name (xs ++ u :: ys) ∧
     satTermCParams ρ xs before ∧ satTermCParams ρ ys after
+  stable := by
+    intro ρ v x fresh t u
+    have eq : Env.agreeOn (TermConstraint.tVarsList before ++ TermConstraint.tVarsList after)
+        [] [] (ρ.setT v x) ρ := Env.agreeOn_setT_not_mem fresh
+    refine exists_congr fun xs => exists_congr fun ys => and_congr Iff.rfl (and_congr ?_ ?_)
+    · exact satTermCParams_congr before xs (fun i h => eq.1 i (List.mem_append_left _ h))
+        (fun _ _ => rfl)
+    · exact satTermCParams_congr after ys (fun i h => eq.1 i (List.mem_append_right _ h))
+        (fun _ _ => rfl)
   pull p := .param dialect name (before ++ p :: after)
   spec := by
     intro ρ t p
     cases t <;> simp [satTermC, params_iff, and_assoc, exists_and_left, ← exists_and_right]
 
 def comp (q r : TermProjection) : TermProjection where
+  tVars := q.tVars ++ r.tVars
   reads ρ t v := ∃ u, q.reads ρ t u ∧ r.reads ρ u v
+  stable := by
+    intro ρ v x fresh t u
+    simp only [List.mem_append, not_or] at fresh
+    simp only [q.stable ρ v x fresh.1, r.stable ρ v x fresh.2]
   pull := q.pull ∘ r.pull
   spec := by
     intro ρ t p
@@ -88,7 +117,12 @@ private theorem satAny_map (ρ : Env) (t : Term) (ps : List TermProjection)
 
 /-- The set of applicable branches is supplied by the declaration. -/
 def alternatives (qs : List TermProjection) : TermProjection where
+  tVars := qs.flatMap (·.tVars)
   reads ρ t u := ∃ q ∈ qs, q.reads ρ t u
+  stable := by
+    intro ρ v x fresh t u
+    exact exists_congr fun q => and_congr_right fun h =>
+      q.stable ρ v x (fun hv => fresh (List.mem_flatMap.mpr ⟨q, h, hv⟩)) t u
   pull p := .anyOf (qs.map (·.pull p))
   spec := by
     intro ρ t p
@@ -101,7 +135,12 @@ def alternatives (qs : List TermProjection) : TermProjection where
 
 theorem bind_iff (q : TermProjection) (ρ : Env) (t : Term) (v : VarId) (p : TermConstraint) :
     satTermC ρ t (q.pull (.var v p)) ↔ q.reads ρ t (ρ.tVal v) ∧ satTermC ρ (ρ.tVal v) p := by
-  simp [q.spec, satTermC, and_left_comm, and_comm]
+  rw [q.spec]
+  simp only [satTermC]
+  constructor
+  · rintro ⟨u, read, rfl, ok⟩
+    exact ⟨read, ok⟩
+  · exact fun h => ⟨_, h.1, rfl, h.2⟩
 
 /-- The same inverse image expresses a type test and a shared-field relation.
     Each selected group uses one common witness, including across variadic slots. -/

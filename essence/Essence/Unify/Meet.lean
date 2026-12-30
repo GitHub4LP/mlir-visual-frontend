@@ -1,5 +1,4 @@
-import Essence.Term
-import Essence.IR
+import Essence.Constraints.Boundary
 
 /-!
 # MLIR Essence — Boundary Equivalence & Certified `TermConstraint` Meet (`Unify/Meet.lean`)
@@ -13,39 +12,6 @@ namespace Essence
 -- ============================================================================
 -- 1. Boundary-Level Equivalence (`ExistsAccepts`, `AllReject`, `ExtEquiv`)
 -- ============================================================================
-
-def Env.agreeOnExt (ext : ExtVars) (ρ₁ ρ₂ : Env) : Prop :=
-  Env.agreeOn ext.tVars ext.iVars ext.rVars ρ₁ ρ₂
-
-theorem Env.agreeOnExt_refl (ext : ExtVars) (ρ : Env) : Env.agreeOnExt ext ρ ρ :=
-  ⟨fun _ _ => rfl, fun _ _ => rfl, fun _ _ => rfl⟩
-
-theorem Env.agreeOnExt_setT_not_mem {ext : ExtVars} {ρ₁ ρ₂ : Env} {v : VarId} {t : Term}
-    (h : Env.agreeOnExt ext ρ₁ ρ₂) (hnm : v ∉ ext.tVars) :
-    Env.agreeOnExt ext ρ₁ (ρ₂.setT v t) := by
-  refine ⟨?_, h.2.1, h.2.2⟩
-  intro x hx
-  have hne : x ≠ v := fun heq => hnm (heq ▸ hx)
-  rw [h.1 x hx]
-  simp [Env.setT, hne]
-
-theorem Env.agreeOnExt_setI_not_mem {ext : ExtVars} {ρ₁ ρ₂ : Env} {v : VarId} {k : Int}
-    (h : Env.agreeOnExt ext ρ₁ ρ₂) (hnm : v ∉ ext.iVars) :
-    Env.agreeOnExt ext ρ₁ (ρ₂.setI v k) := by
-  refine ⟨h.1, ?_, h.2.2⟩
-  intro x hx
-  have hne : x ≠ v := fun heq => hnm (heq ▸ hx)
-  rw [h.2.1 x hx]
-  simp [Env.setI, hne]
-
-theorem Env.agreeOnExt_setR_not_mem {ext : ExtVars} {ρ₁ ρ₂ : Env} {r : VarId} {ts : List Term}
-    (h : Env.agreeOnExt ext ρ₁ ρ₂) (hnm : r ∉ ext.rVars) :
-    Env.agreeOnExt ext ρ₁ (ρ₂.setR r ts) := by
-  refine ⟨h.1, h.2.1, ?_⟩
-  intro x hx
-  have hne : x ≠ r := fun heq => hnm (heq ▸ hx)
-  rw [h.2.2 x hx]
-  simp [Env.setR, hne]
 
 theorem Env.setT_self_eq (ρ : Env) (v : VarId) (t : Term) (h : ρ.tVal v = t) :
     ρ.setT v t = ρ := by
@@ -79,19 +45,6 @@ theorem Env.setR_self_eq (ρ : Env) (r : VarId) (ts : List Term) (h : ρ.rVal r 
       · have heq : x = r := _root_.beq_iff_eq.mp hx
         subst heq; simp only [beq_self_eq_true, ↓reduceIte]; exact h.symm
       · simp [hx]
-
-/-- Boundary-level existential acceptance: some internal assignment extending `ρ_ext` accepts. -/
-def Formula.ExistsAccepts (ext : ExtVars) (𝒪 : ExtOracle) (ρ_ext : Env) (Φ : Formula) : Prop :=
-  ∃ ρ, Env.agreeOnExt ext ρ_ext ρ ∧ Φ.Accepts 𝒪 ρ
-
-/-- Boundary-level universal rejection: every internal assignment extending `ρ_ext` rejects. -/
-def Formula.AllReject (ext : ExtVars) (𝒪 : ExtOracle) (ρ_ext : Env) (Φ : Formula) : Prop :=
-  ∀ ρ, Env.agreeOnExt ext ρ_ext ρ → Φ.Rejects 𝒪 ρ
-
-/-- Exact boundary equivalence across ALL external oracles `𝒪` and ALL external environments. -/
-def Formula.ExtEquiv (ext : ExtVars) (Φ₁ Φ₂ : Formula) : Prop :=
-  (∀ 𝒪 ρ_ext, Φ₁.ExistsAccepts ext 𝒪 ρ_ext ↔ Φ₂.ExistsAccepts ext 𝒪 ρ_ext) ∧
-  (∀ 𝒪 ρ_ext, Φ₁.AllReject ext 𝒪 ρ_ext ↔ Φ₂.AllReject ext 𝒪 ρ_ext)
 
 theorem Formula.ExtEquiv.refl (ext : ExtVars) (Φ : Formula) : Formula.ExtEquiv ext Φ Φ :=
   ⟨fun _ _ => Iff.rfl, fun _ _ => Iff.rfl⟩

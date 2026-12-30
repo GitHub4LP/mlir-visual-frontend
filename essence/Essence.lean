@@ -1,5 +1,5 @@
 import Essence.Term
-import Essence.Constraints.Projection
+import Essence.Constraints.Shared
 import Essence.IR
 import Essence.Verdict
 import Essence.Tau
@@ -14,3 +14,4 @@ import Essence.Affine
 import Essence.Morphism
 import Essence.Examples
 import Essence.Examples.Observation
+import Essence.Examples.Selection
