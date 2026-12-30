@@ -9,27 +9,33 @@ public import Essence.Constraints.Selection
 
 namespace Essence
 
-namespace Formula
-
-/-- Choose a local name longer than any term variable the declaration reads. -/
-def witness (f : Formula) (reserved : List VarId) (xs : List Selection) : VarId :=
-  let vs := reserved ++ f.support.tVars ++ xs.flatMap Selection.tVars
+/-- A namespace disjoint from the supplied names, even after adding any suffix. -/
+def VarId.freshPrefix (vs : List VarId) : VarId :=
   let n := (0 :: vs.map String.length).max (by simp)
   String.ofList (List.replicate (n + 1) '_')
+
+theorem VarId.freshPrefix_not_mem (vs : List VarId) (suffix : String) :
+    VarId.freshPrefix vs ++ suffix ∉ vs := by
+  intro h
+  let n := (0 :: vs.map String.length).max (by simp)
+  have le : (VarId.freshPrefix vs ++ suffix).length ≤ n :=
+    List.le_max_of_mem (List.mem_cons_of_mem _ (List.mem_map_of_mem h))
+  rw [String.length_append, show (VarId.freshPrefix vs).length = n + 1 by
+      simp [freshPrefix, n]] at le
+  omega
+
+#print axioms VarId.freshPrefix_not_mem
+
+namespace Formula
+
+def witness (f : Formula) (reserved : List VarId) (xs : List Selection) : VarId :=
+  VarId.freshPrefix (reserved ++ f.support.tVars ++ xs.flatMap Selection.tVars)
 
 theorem witness_fresh (f : Formula) (reserved : List VarId) (xs : List Selection) :
     f.witness reserved xs ∉ reserved ∧ f.witness reserved xs ∉ f.support.tVars ∧
       f.witness reserved xs ∉ xs.flatMap Selection.tVars := by
-  let vs := reserved ++ f.support.tVars ++ xs.flatMap Selection.tVars
-  let n := (0 :: vs.map String.length).max (by simp)
-  suffices f.witness reserved xs ∉ vs by
-    simpa only [vs, List.mem_append, not_or, and_assoc] using this
-  intro h
-  have le : (f.witness reserved xs).length ≤ n :=
-    List.le_max_of_mem (List.mem_cons_of_mem _ (List.mem_map_of_mem h))
-  rw [show (f.witness reserved xs).length = n + 1 by
-    simp [witness, n, vs]] at le
-  exact Nat.not_succ_le_self _ le
+  simpa only [witness, String.append_empty, List.mem_append, not_or, and_assoc] using
+    VarId.freshPrefix_not_mem (reserved ++ f.support.tVars ++ xs.flatMap Selection.tVars) ""
 
 def sharing (f : Formula) (reserved : List VarId) (xs : List Selection) : Formula :=
   f.append (Selection.each xs (.var (f.witness reserved xs) .any))
@@ -89,6 +95,11 @@ def reservedTerms (s : OpSchema) : List VarId :=
 
 def share (s : OpSchema) (xs : List Selection) : OpSchema :=
   { s with formula := s.formula.sharing s.reservedTerms xs }
+
+/-- Reserve every projected read before binding the first witness. -/
+def shareGroups (s : OpSchema) (groups : List (List Selection)) : OpSchema :=
+  let reserved := s.reservedTerms ++ groups.flatMap (fun xs => xs.flatMap Selection.tVars)
+  { s with formula := groups.foldl (fun f xs => f.sharing reserved xs) s.formula }
 
 end OpSchema
 end Essence

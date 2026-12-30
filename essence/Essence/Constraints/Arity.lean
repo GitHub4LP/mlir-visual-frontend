@@ -1,0 +1,97 @@
+module
+
+public import Essence.Constraints.Shared
+import Mathlib.Logic.Function.Basic
+import all Essence.Term
+
+/-! Cardinality belongs to a group of bindings. Element predicates alone
+    impose no lower bound on the number of actual values. -/
+
+@[expose] public section
+
+namespace Essence.Selection
+
+def ranges : List Selection → List VarId
+  | [] => []
+  | .term .. :: xs => ranges xs
+  | .range r _ :: xs => r :: ranges xs
+
+def sizeExpr (name : VarId → VarId) : List Selection → IntExpr
+  | [] => .const 0
+  | .term .. :: xs => .add (.const 1) (sizeExpr name xs)
+  | .range r _ :: xs => .add (.var (name r)) (sizeExpr name xs)
+
+def minimum (name : VarId → VarId) (n : Nat) (xs : List Selection) : List Constraint :=
+  .intRel .le (.const n) (sizeExpr name xs) ::
+    (ranges xs).map fun r => .rangeLenEq r (.var (name r))
+
+theorem sizeExpr_eval {name : VarId → VarId} {ρ : Env} {xs : List Selection}
+    (h : ∀ r ∈ ranges xs, ρ.iVal (name r) = (ρ.rVal r).length) :
+    (sizeExpr name xs).eval ρ.iVal = (xs.flatMap (values ρ)).length := by
+  induction xs with
+  | nil => simp [sizeExpr, IntExpr.eval]
+  | cons s xs ih =>
+    cases s <;> simp [ranges] at h
+    · simp [sizeExpr, IntExpr.eval, values, ih h, Int.add_comm]
+    · simp [sizeExpr, IntExpr.eval, values, ih h.2, h.1]
+
+theorem minimum_iff (name : VarId → VarId) (n : Nat) (xs : List Selection) (ρ : Env) :
+    satCore ρ (minimum name n xs) ↔
+      n ≤ (xs.flatMap (values ρ)).length ∧
+      ∀ r ∈ ranges xs, ρ.iVal (name r) = (ρ.rVal r).length := by
+  simp only [satCore, minimum, List.forall_mem_cons, List.forall_mem_map, satConstraint,
+    IntCmp.eval, IntExpr.eval, eq_comm (a := (↑(List.length _) : Int))]
+  exact and_congr_left fun h => by rw [sizeExpr_eval h]; omega
+
+def requireCount (reserved : List VarId) (n : Nat) (xs : List Selection) :=
+  minimum (VarId.freshPrefix reserved ++ ·) n xs
+
+/-- The auxiliary integers can always be chosen without changing another read. -/
+theorem requireCount_iff (reserved : List VarId) (n : Nat) (xs : List Selection) (ρ : Env) :
+    (∃ iv, (∀ v ∈ reserved, ρ.iVal v = iv v) ∧
+      satCore { ρ with iVal := iv } (requireCount reserved n xs)) ↔
+    n ≤ (xs.flatMap (values ρ)).length := by
+  have same (iv : VarId → Int) : values { ρ with iVal := iv } = values ρ := by
+    funext s
+    cases s <;> rfl
+  simp only [requireCount, minimum_iff, same]
+  let name := (VarId.freshPrefix reserved ++ ·)
+  let sizes := fun r => ((ρ.rVal r).length : Int)
+  have inj : Function.Injective name := fun _ _ => (String.append_right_inj _).mp
+  constructor
+  · rintro ⟨_, _, h, _⟩
+    exact h
+  · intro h
+    refine ⟨Function.extend name sizes ρ.iVal, ?_, h, fun r _ => inj.extend_apply sizes ρ.iVal r⟩
+    intro v hv
+    apply (Function.extend_apply' sizes ρ.iVal v _).symm
+    rintro ⟨r, rfl⟩
+    exact VarId.freshPrefix_not_mem reserved r hv
+
+/-- A mandatory term already contributes a value, independent of its projection. -/
+def atLeast (reserved : List VarId) (n : Nat) (xs : List Selection) : List Constraint :=
+  if n + (ranges xs).length ≤ xs.length then [] else requireCount reserved n xs
+
+theorem atLeast_iff (reserved : List VarId) (n : Nat) (xs : List Selection) (ρ : Env) :
+    (∃ iv, (∀ v ∈ reserved, ρ.iVal v = iv v) ∧
+      satCore { ρ with iVal := iv } (atLeast reserved n xs)) ↔
+    n ≤ (xs.flatMap (values ρ)).length := by
+  unfold atLeast
+  split
+  · rename_i h
+    have lower : xs.length ≤ (xs.flatMap (values ρ)).length + (ranges xs).length := by
+      clear h
+      induction xs with
+      | nil => simp
+      | cons s xs ih => cases s <;>
+          simp only [List.length_cons, List.flatMap_cons, List.length_append, values,
+            List.length_nil, ranges] <;> omega
+    exact iff_of_true ⟨ρ.iVal, fun _ _ => rfl, by simp [satCore]⟩ (by omega)
+  · exact requireCount_iff reserved n xs ρ
+
+#print axioms atLeast_iff
+#print axioms sizeExpr_eval
+#print axioms minimum_iff
+#print axioms requireCount_iff
+
+end Essence.Selection

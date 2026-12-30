@@ -48,7 +48,7 @@ theorem satTermC_collectTopVars (ρ : Env) (t : Term) :
       | inl h => subst h; exact hv
       | inr h => exact satTermC_collectTopVars ρ t inner hi x h
   | .allOf cs, hall, x, hx => satTermC_collectTopVarsList ρ t cs (by simpa [satTermC] using hall) x hx
-  | .any, _, _, hx | .eqConst _, _, _, hx | .base _ _, _, _, hx
+  | .any, _, _, hx | .eqConst _, _, _, hx | .base _ _, _, _, hx | .outside _, _, _, hx
   | .param _ _ _, _, _, hx | .listOf _ _, _, _, hx | .intVal _, _, _, hx
   | .anyOf _, _, _, hx => by simp [collectTopVars] at hx
 
@@ -83,7 +83,7 @@ theorem satTermC_collectTopIntExprs (ρ : Env) (t : Term) :
   | .eqConst (.atom .dynDim), _, _, hx | .eqConst (.ctor _ _ _), _, _, hx
   | .eqConst (.list _), _, _, hx | .eqConst (.dict _), _, _, hx
   | .eqConst (.affine _), _, _, hx | .eqConst (.intSet _), _, _, hx
-  | .base _ _, _, _, hx | .param _ _ _, _, _, hx | .listOf _ _, _, _, hx
+  | .outside _, _, _, hx | .base _ _, _, _, hx | .param _ _ _, _, _, hx | .listOf _ _, _, _, hx
   | .anyOf _, _, _, hx => by simp [collectTopIntExprs] at hx
 
 theorem satTermC_collectTopIntExprsList (ρ : Env) (t : Term) :
@@ -243,7 +243,7 @@ theorem implicationsOfTermC_sound (ρ : Env) :
           obtain ⟨c', hc'mem, hc'sat⟩ := (satTermCAny_iff_exists ρ t cs).mp hcs
           have hmem := implicationsOfTermCAny_subset_mem (implicationsOfTermC c) cs c' hc'mem ic hic
           exact implicationsOfTermC_sound ρ t c' hc'sat ic hmem
-  | _, .any, _, _, hic | _, .eqConst _, _, _, hic | _, .base _ _, _, _, hic
+  | _, .any, _, _, hic | _, .eqConst _, _, _, hic | _, .base _ _, _, _, hic | _, .outside _, _, _, hic
   | _, .listOf _ _, _, _, hic | _, .intVal _, _, _, hic => by
       simp [implicationsOfTermC] at hic
 
@@ -324,7 +324,7 @@ theorem satCore_unpackOne (ρ : Env) (c : Constraint) :
           rw [← hs]
           simp only [satCore, List.mem_cons, List.not_mem_nil, or_false,
             forall_eq_or_imp, forall_eq, satConstraint]
-      | eqConst _ | base _ _ | param _ _ _ | listOf _ _ | intVal _ | anyOf _ =>
+      | eqConst _ | outside _ | base _ _ | param _ _ _ | listOf _ _ | intVal _ | anyOf _ =>
           rw [htc] at hs
           simp only [satCore, List.mem_singleton, forall_eq, satConstraint]
           exact hs
@@ -547,6 +547,11 @@ def propRangeAtEqOne (cs : List Constraint) : Constraint → List Constraint
   | _ => []
 
 def propRangeSatOne (cs : List Constraint) : Constraint → List Constraint
+  | .rangeLenEq r (.var v) =>
+      cs.filterMap fun c => match c with
+        | .rangeLenEq s (.const k) =>
+          if r == s then some (.intRel .eq (.var v) (.const k)) else none
+        | _ => none
   | .rangeSat r1 (.rangeOf tc) =>
       cs.filterMap fun c2 =>
         match c2 with
@@ -630,6 +635,27 @@ theorem propagateDerived_sound (ρ : Env) (cs : List Constraint) (hsat : satCore
     | _ => simp [propRangeAtEqOne] at hmem
   · obtain ⟨c1, hc1, hmem⟩ := (foldr_append_mem (propRangeSatOne cs) cs c).mp h3
     cases c1 with
+    | rangeLenEq r e =>
+        cases e with
+        | var v =>
+          simp only [propRangeSatOne, List.mem_filterMap] at hmem
+          obtain ⟨d, hd, h⟩ := hmem
+          cases d with
+          | rangeLenEq s len =>
+            cases len with
+            | const k =>
+              by_cases eq : r = s
+              · subst s
+                simp at h
+                subst c
+                have hv := hsat _ hc1
+                have hk := hsat _ hd
+                simp only [satConstraint, IntCmp.eval] at hv hk ⊢
+                exact hv.symm.trans hk
+              · simp [eq] at h
+            | _ => cases h
+          | _ => cases h
+        | _ => simp [propRangeSatOne] at hmem
     | rangeSat r1 rc1 =>
         cases rc1 with
         | rangeOf tc =>

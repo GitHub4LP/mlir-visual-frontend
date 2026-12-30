@@ -1,5 +1,6 @@
 import Essence.Term
-import Essence.Constraints.Shared
+import Essence.Constraints.Fields
+import Essence.Constraints.Arity
 import Essence.IR
 import Essence.Verdict
 import Essence.Tau

@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from ods_to_essence import (
-    ElementLayout, EssenceKernel, load_dialect_schemas, tc_eq_const,
+    ElementLayout, EssenceKernel, audit_schema_import, load_dialect_schemas, tc_eq_const,
     term_atom, term_ctor, term_float, term_int,
 )
 
@@ -17,6 +17,17 @@ def Family : TypeOrValueSemanticsContainer<AnyFloat, "example family">;
 def Probe : Op<Example, "probe", [SameOperandsAndResultElementType]> {
   let arguments = (ins Family:$x, Family:$y);
   let results = (outs Family:$z);
+}
+def Group : Op<Example, "group", [SameOperandsElementType]> {
+  let arguments = (ins Variadic<AnyType>:$items);
+}
+def Whole : Op<Example, "whole", [SameTypeOperands]> {
+  let arguments = (ins Variadic<AnyType>:$items);
+}
+def Different : Op<Example, "different",
+    [AllMatchSameOperatorTrait<["x", "z"], "$_self.getType().getTypeID()", "element type">]> {
+  let arguments = (ins AnyType:$x, AnyType:$y);
+  let results = (outs AnyType:$z);
 }
 """
 
@@ -43,6 +54,51 @@ def sink(term):
 
 
 class ProjectionTest(unittest.TestCase):
+    def test_group_quantification(self):
+        layout = ElementLayout("trial", "box", ("element",))
+        with TemporaryDirectory() as tmp:
+            td = Path(tmp) / "groups.td"
+            td.write_text(DECLARATION)
+            schemas = load_dialect_schemas(str(td), element_layouts=(layout,))
+
+        kernel = EssenceKernel()
+
+        def pack(schema, terms, pin):
+            vs = [f"v{i}" for i in range(len(terms))]
+            items = dict(name="items", variadicity="variadic", rangeVar="items")
+            boundary = dict(operands=[dict(slot=items, vals=vs)], regionKind="graphRegion",
+                            inputTypes=list(zip(vs, terms)) if pin else [])
+            node = dict(id="call", schema=schema, operandVals=[vs])
+            body = dict(id="body", kind="graphRegion", blocks=[dict(id="block", nodes=[node])])
+            return kernel.derive(dict(name="packed", dialect="trial", boundary=boundary, body=body))
+
+        def box(t):
+            return term_ctor("trial", "box", [t])
+
+        t = term_ctor("trial", "new", [])
+        for terms, element_conflict, type_conflict in (
+            ([], True, False),
+            ([t, t], False, False),
+            ([t, box(t)], False, True),
+            ([box(t), box(box(t))], True, True),
+            ([t, t, term_int(32)], True, True),
+        ):
+            for name, conflict in (("group", element_conflict), ("whole", type_conflict)):
+                schema = schemas["example." + name]
+                for current in (schema, pack(schema, terms, False)["schema"]):
+                    self.assertEqual(pack(current, terms, True)["unsat"], conflict, (name, terms))
+
+        # A matching description supplies no evidence of a projection.
+        f = schemas["example.different"]["formula"]
+        self.assertTrue(any(p["id"].startswith("ods.pred:") for p in f["opaques"]))
+        self.assertFalse(any(c["kind"] == "share" for c in f["core"]))
+
+        probe = schemas["example.probe"]
+        self.assertTrue(audit_schema_import(probe, kernel)["declarationExact"])
+        share = next(c for c in probe["formula"]["core"] if c["kind"] == "share")
+        share["select"].pop()
+        self.assertFalse(audit_schema_import(probe, kernel)["declarationExact"])
+
     def test_reuse(self):
         layout = ElementLayout("other", "tile", ("encoding", "metadata", "shape", "element"),
                                value_semantics=True)

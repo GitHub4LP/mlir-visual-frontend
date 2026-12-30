@@ -26,6 +26,17 @@ def self : TermProjection where
   pull := id
   spec := by simp
 
+/-- Preserve a direct binder so that ordinary unification can refine its domain. -/
+def guard (domain : TermConstraint) : TermConstraint → TermConstraint
+  | .any => domain
+  | .var v .any => .var v domain
+  | p => .allOf [domain, p]
+
+theorem guard_iff (domain p : TermConstraint) (ρ : Env) (t : Term) :
+    satTermC ρ t (guard domain p) ↔ satTermC ρ t domain ∧ satTermC ρ t p := by
+  unfold guard
+  split <;> simp [satTermC, satTermCAll, and_comm]
+
 /-- Restrict a projection to the terms satisfying a domain predicate. -/
 def restrict (q : TermProjection) (domain : TermConstraint) : TermProjection where
   tVars := domain.tVars ++ q.tVars
@@ -35,10 +46,10 @@ def restrict (q : TermProjection) (domain : TermConstraint) : TermProjection whe
     simp only [List.mem_append, not_or] at fresh
     exact and_congr (satTermC_congr domain t (Env.agreeOn_setT_not_mem
       (iV := []) (rV := []) fresh.1).1 (fun _ _ => rfl)) (q.stable ρ v x fresh.2 t u)
-  pull p := .allOf [domain, q.pull p]
+  pull p := guard domain (q.pull p)
   spec := by
     intro ρ t p
-    simp only [satTermC, satTermCAll, and_true, q.spec, and_assoc, exists_and_left]
+    simp only [guard_iff, q.spec, and_assoc, exists_and_left]
 
 private theorem params_iff (ρ : Env) (ts : List Term) (l r : List TermConstraint)
     (p : TermConstraint) :
@@ -156,6 +167,7 @@ theorem shared_iff (q : TermProjection) (ρ : Env) (groups : List (List Term))
   | cons t ts ih => simp [satTermCListOf, q.bind_iff, ih]
 
 #print axioms self
+#print axioms guard_iff
 #print axioms restrict
 #print axioms field
 #print axioms comp

@@ -1,6 +1,6 @@
 import Lean.Data.Json
 import Essence.Term
-import Essence.Constraints.Projection
+import Essence.Json.Selection
 import Essence.IR
 import Essence.Unify
 import Essence.Query
@@ -197,6 +197,7 @@ instance : FromJson IntCmp where
 partial def termConstraintToJson : TermConstraint → Json
   | .any              => mkObj [("kind", "any")]
   | .eqConst t        => mkObj [("kind", "eqConst"), ("term", toJson t)]
+  | .outside hs       => mkObj [("kind", "outside"), ("heads", toJson hs)]
   | .base d n         => mkObj [("kind", "base"), ("dialect", toJson d), ("name", toJson n)]
   | .param d n ps     => mkObj [("kind", "param"), ("dialect", toJson d), ("name", toJson n),
                                 ("params", Json.arr (ps.toArray.map termConstraintToJson))]
@@ -211,14 +212,11 @@ partial def termConstraintFromJson (j : Json) : Except String TermConstraint := 
   match k with
   | "any"     => return .any
   | "eqConst" => return .eqConst (← j.getObjValAs? Term "term")
+  | "outside" => return .outside (← j.getObjValAs? (List (String × String)) "heads")
   | "base"    => return .base (← j.getObjValAs? String "dialect") (← j.getObjValAs? String "name")
   | "project" =>
-      let d ← j.getObjValAs? String "dialect"
-      let n ← j.getObjValAs? String "name"
-      let before ← getListFieldWith termConstraintFromJson j "before"
-      let after ← getListFieldWith termConstraintFromJson j "after"
-      let inner ← termConstraintFromJson (← j.getObjVal? "inner")
-      return (TermProjection.field d n before after).pull inner
+      let q ← projectionFromJson termConstraintFromJson j
+      return q.pull (← termConstraintFromJson (← j.getObjVal? "inner"))
   | "param"   =>
       let d ← j.getObjValAs? String "dialect"
       let n ← j.getObjValAs? String "name"
@@ -850,7 +848,8 @@ instance : ToJson OpSchema where
 
 instance : FromJson OpSchema where
   fromJson? j := do
-    return
+    let f ← getOpt j "formula" (Json.mkObj [])
+    let s : OpSchema :=
       { dialect    := ← j.getObjValAs? String "dialect"
         name       := ← j.getObjValAs? String "name"
         operands   := ← getOpt j "operands" []
@@ -858,9 +857,10 @@ instance : FromJson OpSchema where
         properties := ← getOpt j "properties" []
         regions    := ← getOpt j "regions" []
         successors := ← getOpt j "successors" []
-        formula    := ← getOpt j "formula" Formula.empty
+        formula    := ⟨[], ← getOpt f "opaques" []⟩
         mechanisms := ← getOpt j "mechanisms" {}
         dependencies := ← getOpt j "dependencies" [] }
+    readSchemaCore fromJson? fromJson? s (← getOpt f "core" [])
 
 deriving instance ToJson, FromJson for ModelSource
 

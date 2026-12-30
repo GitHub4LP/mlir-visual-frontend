@@ -18,12 +18,14 @@ class ElementLayout:
         if "shape" in self.fields and "dims" in self.fields:
             raise ValueError("Use either a shape term or a dimension list")
 
-    def project(self, inner: dict, **guards: dict) -> dict:
-        """Declare an inverse image. Lean lowers it to a TermConstraint."""
+    def field(self, **guards: dict) -> dict:
         i = self.fields.index("element")
         args = [guards.get(field, {"kind": "any"}) for field in self.fields]
-        return {"kind": "project", "dialect": self.dialect, "name": self.name,
-                "before": args[:i], "after": args[i + 1:], "inner": inner}
+        return {"dialect": self.dialect, "name": self.name,
+                "before": args[:i], "after": args[i + 1:]}
+
+    def project(self, inner: dict, **guards: dict) -> dict:
+        return {"kind": "project", **self.field(**guards), "inner": inner}
 
 
 BUILTINS = (

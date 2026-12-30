@@ -230,7 +230,7 @@ theorem satTermCAll_flattenAllOf (ρ : Env) (t : Term) (cs : List TermConstraint
       | any => simp [flattenAllOf, satTermCAll, satTermC, ih]
       | allOf inner =>
           simp only [flattenAllOf, satTermCAll_append, satTermCAll, satTermC, ih]
-      | eqConst _ | base _ _ | param _ _ _ | listOf _ _ | intVal _ | var _ _ | anyOf _ =>
+      | eqConst _ | base _ _ | outside _ | param _ _ _ | listOf _ _ | intVal _ | var _ _ | anyOf _ =>
           simp only [flattenAllOf, satTermCAll, ih]
 
 def flattenAnyOf : List TermConstraint → List TermConstraint
@@ -252,7 +252,7 @@ theorem satTermCAny_flattenAnyOf (ρ : Env) (t : Term) (cs : List TermConstraint
       cases c with
       | anyOf inner =>
           simp only [flattenAnyOf, satTermCAny_append, satTermCAny, satTermC, ih]
-      | any | eqConst _ | base _ _ | param _ _ _ | listOf _ _ | intVal _ | var _ _ | allOf _ =>
+      | any | eqConst _ | base _ _ | outside _ | param _ _ _ | listOf _ _ | intVal _ | var _ _ | allOf _ =>
           simp only [flattenAnyOf, satTermCAny, ih]
 
 def mkAllOf (cs : List TermConstraint) : TermConstraint :=
@@ -303,6 +303,7 @@ def simplifyTC : TermConstraint → TermConstraint
   | .any => .any
   | .eqConst t => .eqConst t
   | .base d n => .base d n
+  | .outside hs => .outside hs
   | .param d n pcs => .param d n (simplifyTCList pcs)
   | .listOf e len? => .listOf (simplifyTC e) (len?.map IntExpr.simplify)
   | .intVal e => .intVal e.simplify
@@ -326,7 +327,7 @@ theorem satTermC_simplifyTC (ρ : Env) :
     ∀ (t : Term) (c : TermConstraint), satTermC ρ t (simplifyTC c) ↔ satTermC ρ t c
   | _, .any => Iff.rfl
   | _, .eqConst _ => Iff.rfl
-  | _, .base _ _ => Iff.rfl
+  | _, .base _ _ | _, .outside _ => Iff.rfl
   | t, .param d n pcs => by
       cases t with
       | ctor d' n' ts =>
@@ -357,7 +358,7 @@ theorem satTermC_simplifyTC (ρ : Env) :
                    fun ⟨h1, h2⟩ => ⟨h1, (ih.mpr h2).2⟩⟩
           · simp only [heq, Bool.false_eq_true, ↓reduceIte, satTermC] at ih ⊢
             exact ⟨fun ⟨h1, h2⟩ => ⟨h1, ih.mp h2⟩, fun ⟨h1, h2⟩ => ⟨h1, ih.mpr h2⟩⟩
-      | any | eqConst _ | base _ _ | param _ _ _ | listOf _ _ | intVal _ | allOf _ | anyOf _ =>
+      | any | eqConst _ | base _ _ | outside _ | param _ _ _ | listOf _ _ | intVal _ | allOf _ | anyOf _ =>
           rw [hs] at ih
           simp only [satTermC] at ih ⊢
           exact ⟨fun ⟨h1, h2⟩ => ⟨h1, ih.mp h2⟩, fun ⟨h1, h2⟩ => ⟨h1, ih.mpr h2⟩⟩
@@ -434,6 +435,16 @@ def meetTermC : TermConstraint → TermConstraint → Option TermConstraint
   | c, .allOf [] => some c
   | .allOf [c₁], c₂ => meetTermC c₁ c₂
   | c₁, .allOf [c₂] => meetTermC c₁ c₂
+  -- Restrict a known head without restricting the open constructor universe.
+  | .outside hs, .eqConst t | .eqConst t, .outside hs =>
+      if t.outside hs then some (.eqConst t) else none
+  | .outside hs, .base d n | .base d n, .outside hs =>
+      if (d, n) ∈ hs then none else some (.base d n)
+  | .outside hs, .param d n cs | .param d n cs, .outside hs =>
+      if (d, n) ∈ hs then none else some (.param d n cs)
+  | .outside hs, .outside ks => some (.outside (hs ++ ks).eraseDups)
+  | .outside _, .listOf e l | .listOf e l, .outside _ => some (.listOf e l)
+  | .outside _, .intVal e | .intVal e, .outside _ => some (.intVal e)
   -- Constant vs Constant
   | .eqConst t₁, .eqConst t₂ =>
       if t₁ == t₂ then some (.eqConst t₁) else none
@@ -683,6 +694,7 @@ theorem meetTermC_spec (ρ : Env) (t : Term) :
   | .any, c => by simp [meetTermC, satTermC]
   | .eqConst t₀, .any => by simp [meetTermC, satTermC]
   | .base d n, .any => by simp [meetTermC, satTermC]
+  | .outside hs, .any => by simp [meetTermC, satTermC]
   | .param d n pcs, .any => by simp [meetTermC, satTermC]
   | .listOf e l, .any => by simp [meetTermC, satTermC]
   | .intVal e, .any => by simp [meetTermC, satTermC]
@@ -702,6 +714,13 @@ theorem meetTermC_spec (ρ : Env) (t : Term) :
       have ih := meetTermC_spec ρ t inner (.base d n)
       simp only [satTermC] at ih ⊢
       cases hm : meetTermC inner (.base d n) with
+      | none => rw [hm] at ih; simp only [Option.map_none]; exact var_meet_left_none_iff ih
+      | some m => rw [hm] at ih; simp only [Option.map_some, satTermC]; exact var_meet_left_iff ih
+  | .var v inner, .outside hs => by
+      simp only [meetTermC]
+      have ih := meetTermC_spec ρ t inner (.outside hs)
+      simp only [satTermC] at ih ⊢
+      cases hm : meetTermC inner (.outside hs) with
       | none => rw [hm] at ih; simp only [Option.map_none]; exact var_meet_left_none_iff ih
       | some m => rw [hm] at ih; simp only [Option.map_some, satTermC]; exact var_meet_left_iff ih
   | .var v inner, .param d n pcs => by
@@ -784,6 +803,13 @@ theorem meetTermC_spec (ρ : Env) (t : Term) :
       cases hm : meetTermC (.base d n) inner with
       | none => rw [hm] at ih; simp only [Option.map_none]; exact var_meet_right_none_iff ih
       | some m => rw [hm] at ih; simp only [Option.map_some, satTermC]; exact var_meet_right_iff ih
+  | .outside hs, .var v inner => by
+      simp only [meetTermC]
+      have ih := meetTermC_spec ρ t (.outside hs) inner
+      simp only [satTermC] at ih ⊢
+      cases hm : meetTermC (.outside hs) inner with
+      | none => rw [hm] at ih; simp only [Option.map_none]; exact var_meet_right_none_iff ih
+      | some m => rw [hm] at ih; simp only [Option.map_some, satTermC]; exact var_meet_right_iff ih
   | .param d n pcs, .var v inner => by
       simp only [meetTermC]
       have ih := meetTermC_spec ρ t (.param d n pcs) inner
@@ -824,6 +850,8 @@ theorem meetTermC_spec (ρ : Env) (t : Term) :
       simp only [meetTermC, satTermC_anyOf]; rw [← satTermC_mkAnyOf]; exact meetAnyLeft_spec ρ t cs (.eqConst t₂)
   | .anyOf cs, .base d n => by
       simp only [meetTermC, satTermC_anyOf]; rw [← satTermC_mkAnyOf]; exact meetAnyLeft_spec ρ t cs (.base d n)
+  | .anyOf cs, .outside hs => by
+      simp only [meetTermC, satTermC_anyOf]; rw [← satTermC_mkAnyOf]; exact meetAnyLeft_spec ρ t cs (.outside hs)
   | .anyOf cs, .param d n pcs => by
       simp only [meetTermC, satTermC_anyOf]; rw [← satTermC_mkAnyOf]; exact meetAnyLeft_spec ρ t cs (.param d n pcs)
   | .anyOf cs, .listOf e l => by
@@ -841,6 +869,8 @@ theorem meetTermC_spec (ρ : Env) (t : Term) :
       simp only [meetTermC, satTermC_anyOf]; rw [← satTermC_mkAnyOf]; exact meetAnyRight_spec ρ t (.eqConst t₁) cs
   | .base d n, .anyOf cs => by
       simp only [meetTermC, satTermC_anyOf]; rw [← satTermC_mkAnyOf]; exact meetAnyRight_spec ρ t (.base d n) cs
+  | .outside hs, .anyOf cs => by
+      simp only [meetTermC, satTermC_anyOf]; rw [← satTermC_mkAnyOf]; exact meetAnyRight_spec ρ t (.outside hs) cs
   | .param d n pcs, .anyOf cs => by
       simp only [meetTermC, satTermC_anyOf]; rw [← satTermC_mkAnyOf]; exact meetAnyRight_spec ρ t (.param d n pcs) cs
   | .listOf e l, .anyOf cs => by
@@ -852,12 +882,14 @@ theorem meetTermC_spec (ρ : Env) (t : Term) :
   -- allOf left / right
   | .allOf [], .eqConst t₂ => by simp [meetTermC, satTermC, satTermCAll]
   | .allOf [], .base d n => by simp [meetTermC, satTermC, satTermCAll]
+  | .allOf [], .outside hs => by simp [meetTermC, satTermC, satTermCAll]
   | .allOf [], .param d n pcs => by simp [meetTermC, satTermC, satTermCAll]
   | .allOf [], .listOf e l => by simp [meetTermC, satTermC, satTermCAll]
   | .allOf [], .intVal e => by simp [meetTermC, satTermC, satTermCAll]
   | .allOf [], .allOf cs => by simp [meetTermC, satTermC, satTermCAll]
   | .eqConst t₁, .allOf [] => by simp [meetTermC, satTermC, satTermCAll]
   | .base d n, .allOf [] => by simp [meetTermC, satTermC, satTermCAll]
+  | .outside hs, .allOf [] => by simp [meetTermC, satTermC, satTermCAll]
   | .param d n pcs, .allOf [] => by simp [meetTermC, satTermC, satTermCAll]
   | .listOf e l, .allOf [] => by simp [meetTermC, satTermC, satTermCAll]
   | .intVal e, .allOf [] => by simp [meetTermC, satTermC, satTermCAll]
@@ -867,6 +899,9 @@ theorem meetTermC_spec (ρ : Env) (t : Term) :
       simp only [meetTermC, satTermC, satTermCAll, and_true] at h ⊢; exact h
   | .allOf [c₁], .base d n => by
       have h := meetTermC_spec ρ t c₁ (.base d n)
+      simp only [meetTermC, satTermC, satTermCAll, and_true] at h ⊢; exact h
+  | .allOf [c₁], .outside hs => by
+      have h := meetTermC_spec ρ t c₁ (.outside hs)
       simp only [meetTermC, satTermC, satTermCAll, and_true] at h ⊢; exact h
   | .allOf [c₁], .param d n pcs => by
       have h := meetTermC_spec ρ t c₁ (.param d n pcs)
@@ -887,6 +922,9 @@ theorem meetTermC_spec (ρ : Env) (t : Term) :
   | .base d n, .allOf [c₂] => by
       have h := meetTermC_spec ρ t (.base d n) c₂
       simp only [meetTermC, satTermC, satTermCAll, and_true] at h ⊢; exact h
+  | .outside hs, .allOf [c₂] => by
+      have h := meetTermC_spec ρ t (.outside hs) c₂
+      simp only [meetTermC, satTermC, satTermCAll, and_true] at h ⊢; exact h
   | .param d n pcs, .allOf [c₂] => by
       have h := meetTermC_spec ρ t (.param d n pcs) c₂
       simp only [meetTermC, satTermC, satTermCAll, and_true] at h ⊢; exact h
@@ -901,15 +939,27 @@ theorem meetTermC_spec (ρ : Env) (t : Term) :
       simp only [meetTermC, satTermC, satTermCAll, and_true] at h ⊢; exact h
   | .allOf (a :: b :: rest), .eqConst t₂ => by simp [meetTermC, satTermC_mkAllOf, satTermCAll]
   | .allOf (a :: b :: rest), .base d n => by simp [meetTermC, satTermC_mkAllOf, satTermCAll]
+  | .allOf (a :: b :: rest), .outside hs => by simp [meetTermC, satTermC_mkAllOf, satTermCAll]
   | .allOf (a :: b :: rest), .param d n pcs => by simp [meetTermC, satTermC_mkAllOf, satTermCAll]
   | .allOf (a :: b :: rest), .listOf e l => by simp [meetTermC, satTermC_mkAllOf, satTermCAll]
   | .allOf (a :: b :: rest), .intVal e => by simp [meetTermC, satTermC_mkAllOf, satTermCAll]
   | .allOf (a :: b :: rest), .allOf (x :: y :: rs) => by simp [meetTermC, satTermC_mkAllOf, satTermCAll]
   | .eqConst t₁, .allOf (x :: y :: rs) => by simp [meetTermC, satTermC_mkAllOf, satTermCAll]
   | .base d n, .allOf (x :: y :: rs) => by simp [meetTermC, satTermC_mkAllOf, satTermCAll]
+  | .outside hs, .allOf (x :: y :: rs) => by simp [meetTermC, satTermC_mkAllOf, satTermCAll]
   | .param d n pcs, .allOf (x :: y :: rs) => by simp [meetTermC, satTermC_mkAllOf, satTermCAll]
   | .listOf e l, .allOf (x :: y :: rs) => by simp [meetTermC, satTermC_mkAllOf, satTermCAll]
   | .intVal e, .allOf (x :: y :: rs) => by simp [meetTermC, satTermC_mkAllOf, satTermCAll]
+  | .outside hs, .eqConst u | .eqConst u, .outside hs => by
+      cases hu : u.outside hs <;> simp [meetTermC, hu, satTermC] <;> grind
+  | .outside hs, .base d n | .base d n, .outside hs
+  | .outside hs, .param d n cs | .param d n cs, .outside hs => by
+      by_cases h : (d, n) ∈ hs <;> cases t <;> simp [meetTermC, h, satTermC, Term.outside] <;> grind
+  | .outside hs, .outside ks => by
+      cases t <;> simp [meetTermC, satTermC, Term.outside]
+  | .outside _, .listOf e l | .listOf e l, .outside _
+  | .outside _, .intVal e | .intVal e, .outside _ => by
+      cases t <;> simp [meetTermC, satTermC, Term.outside]
   -- eqConst vs eqConst
   | .eqConst t₁, .eqConst t₂ => by
       simp only [meetTermC, satTermC]

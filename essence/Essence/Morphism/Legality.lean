@@ -661,6 +661,7 @@ private def sanitizeCastDomain : TermConstraint → TermConstraint
   | .any => .any
   | .eqConst t => .eqConst t
   | .base d n => .base d n
+  | .outside hs => .outside hs
   | .param d n ps => .param d n (sanitizeCastDomainList ps)
   | .listOf e _ => .listOf (sanitizeCastDomain e) none
   | .intVal (.const k) => .intVal (.const k)

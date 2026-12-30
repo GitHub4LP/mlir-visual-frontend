@@ -26,6 +26,8 @@ def termCSubsumes (c₁ c₂ : TermConstraint) : Bool :=
   | c₁, c₂ =>
       if c₁ == c₂ then true
       else match c₁, c₂ with
+      | .eqConst t, .outside hs => t.outside hs
+      | .base d n, .outside hs | .param d n _, .outside hs => !(hs.contains (d, n))
       | .param d₁ n₁ _, .base d₂ n₂ => d₁ == d₂ && n₁ == n₂
       | .param d₁ n₁ ps₁, .param d₂ n₂ ps₂ =>
           d₁ == d₂ && n₁ == n₂ && termCSubsumesParams ps₁ ps₂
@@ -97,7 +99,7 @@ theorem termCSubsumes_sound (ρ : Env) (t : Term) (sub sup : TermConstraint)
             cases tc with
             | atom a => cases a <;> cases hsub
             | ctor _ _ _ | list _ | dict _ | affine _ | intSet _ => cases hsub
-        | any | base _ _ | param _ _ _ | listOf _ _ | intVal _ | var _ _ =>
+        | any | outside _ | base _ _ | param _ _ _ | listOf _ _ | intVal _ | var _ _ =>
             cases hsub
   | base d₂ n₂ =>
       unfold termCSubsumes at hsub
@@ -129,7 +131,7 @@ theorem termCSubsumes_sound (ρ : Env) (t : Term) (sub sup : TermConstraint)
         | allOf cs =>
             simp only [satTermC] at hsat
             exact termCSubsumesAnyLeft_sound ρ t cs (.base d₂ n₂) hsub hsat
-        | any | base _ _ | listOf _ _ | intVal _ | var _ _ => cases hsub
+        | any | outside _ | base _ _ | listOf _ _ | intVal _ | var _ _ => cases hsub
   | param d₂ n₂ ps₂ =>
       unfold termCSubsumes at hsub
       by_cases heq : sub == .param d₂ n₂ ps₂
@@ -162,7 +164,7 @@ theorem termCSubsumes_sound (ρ : Env) (t : Term) (sub sup : TermConstraint)
         | allOf cs =>
             simp only [satTermC] at hsat
             exact termCSubsumesAnyLeft_sound ρ t cs (.param d₂ n₂ ps₂) hsub hsat
-        | any | base _ _ | listOf _ _ | intVal _ | var _ _ => cases hsub
+        | any | outside _ | base _ _ | listOf _ _ | intVal _ | var _ _ => cases hsub
   | listOf e₂ l₂ =>
       unfold termCSubsumes at hsub
       by_cases heq : sub == .listOf e₂ l₂
@@ -200,7 +202,7 @@ theorem termCSubsumes_sound (ρ : Env) (t : Term) (sub sup : TermConstraint)
             cases tc with
             | atom a => cases a <;> cases hsub
             | ctor _ _ _ | list _ | dict _ | affine _ | intSet _ => cases hsub
-        | any | base _ _ | param _ _ _ | intVal _ | var _ _ => cases hsub
+        | any | outside _ | base _ _ | param _ _ _ | intVal _ | var _ _ => cases hsub
   | intVal e₂ =>
       unfold termCSubsumes at hsub
       by_cases heq : sub == .intVal e₂
@@ -220,15 +222,34 @@ theorem termCSubsumes_sound (ρ : Env) (t : Term) (sub sup : TermConstraint)
                         exact hsat
                     | var _ | add _ _ | sub _ _ | mul _ _ | floorDiv _ _ | ceilDiv _ _ | mod _ _ =>
                         cases hsub
-                | _ => cases hsub
-            | _ => cases hsub
+                | _ => cases e₂ <;> cases hsub
+            | _ => cases e₂ <;> cases hsub
         | anyOf cs =>
             simp only [satTermC] at hsat
             exact termCSubsumesAllLeft_sound ρ t cs (.intVal e₂) hsub hsat
         | allOf cs =>
             simp only [satTermC] at hsat
             exact termCSubsumesAnyLeft_sound ρ t cs (.intVal e₂) hsub hsat
-        | any | base _ _ | param _ _ _ | listOf _ _ | intVal _ | var _ _ => cases hsub
+        | any | outside _ | base _ _ | param _ _ _ | listOf _ _ | intVal _ | var _ _ => cases hsub
+  | outside hs =>
+      unfold termCSubsumes at hsub
+      by_cases eq : sub == .outside hs
+      · exact _root_.beq_iff_eq.mp eq ▸ hsat
+      simp only [eq, Bool.false_eq_true, ↓reduceIte] at hsub
+      cases sub with
+      | anyOf cs => exact termCSubsumesAllLeft_sound ρ t cs (.outside hs) hsub (by simpa [satTermC] using hsat)
+      | allOf cs => exact termCSubsumesAnyLeft_sound ρ t cs (.outside hs) hsub (by simpa [satTermC] using hsat)
+      | eqConst c =>
+          simp only [satTermC] at hsat ⊢
+          exact hsat.symm ▸ hsub
+      | base d n =>
+          obtain ⟨_, rfl⟩ := (show ∃ ps, t = .ctor d n ps by simpa [satTermC] using hsat)
+          simpa [satTermC, Term.outside] using hsub
+      | param d n ps =>
+          cases t <;> simp [satTermC] at hsat
+          obtain ⟨rfl, rfl, _⟩ := hsat
+          simpa [satTermC, Term.outside] using hsub
+      | _ => cases hsub
   | var v₂ inner₂ =>
       unfold termCSubsumes at hsub
       by_cases heq : sub == .var v₂ inner₂
@@ -245,7 +266,7 @@ theorem termCSubsumes_sound (ρ : Env) (t : Term) (sub sup : TermConstraint)
             cases tc with
             | atom a => cases a <;> cases hsub
             | ctor _ _ _ | list _ | dict _ | affine _ | intSet _ => cases hsub
-        | any | base _ _ | param _ _ _ | listOf _ _ | intVal _ | var _ _ => cases hsub
+        | any | outside _ | base _ _ | param _ _ _ | listOf _ _ | intVal _ | var _ _ => cases hsub
   | allOf cs₂ =>
       unfold termCSubsumes at hsub
       by_cases heq : sub == .allOf cs₂
@@ -260,7 +281,7 @@ theorem termCSubsumes_sound (ρ : Env) (t : Term) (sub sup : TermConstraint)
             | atom a => cases a <;> (simp only [satTermC]; exact termCSubsumesAllRight_sound ρ t _ cs₂ hsub hsat)
             | ctor _ _ _ | list _ | dict _ | affine _ | intSet _ =>
                 simp only [satTermC]; exact termCSubsumesAllRight_sound ρ t _ cs₂ hsub hsat
-        | any | base _ _ | param _ _ _ | listOf _ _ | intVal _ | var _ _ | allOf _ =>
+        | any | outside _ | base _ _ | param _ _ _ | listOf _ _ | intVal _ | var _ _ | allOf _ =>
             simp only [satTermC]
             exact termCSubsumesAllRight_sound ρ t _ cs₂ hsub hsat
   | anyOf cs₂ =>
@@ -277,7 +298,7 @@ theorem termCSubsumes_sound (ρ : Env) (t : Term) (sub sup : TermConstraint)
             | atom a => cases a <;> (simp only [satTermC]; exact termCSubsumesAnyRight_sound ρ t _ cs₂ hsub hsat)
             | ctor _ _ _ | list _ | dict _ | affine _ | intSet _ =>
                 simp only [satTermC]; exact termCSubsumesAnyRight_sound ρ t _ cs₂ hsub hsat
-        | any | base _ _ | param _ _ _ | listOf _ _ | intVal _ | var _ _ | allOf _ =>
+        | any | outside _ | base _ _ | param _ _ _ | listOf _ _ | intVal _ | var _ _ | allOf _ =>
             simp only [satTermC]
             exact termCSubsumesAnyRight_sound ρ t _ cs₂ hsub hsat
 termination_by sizeOf sub + sizeOf sup
@@ -1029,6 +1050,7 @@ mutual
 def substTMapTermC (σT : List (VarId × VarId)) : TermConstraint → TermConstraint
   | .any => .any
   | .base d n => .base d n
+  | .outside hs => .outside hs
   | .param d n ps => .param d n (substTMapTermCList σT ps)
   | .listOf e len? => .listOf (substTMapTermC σT e) len?
   | .intVal e => .intVal e
@@ -1076,7 +1098,7 @@ theorem satTermC_substTMapTermC (ρ : Env) (σT : List (VarId × VarId)) :
     ∀ (tc : TermConstraint) (t : Term),
       satTermC ρ t (substTMapTermC σT tc) ↔ satTermC (applyTermWitnessEnv ρ σT) t tc
   | .any, _ => by simp [substTMapTermC, satTermC]
-  | .base _ _, _ => by simp [substTMapTermC, satTermC]
+  | .base _ _, _ | .outside _, _ => by simp [substTMapTermC, satTermC]
   | .intVal _, _ => by simp [substTMapTermC, satTermC, applyTermWitnessEnv]
   | .eqConst _, _ => by simp [substTMapTermC, satTermC]
   | .param d n ps, t => by

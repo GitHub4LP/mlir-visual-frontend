@@ -491,11 +491,18 @@ theorem evalBool_iff (cmp : IntCmp) (a b : Int) :
 
 end IntCmp
 
+/-- Exclude a finite family of constructor heads, leaving all other terms open. -/
+def Term.outside (t : Term) (heads : List (DialectName × CtorName)) : Bool :=
+  match t with
+  | .ctor d n _ => !heads.contains (d, n)
+  | _ => true
+
 /-- Structural parametric constraint on a compile-time `Term`. -/
 inductive TermConstraint where
   | any
   | eqConst (t : Term)
   | base    (dialect : DialectName) (name : CtorName)
+  | outside (heads : List (DialectName × CtorName))
   | param   (dialect : DialectName) (name : CtorName) (params : List TermConstraint)
   | listOf  (elem : TermConstraint) (len : Option IntExpr)
   | intVal  (e : IntExpr)
@@ -561,6 +568,7 @@ def satTermC (ρ : Env) (t : Term) : TermConstraint → Prop
   | .any => True
   | .eqConst t₀ => t = t₀
   | .base d n => ∃ ps, t = .ctor d n ps
+  | .outside hs => t.outside hs = true
   | .param d n pcs =>
       match t with
       | .ctor d' n' ts => d' = d ∧ n' = n ∧ satTermCParams ρ ts pcs
@@ -852,6 +860,7 @@ def TermConstraint.substT (src dst : VarId) : TermConstraint → TermConstraint
   | .any => .any
   | .eqConst t => .eqConst t
   | .base d n => .base d n
+  | .outside hs => .outside hs
   | .param d n pcs => .param d n (TermConstraint.substTList src dst pcs)
   | .listOf e len? => .listOf (e.substT src dst) len?
   | .intVal e => .intVal e
@@ -869,6 +878,7 @@ def TermConstraint.substI (src : VarId) (repl : IntExpr) : TermConstraint → Te
   | .any => .any
   | .eqConst t => .eqConst t
   | .base d n => .base d n
+  | .outside hs => .outside hs
   | .param d n pcs => .param d n (TermConstraint.substIList src repl pcs)
   | .listOf e len? => .listOf (e.substI src repl) (len?.map (fun le => le.substVar src repl))
   | .intVal e => .intVal (e.substVar src repl)
@@ -965,7 +975,7 @@ theorem satTermC_congr {ρ₁ ρ₂ : Env} :
       (satTermC ρ₁ t c ↔ satTermC ρ₂ t c)
   | .any, _, _, _ => by simp [satTermC]
   | .eqConst _, _, _, _ => by simp [satTermC]
-  | .base _ _, _, _, _ => by simp [satTermC]
+  | .base _ _, _, _, _ | .outside _, _, _, _ => by simp [satTermC]
   | .param d n pcs, t, ht, hi => by
       cases t with
       | ctor d' n' ts =>
@@ -1158,7 +1168,7 @@ theorem satTermC_substT (src dst : VarId) (ρ : Env) :
       satTermC ρ t (c.substT src dst) ↔ satTermC (ρ.setT src (ρ.tVal dst)) t c
   | .any, _ => by simp [TermConstraint.substT, satTermC]
   | .eqConst _, _ => by simp [TermConstraint.substT, satTermC]
-  | .base _ _, _ => by simp [TermConstraint.substT, satTermC]
+  | .base _ _, _ | .outside _, _ => by simp [TermConstraint.substT, satTermC]
   | .param d n pcs, t => by
       cases t with
       | ctor d' n' ts =>
@@ -1285,7 +1295,7 @@ theorem satTermC_substI (src : VarId) (repl : IntExpr) (ρ : Env) :
       satTermC ρ t (c.substI src repl) ↔ satTermC (ρ.setI src (repl.eval ρ.iVal)) t c
   | .any, _ => by simp [TermConstraint.substI, satTermC]
   | .eqConst _, _ => by simp [TermConstraint.substI, satTermC]
-  | .base _ _, _ => by simp [TermConstraint.substI, satTermC]
+  | .base _ _, _ | .outside _, _ => by simp [TermConstraint.substI, satTermC]
   | .param d n pcs, t => by
       cases t with
       | ctor d' n' ts =>
@@ -1600,6 +1610,7 @@ def TermConstraint.beq : TermConstraint → TermConstraint → Bool
   | .any, .any => true
   | .eqConst t₁, .eqConst t₂ => t₁ == t₂
   | .base d₁ n₁, .base d₂ n₂ => d₁ == d₂ && n₁ == n₂
+  | .outside xs, .outside ys => xs == ys
   | .param d₁ n₁ ps₁, .param d₂ n₂ ps₂ =>
       d₁ == d₂ && n₁ == n₂ && TermConstraint.beqList ps₁ ps₂
   | .listOf e₁ l₁, .listOf e₂ l₂ => e₁.beq e₂ && l₁ == l₂
@@ -1618,58 +1629,20 @@ end
 instance : BEq TermConstraint := ⟨TermConstraint.beq⟩
 
 mutual
-theorem TermConstraint.beq_eq_true : ∀ (a b : TermConstraint), a.beq b = true → a = b
-  | .any, .any, _ => rfl
-  | .eqConst t₁, .eqConst t₂, h => by
-      simp only [TermConstraint.beq, _root_.beq_iff_eq] at h; rw [h]
-  | .base d₁ n₁, .base d₂ n₂, h => by
-      simp only [TermConstraint.beq, Bool.and_eq_true, _root_.beq_iff_eq] at h
-      rw [h.1, h.2]
-  | .param d₁ n₁ ps₁, .param d₂ n₂ ps₂, h => by
-      simp only [TermConstraint.beq, Bool.and_eq_true, _root_.beq_iff_eq] at h
-      rw [h.1.1, h.1.2, TermConstraint.beqList_eq_true ps₁ ps₂ h.2]
-  | .listOf e₁ l₁, .listOf e₂ l₂, h => by
-      simp only [TermConstraint.beq, Bool.and_eq_true, _root_.beq_iff_eq] at h
-      rw [TermConstraint.beq_eq_true e₁ e₂ h.1, h.2]
-  | .intVal e₁, .intVal e₂, h => by
-      simp only [TermConstraint.beq, _root_.beq_iff_eq] at h; rw [h]
-  | .var v₁ c₁, .var v₂ c₂, h => by
-      simp only [TermConstraint.beq, Bool.and_eq_true, _root_.beq_iff_eq] at h
-      rw [h.1, TermConstraint.beq_eq_true c₁ c₂ h.2]
-  | .allOf cs₁, .allOf cs₂, h => by
-      simp only [TermConstraint.beq] at h
-      rw [TermConstraint.beqList_eq_true cs₁ cs₂ h]
-  | .anyOf cs₁, .anyOf cs₂, h => by
-      simp only [TermConstraint.beq] at h
-      rw [TermConstraint.beqList_eq_true cs₁ cs₂ h]
-  | .any, .eqConst _, h | .any, .base _ _, h | .any, .param _ _ _, h
-  | .any, .listOf _ _, h | .any, .intVal _, h | .any, .var _ _, h
-  | .any, .allOf _, h | .any, .anyOf _, h
-  | .eqConst _, .any, h | .eqConst _, .base _ _, h | .eqConst _, .param _ _ _, h
-  | .eqConst _, .listOf _ _, h | .eqConst _, .intVal _, h | .eqConst _, .var _ _, h
-  | .eqConst _, .allOf _, h | .eqConst _, .anyOf _, h
-  | .base _ _, .any, h | .base _ _, .eqConst _, h | .base _ _, .param _ _ _, h
-  | .base _ _, .listOf _ _, h | .base _ _, .intVal _, h | .base _ _, .var _ _, h
-  | .base _ _, .allOf _, h | .base _ _, .anyOf _, h
-  | .param _ _ _, .any, h | .param _ _ _, .eqConst _, h | .param _ _ _, .base _ _, h
-  | .param _ _ _, .listOf _ _, h | .param _ _ _, .intVal _, h | .param _ _ _, .var _ _, h
-  | .param _ _ _, .allOf _, h | .param _ _ _, .anyOf _, h
-  | .listOf _ _, .any, h | .listOf _ _, .eqConst _, h | .listOf _ _, .base _ _, h
-  | .listOf _ _, .param _ _ _, h | .listOf _ _, .intVal _, h | .listOf _ _, .var _ _, h
-  | .listOf _ _, .allOf _, h | .listOf _ _, .anyOf _, h
-  | .intVal _, .any, h | .intVal _, .eqConst _, h | .intVal _, .base _ _, h
-  | .intVal _, .param _ _ _, h | .intVal _, .listOf _ _, h | .intVal _, .var _ _, h
-  | .intVal _, .allOf _, h | .intVal _, .anyOf _, h
-  | .var _ _, .any, h | .var _ _, .eqConst _, h | .var _ _, .base _ _, h
-  | .var _ _, .param _ _ _, h | .var _ _, .listOf _ _, h | .var _ _, .intVal _, h
-  | .var _ _, .allOf _, h | .var _ _, .anyOf _, h
-  | .allOf _, .any, h | .allOf _, .eqConst _, h | .allOf _, .base _ _, h
-  | .allOf _, .param _ _ _, h | .allOf _, .listOf _ _, h | .allOf _, .intVal _, h
-  | .allOf _, .var _ _, h | .allOf _, .anyOf _, h
-  | .anyOf _, .any, h | .anyOf _, .eqConst _, h | .anyOf _, .base _ _, h
-  | .anyOf _, .param _ _ _, h | .anyOf _, .listOf _ _, h | .anyOf _, .intVal _, h
-  | .anyOf _, .var _ _, h | .anyOf _, .allOf _, h => by
-      simp [TermConstraint.beq] at h
+theorem TermConstraint.beq_eq_true : ∀ (a b : TermConstraint), a.beq b = true → a = b := by
+    intro a b h
+    cases a <;> cases b <;>
+      simp only [TermConstraint.beq, Bool.and_eq_true, _root_.beq_iff_eq,
+        Bool.false_eq_true] at h <;> try contradiction
+    all_goals
+      first
+      | rfl
+      | exact congrArg _ h
+      | exact congrArg _ (TermConstraint.beqList_eq_true _ _ h)
+      | rw [h.1, h.2]
+      | rw [TermConstraint.beq_eq_true _ _ h.1, h.2]
+      | rw [h.1, TermConstraint.beq_eq_true _ _ h.2]
+      | rw [h.1.1, h.1.2, TermConstraint.beqList_eq_true _ _ h.2]
 
 theorem TermConstraint.beqList_eq_true :
     ∀ (xs ys : List TermConstraint), TermConstraint.beqList xs ys = true → xs = ys
@@ -1684,7 +1657,7 @@ mutual
 theorem TermConstraint.beq_refl : ∀ (a : TermConstraint), a.beq a = true
   | .any => rfl
   | .eqConst t => by simp [TermConstraint.beq]
-  | .base d n => by simp [TermConstraint.beq]
+  | .base d n | .outside _ => by simp [TermConstraint.beq]
   | .param d n ps => by simp [TermConstraint.beq, TermConstraint.beqList_refl ps]
   | .listOf e l => by simp [TermConstraint.beq, TermConstraint.beq_refl e]
   | .intVal e => by simp [TermConstraint.beq]

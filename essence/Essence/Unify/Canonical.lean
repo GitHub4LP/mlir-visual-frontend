@@ -65,6 +65,7 @@ def refineTermCWithDoms (doms : VarId → TermConstraint) : TermConstraint → O
   | .any => some .any
   | .eqConst t => some (.eqConst t)
   | .base d n => some (.base d n)
+  | .outside hs => some (.outside hs)
   | .intVal e => some (.intVal e)
   | .param d n pcs => (refineTermCParams doms pcs).map (.param d n)
   | .listOf e len? =>
@@ -110,7 +111,7 @@ private theorem refineTermCWithDoms_imp (doms : VarId → TermConstraint) (ρ : 
   | .any, _, h, _, _ => by simp [satTermC]
   | .eqConst t₀, c', h, t, hsat => by
       simp only [refineTermCWithDoms, Option.some.injEq] at h; subst h; exact hsat
-  | .base d n, c', h, t, hsat => by
+  | .base _ _, c', h, t, hsat | .outside _, c', h, t, hsat => by
       simp only [refineTermCWithDoms, Option.some.injEq] at h; subst h; exact hsat
   | .intVal e, c', h, t, hsat => by
       simp only [refineTermCWithDoms, Option.some.injEq] at h; subst h; exact hsat
@@ -268,7 +269,7 @@ private theorem refineTermCWithDoms_complete (doms : VarId → TermConstraint) (
       | none    => False
   | .any, _, _ => by simp [refineTermCWithDoms, satTermC]
   | .eqConst t₀, _, hsat => by simpa [refineTermCWithDoms] using hsat
-  | .base d n, _, hsat => by simpa [refineTermCWithDoms] using hsat
+  | .base _ _, _, hsat | .outside _, _, hsat => by simpa [refineTermCWithDoms] using hsat
   | .intVal e, _, hsat => by simpa [refineTermCWithDoms] using hsat
   | .param d n pcs, t, hsat => by
       cases t with

@@ -21,7 +21,7 @@ private theorem int_prefix (p : String) (ρ : Env) (e : IntExpr) :
 mutual
 private theorem term_prefix (p : String) (ρ : Env) : ∀ (c : TermConstraint) (t : Term),
     satTermC ρ t (c.prefixVars p) ↔ satTermC (ρ.under p) t c
-  | .any, _ | .eqConst _, _ | .base .., _ => by simp only [TermConstraint.prefixVars, satTermC]
+  | .any, _ | .eqConst _, _ | .base .., _ | .outside _, _ => by simp only [TermConstraint.prefixVars, satTermC]
   | .param d n cs, t => by
     cases t <;> simp only [TermConstraint.prefixVars, satTermC, params_prefix p ρ cs]
   | .listOf c len, t => by

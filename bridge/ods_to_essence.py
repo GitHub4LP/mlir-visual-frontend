@@ -11,6 +11,7 @@ Architecture invariant:
 
 from __future__ import annotations
 
+from hashlib import sha256
 import json
 import os
 import re
@@ -878,6 +879,12 @@ def _source_slots(rec: et.Record) -> Dict[str, list]:
     return slots
 
 
+def _selection_keys(core: list) -> list[str]:
+    """Record structural declarations independently of the mutable JSON objects."""
+    return [sha256(json.dumps(c, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+            for c in core if c.get("kind") in {"each", "share", "atLeast"}]
+
+
 def _opaque_key(pred: Dict[str, Any]) -> str:
     return json.dumps([pred.get("id"), *(pred.get(k, []) for k in ("termDeps", "intDeps", "rangeDeps"))],
                       separators=(",", ":"))
@@ -919,92 +926,36 @@ def operator_to_essence_schema(
     all_term_vars: List[str] = []
     all_range_vars: List[str] = []
 
-    for i in range(op.get_num_operands()):
-        o = op.get_operand(i)
-        sname = o.name or f"arg{i}"
-        variadicity = "variadic" if o.is_variadic() else ("optional" if o.is_optional() else "single")
-        rvar = f"in_r:{sname}"
-        evar = f"in:{sname}" if variadicity == "single" else None
-        operands.append({
-            "name": sname,
-            "variadicity": variadicity,
-            "rangeVar": rvar,
-            "elemVar": evar,
-        })
-        slot_range_var[sname] = rvar
-        all_range_vars.append(rvar)
-        tc, is_exact = translate_type_constraint(o.constraint, cpp_type_map, core, fresh_ctr, layouts)
-        if not is_exact:
-            src_inexact_type_constraints += 1
-        if evar is not None:
-            slot_elem_var[sname] = evar
-            all_term_vars.append(evar)
-            if tc.get("kind") != "any":
-                core.append({"kind": "termSat", "var": evar, "constraint": tc})
-            if not is_exact:
+    selections: Dict[str, dict] = {}
+    operand_slots, result_slots = [], []
+    for side, stem, slots, count, get in (
+        ("in", "arg", operands, op.get_num_operands(), op.get_operand),
+        ("out", "res", results, op.get_num_results(), op.get_result),
+    ):
+        for i in range(count):
+            port = get(i)
+            name = port.name or f"{stem}{i}"
+            mode = "variadic" if port.is_variadic() else ("optional" if port.is_optional() else "single")
+            rvar = f"{side}_r:{name}"
+            evar = f"{side}:{name}" if mode == "single" else None
+            slots.append(dict(name=name, variadicity=mode, rangeVar=rvar, elemVar=evar))
+            slot_range_var[name] = rvar
+            all_range_vars.append(rvar)
+            target = {"slot": ["operand" if side == "in" else "result", i]}
+            (operand_slots if side == "in" else result_slots).append(target)
+            if evar:
+                slot_elem_var[name] = evar
+                all_term_vars.append(evar)
+                selections[evar] = target
+            tc, exact = translate_type_constraint(port.constraint, cpp_type_map, core, fresh_ctr, layouts)
+            if tc["kind"] != "any":
+                core.append(dict(kind="each", select=[target], constraint=tc))
+            if not exact:
+                src_inexact_type_constraints += 1
                 opaques.append({
-                    "id": f"ods.type:{full_name}.in.{sname}:{o.constraint.get_def_name()}",
-                    "termDeps": [evar],
-                    "intDeps": [],
-                    "rangeDeps": [],
-                })
-        else:
-            if tc.get("kind") != "any":
-                core.append({
-                    "kind": "rangeSat",
-                    "var": rvar,
-                    "constraint": {"kind": "rangeOf", "constraint": tc},
-                })
-            if not is_exact:
-                opaques.append({
-                    "id": f"ods.type:{full_name}.in.{sname}:{o.constraint.get_def_name()}",
-                    "termDeps": [],
-                    "intDeps": [],
-                    "rangeDeps": [rvar],
-                })
-
-    for i in range(op.get_num_results()):
-        r = op.get_result(i)
-        sname = r.name or f"res{i}"
-        variadicity = "variadic" if r.is_variadic() else ("optional" if r.is_optional() else "single")
-        rvar = f"out_r:{sname}"
-        evar = f"out:{sname}" if variadicity == "single" else None
-        results.append({
-            "name": sname,
-            "variadicity": variadicity,
-            "rangeVar": rvar,
-            "elemVar": evar,
-        })
-        slot_range_var[sname] = rvar
-        all_range_vars.append(rvar)
-        tc, is_exact = translate_type_constraint(r.constraint, cpp_type_map, core, fresh_ctr, layouts)
-        if not is_exact:
-            src_inexact_type_constraints += 1
-        if evar is not None:
-            slot_elem_var[sname] = evar
-            all_term_vars.append(evar)
-            if tc.get("kind") != "any":
-                core.append({"kind": "termSat", "var": evar, "constraint": tc})
-            if not is_exact:
-                opaques.append({
-                    "id": f"ods.type:{full_name}.out.{sname}:{r.constraint.get_def_name()}",
-                    "termDeps": [evar],
-                    "intDeps": [],
-                    "rangeDeps": [],
-                })
-        else:
-            if tc.get("kind") != "any":
-                core.append({
-                    "kind": "rangeSat",
-                    "var": rvar,
-                    "constraint": {"kind": "rangeOf", "constraint": tc},
-                })
-            if not is_exact:
-                opaques.append({
-                    "id": f"ods.type:{full_name}.out.{sname}:{r.constraint.get_def_name()}",
-                    "termDeps": [],
-                    "intDeps": [],
-                    "rangeDeps": [rvar],
+                    "id": f"ods.type:{full_name}.{side}.{name}:{port.constraint.get_def_name()}",
+                    "termDeps": [evar] if evar else [], "intDeps": [],
+                    "rangeDeps": [] if evar else [rvar],
                 })
 
     # 2. Properties / Semantic Attributes
@@ -1129,20 +1080,13 @@ def operator_to_essence_schema(
     op_level_effects: List[Dict[str, Any]] = []
     pred_idx = 0
 
-    def _emit_same_elem_type(evars: List[str], tag: str) -> None:
-        if len(evars) < 2:
-            return
-        el_var = f"elem:{tag}"
-        # Scalar terms bind themselves. Every shaped arm binds the same element witness.
-        el_tc = tc_any_of([
-            tc_var(el_var, tc_any_int()),
-            tc_var(el_var, tc_any_float()),
-            tc_var(el_var, tc_index()),
-            tc_var(el_var, tc_param("builtin", "complex", [tc_any()])),
-            *(layout.project(tc_var(el_var)) for layout in layouts),
-        ])
-        for ev in evars:
-            core.append({"kind": "termSat", "var": ev, "constraint": el_tc})
+    element_view = {"kind": "fieldsOrSelf", "fields": [layout.field() for layout in layouts]}
+
+    def share(targets: list, view: Optional[dict] = None) -> None:
+        requirement = {"kind": "share", "select": targets}
+        if view is not None:
+            requirement["view"] = view
+        core.append(requirement)
 
     def _emit_same_shape(evars: List[str], tag: str) -> None:
         if len(evars) < 2:
@@ -1230,32 +1174,18 @@ def operator_to_essence_schema(
             # PredOpTrait: AllTypesMatch / AllElementTypesMatch / AllShapesMatch / AllRanksMatch / TypesMatchWith / generic PredOpTrait
             if tr.is_sub_class_of("PredOpTrait"):
                 pred_idx += 1
-                if tr.is_sub_class_of("AllTypesMatch"):
+                # Named SSA expressions select individual bindings. A property
+                # payload does not in general carry its declared storage type.
+                if tr.is_sub_class_of("AllTypesMatch") or tr.is_sub_class_of("AllElementTypesMatch"):
                     vals = _get_str_list(tr, "values")
-                    # Only equate SSA port type vars (and TypeAttr props); TypedAttr payload != Type!
-                    evars = [
-                        slot_elem_var[v]
-                        for v in vals
-                        if v in slot_elem_var and not slot_elem_var[v].startswith("prop:")
-                    ]
-                    if len(evars) >= 2:
-                        for other in evars[1:]:
-                            core.append({"kind": "termEq", "lhs": evars[0], "rhs": other})
-                        if len(evars) == len(vals):
+                    selected = [selections[v] for name in vals if (v := slot_elem_var.get(name)) in selections]
+                    element = tr.is_sub_class_of("AllElementTypesMatch")
+                    if len(selected) >= 2:
+                        share(selected, element_view if element else None)
+                        if len(selected) == len(vals):
                             traits_modeled += 1
                             continue
-                    # Fall through to OpaquePred if a TypedAttr property participated in AllTypesMatch
-                if tr.is_sub_class_of("AllElementTypesMatch"):
-                    vals = _get_str_list(tr, "values")
-                    evars = [
-                        slot_elem_var[v]
-                        for v in vals
-                        if v in slot_elem_var and not slot_elem_var[v].startswith("prop:")
-                    ]
-                    if len(evars) == len(vals) and len(evars) >= 2:
-                        _emit_same_elem_type(evars, f"pred_{pred_idx}")
-                        traits_modeled += 1
-                        continue
+                    # Keep the complete dependency-bound predicate below.
                 if tr.is_sub_class_of("AllShapesMatch"):
                     vals = _get_str_list(tr, "values")
                     evars = [
@@ -1397,7 +1327,7 @@ def operator_to_essence_schema(
                             ev1 = _slot_evar(m_se.group(1), int(m_se.group(2)))
                             ev2 = _slot_evar(m_se.group(3), int(m_se.group(4)))
                             if ev1 and ev2:
-                                _emit_same_elem_type([ev1, ev2], f"pred_{pred_idx}_{sub_idx}")
+                                share([selections[ev1], selections[ev2]], element_view)
                                 return True
                             return False
                         # Generic TensorType::getShape() equality (e.g. SameInputOutputTensorDims)
@@ -1434,20 +1364,6 @@ def operator_to_essence_schema(
                         return False
 
                     if _try_compile_op_pred(pred_def, 0):
-                        traits_modeled += 1
-                        continue
-                # Generic `all of {v1, v2, ...} have same element type` summary pattern
-                summ = _get_str(tr, "summary")
-                m_elem = re.match(r"^all of \{([^}]+)\} have same element type$", summ.strip())
-                if m_elem:
-                    vals = [v.strip() for v in m_elem.group(1).split(",")]
-                    evars = [
-                        slot_elem_var[v]
-                        for v in vals
-                        if v in slot_elem_var and not slot_elem_var[v].startswith("prop:")
-                    ]
-                    if len(evars) == len(vals) and len(evars) >= 2:
-                        _emit_same_elem_type(evars, f"pred_{pred_idx}")
                         traits_modeled += 1
                         continue
                 # Unparsed PredOpTrait -> explicit argument-bound OpaquePred!
@@ -1552,17 +1468,14 @@ def operator_to_essence_schema(
                 for other in evars[1:]:
                     core.append({"kind": "compatShp", "lhs": evars[0], "rhs": other})
             elif tname == "SameTypeOperands":
-                evars = [o["elemVar"] for o in operands if o["elemVar"]]
-                for other in evars[1:]:
-                    core.append({"kind": "termEq", "lhs": evars[0], "rhs": other})
-            elif tname == "SameOperandsAndResultElementType":
-                evars = [o["elemVar"] for o in operands if o["elemVar"]] + [
-                    r["elemVar"] for r in results if r["elemVar"]
-                ]
-                _emit_same_elem_type(evars, "same_op_res_elem")
-            elif tname == "SameOperandsElementType":
-                evars = [o["elemVar"] for o in operands if o["elemVar"]]
-                _emit_same_elem_type(evars, "same_op_elem")
+                share(operand_slots)
+            elif tname in ("SameOperandsAndResultElementType", "SameOperandsElementType"):
+                sides = [operand_slots]
+                if tname == "SameOperandsAndResultElementType":
+                    sides.append(result_slots)
+                share([target for side in sides for target in side], element_view)
+                for side in sides:
+                    core.append({"kind": "atLeast", "count": 1, "select": side})
             elif tname == "IsCommutative":
                 algebraic["commutative"] = True
             elif tname == "IsIdempotent":
@@ -1783,6 +1696,7 @@ def operator_to_essence_schema(
         # A translation snapshot detects later loss or rebinding, independently
         # of the source counts. It does not prove the predicate translation.
         "opaqueBindings": [_opaque_key(pred) for pred in opaques],
+        "selectionBindings": _selection_keys(core),
         "sourceInexactTypeConstraints": src_inexact_type_constraints,
         "emittedTypeOpaques": emitted_type_opaques,
         "sourceInexactAttrConstraints": src_inexact_attr_constraints,
@@ -1986,6 +1900,11 @@ def _extract_schema_audit_inputs(
                 if want is None or got is None or any(got.get(k) != v for k, v in want.items()):
                     events.append({"kind": "inventory.slot", "detail": f"{source}.{group}[{i}] {want} -> {got}"})
                     silent_drops += 1
+        declared = Counter(inv.get("selectionBindings", []))
+        selected = Counter(_selection_keys(schema.get("formula", {}).get("core", [])))
+        if declared != selected:
+            events.append({"kind": "inventory.binding", "detail": f"{source} selection changed"})
+            silent_drops += max(sum((declared - selected).values()), sum((selected - declared).values()))
         expected = Counter(inv["opaqueBindings"])
         actual = Counter(_opaque_key(p) for p in opaques if str(p.get("id")).startswith("ods."))
         missing, extra = expected - actual, actual - expected

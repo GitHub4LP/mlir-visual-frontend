@@ -52,7 +52,9 @@ Same(B)      ⇔ ∃ u. ∀ (π,t) ∈ B, π(t,u)
 
 [`ContainerType`][types] pulls back an element predicate. [`OpSchema.requireEach` and `share`](../essence/Essence/Constraints/Shared.lean) generate ordinary formulas for individual tests and agreement. For functional reads, agreement means equality of all extracted values, as in [`verifySameOperandsAndResultElementType`][verification]. Check minimum counts separately. For multivalued reads, pairwise overlap need not give a common value.
 
-The [bridge](../bridge/element_layout.py) supplies field positions and guards for the declared constructor universe. Lean lowers them into the existing formula. The [reuse test](../bridge/test_projection.py) changes the constructor and field position without kernel changes. This covers structural checks. [`ConstantLike`][traits] also promises folding. [Structural checks][verification] alone cannot establish [elementwise behavior][traits].
+The [importer](../bridge/ods_to_essence.py) names slots by side and index. [Lean](../essence/Essence/Json/Selection.lean) lowers `each`, `share` and `atLeast` once. The resulting formula is reusable without the importer. [`getElementTypeOrSelf`][compatibility] needs disjoint branches. Read the element of a [declared shaped constructor](../bridge/element_layout.py). Use identity [outside those constructors](../essence/Essence/Constraints/Fields.lean). A scalar whitelist would reject new types. Unconditional identity could confuse a container with its element. Declare every shaped constructor in the input universe.
+
+This covers structural checks. [`ConstantLike`][traits] also promises folding. [Structural checks][verification] alone cannot establish [elementwise behavior][traits].
 
 ## How a graph yields a schema
 
@@ -187,18 +189,18 @@ A new observation can be derived from existing information if it agrees on all c
 [lookup]: ../essence/Essence/Environment.lean#L74-L103
 [compatibility]: https://github.com/llvm/llvm-project/blob/main/mlir/lib/IR/TypeUtilities.cpp
 [gen]: https://github.com/llvm/llvm-project/blob/main/mlir/lib/TableGen/Operator.cpp
-[first]: ../bridge/ods_to_essence.py#L1548-L1553
-[eq]: ../bridge/ods_to_essence.py#L1600-L1607
+[first]: ../bridge/ods_to_essence.py#L1464-L1469
+[eq]: ../bridge/ods_to_essence.py#L1513-L1520
 [principal]: ../essence/Essence/MetaTheory.lean#L44-L68
 [determined]: ../essence/Essence/MetaTheory.lean#L628-L638
 [typed]: https://github.com/llvm/llvm-project/blob/main/mlir/tools/mlir-tblgen/OpDefinitionsGen.cpp
 [choice]: ../essence/Essence/Unify/Canonical.lean#L793-L806
 [same]: https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/IR/OpBase.td
 [attr_store]: ../bridge/mlir_ir_bridge.py#L647-L664
-[bind]: ../essence/Essence/IR.lean#L1763-L1771
-[attr_check]: ../bridge/ods_to_essence.py#L1233-L1247
-[args]: ../bridge/ods_to_essence.py#L1453-L1460
-[delegate]: ../essence/Essence/IR.lean#L1956-L1964
+[bind]: ../essence/Essence/IR.lean#L1764-L1772
+[attr_check]: ../bridge/ods_to_essence.py#L1177-L1188
+[args]: ../bridge/ods_to_essence.py#L1369-L1376
+[delegate]: ../essence/Essence/IR.lean#L1957-L1965
 [expand]: ../essence/Essence/Morphism/Inline.lean#L48-L56
 [ir]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/LangRef.md#high-level-structure
 [regions]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/LangRef.md#regions

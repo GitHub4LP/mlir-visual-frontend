@@ -14,6 +14,8 @@ The [symbolic observation audit](../essence/Essence/Observation.lean) covers sub
 
 [`TermProjection`](../essence/Essence/Constraints/Projection.lean) pairs each field selection with a proof of its inverse image. [`Selection.common_iff_pairwise`](../essence/Essence/Constraints/Selection.lean) relates sharing to equality for functional reads. [`Formula.accepts_sharing` and `rejects_sharing`](../essence/Essence/Constraints/Shared.lean) characterize hiding the witness for every oracle. [`Formula.anchor_exact`](../essence/Essence/Constraints/Quantify.lean) characterizes when comparisons against the first selection preserve both judgments.
 
+[`fieldsOrSelf_iff`](../essence/Essence/Constraints/Fields.lean) specifies the open identity branch. [`atLeast_iff`](../essence/Essence/Constraints/Arity.lean) characterizes a minimum count after hiding the length variables.
+
 The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind the [composition laws](FOUNDATIONS.md). `Formula.derived_joint` factors a derived signature through the shared bindings. `Joint.Preserves.comp` and `Choice.Preserves.comp` lift distinct replacement conditions through a sequence. `Joint.commit_comp_iff` characterizes safe early commitment. `derived_inference_commit` applies it to reported result types.
 
 ---
