@@ -2,7 +2,7 @@
 
 import unittest
 
-from ods_to_essence import EssenceKernel
+from ods_to_essence import EssenceKernel, tc_eq_const, term_int
 
 
 def slot(name):
@@ -52,6 +52,39 @@ class ObservationTest(unittest.TestCase):
         routes = self.compare([guarded])["any"]
         self.assertEqual({r["predicate"] for r in routes}, {"allowed"})
         self.assertCountEqual([r["args"][0]["args"] for r in routes], [[1, 0], [0, 1]])
+
+    def test_transport(self):
+        declarations = [declaration("f"), declaration("s", [self.swap])]
+        for action, verdict in ((self.swap, "accept"), (dict(self.swap, conditions=[["P", [0]]]), "unknown")):
+            declarations[1]["actions"] = [action]
+            answer = self.kernel.observe(declarations, self.direct, [1, 0],
+                                         definitions=self.definitions, replacement=self.nested)
+            self.assertEqual(answer["transport"]["types"], "accept")
+            self.assertEqual(answer["transport"]["verdict"], verdict)
+
+    def test_equation_cannot_authorize_ill_typed_wiring(self):
+        op = declaration("s", [self.swap])
+        target = graph("wrapper", [use("s", "xy", "z")])
+        for widths, verdict in (((8, 16), "reject"), ((8, 8), "accept")):
+            op["schema"]["formula"]["core"] = [
+                dict(kind="termSat", var=v, constraint=tc_eq_const(term_int(w)))
+                for v, w in zip("ab", widths)]
+            answer = self.kernel.observe([op], target, [1, 0])
+            self.assertEqual(answer["transport"], dict(equations="proved", types=verdict, verdict=verdict))
+
+    def test_joint_output_wiring(self):
+        # Each port alone is unrestricted. Only the joint relation fixes the result order.
+        op = declaration("pair", [dict(self.swap, outputs=[1, 1], results=[1, 0])])
+        op["schema"]["results"] = [slot("u"), slot("v")]
+        op["schema"]["formula"]["core"] = [
+            dict(kind="termEq", lhs=x, rhs=y) for x, y in zip("ab", "uv")]
+        target = graph("wrapper", [use("pair", "xy", "uv")], "uv")
+        good = self.kernel.observe([op], target, [1, 0], results=[1, 0])
+        self.assertEqual(good["transport"]["verdict"], "accept")
+        bad = self.kernel.observe([op], target, [1, 0], results=[0, 1])
+        self.assertNotEqual(bad["transport"]["types"], "accept")
+        with self.assertRaisesRegex(RuntimeError, "Invalid result wiring"):
+            self.kernel.observe([op], target, [1, 0], results=[1])
 
     def test_bindings(self):
         declarations = [declaration("f"), declaration("s")]

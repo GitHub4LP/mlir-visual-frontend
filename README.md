@@ -29,7 +29,13 @@ Use `EssenceKernel.observe(declarations, graph, arguments, definitions=...)` or 
 
 Pass definitions in dependency order. A node can reference a declared or derived operation with `"use": ["dialect", "name"]` in place of its schema. The [example](bridge/test_observation.py) compares a graph with its nested version.
 
-An action specifies operand and result group sizes in `inputs` and `outputs`. Given `arguments = σ` and `results = ρ`, it promises `F(x ∘ σ)[i] = F(x)[ρ[i]]`. Indices refer to flattened values. Optional `conditions` pair predicate names with argument indices. The query returns a `correspondence` matrix comparing rewired rows with original columns. Entries are `proved`, `unknown` or sufficient conditions. Inspect `wellFormedness` separately.
+An action specifies operand and result group sizes in `inputs` and `outputs`. Given `arguments = σ` and `results = ρ`, it promises `F(x ∘ σ)[i] = F(x)[ρ[i]]`. Optional `conditions` pair predicate names with argument indices.
+
+Pass `replacement` to compare a candidate graph with the original. By default the candidate is the graph itself. Each entry of `arguments` or `results` selects an original flattened position for a candidate position. The result map defaults to identity for equal arities.
+
+- `correspondence` compares candidate rows with original columns under the declared laws.
+- `transport` checks the selected equations together with the joint type constraints. An equation can be proved even when the wiring is ill-typed.
+- Check `wellFormedness`, effects, aliases and other host requirements separately before rewriting.
 
 ## Composite operations
 

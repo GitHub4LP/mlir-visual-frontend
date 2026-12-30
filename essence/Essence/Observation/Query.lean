@@ -1,4 +1,4 @@
-import Essence.Observation.Program
+import Essence.Observation.Rewire
 import Essence.Json
 
 /-! JSON for observation queries. All derivation and binding live in Lean. -/
@@ -73,16 +73,34 @@ def run (j : Json) : Except String Json := do
     let (next, entry) ← (lib.define c).mapError reprStr
     checks := checks.push (entry.schema.fullName, diagnoseCompositeWF c)
     lib := next
-  let target ← graph lib (← j.getObjVal? "graph")
-  let (_, result) ← (lib.define target).mapError reprStr
-  let n := result.inputs.sum
-  let some σ := selection n n (← j.getObjValAs? _ "arguments") | throw "Invalid input wiring"
+  let source ← graph lib (← j.getObjVal? "graph")
+  let (env, a) ← (lib.define source).mapError reprStr
+  checks := checks.push (a.schema.fullName, diagnoseCompositeWF source)
+  let mut b := a
+  if let .ok raw := j.getObjVal? "replacement" then
+    let candidate ← graph env raw
+    let (_, entry) ← (env.define candidate).mapError reprStr
+    b := entry
+    checks := checks.push (b.schema.fullName, diagnoseCompositeWF candidate)
+  let some σ := selection b.inputs.sum a.inputs.sum (← j.getObjValAs? _ "arguments")
+    | throw "Invalid input wiring"
+  let outputs ← match j.getObjVal? "results" with
+    | .ok indices => fromJson? indices
+    | .error _ =>
+      unless a.outputs.sum == b.outputs.sum do throw "Supply a result map for different arities"
+      pure (List.range a.outputs.sum)
+  let some ρ := selection b.outputs.sum a.outputs.sum outputs | throw "Invalid result wiring"
+  let w : Rewire a b := ⟨σ, ρ⟩
   let depth ← j.getObjValAs? Nat "depth"
-  let indices := List.finRange result.outputs.sum
-  let answers ← indices.mapM fun i => indices.mapM fun k =>
-    evidence (result.observations.explain laws depth σ i k)
-  checks := checks.push (result.schema.fullName, diagnoseCompositeWF target)
-  return Json.mkObj [("schema", toJson result.schema), ("correspondence", toJson answers),
+  let answers ← (List.finRange b.outputs.sum).mapM fun i =>
+    (List.finRange a.outputs.sum).mapM fun k =>
+      evidence (laws.explain depth ((b.observations.output i).relabel σ) (a.observations.output k))
+  let types := w.check
+  let proofs := w.explain laws depth
+  let report := Json.mkObj [("types", toJson types), ("equations", ← evidence proofs),
+    ("verdict", toJson (Rewire.verdict types proofs))]
+  return Json.mkObj [("schema", toJson a.schema), ("correspondence", toJson answers),
+    ("transport", report),
     ("wellFormedness", toJson checks)]
 
 end Essence.Observation.Query

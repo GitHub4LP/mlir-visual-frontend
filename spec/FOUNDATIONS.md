@@ -119,6 +119,8 @@ U = V  ⇔  ∀ k, Fₖ(U) ⊆ U
 
 ## How guarantees induce replacement rules
 
+For a [positional map](../essence/Essence/Observation/Rewire.lean) `(σ,ρ)` selecting source inputs and outputs for a target, require a common target assignment at those positions and prove `target(x ∘ σ) = source(x) ∘ ρ` under the declared premises. The assignment must transfer acceptance forward and rejection backward across opaque interpretations. The two obligations compose under the same maps. They cover the chosen types and observations only.
+
 Preserving every outcome guarantee under independent choice means
 
 `(∀ Q, T_L(Q) ⊆ T_R(Q)) ⇔ E_L ⊆ E_R ∧ ∀ x ∈ E_L, P_R(x) ⊆ P_L(x)`.

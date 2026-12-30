@@ -2173,10 +2173,16 @@ class EssenceKernel:
         return self._call(["derive", "--rounds", str(rounds)], composite)
 
     def observe(self, declarations: list, graph: dict, arguments: list[int], *,
-                definitions: Sequence[dict] = (), depth: int = 2) -> dict:
-        """Check output correspondences under explicitly supplied observation laws."""
-        return self._call(["observe"], dict(declarations=declarations, definitions=definitions,
-                                            graph=graph, arguments=arguments, depth=depth))
+                definitions: Sequence[dict] = (), depth: int = 2,
+                replacement: Optional[dict] = None, results: Optional[list[int]] = None) -> dict:
+        """Check the joint type contract and laws on a target-to-source wiring."""
+        payload = dict(declarations=declarations, definitions=definitions,
+                       graph=graph, arguments=arguments, depth=depth)
+        if replacement is not None:
+            payload["replacement"] = replacement
+        if results is not None:
+            payload["results"] = results
+        return self._call(["observe"], payload)
 
     def inline(
         self,

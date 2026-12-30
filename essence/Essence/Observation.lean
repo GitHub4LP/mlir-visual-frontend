@@ -1,5 +1,5 @@
 import Essence.Observation.Export
-import Essence.Observation.Program
+import Essence.Observation.Transport
 
 /-! Symbolic observations with explicit local premises. -/
 
@@ -26,5 +26,13 @@ namespace Essence.Observation
 #print axioms Library.declare_preserves
 #print axioms Library.define_sound
 #print axioms Preserves.derive
+#print axioms Summary.instance_positions
+#print axioms Summary.constraints_exact
+#print axioms Rewire.check_accept
+#print axioms Rewire.check_reject
+#print axioms Rewire.PreservesAt.comp
+#print axioms Rewire.sound
+#print axioms Rewire.verdict_accept
+#print axioms Rewire.Transfers.joint
 
 end Essence.Observation
