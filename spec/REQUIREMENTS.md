@@ -13,6 +13,8 @@ Turn MLIR's design into a faithful, compact, extensible mathematical system. Peo
 
 Define the semantics and judgments before choosing algorithms. Test constructibility, connection, equivalence and refinement against the observations available to the caller. State which guarantees extend the upstream design and verify them separately.
 
+**Model by construction.** For each concept, identify its meaning, decompose it into existing primitives, and give a parameterized construction. Show which consequences follow and how a derived result participates in the same construction again. Require a distinguishing use that the existing language cannot express before extending the primitives. Apply this standard across MLIR. Type constraints and traits are initial tests of the method.
+
 ---
 
 ## 2. Non-Negotiable Scope Boundaries (NEVER DO)
@@ -54,6 +56,6 @@ Relate the boundary contracts of two graphs under a correspondence `τ`. State t
 
 ## 5. Convergence
 
-Before each iteration, identify the missing distinction, the class of constructions it affects and the evidence that would close the gap. Reassess the model if similar cases repeatedly require changes to its foundations.
+Before each iteration, identify the missing distinction, the class of constructions it affects and the evidence that would close the gap. If the objective is stale or similar cases repeatedly require changes to the foundations, stop and correct the objective or model before proceeding.
 
 Check the law, its implementation, import fidelity and usability independently. Use held-out declarations, compositions and dialects. Track general coverage, justified extensions and unresolved obligations in the [model audit](MODEL_AUDIT.md). Test counts and fewer unknowns do not establish sufficiency.

@@ -6,7 +6,18 @@
 
 ## What must survive composition
 
-For a graph `G` with boundary `B`, derive a reusable schema in environment `E`. Retain the principal formula `∃ internal. Φ(G,B,E)`, its port projections, and separate mechanism requirements and guarantees. The seven mechanism families organize those observations. Registrations belong to the use site.
+**A schema can lose a law even when its static constraints are exact.** Take total deterministic symbolic functions on a common sort. Assume only that `s(a,b) = s(b,a)`, as in the [upstream declaration of commutativity](https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/IR/OpBase.td). Keep the same interpretation of `f` at both uses. These are explicit assumptions for this test. Memory effects alone cannot establish them.
+
+```text
+P(x,y) = (f(x,y), f(y,x))      P(y,x) = swap(P(x,y))
+Q(x,y) = (f(x,y), f(x,y))
+```
+
+The output swap of `P` discharges the input swap of `s`. Hence `s(P(x,y)) = s(P(y,x))` in every admitted interpretation. The same conclusion for `Q` fails in the Boolean model `f(x,y) = x`, `s(a,b) = a ∧ b`. Neither producer alone guarantees unchanged outputs under input exchange. Recording just that final property loses the intermediate relation.
+
+**Reproduction.** Use anonymous binary schemas with single slots, equal operand and result types, empty effects and unconditional speculatability. Give both graph definitions the same external name, boundary and node IDs. Change only the order of the second call's operands. In Lean, both graphs passed structural checks and `CanonicalResult.modelVerdict`. [`deriveComposite`](../essence/Essence/Unify/Canonical.lean) returned equal [`OpSchema`](../essence/Essence/IR.lean) values. The distinction was also absent after adding the consumer, both with the producer expanded and with its derived schema. The retained definition still distinguishes the wiring.
+
+**Closure criterion.** A declaration can transport a relation `R` on inputs to `S` on outputs under stated premises. A consumer transporting `S` to `T` yields `R ⇒ T` by substitution, including the premises of both steps. The same rule must accept a derived contract at either position. Test unseen declarations and regroupings with no kernel change. Changing the wiring or withdrawing a premise must remove any conclusion no longer justified. This concerns declared laws. It grants no permission to reorder effects or register native traits.
 
 For each admissible host `C`, compare `C[G]` with `C[use(derive(G))]` under the same bindings, environment and opaque oracle. Exact observations must agree up to renaming. Conservative summaries must cover every possible visible effect, alias and dependency. Missing evidence cannot justify purity, deletion, an empty edge set or an interface capability. Preserve the obligation and its source. A summary that loses known facts fails this test even if the formula is exact.
 

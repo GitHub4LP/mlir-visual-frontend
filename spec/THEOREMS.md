@@ -4,6 +4,8 @@ These proofs concern the supplied model. Audit them with `#print axioms` under t
 
 ## Composition
 
+[`TermProjection`](../essence/Essence/Constraints/Projection.lean) pairs each field selection with a proof of its inverse image. `bind_iff` characterizes a shared variable and `shared_iff` lifts it across groups. The proofs assume the supplied layout and slot selection.
+
 The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind the [composition laws](FOUNDATIONS.md). `Formula.derived_joint` factors a derived signature through the shared bindings. `Joint.Preserves.comp` and `Choice.Preserves.comp` lift distinct replacement conditions through a sequence. `Joint.commit_comp_iff` characterizes safe early commitment. `derived_inference_commit` applies it to reported result types.
 
 ---

@@ -4,15 +4,48 @@
 
 **Goal.** Build an operation, function, or module from declarations. Derive a contract that can be used again at any depth. Cover ordinary builtin and high- and mid-level MLIR and user extensions through general laws. No per-op models, exceptions, or proofs.
 
-## Starting assumptions
+## The proposed model
 
-**Names and binding** determine what is shared. **Relations and laws** determine what follows. Equal types cannot identify an SSA definition. Identical wiring admits different constraints. Neither supplies a semantic promise. Treat the [mechanism families][families] as views of this information.
+**A declaration presents a theory over named, typed bindings. A graph composes theories. Its public contract is what survives hiding the private bindings.** The [Lean proofs](THEOREMS.md) currently establish parts of this construction for static formulas. The general model below remains a design target.
 
-- An open vocabulary supplies sorts, constructors, and field projections with domains. An [operation declaration][ir] specifies ordered parameter groups, requirements, and conditional guarantees. Trust primitive laws with provenance.
-- The context `Γ` supplies visible identities, assumptions, symbol tables, callable signatures, layout, and registrations. Unresolved dependencies remain obligations.
-- A definition binds occurrences into a graph with a public boundary. Its derived schema should obey the same usage rules as a primitive declaration. [Derived facts][facts] confer no native registration.
+| Ingredient | Role |
+|---|---|
+| Bindings | Sorts, constructors, fields, groups and scopes say what can be named, shared or hidden. Equal types can belong to distinct SSA definitions. |
+| Requirements | Predicates say which assignments and environments admit a use. A missing provider leaves a requirement open. |
+| Laws | Conditional conclusions describe what follows, possibly across several uses. A primitive [declaration][ir] supplies trusted premises with provenance. A definition must derive its conclusions. |
 
-Many checks take the form `∀ b ∈ B, R(π(b))`. Select tuples `B`, guard projections `π`, and test `R`. [`FloatLike`][types] applies `AnyFloat` directly or to a [container element][types]. A [builtin enumeration][enum] needs a coverage argument. [`ConstantLike`][traits] promises folding beyond its arity checks. [Structural checks][verification] alone cannot establish [elementwise behavior][traits].
+Fix the visible environment `Γ` and one interpretation `I` of the declared symbols satisfying the trusted laws. Interpret only the observations under study. Give each occurrence fresh private bindings. Reuse the same interpretation wherever the declaration is used. Let `b` be public bindings, `h` private bindings and `w` observations such as result types, exit tuples or visible resource effects.
+
+```text
+K_G(Γ,I,b,w) ⇔ ∃ h. wiring_G(Γ,b,h,w) ∧ ⋀ᵢ Kᵢ(Γᵢ,I,σᵢ(b,h,w))
+```
+
+Each `σᵢ` selects actual bindings and observations. `Γᵢ` accounts for local scope. Wiring includes observation rules such as routing a complete exit tuple or combining effects on shared resources. The result has the same form as a declaration. Functions and modules also bind callable signatures, symbols and visibility. [Mechanism families][families] organize projections of a contract. [Derived facts][facts] confer no native registration.
+
+**One contract supports different questions.**
+
+| Question | Judgment |
+|---|---|
+| Can I build or connect it? | Join the requirements with the proposed wiring. Exhibit a legal witness. For automatic construction, supply a method using only information available at the choice point. |
+| What follows? | A public claim must hold for every admitted interpretation and compatible assignment. To prove determination, take two uses agreeing on the known fields and show the requested fields agree. Establish feasibility separately. |
+| Can I reuse it? | Substitute the contract into the next graph. Exact observations must agree with expansion in every admitted context. Bounds must remain sound and retain the precision promised to callers. |
+| Can I transform it? | Relate the two boundaries, transport the required witnesses and preserve the caller's observations. Equivalence requires both directions. The transformation determines the obligations below. |
+
+**Sufficiency.** If two definitions export the same summary but an admitted caller distinguishes them, no algorithm reading only that summary can answer the caller exactly. The [composition audit](MODEL_AUDIT.md#what-must-survive-composition) exhibits this loss. Retain joint requirements and the premises of public laws. Derive consequences on demand where enumerating them would lose information.
+
+## How official mechanisms enter the model
+
+Many checks select tuples `B`, project fields and test a relation. A guarded [projection](../essence/Essence/Constraints/Projection.lean) `π(t,u)` reads `u` from `t` when its domain conditions hold. Pulling a predicate back along it gives an ordinary constraint.
+
+```text
+pull(π,P)(t) ⇔ ∃ u. π(t,u) ∧ P(u)
+Like(P)(t)   ⇔ P(t) ∨ pull(valueContainerElement,P)(t)
+Same(π,B)    ⇔ ∃ u. ∀ t ∈ B, π(t,u)
+```
+
+[`FloatLike`][types] instantiates `P` with `AnyFloat`. A same-element requirement uses one shared variable across the selected types. Each occurrence gets its own private witness. Projection composition and alternatives remain projections. Check group cardinality separately. Nontransitive relations such as shape compatibility need their own tuple selection.
+
+The [bridge](../bridge/element_layout.py) supplies field positions and guards for the declared constructor universe. Lean lowers them into the existing formula. The [reuse test](../bridge/test_projection.py) changes the constructor and field position without kernel changes. This covers structural checks. [`ConstantLike`][traits] also promises folding. [Structural checks][verification] alone cannot establish [elementwise behavior][traits].
 
 ## How a graph yields a schema
 
@@ -141,13 +174,12 @@ A new observation can be derived from existing information if it agrees on all c
 [inspect]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/DefiningDialects/Operations.md#custom-verifier-code
 [families]: ../essence/Essence/IR.lean#L375-L384
 [types]: https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/IR/CommonTypeConstraints.td
-[enum]: ../bridge/ods_to_essence.py#L435-L439
 [facts]: ../essence/Essence/IR.lean#L333-L373
 [lookup]: ../essence/Essence/Environment.lean#L70-L99
 [compatibility]: https://github.com/llvm/llvm-project/blob/main/mlir/lib/IR/TypeUtilities.cpp
 [gen]: https://github.com/llvm/llvm-project/blob/main/mlir/lib/TableGen/Operator.cpp
-[first]: ../bridge/ods_to_essence.py#L1554-L1561
-[eq]: ../bridge/ods_to_essence.py#L1608-L1615
+[first]: ../bridge/ods_to_essence.py#L1548-L1553
+[eq]: ../bridge/ods_to_essence.py#L1600-L1607
 [principal]: ../essence/Essence/MetaTheory.lean#L44-L68
 [determined]: ../essence/Essence/MetaTheory.lean#L628-L638
 [typed]: https://github.com/llvm/llvm-project/blob/main/mlir/tools/mlir-tblgen/OpDefinitionsGen.cpp
@@ -155,8 +187,8 @@ A new observation can be derived from existing information if it agrees on all c
 [same]: https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/IR/OpBase.td
 [attr_store]: ../bridge/mlir_ir_bridge.py#L647-L664
 [bind]: ../essence/Essence/IR.lean#L1759-L1767
-[attr_check]: ../bridge/ods_to_essence.py#L1237-L1251
-[args]: ../bridge/ods_to_essence.py#L1461-L1468
+[attr_check]: ../bridge/ods_to_essence.py#L1233-L1247
+[args]: ../bridge/ods_to_essence.py#L1453-L1460
 [delegate]: ../essence/Essence/IR.lean#L1952-L1960
 [expand]: ../essence/Essence/Morphism/Inline.lean#L48-L56
 [ir]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/LangRef.md#high-level-structure
