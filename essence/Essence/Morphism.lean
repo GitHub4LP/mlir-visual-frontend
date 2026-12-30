@@ -6,7 +6,7 @@ import Essence.Morphism.Nesting
 import Essence.Morphism.Diagnostics
 import Essence.Morphism.Legality
 import Essence.Morphism.Inline
-import Essence.Morphism.Splice
+import Essence.Morphism.Specialization
 import Essence.Morphism.CFGEquiv
 import Essence.Morphism.CFGEscape
 import Essence.Morphism.CFGDominance
@@ -22,6 +22,7 @@ Thin umbrella module re-exporting:
 - `Essence.Morphism.{Instantiation,Abstraction,Substitution,Nesting}`: schema use and nested substitution
 - `Essence.Morphism.{SSA,Port,Aliasing,Redirect}`: simultaneous use redirection, constraints and effect targets
 - `Essence.Morphism.{Visibility,Diagnostics}`: output visibility and WF preservation
+- `Essence.Morphism.{Properties,Occurrence,Specialization}`: property binding and contextual reuse
 - `Essence.Morphism.{Binding,Renaming,Splice}`: physical bindings and single-block formula equivalence
 - `Essence.Morphism.{Exit,Continuation,CFGSplice,CFGEquiv,CFGEscape,CFGDominance}`: exit obligations and multi-block equivalence
 - `Essence.Morphism.Inline`: recursive expansion of graph definitions and concrete type recovery

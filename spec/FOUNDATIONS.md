@@ -157,7 +157,7 @@ A check `r` is redundant in `K ∧ r` iff `D(K) ⊆ D(r)` for `D ∈ {A,P}` on t
 
 The [documented implication][traits] from type to shape needs stronger premises. [Generated inference][gen] and [interface verification][inference] can add obligations.
 
-For [`AllTypesMatch`][same] with result `i8`, [MLIR and Lean](../bridge/test_property.py) distinguish `7 : i8` from `7 : i16`. A payload alone loses this distinction. [A typed property](../essence/Essence/Property.lean) exposes `termVar` and `typeVar` separately through delegation. Select the latter only when the getter preserves the typed attribute. Missing type evidence for a supplied payload leaves a pending check. [Expansion][expand] of property-bearing calls remains open.
+For [`AllTypesMatch`][same] with result `i8`, [MLIR and Lean](../bridge/test_property.py) distinguish `7 : i8` from `7 : i16`. A payload alone loses this distinction. [A typed property](../essence/Essence/Property.lean) exposes `termVar` and `typeVar` separately through delegation. Select the latter only when the getter preserves the typed attribute. Missing type evidence for a supplied payload leaves a pending check. [Expansion][expand] uses the same links in reverse. Bind the supplied fields before renaming, check for conflicting assignments and hide the bound fields only after proving both directions of the remaining contract.
 
 ## When is a claim closed?
 
@@ -198,7 +198,7 @@ A new observation can be derived from existing information if it agrees on all c
 [typed]: https://github.com/llvm/llvm-project/blob/main/mlir/tools/mlir-tblgen/OpDefinitionsGen.cpp
 [choice]: ../essence/Essence/Unify/Canonical.lean#L813-L826
 [same]: https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/IR/OpBase.td
-[expand]: ../essence/Essence/Morphism/Inline.lean#L48-L56
+[expand]: ../essence/Essence/Morphism/Properties.lean
 [ir]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/LangRef.md#high-level-structure
 [regions]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/LangRef.md#regions
 [ctx]: ../essence/Essence/Morphism/Context.lean#L14-L23

@@ -1,4 +1,5 @@
 import Essence.Morphism.Continuation
+import Essence.Morphism.Properties
 import Essence.Morphism.Legality
 
 /-! Inlining a graph-defined operation. A definition may carry the concrete SSA
@@ -47,13 +48,15 @@ decreasing_by
 
 private def splice (branch : Option OpSchema) (base : String) (dest : RegionKind)
     (call : IRNode) (d : CompositeDef) (source : Types) : M IRRegion := do
-  let b := d.boundary
   let name := call.schema.fullName
-  let some entry := d.body.blocks.head? | throw (.reject, s!"empty definition of {name}")
   if !call.regions.isEmpty || !call.successors.isEmpty || !call.discardableAttrs.isEmpty ||
-      call.propTerms.any (·.2.isSome) || !b.properties.isEmpty || !b.regions.isEmpty ||
-      !b.successors.isEmpty then
+      !d.boundary.regions.isEmpty || !d.boundary.successors.isEmpty then
     throw (.unknown, s!"unresolved boundary bindings on {name}")
+  let parameterized := !d.boundary.properties.isEmpty || !call.schema.properties.isEmpty ||
+    call.propTerms.any (·.2.isSome) || !call.propTypes.isEmpty
+  let d ← if parameterized then liftM (specializeProperties call d) else pure d
+  let b := d.boundary
+  let some entry := d.body.blocks.head? | throw (.reject, s!"empty definition of {name}")
   let some inputs := bindValGroups [] (b.operands.map Prod.snd) call.operandVals
     | throw (.reject, s!"operand binding mismatch on {name}")
   let outputs := b.results.flatMap Prod.snd
@@ -78,7 +81,7 @@ private def splice (branch : Option OpSchema) (base : String) (dest : RegionKind
       | .error v => throw (.reject, s!"cyclic result binding for {v}")
     else pure (inputs, s.redirects)
   -- Only an identical boundary licenses the original internal type evidence.
-  let sameInstance := (inputs ++ exports).all fun (v, w) =>
+  let sameInstance := !parameterized && (inputs ++ exports).all fun (v, w) =>
     (source.lookup v).any fun t => s.types.lookup w == some t
   let extra := if !sameInstance then [] else
     source.filterMap fun (v, t) =>

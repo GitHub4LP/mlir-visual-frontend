@@ -5,18 +5,18 @@ from copy import deepcopy
 
 from mlir import ir
 
-from mlir_ir_bridge import parse_mlir_func
+from mlir_ir_bridge import composite_to_mlir_generic, parse_mlir_func
 from ods_to_essence import EssenceKernel, load_upstream_dialects, term_int, term_float, tc_eq_const
-from test_boundary import graph, node, port
+from test_boundary import declaration, graph, node, port
 
 
-def export(kernel, schema):
-    g = graph("wrapper", [node("site", schema, None, "x")], [], ["x"])
+def wrapper(schema, name="wrapper", field="value"):
+    g = graph(name, [node("site", schema, None, "x")], [], ["x"])
     g["boundary"]["properties"] = [dict(
-        slot=dict(name="value", termVar="payload", typeVar="type"),
-        binding=dict(nodeId="site", propName="value"),
+        slot=dict(name=field, termVar="payload", typeVar="type"),
+        binding=dict(nodeId="site", propName=schema["properties"][0]["name"]),
     )]
-    return kernel.derive(g)
+    return g
 
 
 class PropertyTest(unittest.TestCase):
@@ -42,8 +42,8 @@ class PropertyTest(unittest.TestCase):
                 ir.Module.parse(text.replace("7 : i8", "7 : i16"))
 
         s = narrow["schema"]
-        first = export(self.kernel, s)
-        second = export(self.kernel, first["schema"])
+        first = self.kernel.derive(wrapper(s))
+        second = self.kernel.derive(wrapper(first["schema"]))
         for report in (first, second):
             self.assertEqual(report["resultTypeSources"], [{"var": "type"}])
             self.assertEqual(report["schema"]["mechanisms"]["algebraic"]["inferableResultSlots"], [])
@@ -59,6 +59,60 @@ class PropertyTest(unittest.TestCase):
                 self.assertTrue(result["schema"]["formula"]["opaques"])
                 use = dict(id="read", schema=sink, operandVals=[["x"]])
                 self.assertEqual(self.kernel.derive(graph("read", [n, use], [], []))["unsat"], width != 8)
+
+    def test_inline_delegated_attributes(self):
+        inner = wrapper(self.schemas["arith.constant"], "inner", "item")
+        outer = wrapper(self.kernel.derive(inner)["schema"], "outer", "source")
+        schema = self.kernel.derive(outer)["schema"]
+        host, types = parse_mlir_func("""module { func.func @caller() -> (i8, i16) {
+          %a = arith.constant 7 : i8
+          %b = arith.constant 301 : i16
+          return %a, %b : i8, i16
+        }}""", self.schemas)
+        nodes = host["body"]["blocks"][0]["nodes"]
+        originals = nodes[:2]
+        for i, src in enumerate(originals):
+            nodes[i] = dict(src, schema=schema,
+                            propTerms=[dict(src["propTerms"][0], name="source")],
+                            propTypes=[["source", dict(src["propTypes"])["value"]]])
+        report = self.kernel.inline(host, [(inner, []), (outer, [])], None, types)
+        self.assertNotIn("error", report)
+        self.assertEqual(report["pathVerdict"], "unknown")  # native verifiers remain open
+        out = report["host"]
+        text = composite_to_mlir_generic(out, dict(report["valueTypes"]), require_types=True)
+        with ir.Context():
+            self.assertTrue(ir.Module.parse(text).operation.verify())
+        emitted, _ = parse_mlir_func(text, self.schemas)
+        for g in (out, emitted):
+            lhs, rhs, _ = g["body"]["blocks"][0]["nodes"]
+            self.assertNotEqual(lhs["id"], rhs["id"])
+            for actual, src in zip((lhs, rhs), originals):
+                self.assertEqual(actual["schema"]["dialect"], "arith")
+                self.assertEqual(actual["schema"]["name"], "constant")
+                self.assertEqual(actual["propTerms"], src["propTerms"])
+                self.assertEqual(actual["propTypes"], src["propTypes"])
+
+    def test_shared_destination(self):
+        s = declaration("P")
+        s["properties"] = [dict(name="inside", termVar="payload")]
+        d = graph("pair", [node("site", s, "a", "b")], ["a"], ["b"])
+        d["boundary"]["properties"] = [
+            dict(slot=dict(name=x, termVar=x), binding=dict(nodeId="site", propName="payload"))
+            for x in ("left", "right")
+        ]
+        call = node("use", self.kernel.derive(d)["schema"], "a", "b")
+        host = graph("host", [call], ["a"], ["b"])
+        for width, expected in ((None, "unknown"), (16, "reject"), (8, "accept")):
+            call["propTerms"] = [dict(name="left", term=term_int(8)),
+                                 dict(name="right", term=term_int(width) if width else None)]
+            result = self.kernel.inline(host, [(d, [])], None)
+            self.assertEqual(result["pathVerdict"], expected)
+            self.assertEqual("host" in result, expected == "accept")
+
+        call["schema"]["formula"]["opaques"].append(dict(id="extra", termDeps=["left"]))
+        result = self.kernel.inline(host, [(d, [])], None)
+        self.assertEqual(result["pathVerdict"], "unknown")
+        self.assertNotIn("host", result)
 
     def test_missing_and_independent_fields(self):
         for value, ty, expected in (("true", "i1", term_int(1)), ("3.0 : f32", "f32", term_float("f32", 32))):

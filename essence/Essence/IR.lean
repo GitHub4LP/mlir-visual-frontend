@@ -1878,6 +1878,7 @@ end
 structure BoundaryDelegation where
   formula : Formula := .empty
   errors : List String := []
+  properties : List (PropertySlot × NodeId × PropertySlot) := []
   branches : List RegionBranchEdge := []
   bounds : List InvocationBounds := []
 
@@ -1950,6 +1951,7 @@ private def resolve (b : CompositeBoundary) (body : IRRegion) : BoundaryDelegati
       | d := d.invalid s!"missing or ambiguous property owner '{nid}'"; continue
     let [p] := n.schema.properties.filter (fun p => p.name == field || p.termVar == field)
       | d := d.invalid s!"missing or ambiguous property '{nid}.{field}'"; continue
+    d := { d with properties := (slot, nid, p) :: d.properties }
     d := d.link (slot.links p (nsVar nid))
     if slot.typeVar?.isSome != p.typeVar?.isSome then
       d := d.pending s!"property-type:{slot.name}" (slot.variables ++ p.variables.map (nsVar nid)) []

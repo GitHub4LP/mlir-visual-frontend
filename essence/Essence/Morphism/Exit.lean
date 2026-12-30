@@ -1,4 +1,5 @@
 import Essence.Morphism.Renaming
+import Essence.Contract.Projection
 
 /-! A return forwards values. Dropping it also requires a witness for its
     instantiated constraints and independent evidence about its effects. -/
@@ -62,7 +63,7 @@ theorem Holds.transport {g : Formula} (eq : Formula.ExtEquiv e f g)
   · exact (eq.1 o ρ).mp ⟨ρ, Env.agreeOnExt_refl _ _, w⟩
 
 private def projected (vs : List VarId) (f : Formula) : BoundaryContract :=
-  ⟨vs, [], (canonicalize ⟨vs, [], []⟩ f).formula⟩
+  f.projectOn ⟨vs, [], []⟩
 
 /-- Keep every actual operand fixed. All other exit variables must be private
     with respect to the retained constraints and public observations. -/

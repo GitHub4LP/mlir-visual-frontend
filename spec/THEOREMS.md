@@ -20,6 +20,8 @@ The [symbolic observation audit](../essence/Essence/Observation.lean) covers sub
 
 [`PropertySlot.links_iff` and `pins_iff`](../essence/Essence/Property.lean) describe delegation and concrete field bindings. [`source_sound`](../essence/Essence/Constraints/Sources.lean) justifies each constant or read from known bindings. [`commit_inferredTerms`](../essence/Essence/Composition/Inference.lean) allows that result tuple to be fixed before composition.
 
+[`Formula.compareOn_accept`](../essence/Essence/Contract/Projection.lean) certifies agreement on visible bindings. [`ExtEquiv.atOccurrence`](../essence/Essence/Morphism/Occurrence.lean) transports this agreement through a prefix and an independent frame. [`Specialization.splice`](../essence/Essence/Morphism/Specialization.lean) applies it to the single-block splice after binding properties.
+
 The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind the [composition laws](FOUNDATIONS.md). `Formula.derived_joint` factors a derived signature through the shared bindings. `Joint.Preserves.comp` and `Choice.Preserves.comp` lift distinct replacement conditions through a sequence. `Joint.commit_comp_iff` characterizes safe early commitment. `derived_inference_commit` applies it to reported result types.
 
 ---
