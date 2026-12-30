@@ -3,6 +3,8 @@
 > **Every design decision, Lean 4 module, and bridge change in this repository MUST be checked against this document before implementation.**
 > If a proposed step violates any guardrail below, stop immediately and rethink.
 
+Use [Modeling foundations](FOUNDATIONS.md) to assess the abstractions themselves.
+
 ---
 
 ## 1. Core Goal
