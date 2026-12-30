@@ -92,6 +92,64 @@ class PropertyTest(unittest.TestCase):
                 self.assertEqual(actual["propTerms"], src["propTerms"])
                 self.assertEqual(actual["propTypes"], src["propTypes"])
 
+    def test_open_rebinding(self):
+        atom = declaration("abstract", allocate=True)
+        atom["properties"] = [dict(name="attr", termVar="field", typeVar="ty")]
+        atom["formula"] = dict(core=[dict(kind="termEq", lhs="o", rhs="ty")])
+        inner = wrapper(atom, "inner", "first")
+        middle = wrapper(self.kernel.derive(inner)["schema"], "middle", "second")
+        outer = wrapper(self.kernel.derive(middle)["schema"], "outer", "public")
+        public = outer["boundary"]["properties"][0]
+        public["binding"]["propName"] = "payload"  # select by the declared variable
+        definitions = [(inner, []), (middle, [])]
+
+        def expand():
+            report = self.kernel.inline(outer, definitions, None)
+            self.assertEqual(report["pathVerdict"], "accept", report.get("error"))
+            host = report["host"]
+            binding = host["boundary"]["properties"][0]
+            owner, = host["body"]["blocks"][0]["nodes"]
+            self.assertEqual(binding["binding"], dict(nodeId=owner["id"], propName="attr"))
+            self.assertEqual(binding["slot"]["termVar"], public["slot"]["termVar"])
+            self.assertEqual(self.kernel.derive(host)["resultTypeSources"], [{"var": "type"}])
+            return host, owner["id"]
+
+        _, old = expand()
+        public["slot"]["termVar"] = old + ".ty"  # would capture the inner type
+        host, fresh = expand()
+        self.assertNotEqual(fresh, old)
+        schema = self.kernel.derive(host)["schema"]
+        call = node("again", schema, None, "y")
+        call.update(propTerms=[dict(name="public", term=term_int(8))],
+                    propTypes=[["public", term_int(16)]])
+        caller = graph("caller", [call], [], ["y"])
+        actual = self.kernel.inline(caller, [(host, [])], None)
+        self.assertEqual(actual["pathVerdict"], "accept", actual.get("error"))
+        result = self.kernel.derive(actual["host"])
+        self.assertEqual(result["resultTypeSources"], [{"term": term_int(16)}])
+
+    def test_public_aliases_keep_pins_and_hooks(self):
+        atom = declaration("source", allocate=True)
+        atom["properties"] = [dict(name="attr", termVar="v", typeVar="t")]
+        atom["formula"] = dict(opaques=[dict(id="hook", termDeps=["v", "t"])])
+        inner = wrapper(atom, "inner", "item")
+        outer = wrapper(self.kernel.derive(inner)["schema"], "outer", "public")
+        exposed = outer["boundary"]["properties"]
+        exposed.append(dict(slot=dict(name="alias", termVar="v2", typeVar="t2"),
+                            binding=dict(exposed[0]["binding"])))
+        call, = outer["body"]["blocks"][0]["nodes"]
+        call.update(propTerms=[dict(name="item", term=term_int(4))], propTypes=[["item", term_int(8)]])
+        report = self.kernel.inline(outer, [(inner, [])], None)
+        self.assertEqual(report["pathVerdict"], "unknown")
+        result = report["host"]
+        links = result["boundary"]["properties"]
+        self.assertEqual([p["slot"]["name"] for p in links], ["public", "alias"])
+        self.assertEqual(links[0]["binding"], links[1]["binding"])
+        before, after = [self.kernel.derive(g) for g in (outer, result)]
+        for key in ("portDomains", "interPortEqs"):
+            self.assertEqual(before[key], after[key])
+        self.assertEqual(before["schema"]["formula"]["opaques"], after["schema"]["formula"]["opaques"])
+
     def test_shared_destination(self):
         s = declaration("P")
         s["properties"] = [dict(name="inside", termVar="payload")]

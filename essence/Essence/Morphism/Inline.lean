@@ -13,6 +13,7 @@ abbrev Registry := List (CompositeDef × Types)
 private structure Trace where
   types : Types
   redirects : SSAMap := []
+  properties : PropertyLinks := []
   steps : Nat := 0
   verdict : Verdict
 
@@ -54,7 +55,8 @@ private def splice (branch : Option OpSchema) (base : String) (dest : RegionKind
     throw (.unknown, s!"unresolved boundary bindings on {name}")
   let parameterized := !d.boundary.properties.isEmpty || !call.schema.properties.isEmpty ||
     call.propTerms.any (·.2.isSome) || !call.propTypes.isEmpty
-  let d ← if parameterized then liftM (specializeProperties call d) else pure d
+  let s ← get
+  let d ← if parameterized then liftM (specializeProperties call d s.properties) else pure d
   let b := d.boundary
   let some entry := d.body.blocks.head? | throw (.reject, s!"empty definition of {name}")
   let some inputs := bindValGroups [] (b.operands.map Prod.snd) call.operandVals
@@ -69,9 +71,10 @@ private def splice (branch : Option OpSchema) (base : String) (dest : RegionKind
   if !wf.wellFormed ||
       !(collectFreeCapturesRegion (b.operands.flatMap Prod.snd) d.body).isEmpty then
     throw (.reject, s!"invalid definition or capture in {name}")
-  let s ← get
   let tag := s!"{base}_{s.steps}"
   let pfx := tag ++ "_body"
+  let some properties := Binding.transport (PropertyLinks.through b.properties call.id pfx) s.properties
+    | throw (.unknown, s!"unresolved field in {name}")
   let results := nodeAllResults call
   let exports := outputs.zip results
   let single := d.body.blocks.length == 1
@@ -88,7 +91,7 @@ private def splice (branch : Option OpSchema) (base : String) (dest : RegionKind
       if (bindings.lookup v).isSome then none
       else some (mapHygienicVal bindings pfx v, t)
   set { s with
-    redirects, steps := s.steps + 1, types := extra ++ s.types
+    redirects, properties, steps := s.steps + 1, types := extra ++ s.types
     verdict := Verdict.and s.verdict wf.verdict }
   -- A call can supply facts not forced by the polymorphic body. Only the
   -- caller's actual operands can specialize the exit obligations.
@@ -163,8 +166,9 @@ private def propose (host : CompositeDef) (defs : Registry) (branch : Option OpS
   let step := expand defs branch (freshPrefix host "inl") [] defs.length
   let values := collectAllValsInHost host
   let live := types.filter (fun p => values.contains p.1)
-  let (body, s) ← (expandRegion step host.body).run { types := live, verdict := wf.verdict }
-  let out := redirectResults { host with body } s.redirects
+  let (body, s) ← (expandRegion step host.body).run {
+    types := live, properties := host.boundary.properties, verdict := wf.verdict }
+  let out := redirectResults { host with body, boundary.properties := s.properties } s.redirects
   let pins := s.types.map fun (v, t) => (redirected s.redirects v, t)
   return (out, { s with types := pins })
 

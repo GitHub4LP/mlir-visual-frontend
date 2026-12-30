@@ -22,6 +22,8 @@ The [symbolic observation audit](../essence/Essence/Observation.lean) covers sub
 
 [`Formula.compareOn_accept`](../essence/Essence/Contract/Projection.lean) certifies agreement on visible bindings. [`ExtEquiv.atOccurrence`](../essence/Essence/Morphism/Occurrence.lean) transports this agreement through a prefix and an independent frame. [`Specialization.splice`](../essence/Essence/Morphism/Specialization.lean) applies it to the single-block splice after binding properties.
 
+[`Binding.transport_comp`](../essence/Essence/Composition/Delegation.lean) composes partial changes of target while preserving the public slot order. [`specializeProperties_transport`](../essence/Essence/Morphism/Properties.lean) proves that restricting the definition to the exposed fields preserves every forwarding result. [`Renaming.forward_link`](../essence/Essence/Morphism/Specialization.lean) relates the two link equations under the actual call binding and a fresh copy of the owner.
+
 The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind the [composition laws](FOUNDATIONS.md). `Formula.derived_joint` factors a derived signature through the shared bindings. `Joint.Preserves.comp` and `Choice.Preserves.comp` lift distinct replacement conditions through a sequence. `Joint.commit_comp_iff` characterizes safe early commitment. `derived_inference_commit` applies it to reported result types.
 
 ---

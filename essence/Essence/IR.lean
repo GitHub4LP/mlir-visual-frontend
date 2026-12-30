@@ -1949,7 +1949,7 @@ private def resolve (b : CompositeBoundary) (body : IRRegion) : BoundaryDelegati
       | d := d.pending s!"property:{slot.name}" slot.variables []; continue
     let [(n, _)] := nodes.filter (·.1.id == nid)
       | d := d.invalid s!"missing or ambiguous property owner '{nid}'"; continue
-    let [p] := n.schema.properties.filter (fun p => p.name == field || p.termVar == field)
+    let [p] := n.schema.properties.filter (·.matchesField field)
       | d := d.invalid s!"missing or ambiguous property '{nid}.{field}'"; continue
     d := { d with properties := (slot, nid, p) :: d.properties }
     d := d.link (slot.links p (nsVar nid))

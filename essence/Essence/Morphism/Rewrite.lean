@@ -1017,7 +1017,8 @@ structure GreedyRewriteReport where
   wfReport      : WFReport
   deriving Repr
 
-/-- Reserve block and region labels as well as SSA and formula identities. -/
+/-- A public or opaque variable can use the same spelling as an internal
+    node field or an SSA type. Reserve all three namespaces before cloning. -/
 private def occupiedNames (r : IRRegion) : List String :=
   r.id :: r.blocks.attach.flatMap fun b =>
     b.val.id :: b.val.args ++ b.val.nodes.attach.flatMap fun n =>
@@ -1034,8 +1035,13 @@ decreasing_by
   omega
 
 def freshPrefix (cur : CompositeDef) (base : String) (preferBase : Bool := false) : String :=
-  let used := occupiedNames cur.body ++ cur.boundary.operands.flatMap Prod.snd
-  let taken (tag : String) := used.any (fun n => n.startsWith (tag ++ "_") || n.startsWith ("%" ++ tag ++ "_"))
+  let names := (compositeInlinedFormula cur).support.append cur.extVars
+  let used := occupiedNames cur.body ++ cur.boundary.operands.flatMap Prod.snd ++
+    names.tVars ++ names.iVars ++ names.rVars
+  let taken (tag : String) :=
+    let localName := tag ++ "_"
+    let value := "%" ++ localName
+    used.any fun n => n.startsWith localName || n.startsWith value || n.startsWith (valTVar value)
   let rec go : Nat → String
     | 0 => base
     | i + 1 =>

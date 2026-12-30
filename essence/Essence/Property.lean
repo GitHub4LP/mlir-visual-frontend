@@ -18,6 +18,8 @@ structure PropertySlot where
 
 namespace PropertySlot
 
+def matchesField (p : PropertySlot) (field : String) := p.name == field || p.termVar == field
+
 def variables (p : PropertySlot) := p.termVar :: p.typeVar?.toList
 
 def observe (p : PropertySlot) (value : VarId → Term) :=

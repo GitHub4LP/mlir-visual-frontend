@@ -1,4 +1,5 @@
 import Essence.Morphism.Exit
+import Essence.Composition.Delegation
 
 /-! Specialize explicit property links before SSA renaming. The original
     definition remains reusable at other call sites. -/
@@ -48,7 +49,8 @@ def propertyPins (call : IRNode) : Formula :=
 def propertyInstance (call : IRNode) : Formula :=
   call.schema.formula.append (propertyPins call)
 
-private def proposeProperties (call : IRNode) (d : CompositeDef) : Except Failure CompositeDef := do
+private def proposeProperties (call : IRNode) (d : CompositeDef) (host : PropertyLinks) :
+    Except Failure IRRegion := do
   let b := d.boundary
   let slots := b.properties.map Prod.fst
   if call.schema.properties != slots || call.schema.operands != b.operands.map Prod.fst ||
@@ -64,20 +66,26 @@ private def proposeProperties (call : IRNode) (d : CompositeDef) : Except Failur
   unless links.errors.isEmpty do throw (.reject, String.intercalate ", " links.errors)
   unless links.formula.opaques.isEmpty && links.properties.length == slots.length do
     throw (.unknown, "unresolved property delegation")
-  let body ← instantiate links.properties call d.body
-  return { d with body, boundary.properties := [] }
+  -- A visible slot stays in the contract even if this occurrence fixes it.
+  let keep := host.exposed call.id
+  let needsPin := fun (slot : PropertySlot) =>
+    !keep slot || (slot.payload call.propTerms).isSome || (call.propTypes.lookup slot.name).isSome
+  instantiate (links.properties.filter fun r => needsPin r.1) call d.body
 
 /-- Check both directions with the property assignments hidden. A failed
     search for a witness does not certify a change of contract. -/
-def specializeProperties (call : IRNode) (d : CompositeDef) : Except Failure CompositeDef :=
-  match proposeProperties call d with
+def specializeProperties (call : IRNode) (d : CompositeDef) (host : PropertyLinks := []) :
+    Except Failure CompositeDef :=
+  match proposeProperties call d host with
   | .error e => .error e
-  | .ok out =>
+  | .ok body =>
+    let exposed := d.boundary.properties.filter fun p => host.exposed call.id p.1
+    let out := { d with body, boundary.properties := exposed }
     let check := (propertyInstance call).compareOn (compositeInlinedFormula out) out.extVars
     if check == .accept then .ok out else .error (check, "property instance contract")
 
-theorem specializeProperties_equiv {call : IRNode} {d out : CompositeDef}
-    (ok : specializeProperties call d = .ok out) :
+theorem specializeProperties_equiv {call : IRNode} {d out : CompositeDef} {host : PropertyLinks}
+    (ok : specializeProperties call d host = .ok out) :
     (propertyInstance call).ExtEquiv out.extVars (compositeInlinedFormula out) := by
   unfold specializeProperties at ok
   split at ok <;> try contradiction
@@ -87,6 +95,18 @@ theorem specializeProperties_equiv {call : IRNode} {d out : CompositeDef}
   cases ok
   exact Formula.compareOn_accept (beq_iff_eq.mp checked)
 
+theorem specializeProperties_transport {call : IRNode} {d out : CompositeDef} {host : PropertyLinks}
+    (ok : specializeProperties call d host = .ok out) (pfx : NodeId) :
+    Binding.transport (PropertyLinks.through out.boundary.properties call.id pfx) host =
+      Binding.transport (PropertyLinks.through d.boundary.properties call.id pfx) host := by
+  unfold specializeProperties at ok
+  split at ok <;> try contradiction
+  dsimp only at ok
+  split at ok <;> try contradiction
+  cases ok
+  exact PropertyLinks.through_exposed ..
+
+#print axioms specializeProperties_transport
 #print axioms specializeProperties_equiv
 
 end Essence.Inline

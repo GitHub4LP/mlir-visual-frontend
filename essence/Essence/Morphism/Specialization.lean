@@ -8,11 +8,42 @@ namespace Essence.Inline
 
 variable {call bare : IRNode} {d out : CompositeDef} {ctx : BlockContext} {k : Nat}
 
+/-- A public link may bypass the call once the body is bound. This
+    equality includes both the payload and any declared type. -/
+theorem Renaming.forward_link {m p ns ρ η γ} (r : Renaming m p ns γ η)
+    {owner : IRNode} (mem : owner ∈ ns) {outer mid inner : PropertySlot}
+    (slot : mid ∈ d.boundary.properties.map Prod.fst)
+    (ab : outer.typeVar?.isSome = mid.typeVar?.isSome)
+    (bc : mid.typeVar?.isSome = inner.typeVar?.isSome)
+    (site : call.BoundTo d ρ η)
+    (link : satCore η (mid.links inner (nsVar owner.id)))
+    (fixed : ∀ v ∈ outer.variables, ρ.tVal v = γ.tVal v) :
+    satCore ρ (outer.links mid (nsVar call.id)) ↔
+      satCore γ (outer.links inner (nsVar (p ++ "_" ++ owner.id))) := by
+  have obs (s : PropertySlot) (f g : VarId → Term) (eq : ∀ v ∈ s.variables, f v = g v) :
+      s.observe f = s.observe g := by
+    cases h : s.typeVar? <;> simp [PropertySlot.variables, h] at eq <;>
+      simp [PropertySlot.observe, h, eq]
+  have bound : mid.observe (ρ.under call.id).tVal = mid.observe η.tVal := by
+    apply obs
+    intro v hv
+    apply site.1.1
+    obtain ⟨pair, member, rfl⟩ := List.mem_map.mp slot
+    exact List.mem_append_left _ (List.mem_append_right _
+      (List.mem_flatMap.mpr ⟨pair, member, hv⟩))
+  rw [outer.links_iff _ _ _ ab, outer.links_iff _ _ _ (ab.trans bc), obs outer _ _ fixed]
+  change (_ = mid.observe (ρ.under call.id).tVal) ↔
+    (_ = inner.observe (γ.under (p ++ "_" ++ owner.id)).tVal)
+  rw [bound, r.locals owner mem, (mid.links_iff _ _ _ bc).mp link]
+  rfl
+
+#print axioms Renaming.forward_link
+
 /-- The specialized call carries the same SSA bindings. Its property pins
     have moved into the definition. -/
 structure Specialization (ctx : BlockContext) (call bare : IRNode)
     (d out : CompositeDef) (k : Nat) : Prop where
-  checked : specializeProperties call d = .ok out
+  checked : specializeProperties call d (ctx.plug [call]).boundary.properties = .ok out
   decl : bare.schema = (deriveComposite out k).schema
   original : Leaf call
   specialized : Leaf bare
@@ -21,7 +52,7 @@ structure Specialization (ctx : BlockContext) (call bare : IRNode)
   results : call.schema.results = bare.schema.results
   ins : call.operandVals = bare.operandVals
   outs : call.resultVals = bare.resultVals
-  closed : bare.schema.properties = []
+  unpinned : propertyPins bare = .empty
   frame : ctx.frame [call] = ctx.frame [bare]
   visible : (ctx.plug [call]).extVars = (ctx.plug [bare]).extVars
   before : (propertyInstance call).ApartFrom out.extVars bare.id (ctx.useFrame bare)
@@ -33,9 +64,13 @@ private theorem Specialization.pins (s : Specialization ctx call bare d out k) :
     call.attachment [] =
       (bare.attachment []).append ((propertyPins call).prefixVars bare.id) := by
   rw [s.original.binding, s.specialized.binding]
-  simp [s.name, s.operands, s.results, s.ins, s.outs, s.closed, Formula.append, propertyPins,
-    Formula.prefixVars, bindNodeProps, PropertySlot.pins, PropertySlot.pending, List.map_map,
-    Function.comp_def, Constraint.prefixVars, TermConstraint.prefixVars]
+  have pins (n : IRNode) : bindNodeProps n = ((propertyPins n).prefixVars n.id).core := by
+    simp [bindNodeProps, propertyPins, PropertySlot.pins, Formula.prefixVars, List.map_map,
+      Function.comp_def, Constraint.prefixVars, TermConstraint.prefixVars]
+  have hooks (n : IRNode) : PropertySlot.pending n.schema.properties n.propTerms n.propTypes =
+      (propertyPins n).opaques := rfl
+  simp only [pins, hooks, s.name, s.operands, s.results, s.ins, s.outs, s.unpinned,
+    Formula.append, Formula.empty, Formula.prefixVars, List.map_nil, List.append_nil, List.nil_append]
 
 private theorem splitUse (ctx : BlockContext) (n : IRNode) (e : ExtVars) :
     (compositeInlinedFormula (ctx.plug [n])).ExtEquiv e
