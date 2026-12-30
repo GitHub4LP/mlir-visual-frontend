@@ -5,6 +5,7 @@ import Essence.Tau
 import Essence.Dominance
 import Essence.Unify
 import Essence.MetaTheory
+import Essence.Composition
 import Essence.Query
 import Essence.Interface
 import Essence.Affine

@@ -1,4 +1,5 @@
 import Essence.Unify
+import Essence.Composition.Bindings
 
 /-! Boundary observations and witnesses for implication between complete formulas.
     Search proposes a substitution. The caller must check the resulting obligations. -/
@@ -211,11 +212,6 @@ def localWitness (t : BoundaryContract) (known : Constraint → Bool) : Bool :=
   let fixed := t.terms ++ t.ranges ++ (t.formula.core.filter known).flatMap deps
   fixed.all (fun v => !vars.contains v) && Concrete.hasModel [] rest
 
-private def overlay (vars : ExtVars) (base other : Env) : Env :=
-  { tVal := fun v => if vars.tVars.contains v then other.tVal v else base.tVal v
-    iVal := fun v => if vars.iVars.contains v then other.iVal v else base.iVal v
-    rVal := fun v => if vars.rVars.contains v then other.rVal v else base.rVal v }
-
 /-- Only observed terms and ranges may be shared with the host. Integers
     are internal to a boundary contract. Test each sort independently. -/
 def Hygienic (b : BoundaryContract) (frame : Formula) (ts rs : List VarId) : Prop :=
@@ -234,26 +230,15 @@ theorem Hygienic.join {b : BoundaryContract} {g : Formula} {ts rs : List VarId} 
     ∃ τ, Env.agreeOn ts [] rs δ τ ∧ Env.agreeOnExt g.support δ τ ∧
       Env.agreeOnExt b.formula.support σ τ := by
   obtain ⟨terms, ints, ranges⟩ := fresh
-  let τ := overlay b.formula.support δ σ
-  have keepT (v) (hv : v ∈ g.support.tVars ++ ts) : δ.tVal v = τ.tVal v := by
-    by_cases hv' : v ∈ b.formula.support.tVars
-    · simpa [τ, overlay, hv'] using sameT v (terms v hv' hv)
-    · simp [τ, overlay, hv']
-  have keepR (v) (hv : v ∈ g.support.rVars ++ rs) : δ.rVal v = τ.rVal v := by
-    by_cases hv' : v ∈ b.formula.support.rVars
-    · simpa [τ, overlay, hv'] using sameR v (ranges v hv' hv)
-    · simp [τ, overlay, hv']
-  have keep : Env.agreeOnExt g.support δ τ := by
-    refine ⟨fun v hv => keepT v (List.mem_append_left _ hv), ?_, fun v hv => keepR v (List.mem_append_left _ hv)⟩
-    intro v hv
-    have disj : v ∉ b.formula.support.iVars := fun h' => ints v h' hv
-    simp [τ, overlay, disj]
-  have take : Env.agreeOnExt b.formula.support σ τ := by
-    constructor
-    · intro v hv; simp [τ, overlay, hv]
-    constructor <;> intro v hv <;> simp [τ, overlay, hv]
-  exact ⟨τ, ⟨fun v hv => keepT v (List.mem_append_right _ hv), by simp,
-    fun v hv => keepR v (List.mem_append_right _ hv)⟩, keep, take⟩
+  let host := g.support.append ⟨ts, [], rs⟩
+  have agree : Env.agreeOnExt (b.formula.support.shared host) σ δ := by
+    simp only [host, ExtVars.shared, ExtVars.append, Env.agreeOnExt, Env.agreeOn,
+      List.mem_filter, List.contains_iff_mem, List.append_nil]
+    exact ⟨fun v h => (sameT v (terms v h.1 h.2)).symm,
+      fun v h => (ints v h.1 h.2).elim, fun v h => (sameR v (ranges v h.1 h.2)).symm⟩
+  obtain ⟨τ, take, keep⟩ := Env.join_iff.mpr agree
+  obtain ⟨frame, ports⟩ := Env.agreeOnExt_append.mp keep
+  exact ⟨τ, ports, frame, take⟩
 
 /-- Attach a second formula at a shared interface. Each side supplies its own
     witness. Only variables on the interface may connect the target witnesses. -/
@@ -462,30 +447,30 @@ theorem localWitness_sound (t : BoundaryContract) (known : Constraint → Bool)
   let vars := rest.flatMap deps
   simp only [localWitness, Bool.and_eq_true, List.all_eq_true, Bool.not_eq_true'] at h
   obtain ⟨τ, _, hs⟩ := Concrete.hasModel_sound _ _ h.2
-  let σ := overlay ⟨vars, vars, vars⟩ ρ τ
+  let σ := Env.overlay ⟨vars, vars, vars⟩ ρ τ
   refine ⟨σ, ?_, ?_⟩
   · unfold observe
     congr 1
     · apply List.map_congr_left
       intro x hx
       have hno : vars.contains x = false := h.1 x (by simp [hx])
-      simp only [σ, overlay, hno, Bool.false_eq_true, ↓reduceIte]
+      simp only [σ, Env.overlay, hno, Bool.false_eq_true, ↓reduceIte]
     · apply List.map_congr_left
       intro x hx
       have hno : vars.contains x = false := h.1 x (by simp [hx])
-      simp only [σ, overlay, hno, Bool.false_eq_true, ↓reduceIte]
+      simp only [σ, Env.overlay, hno, Bool.false_eq_true, ↓reduceIte]
   · intro c hc
     by_cases good : known c
     · have hmem := List.mem_filter.mpr ⟨hc, good⟩
       have disj (v) (hv : v ∈ deps c) : vars.contains v = false :=
         h.1 v (List.mem_append_right _ (List.mem_flatMap.mpr ⟨c, hmem, hv⟩))
       apply (satConstraint_congr (ρ₁ := ρ) c ?_ ?_ ?_).mp (hk c hmem)
-      all_goals intro v hv; simp only [σ, overlay, disj v (by simp [deps, hv]), Bool.false_eq_true, ↓reduceIte]
+      all_goals intro v hv; simp only [σ, Env.overlay, disj v (by simp [deps, hv]), Bool.false_eq_true, ↓reduceIte]
     · have hm : c ∈ rest := List.mem_filter.mpr ⟨hc, by simp [good]⟩
       have localVar (v) (hv : v ∈ deps c) : vars.contains v = true :=
         List.contains_iff_mem.mpr (List.mem_flatMap.mpr ⟨c, hm, hv⟩)
       apply (satConstraint_congr (ρ₁ := τ) c ?_ ?_ ?_).mp (hs c hm)
-      all_goals intro v hv; simp only [σ, overlay, localVar v (by simp [deps, hv]), ↓reduceIte]
+      all_goals intro v hv; simp only [σ, Env.overlay, localVar v (by simp [deps, hv]), ↓reduceIte]
 
 def CoreEntails (a b : BoundaryContract) : Prop :=
   ∀ ρ, satCore ρ a.formula.core → ∃ σ, a.observe ρ = b.observe σ ∧ satCore σ b.formula.core
