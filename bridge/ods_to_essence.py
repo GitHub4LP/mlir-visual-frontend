@@ -25,7 +25,7 @@ import eudsl_tblgen as et
 
 if __package__:
     from .element_layout import BUILTINS, ElementLayout, extend_layouts
-    from .type_predicates import TypePredicates, def_list as _get_def_list
+    from .type_predicates import TypePredicates, attribute_type, def_list as _get_def_list
     from .term_json import (
         tc_any, tc_eq_const, tc_base, tc_param, tc_var, tc_all_of,
         tc_any_of, tc_list_of, tc_int_val, ie_const, ie_var, term_atom,
@@ -35,7 +35,7 @@ if __package__:
     )
 else:
     from element_layout import BUILTINS, ElementLayout, extend_layouts
-    from type_predicates import TypePredicates, def_list as _get_def_list
+    from type_predicates import TypePredicates, attribute_type, def_list as _get_def_list
     from term_json import (
         tc_any, tc_eq_const, tc_base, tc_param, tc_var, tc_all_of,
         tc_any_of, tc_list_of, tc_int_val, ie_const, ie_var, term_atom,
@@ -370,7 +370,10 @@ def _source_slots(rec: et.Record) -> Dict[str, list]:
                 d = d.get_value("constraint").get_value().get_def()
             if field == "arguments" and (d.is_sub_class_of("Attr") or d.is_sub_class_of("Property")):
                 required = not (_get_bit(d, "isOptional") or _get_str(d, "defaultValue"))
-                slots["properties"].append(dict(name=name, required=required, termVar=f"prop:{name}"))
+                slot = dict(name=name, required=required, termVar=f"prop:{name}")
+                if required and attribute_type(d) is not None:
+                    slot["typeVar"] = f"attr_type:{name}"
+                slots["properties"].append(slot)
                 continue
             name = name or f"{stem}{len(slots[group])}"
             mode = "optional" if d.is_sub_class_of("Optional") else "single"
@@ -514,7 +517,22 @@ def operator_to_essence_schema(
             "termVar": pvar,
         })
         slot_elem_var[aname] = pvar
-        all_term_vars.append(pvar)
+        deps = [pvar]
+        field = attribute_type(attr.get_def()) if properties[-1]["required"] and not native else None
+        if field is not None:
+            domain, identity = field
+            tv = f"attr_type:{aname}"
+            properties[-1]["typeVar"] = tv
+            deps.append(tv)
+            target = {"slot": ["propertyType", len(properties) - 1]}
+            if identity:
+                selections[pvar] = target
+            if domain:
+                test, exact = predicates.translate(domain)
+                attr_exact = attr_exact and exact
+                if test["kind"] != "any":
+                    core.append(dict(kind="each", select=[target], constraint=test))
+        all_term_vars.extend(deps)
         if atc.get("kind") != "any":
             core.append({"kind": "termSat", "var": pvar, "constraint": atc})
         # A C++ default expression is evidence to retain, not a literal MLIR term.
@@ -523,7 +541,7 @@ def operator_to_essence_schema(
             suffix = f":default={default}" if default else ""
             opaques.append({
                 "id": f"{tag}:{full_name}:{aname}:{definition}{suffix}",
-                "termDeps": [pvar],
+                "termDeps": deps,
                 "intDeps": [],
                 "rangeDeps": [],
             })
@@ -697,8 +715,7 @@ def operator_to_essence_schema(
             # PredOpTrait: AllTypesMatch / AllElementTypesMatch / AllShapesMatch / AllRanksMatch / TypesMatchWith / generic PredOpTrait
             if tr.is_sub_class_of("PredOpTrait"):
                 pred_idx += 1
-                # Named SSA expressions select individual bindings. A property
-                # payload does not in general carry its declared storage type.
+                # Only a getter that retains the typed attribute exposes its type here.
                 if tr.is_sub_class_of("AllTypesMatch") or tr.is_sub_class_of("AllElementTypesMatch"):
                     vals = _get_str_list(tr, "values")
                     selected = [selections[v] for name in vals if (v := slot_elem_var.get(name)) in selections]

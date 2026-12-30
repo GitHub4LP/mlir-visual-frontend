@@ -1,6 +1,7 @@
 import Lean.Data.Json
 import Essence.Term
 import Essence.Json.Selection
+import Essence.Constraints.Sources
 import Essence.IR
 import Essence.Unify
 import Essence.Query
@@ -381,7 +382,8 @@ instance : ToJson PropertySlot where
     [ ("name", toJson s.name)
     , ("required", toJson s.required)
     , ("defaultVal", optJson s.defaultVal)
-    , ("termVar", toJson s.termVar) ]
+    , ("termVar", toJson s.termVar)
+    , ("typeVar", optJson s.typeVar?) ]
 
 instance : FromJson PropertySlot where
   fromJson? j := do
@@ -389,7 +391,8 @@ instance : FromJson PropertySlot where
       { name       := ← j.getObjValAs? String "name"
         required   := ← getOpt j "required" true
         defaultVal := ← getOptOption j "defaultVal"
-        termVar    := ← j.getObjValAs? String "termVar" }
+        termVar    := ← j.getObjValAs? String "termVar"
+        typeVar?   := ← getOptOption j "typeVar" }
 
 instance : ToJson RegionSlot where
   toJson s := mkObj
@@ -1123,6 +1126,11 @@ instance : ToJson DerivedComposite where
     , ("wfDiagnostics", toJson d.wfDiagnostics)
     , ("environmentChecks", checksJson d.environmentChecks)
     , ("portDomains", toJson d.portDomains)
+    , ("resultTypeSources", toJson (d.schema.results.map fun slot =>
+        match d.schema.source? d.schema.inputTerms slot with
+        | some (.inl t) => mkObj [("term", toJson t)]
+        | some (.inr v) => mkObj [("var", toJson v)]
+        | none => Json.null))
     , ("interPortEqs", toJson d.interPortEqs)
     , ("intBounds", toJson d.intBounds)
     , ("intOrders", toJson d.intOrders)

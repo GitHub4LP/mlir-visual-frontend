@@ -1013,8 +1013,8 @@ def deriveComposite (c : CompositeDef) (rounds : Nat := 8) : DerivedComposite :=
     slot.elemVar?.map fun v => ⟨slot.name, v, lookupPortDomain canon.formula.core v⟩
   let resProjs := c.boundary.results.filterMap fun (slot, _) =>
     slot.elemVar?.map fun v => ⟨slot.name, v, lookupPortDomain canon.formula.core v⟩
-  let propProjs := c.boundary.properties.map fun (pslot, _) =>
-    ⟨pslot.name, pslot.termVar, lookupPortDomain canon.formula.core pslot.termVar⟩
+  let propProjs := c.boundary.properties.flatMap fun (pslot, _) =>
+    pslot.variables.map fun v => ⟨pslot.name, v, lookupPortDomain canon.formula.core v⟩
   let derivedSchema : OpSchema :=
     { dialect    := c.dialect
       name       := c.name

@@ -20,8 +20,9 @@ theorem Leaf.binding (h : Leaf n) :
     n.attachment [] = ⟨((n.schema.operands.zip n.operandVals).foldl
       (fun acc (s, vs) => acc ++ bindPortSlot n.id s vs) []) ++
       ((n.schema.results.zip n.resultVals).foldl
-      (fun acc (s, vs) => acc ++ bindPortSlot n.id s vs) []) ++ bindNodeProps n, []⟩ := by
-  simp [IRNode.attachment, IRNode.bindingFormula, bindNodeSymUses, pendingFlow,
+      (fun acc (s, vs) => acc ++ bindPortSlot n.id s vs) []) ++ bindNodeProps n,
+       (PropertySlot.pending n.schema.properties n.propTerms n.propTypes).map (OpaquePred.prefixVars n.id)⟩ := by
+  simp [IRNode.attachment, IRNode.bindingFormula, bindNodeSymUses, pendingBindings,
     bindNodeRegionBranches, bindNodeSuccessors, fixedRegions, fixedSuccessors,
     h.regions, h.successors, h.regionSlots, h.successorSlots, h.flow, h.uses,
     regionsFormula, Formula.empty, Formula.append]
@@ -71,10 +72,7 @@ private theorem props (priv : ρ.under (p ++ "_" ++ n.id) = η.under n.id) :
     satCore ρ (bindNodeProps (rename m p n)) ↔ satCore η (bindNodeProps n) := by
   have t (v) : ρ.tVal (nsVar (p ++ "_" ++ n.id) v) = η.tVal (nsVar n.id v) :=
     congrArg (fun e => e.tVal v) priv
-  simp only [bindNodeProps, rename, satCore, List.forall_mem_filterMap]
-  apply forall_congr' fun s => forall_congr' fun _ => ?_
-  split <;> try split
-  all_goals simp [satConstraint, satTermC, t]
+  simp only [bindNodeProps, PropertySlot.pins_iff, rename, t]
 
 /-- The two namespaces in the generated formula correspond to different maps.
     SSA may be many-to-one. The private node prefix is always injective. -/
@@ -99,7 +97,7 @@ private theorem successors (priv : ρ.under (p ++ "_" ++ n.id) = η.under n.id)
 private theorem flow (flat : FlatNode n) (priv : ρ.under (p ++ "_" ++ n.id) = η.under n.id)
     (o : ExtOracle) :
     (satCore ρ (bindNodeRegionBranches (rename m p n)) ↔ satCore η (bindNodeRegionBranches n)) ∧
-    evalOpaques o ρ (pendingFlow (rename m p n)) = evalOpaques o η (pendingFlow n) := by
+    evalOpaques o ρ (pendingBindings (rename m p n)) = evalOpaques o η (pendingBindings n) := by
   have g (v) : ρ.rVal (nsVar (p ++ "_" ++ n.id) v) = η.rVal (nsVar n.id v) :=
     congrArg (fun e => e.rVal v) priv
   constructor
@@ -110,9 +108,10 @@ private theorem flow (flat : FlatNode n) (priv : ρ.under (p ++ "_" ++ n.id) = �
   · have eq : fixedSuccessors (rename m p n) = fixedSuccessors n := by simp [fixedSuccessors, rename]
     have reg : fixedRegions (rename m p n) = fixedRegions n := by
       simp [fixedRegions, rename, flat.regions, remapRegionsHygienic]
-    simp only [pendingFlow, eq, reg, show (rename m p n).schema = n.schema from rfl,
+    simp only [pendingBindings, eq, reg, show (rename m p n).schema = n.schema from rfl,
       show (rename m p n).id = p ++ "_" ++ n.id from rfl]
     rw [evalOpaques_prefix, evalOpaques_prefix, priv]
+    rfl
 
 theorem Renaming.flat_formula (h : Renaming m p ns ρ η) (flat : ∀ n ∈ ns, FlatNode n) (o : ExtOracle) :
     let src := nodesFormula ns
@@ -142,7 +141,7 @@ theorem Renaming.flat_formula (h : Renaming m p ns ρ η) (flat : ∀ n ∈ ns, 
       show (rename m p n).schema = n.schema from rfl, a.1, a.2, b.1, b.2,
       flat.1.children, flat.1.regions, regionsFormula]
     simp only [Formula.Accepts, Formula.Rejects, bound,
-      show ∀ x : IRNode, (x.bindingFormula []).opaques = pendingFlow x from fun _ => rfl,
+      show ∀ x : IRNode, (x.bindingFormula []).opaques = pendingBindings x from fun _ => rfl,
       hooks, Formula.empty, evalOpaques, show satCore ρ [] ↔ satCore η [] by simp [satCore],
       iff_self, and_self]
 

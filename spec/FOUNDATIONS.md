@@ -96,7 +96,7 @@ T_{H ∘ F}(Q) = T_F(T_H(Q))
 
 The last identity follows since the union lies in `Q` iff each contributing set does. It permits regrouping under the same choice policy. Exclusion from `E` can reflect uncertainty. An accepted choice rejected by the consumer witnesses failure.
 
-**When can a producer commit early?** Early commitment preserves the certified domain for all jointly solved consumers [exactly when](../essence/Essence/Composition/Choice.lean) each input with an accepted output has only that output in `P`. A consumer requiring the accepted tuple distinguishes any alternative. The [inference proof](../essence/Essence/Composition/Inference.lean) establishes this condition for the tuple of result types reported as inferable from operand types by `deriveComposite`. The consumer sees only that tuple at a fixed oracle.
+**When can a producer commit early?** Early commitment preserves the certified domain for all jointly solved consumers [exactly when](../essence/Essence/Composition/Choice.lean) each input with an accepted output has only that output in `P`. A consumer requiring the accepted tuple distinguishes any alternative. The [inference proof](../essence/Essence/Composition/Inference.lean) establishes this condition for the tuple of result types reported as inferable from operand types by `deriveComposite`. The consumer sees only that tuple at a fixed oracle. [`resultTypeSources`](../essence/Essence/Constraints/Sources.lean) also identifies results determined by required property fields. Committing them requires fixing those inputs too.
 
 **Limited information.** Let `X` contain all covered cases indistinguishable to a [builder][builders]. Assume `X ≠ ∅`. Include every choice committed now, even private types. One choice works across `X` if `⋂ₓ A(x) ≠ ∅`. It is impossible if `⋂ₓ P(x) = ∅`. With per-case feasibility, agreement across `⋃ₓ P(x)` proves [determination][determined] of the field in question.
 
@@ -157,7 +157,7 @@ A check `r` is redundant in `K ∧ r` iff `D(K) ⊆ D(r)` for `D ∈ {A,P}` on t
 
 The [documented implication][traits] from type to shape needs stronger premises. [Generated inference][gen] and [interface verification][inference] can add obligations.
 
-For [`AllTypesMatch`][same] with result `i8`, MLIR accepts `7 : i8` and rejects `7 : i16`. The [bridge][attr_store] stores the type separately. [Binding][bind] exposes only the payload. No fixed oracle can distinguish the [identical arguments][args] of the [residual check][attr_check]. In diagnostic inputs, exposing both `a` and `y = a` enabled type recovery and conflict detection. MLIR verified the emitted IR while Lean's verdict stayed unknown. A [public property][delegate] enabled inference but [expansion][expand] remained unresolved.
+For [`AllTypesMatch`][same] with result `i8`, [MLIR and Lean](../bridge/test_property.py) distinguish `7 : i8` from `7 : i16`. A payload alone loses this distinction. [A typed property](../essence/Essence/Property.lean) exposes `termVar` and `typeVar` separately through delegation. Select the latter only when the getter preserves the typed attribute. Missing type evidence for a supplied payload leaves a pending check. [Expansion][expand] of property-bearing calls remains open.
 
 ## When is a claim closed?
 
@@ -172,7 +172,7 @@ A new observation can be derived from existing information if it agrees on all c
 [builders]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/DefiningDialects/Operations.md#builder-methods
 [replace]: https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/IR/PatternMatch.h
 [flow]: https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/Interfaces/ControlFlowInterfaces.td
-[projection]: ../essence/Essence/IR.lean#L1340-L1353
+[projection]: ../essence/Essence/IR.lean#L1334-L1347
 [resources]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/Rationale/SideEffectsAndSpeculation.md#resource-hierarchy-and-scope
 [alias]: https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/Analysis/AliasAnalysis.h
 [scope]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/LangRef.md#value-scoping
@@ -181,28 +181,23 @@ A new observation can be derived from existing information if it agrees on all c
 [origins]: https://github.com/llvm/llvm-project/blob/main/mlir/lib/Interfaces/ControlFlowInterfaces.cpp
 [calls]: https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/Interfaces/CallInterfaces.td
 [returns]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/LangRef.md#control-flow-and-ssacfg-regions
-[rows]: ../essence/Essence/IR.lean#L1243-L1251
+[rows]: ../essence/Essence/IR.lean#L1237-L1245
 [attr]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/LangRef.md#attributes
 [lift]: ../essence/Essence/Morphism/Nesting.lean#L126-L144
 [inspect]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/DefiningDialects/Operations.md#custom-verifier-code
-[families]: ../essence/Essence/IR.lean#L379-L388
+[families]: ../essence/Essence/IR.lean#L373-L382
 [types]: https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/IR/CommonTypeConstraints.td
-[facts]: ../essence/Essence/IR.lean#L337-L377
+[facts]: ../essence/Essence/IR.lean#L331-L371
 [lookup]: ../essence/Essence/Environment.lean#L74-L103
 [compatibility]: https://github.com/llvm/llvm-project/blob/main/mlir/lib/IR/TypeUtilities.cpp
 [gen]: https://github.com/llvm/llvm-project/blob/main/mlir/lib/TableGen/Operator.cpp
-[first]: ../bridge/ods_to_essence.py#L985-L990
-[eq]: ../bridge/ods_to_essence.py#L1034-L1041
+[first]: ../bridge/ods_to_essence.py#L1002-L1007
+[eq]: ../bridge/ods_to_essence.py#L1051-L1058
 [principal]: ../essence/Essence/MetaTheory.lean#L44-L68
 [determined]: ../essence/Essence/MetaTheory.lean#L628-L638
 [typed]: https://github.com/llvm/llvm-project/blob/main/mlir/tools/mlir-tblgen/OpDefinitionsGen.cpp
 [choice]: ../essence/Essence/Unify/Canonical.lean#L813-L826
 [same]: https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/IR/OpBase.td
-[attr_store]: ../bridge/mlir_ir_bridge.py#L647-L664
-[bind]: ../essence/Essence/IR.lean#L1764-L1772
-[attr_check]: ../bridge/ods_to_essence.py#L700-L711
-[args]: ../bridge/ods_to_essence.py#L890-L897
-[delegate]: ../essence/Essence/IR.lean#L1957-L1965
 [expand]: ../essence/Essence/Morphism/Inline.lean#L48-L56
 [ir]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/LangRef.md#high-level-structure
 [regions]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/LangRef.md#regions

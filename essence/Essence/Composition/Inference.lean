@@ -1,4 +1,5 @@
 import Essence.Composition.Choice
+import Essence.Constraints.Sources
 import Essence.Composition.Formula
 
 /-! When an inferred tuple can be fixed before checking its consumers. -/
@@ -18,6 +19,18 @@ theorem Formula.commit_of_determined (f : Formula) (o : ExtOracle) (x y : ExtVar
   rintro _ _ _ ⟨ρ, ok, a, rfl⟩ ⟨σ, possible, b, rfl⟩
   have core : satCore σ f.core := Classical.byContradiction fun h => possible (.inl h)
   exact ExtVars.read_eq.mpr (determined ρ σ ok.1 core (ExtVars.read_eq.mp (a.trans b.symm)))
+
+/-- A caller may commit the determined subtuple after fixing the specified
+    inputs. This includes property fields when the caller observes them. -/
+theorem OpSchema.commit_inferredTerms (s : OpSchema) (o : ExtOracle) (known : List VarId)
+    {Z : Type*} (g : Joint ExtVars.Values Z) :
+    let f := s.formula.joint o ⟨known, [], []⟩ ⟨s.inferredTerms known, [], []⟩
+    f.commit.comp g.commit = (f.comp g).commit := by
+  apply Formula.commit_of_determined
+  exact fun ρ σ hρ hσ agree =>
+    ⟨s.inferredTerms_determined known ρ σ hρ hσ agree.1, by simp, by simp⟩
+
+#print axioms OpSchema.commit_inferredTerms
 
 /-- Observe precisely the result type variables selected by the inference report. -/
 def OpSchema.inferenceJoint (s : OpSchema) (o : ExtOracle) : Joint ExtVars.Values ExtVars.Values :=

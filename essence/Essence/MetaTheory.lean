@@ -226,9 +226,9 @@ theorem principal_portDomains_sound (c : CompositeDef) (rounds : Nat := 8)
         rw [hev] at hmap; simp only [Option.map_some, Option.some.injEq] at hmap
         subst hmap
         exact lookupPortDomain_sound ρ _ v hsat
-  · simp only [List.mem_map] at h3
-    rcases h3 with ⟨⟨pslot, _⟩, _, rfl⟩
-    exact lookupPortDomain_sound ρ _ pslot.termVar hsat
+  · simp only [List.mem_flatMap, List.mem_map] at h3
+    rcases h3 with ⟨⟨_, _⟩, _, v, _, rfl⟩
+    exact lookupPortDomain_sound ρ _ v hsat
 
 /-- **Theorem 2c (Inter-Port Equality Soundness)**:
     Every projected inter-port equality holds on every model of the derived

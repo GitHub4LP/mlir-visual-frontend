@@ -177,7 +177,7 @@ private theorem checked (c : CompositeDef) (strict : Bool) :
 private theorem pending_subst (σ : SSAMap) (r : IRRegion) : regionHasOpaques (substValsRegion σ r) = regionHasOpaques r := by
   rw [regionHasOpaques, regionHasOpaques, substValsRegion, blocks, List.any_map]
   have eq (n : IRNode) : (node σ n).hasPendingChecks = n.hasPendingChecks :=
-    IRNode.hasPendingChecks_congr rfl rfl rfl (by simp [node, listRegions]) (by simp [node, SuccessorArgs.map, Function.comp_def, List.map_map])
+    IRNode.hasPendingChecks_congr rfl rfl rfl rfl rfl (by simp [node, listRegions]) (by simp [node, SuccessorArgs.map, Function.comp_def, List.map_map])
   rw [Bool.eq_iff_iff]
   simp only [Function.comp_def, block, nodes, List.any_map, eq, List.any_eq_true, Bool.or_eq_true]
   apply exists_congr; intro b

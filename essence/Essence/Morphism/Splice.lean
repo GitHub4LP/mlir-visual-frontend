@@ -202,8 +202,8 @@ theorem ValueBoundary.attach {k} (h : ValueBoundary d)
   obtain ⟨leaf, props⟩ := h.call decl reg succ
   rw [List.forall_mem_append] at fits
   rw [leaf.binding]
-  refine ⟨?_, rfl⟩
-  simp only [ops, res, bindNodeProps, props, List.filterMap_nil, List.append_nil,
+  refine ⟨?_, by simp [props, PropertySlot.pending, evalOpaques]⟩
+  simp only [ops, res, bindNodeProps, PropertySlot.pins, props, List.flatMap_nil, List.map_nil, List.append_nil,
     satCore_append, satCore_foldBindings]
   exact ⟨⟨by simp [satCore], site names bound.2.1 fits.1⟩, by simp [satCore], site names bound.2.2 fits.2⟩
 

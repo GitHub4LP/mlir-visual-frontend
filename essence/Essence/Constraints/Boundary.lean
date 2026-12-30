@@ -104,7 +104,7 @@ structure BoundaryContract where
     sides of a refinement, including when uses are reordered or removed. -/
 def OpSchema.contractOn (s : OpSchema) (uses : List SymbolUseSpec)
     (ports : List PortSlot := s.operands ++ s.results) : BoundaryContract :=
-  { terms := ports.filterMap (·.elemVar?) ++ s.properties.map (·.termVar) ++
+  { terms := ports.filterMap (·.elemVar?) ++ s.properties.flatMap (·.variables) ++
       uses.filterMap (·.sigVar?)
     ranges := ports.map (·.rangeVar) ++ s.regions.flatMap (fun r => [r.entryArgRange, r.yieldedRange]) ++
       s.successors.map (·.argRange)

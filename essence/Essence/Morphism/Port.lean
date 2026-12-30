@@ -165,7 +165,7 @@ private theorem binding (h : satCore ρ (equalities σ)) (n : IRNode) (s : List 
   · intro o
     have regs : fixedRegions (node σ n) = fixedRegions n := by simp [node, fixedRegions, listRegions]
     have succ : fixedSuccessors (node σ n) = fixedSuccessors n := by simp [node, fixedSuccessors]
-    simp only [IRNode.bindingFormula, pendingFlow, regs, succ]
+    simp only [IRNode.bindingFormula, pendingBindings, regs, succ]
     rfl
 
 private theorem forwarding (h : satCore ρ (equalities σ)) (r : IRRegion) :

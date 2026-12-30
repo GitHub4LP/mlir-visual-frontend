@@ -2,6 +2,7 @@ module
 
 public import Batteries.Data.List.Lemmas
 public import Essence.Term
+public import Essence.Property
 public import Essence.Verdict
 public import Essence.Environment
 
@@ -64,13 +65,6 @@ structure PortSlot where
   variadicity : PortVariadicity := .single
   rangeVar    : VarId
   elemVar?    : Option VarId := none   -- convenience single-element TermVar when variadicity = single
-  deriving DecidableEq, Repr
-
-structure PropertySlot where
-  name       : String
-  required   : Bool := true
-  defaultVal : Option Term := none
-  termVar    : VarId
   deriving DecidableEq, Repr
 
 structure RegionSlot where
@@ -1761,15 +1755,8 @@ def bindPortSlot (pfx : String) (slot : PortSlot) (vals : List ValueId) : List C
     | _, _           => []
   bindValues (nsVar pfx slot.rangeVar) vals ++ singleC
 
-/-- Bind concrete `PropertySlot` terms into node constraints (L2). -/
 def bindNodeProps (n : IRNode) : List Constraint :=
-  n.schema.properties.filterMap fun pslot =>
-    match n.propTerms.find? (fun kv => kv.1 == pslot.name) with
-    | some (_, some t) => some (.termSat (nsVar n.id pslot.termVar) (.eqConst t))
-    | _ =>
-        match pslot.defaultVal with
-        | some dt => some (.termSat (nsVar n.id pslot.termVar) (.eqConst dt))
-        | none    => none
+  PropertySlot.pins n.schema.properties n.propTerms n.propTypes (nsVar n.id)
 
 def fixedRegions (n : IRNode) : Bool :=
   n.schema.regions.length == n.regions.length && n.schema.regions.all (·.variadicity == .single)
@@ -1792,7 +1779,7 @@ def bindNodeRegionBranches (n : IRNode) : List Constraint :=
     entry ++ exits.flatMap (bindValues (nsVar n.id slot.yieldedRange))
   regions ++ edges
 
-def pendingFlow (n : IRNode) : List OpaquePred :=
+def pendingBindings (n : IRNode) : List OpaquePred :=
   let compat := n.schema.mechanisms.flow.regionBranches.filterMap fun e =>
     if e.compatMode == .exact then none else
       some (OpaquePred.mk "flow.compatShape" [] [] [e.srcRangeVar, e.dstRangeVar])
@@ -1801,7 +1788,8 @@ def pendingFlow (n : IRNode) : List OpaquePred :=
       (n.schema.regions.flatMap fun r => [r.entryArgRange, r.yieldedRange])]
   let successors := if fixedSuccessors n then [] else
     [OpaquePred.mk "flow.successorGroups" [] [] (n.schema.successors.map fun s => s.argRange)]
-  (compat ++ regions ++ successors).map (OpaquePred.prefixVars n.id)
+  let properties := PropertySlot.pending n.schema.properties n.propTerms n.propTypes
+  (compat ++ regions ++ successors ++ properties).map (OpaquePred.prefixVars n.id)
 
 /-- Constraints contributed by the actual bindings, separate from the reusable schema. -/
 def IRNode.bindingFormula (n : IRNode) (scope : List String) : Formula :=
@@ -1812,7 +1800,7 @@ def IRNode.bindingFormula (n : IRNode) (scope : List String) : Formula :=
   let propCs := bindNodeProps n
   let rbCs := bindNodeRegionBranches n ++ bindNodeSuccessors n
   let symUseCs := bindNodeSymUses n scope
-  ⟨opCs ++ resCs ++ propCs ++ rbCs ++ symUseCs, pendingFlow n⟩
+  ⟨opCs ++ resCs ++ propCs ++ rbCs ++ symUseCs, pendingBindings n⟩
 
 /-- Outside the child formulas, region substitution can affect the parent's
     constraints only through grouping, entry arguments and exit values. -/
@@ -1820,7 +1808,7 @@ theorem IRNode.bindingFormula_regions (n : IRNode) (s : List String) {xs ys : Li
     (h : xs.map IRRegion.flowBindings = ys.map IRRegion.flowBindings) :
     ({ n with regions := xs } : IRNode).bindingFormula s = ({ n with regions := ys } : IRNode).bindingFormula s := by
   have len : xs.length = ys.length := by simpa using congrArg List.length h
-  simp only [bindingFormula, bindNodeRegionBranches, pendingFlow, fixedRegions, len, h]
+  simp only [bindingFormula, bindNodeRegionBranches, pendingBindings, fixedRegions, len, h]
   rfl
 
 def forwardingEq (edge : ValueId × ValueId) : Constraint :=
@@ -1957,12 +1945,14 @@ private def resolve (b : CompositeBoundary) (body : IRRegion) : BoundaryDelegati
   let mut d : BoundaryDelegation := {}
   for (slot, target) in b.properties do
     let some (nid, field) := target
-      | d := d.pending s!"property:{slot.name}" [slot.termVar] []; continue
+      | d := d.pending s!"property:{slot.name}" slot.variables []; continue
     let [(n, _)] := nodes.filter (·.1.id == nid)
       | d := d.invalid s!"missing or ambiguous property owner '{nid}'"; continue
     let [p] := n.schema.properties.filter (fun p => p.name == field || p.termVar == field)
       | d := d.invalid s!"missing or ambiguous property '{nid}.{field}'"; continue
-    d := d.link [.termEq slot.termVar (nsVar nid p.termVar)]
+    d := d.link (slot.links p (nsVar nid))
+    if slot.typeVar?.isSome != p.typeVar?.isSome then
+      d := d.pending s!"property-type:{slot.name}" (slot.variables ++ p.variables.map (nsVar nid)) []
   for (slot, i) in b.successors.zipIdx do
     let some (nid, name) := b.successorBindings.lookup i
       | d := d.pending s!"successor:{slot.name}" [] [slot.argRange]; continue
@@ -2053,7 +2043,7 @@ structure ExtVars where
 def CompositeBoundary.extVars (b : CompositeBoundary) : ExtVars :=
   let opT := b.operands.filterMap (fun p => p.1.elemVar?)
   let resT := b.results.filterMap (fun p => p.1.elemVar?)
-  let propT := b.properties.map (fun p => p.1.termVar)
+  let propT := b.properties.flatMap (fun p => p.1.variables)
   let opR := b.operands.map (fun p => p.1.rangeVar)
   let resR := b.results.map (fun p => p.1.rangeVar)
   let regR := b.regions.foldl (fun acc p => acc ++ [p.1.entryArgRange, p.1.yieldedRange]) []
@@ -2511,15 +2501,16 @@ def blockYieldsBoundary (b : IRBlock) (expectedArity : Nat) : Bool :=
   | none => false
 
 def IRNode.hasPendingChecks (n : IRNode) : Bool :=
-  n.signatureDomains?.isSome || !n.schema.formula.opaques.isEmpty || !(pendingFlow n).isEmpty ||
+  n.signatureDomains?.isSome || !n.schema.formula.opaques.isEmpty || !(pendingBindings n).isEmpty ||
     !(n.successors.map (·.2.mode)).all (· == .exact)
 
 theorem IRNode.hasPendingChecks_congr {a b : IRNode} (id : a.id = b.id) (schema : a.schema = b.schema)
+    (terms : a.propTerms = b.propTerms) (types : a.propTypes = b.propTypes)
     (sig : a.signatureDomains? = b.signatureDomains?) (regs : a.regions.length = b.regions.length)
     (succ : a.successors.map (·.2.mode) = b.successors.map (·.2.mode)) :
     a.hasPendingChecks = b.hasPendingChecks := by
   have len : a.successors.length = b.successors.length := by simpa using congrArg List.length succ
-  simp only [hasPendingChecks, pendingFlow, fixedRegions, fixedSuccessors, id, schema, sig, regs, succ, len]
+  simp only [hasPendingChecks, pendingBindings, fixedRegions, fixedSuccessors, id, schema, terms, types, sig, regs, succ, len]
   rfl
 
 /-- Find opaque predicates or unresolved callable signatures, including in nested regions. -/

@@ -640,6 +640,7 @@ class _IRLowerer:
 
         # Separate semantic properties vs discardable attrs (L2)
         prop_names = {p["name"] for p in schema["properties"]}
+        typed = {p["name"] for p in schema["properties"] if p.get("typeVar")}
         prop_terms: List[Dict[str, Any]] = []
         prop_types = []
         discardable: List[Dict[str, Any]] = []
@@ -658,8 +659,10 @@ class _IRLowerer:
                 })
             if k in prop_names:
                 prop_terms.append({"name": k, "term": t})
-                if isinstance(raw_attr, ir.IntegerAttr):
-                    prop_types.append([k, mlir_type_to_term(raw_attr.type)])
+                if isinstance(raw_attr, ir.IntegerAttr) or k in typed:
+                    ty = _downcast_ir(raw_attr.type)
+                    if not isinstance(ty, ir.NoneType):
+                        prop_types.append([k, mlir_type_to_term(ty)])
             else:
                 discardable.append({"name": k, "term": t})
         self._account(nid, "Attrs", sorted(attr_names), sorted(a["name"] for a in prop_terms + discardable))

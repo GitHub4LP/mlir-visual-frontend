@@ -27,6 +27,26 @@ def _literal(rec, name, cls=et.StringInit):
     return value.get_value() if isinstance(value, cls) else None
 
 
+def attribute_type(rec):
+    """Identify a storage type and whether the generated getter preserves it."""
+    if not rec.is_sub_class_of("Attr") or et.Attribute(rec).is_type_attr():
+        return None
+    typed = rec.get_records().get_def("TypedAttrInterface")
+    domain = _ref(rec, "valueType")
+    if domain and domain.get_name() == "NoneType":
+        domain = None
+
+    def implements(d):
+        return typed and (d == typed or any(implements(b) for b in def_list(d, "baseInterfaces")))
+
+    if not (domain or implements(rec)):
+        return None
+    identity = (typed and _literal(rec, "storageType") == _literal(rec, "returnType")
+                and rec.get_value("convertFromStorage").get_value() ==
+                typed.get_value("convertFromStorage").get_value())
+    return domain, identity
+
+
 def _predicate(rec):
     return rec if rec.is_sub_class_of("Pred") else _ref(rec, "predicate")
 

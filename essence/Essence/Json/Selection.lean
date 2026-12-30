@@ -50,10 +50,12 @@ private def selectSlot (decode : Json → Except String TermConstraint) (s : OpS
     let slots := if side == "operand" then s.operands else s.results
     let some p := slots[i]? | throw s!"Missing {side} slot {i}"
     return .port p view
-  | "property" =>
+  | "property" | "propertyType" =>
     let some p := s.properties[i]? | throw s!"Missing property slot {i}"
     unless p.required || p.defaultVal.isSome do throw s!"Property {p.name} can be absent"
-    return .term p.termVar view
+    if side == "property" then return .term p.termVar view
+    let some v := p.typeVar? | throw s!"No type observation on {p.name}"
+    return .term v view
   | _ => throw s!"Unknown selection source: {side}"
 
 def readSchemaCore (decode : Json → Except String TermConstraint)
