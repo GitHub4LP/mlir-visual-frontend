@@ -1,4 +1,5 @@
 import Essence.Term
+import Essence.Constraints.Projection
 import Essence.IR
 import Essence.Verdict
 import Essence.Tau

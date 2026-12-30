@@ -22,6 +22,11 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 import eudsl_tblgen as et
 
+if __package__:
+    from .element_layout import BUILTINS, ElementLayout, extend_layouts
+else:
+    from element_layout import BUILTINS, ElementLayout, extend_layouts
+
 
 # ---------------------------------------------------------------------------
 # Safe TableGen Record / Init helpers (avoid C++ assertions on unset fields)
@@ -210,7 +215,7 @@ _CPRED_TENSOR_SHAPE_ARM_RE = re.compile(
 def _infer_container_kind_from_tc(tc: Dict[str, Any]) -> Optional[str]:
     """Infer uniform container constructor kind (`tensor` | `memref` | `vector`) if all branches match."""
     k = tc.get("kind")
-    if k in ("base", "param") and tc.get("dialect") == "builtin":
+    if k in ("base", "param", "project") and tc.get("dialect") == "builtin":
         name = tc.get("name")
         if name in ("tensor", "memref", "vector"):
             return name
@@ -258,6 +263,7 @@ def _compile_pred_ast(
     cpp_type_map: Optional[Dict[str, Tuple[str, str]]] = None,
     extra_core: Optional[List[Dict[str, Any]]] = None,
     fresh_ctr: Optional[List[int]] = None,
+    layouts: Tuple[ElementLayout, ...] = BUILTINS,
 ) -> Tuple[Dict[str, Any], bool]:
     """Structurally compile a TableGen `Pred` AST (`Or`/`And`/`SubstLeaves`/`Concat`/`CPred`)
     into an Essence `TermConstraint` (plus optional `IntRel` constraints in `extra_core`).
@@ -280,7 +286,7 @@ def _compile_pred_ast(
         children = _get_def_list(pred_rec, "children")
         if not children:
             return tc_any(), False
-        compiled = [_compile_pred_ast(ch, depth + 1, cpp_type_map, extra_core, fresh_ctr) for ch in children]
+        compiled = [_compile_pred_ast(ch, depth + 1, cpp_type_map, extra_core, fresh_ctr, layouts) for ch in children]
         # Tautology: Or<[true, ...]> is exact `any` (e.g., AnyType element predicate)!
         if any(c.get("kind") == "any" and ex for c, ex in compiled):
             return tc_any(), True
@@ -379,11 +385,11 @@ def _compile_pred_ast(
             if ch.is_sub_class_of("Concat") or ch.is_sub_class_of("SubstLeaves"):
                 sub_children = _get_def_list(ch, "children")
                 if sub_children:
-                    e_tc, e_ex = _compile_pred_ast(sub_children[0], depth + 1, cpp_type_map, extra_core, fresh_ctr)
+                    e_tc, e_ex = _compile_pred_ast(sub_children[0], depth + 1, cpp_type_map, extra_core, fresh_ctr, layouts)
                     elem_tc = e_tc
                     all_exact = all_exact and e_ex
                     continue
-            sub_tc, sub_ex = _compile_pred_ast(ch, depth + 1, cpp_type_map, extra_core, fresh_ctr)
+            sub_tc, sub_ex = _compile_pred_ast(ch, depth + 1, cpp_type_map, extra_core, fresh_ctr, layouts)
             all_exact = all_exact and sub_ex
             if sub_tc.get("kind") != "any":
                 extra_tcs.append(sub_tc)
@@ -432,26 +438,18 @@ def _compile_pred_ast(
             )
             vec_dims_tc = dims_tc if dims_tc is not None else tc_any()
 
-            if container_kind == "value_semantics":
-                base_tc = tc_any_of([
-                    tc_param("builtin", "tensor", [shape_tc, el, tc_any()]),
-                    tc_param("builtin", "vector", [vec_dims_tc, tc_any(), el]),
-                ])
-            elif container_kind == "shaped":
-                base_tc = tc_any_of([
-                    tc_param("builtin", "tensor", [shape_tc, el, tc_any()]),
-                    tc_param("builtin", "memref", [shape_tc, el, tc_any(), tc_any()]),
-                    tc_param("builtin", "vector", [vec_dims_tc, tc_any(), el]),
-                ])
-            elif container_kind == "tensor":
-                base_tc = tc_param("builtin", "tensor", [shape_tc, el, tc_any()])
-            elif container_kind == "memref":
-                base_tc = tc_param("builtin", "memref", [shape_tc, el, tc_any(), tc_any()])
-            elif container_kind == "fixed_vector":
-                fixed_flags = tc_list_of(tc_eq_const(term_atom("bool", value=False)))
-                base_tc = tc_param("builtin", "vector", [vec_dims_tc, fixed_flags, el])
+            guards = {"shape": shape_tc, "dims": vec_dims_tc}
+            if container_kind in ("value_semantics", "shaped"):
+                selected = [c for c in layouts if container_kind == "shaped" or c.value_semantics]
+                if ranked_only and any(not {"dims", "shape"}.intersection(c.fields) for c in selected):
+                    all_exact = False
+                base_tc = tc_any_of([c.project(el, **guards) for c in selected])
             else:
-                base_tc = tc_param("builtin", "vector", [vec_dims_tc, tc_any(), el])
+                if container_kind == "fixed_vector":
+                    guards["scalable"] = tc_list_of(tc_eq_const(term_atom("bool", value=False)))
+                    container_kind = "vector"
+                layout = next(c for c in BUILTINS if c.name == container_kind)
+                base_tc = layout.project(el, **guards)
             if not extra_tcs:
                 return base_tc, all_exact
             return tc_all_of([base_tc, *extra_tcs]), all_exact
@@ -464,7 +462,7 @@ def _compile_pred_ast(
     if pred_rec.is_sub_class_of("SubstLeaves") or pred_rec.is_sub_class_of("Concat"):
         sub_children = _get_def_list(pred_rec, "children")
         if sub_children:
-            return _compile_pred_ast(sub_children[0], depth + 1, cpp_type_map, extra_core, fresh_ctr)
+            return _compile_pred_ast(sub_children[0], depth + 1, cpp_type_map, extra_core, fresh_ctr, layouts)
         return tc_any(), False
 
     # 4. Leaf CPred
@@ -566,6 +564,7 @@ def translate_type_constraint(
     cpp_type_map: Optional[Dict[str, Tuple[str, str]]] = None,
     extra_core: Optional[List[Dict[str, Any]]] = None,
     fresh_ctr: Optional[List[int]] = None,
+    layouts: Tuple[ElementLayout, ...] = BUILTINS,
 ) -> Tuple[Dict[str, Any], bool]:
     """Translate any MLIR ODS TypeConstraint structurally into an Essence TermConstraint.
 
@@ -593,7 +592,7 @@ def translate_type_constraint(
     pred_rv = rec.get_value("predicate")
     if pred_rv is not None and isinstance(pred_rv.get_value(), et.DefInit):
         compiled_tc, is_exact = _compile_pred_ast(
-            pred_rv.get_value().get_def(), 0, cpp_type_map, extra_core, fresh_ctr
+            pred_rv.get_value().get_def(), 0, cpp_type_map, extra_core, fresh_ctr, layouts
         )
         if compiled_tc.get("kind") != "any":
             return compiled_tc, is_exact
@@ -887,6 +886,7 @@ def _opaque_key(pred: Dict[str, Any]) -> str:
 def operator_to_essence_schema(
     rec: et.Record,
     cpp_type_map: Optional[Dict[str, Tuple[str, str]]] = None,
+    layouts: Tuple[ElementLayout, ...] = BUILTINS,
 ) -> Dict[str, Any]:
     """Translate any MLIR TableGen `Op` Record into an Essence `OpSchema` JSON dict."""
     op = et.Operator(rec)
@@ -933,7 +933,7 @@ def operator_to_essence_schema(
         })
         slot_range_var[sname] = rvar
         all_range_vars.append(rvar)
-        tc, is_exact = translate_type_constraint(o.constraint, cpp_type_map, core, fresh_ctr)
+        tc, is_exact = translate_type_constraint(o.constraint, cpp_type_map, core, fresh_ctr, layouts)
         if not is_exact:
             src_inexact_type_constraints += 1
         if evar is not None:
@@ -977,7 +977,7 @@ def operator_to_essence_schema(
         })
         slot_range_var[sname] = rvar
         all_range_vars.append(rvar)
-        tc, is_exact = translate_type_constraint(r.constraint, cpp_type_map, core, fresh_ctr)
+        tc, is_exact = translate_type_constraint(r.constraint, cpp_type_map, core, fresh_ctr, layouts)
         if not is_exact:
             src_inexact_type_constraints += 1
         if evar is not None:
@@ -1133,17 +1133,13 @@ def operator_to_essence_schema(
         if len(evars) < 2:
             return
         el_var = f"elem:{tag}"
-        # Disjoint scalar vs shaped arms (MLIR `getElementTypeOrSelf`):
-        # prevents shaped types (`tensor`/`memref`/`vector`) from matching the scalar arm,
-        # so container-to-container element-type coupling collapses cleanly in `canonicalize`.
+        # Scalar terms bind themselves. Every shaped arm binds the same element witness.
         el_tc = tc_any_of([
             tc_var(el_var, tc_any_int()),
             tc_var(el_var, tc_any_float()),
             tc_var(el_var, tc_index()),
             tc_var(el_var, tc_param("builtin", "complex", [tc_any()])),
-            tc_tensor_of(tc_var(el_var)),
-            tc_memref_of(tc_var(el_var), ranked=False),
-            tc_vector_of(tc_var(el_var)),
+            *(layout.project(tc_var(el_var)) for layout in layouts),
         ])
         for ev in evars:
             core.append({"kind": "termSat", "var": ev, "constraint": el_tc})
@@ -1314,11 +1310,7 @@ def operator_to_essence_schema(
                                 core.append({
                                     "kind": "termSat",
                                     "var": lhs_var,
-                                    "constraint": tc_any_of([
-                                        tc_tensor_of(tc_var(rhs_var)),
-                                        tc_memref_of(tc_var(rhs_var), ranked=False),
-                                        tc_vector_of(tc_var(rhs_var)),
-                                    ]),
+                                    "constraint": tc_any_of([c.project(tc_var(rhs_var)) for c in layouts]),
                                 })
                                 traits_modeled += 1
                                 continue
@@ -1387,7 +1379,7 @@ def operator_to_essence_schema(
                                 ev = _slot_evar(m_gt.group(1), int(m_gt.group(2)))
                                 if ev:
                                     sub_tc, sub_ex = _compile_pred_ast(
-                                        sub_chs[0], 0, cpp_type_map, core, fresh_ctr
+                                        sub_chs[0], 0, cpp_type_map, core, fresh_ctr, layouts
                                     )
                                     if sub_tc.get("kind") != "any":
                                         core.append({"kind": "termSat", "var": ev, "constraint": sub_tc})
@@ -1872,8 +1864,12 @@ def _ensure_optional_td_fallback(inc: str) -> List[str]:
     return [inc, _OPTIONAL_TD_FALLBACK_DIR]
 
 
-def load_dialect_schemas(td_path: str, include_dirs: Optional[List[str]] = None) -> Dict[str, Dict[str, Any]]:
+def load_dialect_schemas(
+    td_path: str, include_dirs: Optional[List[str]] = None, *,
+    element_layouts: Tuple[ElementLayout, ...] = (),
+) -> Dict[str, Dict[str, Any]]:
     """Parse an upstream MLIR `.td` file via `eudsl-tblgen` and return `{full_op_name: OpSchema}`."""
+    layouts = extend_layouts(element_layouts)
     incs = include_dirs if include_dirs is not None else _ensure_optional_td_fallback(default_mlir_include_dir())
     rk = et.RecordKeeper()
     rk.parse_td(td_path, incs)
@@ -1909,7 +1905,7 @@ def load_dialect_schemas(td_path: str, include_dirs: Optional[List[str]] = None)
     schemas: Dict[str, Dict[str, Any]] = {}
     for rec in recs:
         op = et.Operator(rec)
-        schema = operator_to_essence_schema(rec, cpp_type_map)
+        schema = operator_to_essence_schema(rec, cpp_type_map, layouts)
         full = f"{schema['dialect']}.{schema['name']}" if schema["dialect"] else schema["name"]
         if full in schemas:
             raise ValueError(f"{td_path}: duplicate operation name {full!r} at {rec.get_name()}")

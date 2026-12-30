@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import Essence.Term
+import Essence.Constraints.Projection
 import Essence.IR
 import Essence.Unify
 import Essence.Query
@@ -211,6 +212,13 @@ partial def termConstraintFromJson (j : Json) : Except String TermConstraint := 
   | "any"     => return .any
   | "eqConst" => return .eqConst (← j.getObjValAs? Term "term")
   | "base"    => return .base (← j.getObjValAs? String "dialect") (← j.getObjValAs? String "name")
+  | "project" =>
+      let d ← j.getObjValAs? String "dialect"
+      let n ← j.getObjValAs? String "name"
+      let before ← getListFieldWith termConstraintFromJson j "before"
+      let after ← getListFieldWith termConstraintFromJson j "after"
+      let inner ← termConstraintFromJson (← j.getObjVal? "inner")
+      return (TermProjection.field d n before after).pull inner
   | "param"   =>
       let d ← j.getObjValAs? String "dialect"
       let n ← j.getObjValAs? String "name"
