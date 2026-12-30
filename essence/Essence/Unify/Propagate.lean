@@ -48,7 +48,7 @@ theorem satTermC_collectTopVars (ρ : Env) (t : Term) :
       | inl h => subst h; exact hv
       | inr h => exact satTermC_collectTopVars ρ t inner hi x h
   | .allOf cs, hall, x, hx => satTermC_collectTopVarsList ρ t cs (by simpa [satTermC] using hall) x hx
-  | .any, _, _, hx | .eqConst _, _, _, hx | .base _ _, _, _, hx | .outside _, _, _, hx
+  | .any, _, _, hx | .eqConst _, _, _, hx | .base _ _, _, _, hx | .test _, _, _, hx
   | .param _ _ _, _, _, hx | .listOf _ _, _, _, hx | .intVal _, _, _, hx
   | .anyOf _, _, _, hx => by simp [collectTopVars] at hx
 
@@ -83,7 +83,7 @@ theorem satTermC_collectTopIntExprs (ρ : Env) (t : Term) :
   | .eqConst (.atom .dynDim), _, _, hx | .eqConst (.ctor _ _ _), _, _, hx
   | .eqConst (.list _), _, _, hx | .eqConst (.dict _), _, _, hx
   | .eqConst (.affine _), _, _, hx | .eqConst (.intSet _), _, _, hx
-  | .outside _, _, _, hx | .base _ _, _, _, hx | .param _ _ _, _, _, hx | .listOf _ _, _, _, hx
+  | .test _, _, _, hx | .base _ _, _, _, hx | .param _ _ _, _, _, hx | .listOf _ _, _, _, hx
   | .anyOf _, _, _, hx => by simp [collectTopIntExprs] at hx
 
 theorem satTermC_collectTopIntExprsList (ρ : Env) (t : Term) :
@@ -243,7 +243,7 @@ theorem implicationsOfTermC_sound (ρ : Env) :
           obtain ⟨c', hc'mem, hc'sat⟩ := (satTermCAny_iff_exists ρ t cs).mp hcs
           have hmem := implicationsOfTermCAny_subset_mem (implicationsOfTermC c) cs c' hc'mem ic hic
           exact implicationsOfTermC_sound ρ t c' hc'sat ic hmem
-  | _, .any, _, _, hic | _, .eqConst _, _, _, hic | _, .base _ _, _, _, hic | _, .outside _, _, _, hic
+  | _, .any, _, _, hic | _, .eqConst _, _, _, hic | _, .base _ _, _, _, hic | _, .test _, _, _, hic
   | _, .listOf _ _, _, _, hic | _, .intVal _, _, _, hic => by
       simp [implicationsOfTermC] at hic
 
@@ -324,7 +324,7 @@ theorem satCore_unpackOne (ρ : Env) (c : Constraint) :
           rw [← hs]
           simp only [satCore, List.mem_cons, List.not_mem_nil, or_false,
             forall_eq_or_imp, forall_eq, satConstraint]
-      | eqConst _ | outside _ | base _ _ | param _ _ _ | listOf _ _ | intVal _ | anyOf _ =>
+      | eqConst _ | test _ | base _ _ | param _ _ _ | listOf _ _ | intVal _ | anyOf _ =>
           rw [htc] at hs
           simp only [satCore, List.mem_singleton, forall_eq, satConstraint]
           exact hs

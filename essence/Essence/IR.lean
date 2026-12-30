@@ -1650,7 +1650,7 @@ def TermConstraint.prefixVars (pfx : String) : TermConstraint → TermConstraint
   | .any => .any
   | .eqConst t => .eqConst t
   | .base d n => .base d n
-  | .outside hs => .outside hs
+  | .test g => .test g
   | .param d n pcs => .param d n (TermConstraint.prefixVarsList pfx pcs)
   | .listOf e len? => .listOf (e.prefixVars pfx) (len?.map (IntExpr.prefixVars pfx))
   | .intVal e => .intVal (e.prefixVars pfx)

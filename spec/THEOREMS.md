@@ -16,6 +16,8 @@ The [symbolic observation audit](../essence/Essence/Observation.lean) covers sub
 
 [`fieldsOrSelf_iff`](../essence/Essence/Constraints/Fields.lean) specifies the open identity branch. [`atLeast_iff`](../essence/Essence/Constraints/Arity.lean) characterizes a minimum count after hiding the length variables.
 
+[`TermTest.compare_iff`](../essence/Essence/Term.lean) specifies a local measurement. [`satTermC_intersectAll`](../essence/Essence/Unify/Conjunction.lean) and [`normalize_iff`](../essence/Essence/Unify/Canonical.lean) preserve satisfaction inside a branch. A [builder](../essence/Essence/Contract/Builder.lean) reconstructs hidden terms under retained field requirements. [`pickDom_iff`](../essence/Essence/Morphism/Legality.lean) combines requirements on one value.
+
 The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind the [composition laws](FOUNDATIONS.md). `Formula.derived_joint` factors a derived signature through the shared bindings. `Joint.Preserves.comp` and `Choice.Preserves.comp` lift distinct replacement conditions through a sequence. `Joint.commit_comp_iff` characterizes safe early commitment. `derived_inference_commit` applies it to reported result types.
 
 ---

@@ -194,10 +194,14 @@ instance : FromJson IntCmp where
     | "le" => return .le
     | other => throw s!"Unknown IntCmp: {other}"
 
+deriving instance ToJson, FromJson for TermMeasure
+
 partial def termConstraintToJson : TermConstraint → Json
   | .any              => mkObj [("kind", "any")]
   | .eqConst t        => mkObj [("kind", "eqConst"), ("term", toJson t)]
-  | .outside hs       => mkObj [("kind", "outside"), ("heads", toJson hs)]
+  | .test (.compare m cmp n) => mkObj [("kind", "compare"), ("measure", toJson m),
+                                      ("cmp", toJson cmp), ("bound", toJson n)]
+  | .test (.outside hs) => mkObj [("kind", "outside"), ("heads", toJson hs)]
   | .base d n         => mkObj [("kind", "base"), ("dialect", toJson d), ("name", toJson n)]
   | .param d n ps     => mkObj [("kind", "param"), ("dialect", toJson d), ("name", toJson n),
                                 ("params", Json.arr (ps.toArray.map termConstraintToJson))]
@@ -212,6 +216,8 @@ partial def termConstraintFromJson (j : Json) : Except String TermConstraint := 
   match k with
   | "any"     => return .any
   | "eqConst" => return .eqConst (← j.getObjValAs? Term "term")
+  | "compare" => return .test (.compare (← j.getObjValAs? TermMeasure "measure")
+      (← j.getObjValAs? IntCmp "cmp") (← j.getObjValAs? Int "bound"))
   | "outside" => return .outside (← j.getObjValAs? (List (String × String)) "heads")
   | "base"    => return .base (← j.getObjValAs? String "dialect") (← j.getObjValAs? String "name")
   | "project" =>

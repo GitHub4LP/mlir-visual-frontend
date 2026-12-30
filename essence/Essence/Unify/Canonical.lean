@@ -1,4 +1,5 @@
 import Essence.Unify.DiffLogic
+import Essence.Unify.Conjunction
 
 /-!
 # MLIR Essence — Contextual Refinement, Canonicalizer & `deriveComposite` (`Unify/Canonical.lean`)
@@ -65,7 +66,7 @@ def refineTermCWithDoms (doms : VarId → TermConstraint) : TermConstraint → O
   | .any => some .any
   | .eqConst t => some (.eqConst t)
   | .base d n => some (.base d n)
-  | .outside hs => some (.outside hs)
+  | .test g => some (.test g)
   | .intVal e => some (.intVal e)
   | .param d n pcs => (refineTermCParams doms pcs).map (.param d n)
   | .listOf e len? =>
@@ -81,7 +82,7 @@ def refineTermCWithDoms (doms : VarId → TermConstraint) : TermConstraint → O
             (meetTermC inner' dv).map (.var v)
           else
             some (.var v inner')
-  | .allOf cs => (refineTermCParams doms cs).map mkAllOf
+  | .allOf cs => (refineTermCParams doms cs).bind intersectAll
   | .anyOf cs => mkAnyOf (refineTermCAny doms cs)
 termination_by c => sizeOf c
 
@@ -111,7 +112,7 @@ private theorem refineTermCWithDoms_imp (doms : VarId → TermConstraint) (ρ : 
   | .any, _, h, _, _ => by simp [satTermC]
   | .eqConst t₀, c', h, t, hsat => by
       simp only [refineTermCWithDoms, Option.some.injEq] at h; subst h; exact hsat
-  | .base _ _, c', h, t, hsat | .outside _, c', h, t, hsat => by
+  | .base _ _, c', h, t, hsat | .test _, c', h, t, hsat => by
       simp only [refineTermCWithDoms, Option.some.injEq] at h; subst h; exact hsat
   | .intVal e, c', h, t, hsat => by
       simp only [refineTermCWithDoms, Option.some.injEq] at h; subst h; exact hsat
@@ -187,9 +188,9 @@ private theorem refineTermCWithDoms_imp (doms : VarId → TermConstraint) (ρ : 
       cases hp : refineTermCParams doms cs with
       | none => simp [hp] at h
       | some cs' =>
-          simp only [hp, Option.map_some, Option.some.injEq] at h
-          subst h
-          have hall : satTermCAll ρ t cs' := (satTermC_mkAllOf ρ t cs').mp hsat
+          simp only [hp, Option.bind_some] at h
+          have hall : satTermCAll ρ t cs' :=
+            (satTermC_intersectAll ρ t cs').mpr (by rw [h]; exact hsat)
           simp only [satTermC]
           exact refineTermCAll_imp doms ρ cs cs' hp t hall
   | .anyOf cs, c', h, t, hsat => by
@@ -269,7 +270,7 @@ private theorem refineTermCWithDoms_complete (doms : VarId → TermConstraint) (
       | none    => False
   | .any, _, _ => by simp [refineTermCWithDoms, satTermC]
   | .eqConst t₀, _, hsat => by simpa [refineTermCWithDoms] using hsat
-  | .base _ _, _, hsat | .outside _, _, hsat => by simpa [refineTermCWithDoms] using hsat
+  | .base _ _, _, hsat | .test _, _, hsat => by simpa [refineTermCWithDoms] using hsat
   | .intVal e, _, hsat => by simpa [refineTermCWithDoms] using hsat
   | .param d n pcs, t, hsat => by
       cases t with
@@ -346,8 +347,8 @@ private theorem refineTermCWithDoms_complete (doms : VarId → TermConstraint) (
       | none => simp only [h] at ha
       | some cs' =>
           simp only [h] at ha
-          simp only [Option.map_some]
-          exact (satTermC_mkAllOf ρ t cs').mpr ha
+          simp only [Option.bind_some]
+          exact (satTermC_intersectAll ρ t cs').mp ha
   | .anyOf cs, t, hsat => by
       simp only [satTermC] at hsat
       have ha := refineTermCAny_complete doms ρ hdom cs t hsat
@@ -427,6 +428,25 @@ private theorem refineTermCAny_complete (doms : VarId → TermConstraint) (ρ : 
           | some _ => simp only [satTermCAny]; exact Or.inr h2
 termination_by cs => sizeOf cs
 end
+
+/-- Normalize a declaration before it is copied into each group and graph use. -/
+def TermConstraint.normalize (c : TermConstraint) : TermConstraint :=
+  (refineTermCWithDoms (fun _ => .any) c).getD (.anyOf [])
+
+theorem TermConstraint.normalize_iff (ρ : Env) (t : Term) (c : TermConstraint) :
+    satTermC ρ t c.normalize ↔ satTermC ρ t c := by
+  have complete := refineTermCWithDoms_complete (fun _ => .any) ρ
+    (by intro; simp [satTermC]) c t
+  unfold normalize
+  cases h : refineTermCWithDoms (fun _ => .any) c with
+  | none =>
+    rw [h] at complete
+    simp [satTermC, satTermCAny, show ¬ satTermC ρ t c from complete]
+  | some m =>
+    rw [h] at complete
+    exact ⟨refineTermCWithDoms_imp _ ρ c m h t, complete⟩
+
+#print axioms TermConstraint.normalize_iff
 
 private def refineConstraintWithDoms (doms : VarId → TermConstraint) : Constraint → Constraint
   | .termSat v tc =>

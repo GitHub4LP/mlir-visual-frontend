@@ -887,11 +887,6 @@ theorem convertModuleCallablesMany_sound (typeRules : List TypeConversionRule)
         simp only [rewriteValGroupsManyByIndexMap.go, List.length_cons]
         rw [ih]
 
-private def valDomWithFallback (valDom : ValueId → TermConstraint) (v : ValueId)
-    (sigFallback? : Option TermConstraint) : TermConstraint :=
-  let vd := valDom v
-  if vd != .any then vd else sigFallback?.getD .any
-
 private abbrev ModuleSigEntry :=
   String × List (Nat × TermConstraint × List TermConstraint) × List (Nat × TermConstraint × List TermConstraint)
 
@@ -950,7 +945,7 @@ private def convertCallableNode (typeRules : List TypeConversionRule)
               | _, _ => (n, none, [])
           | b0 :: restBlks =>
               let inDoms := (b0.args.zipIdx).map fun (v, i) =>
-                valDomWithFallback valDom v (fnSig?.bind fun s => s.1[i]?)
+                pickDom (valDom v) ((fnSig?.bind fun s => s.1[i]?).getD .any)
               let inMap := computeConvertedSigMapMany typeRules inDoms
               let (newArgs, inCasts, inCv) :=
                 (b0.args.zipIdx).foldl (fun (aA, aC, aCv) (v, i) =>
@@ -973,7 +968,7 @@ private def convertCallableNode (typeRules : List TypeConversionRule)
                       else none
                   | [] => none).getD []
               let outDoms := (firstRetFlat.zipIdx).map fun (v, j) =>
-                valDomWithFallback valDom v (fnSig?.bind fun s => s.2[j]?)
+                pickDom (valDom v) ((fnSig?.bind fun s => s.2[j]?).getD .any)
               let outMap := computeConvertedSigMapMany typeRules outDoms
               if inMap.isEmpty && outMap.isEmpty then (n, none, [])
               else

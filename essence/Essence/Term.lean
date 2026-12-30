@@ -497,12 +497,46 @@ def Term.outside (t : Term) (heads : List (DialectName × CtorName)) : Bool :=
   | .ctor d n _ => !heads.contains (d, n)
   | _ => true
 
+/-- A measurement is local to the current term. Failure means the test does not apply. -/
+inductive TermMeasure where
+  | integer | length
+  deriving DecidableEq, Repr
+
+def TermMeasure.read : TermMeasure → Term → Option Int
+  | .integer, .atom (.int k) => some k
+  | .length, .list ts => some ts.length
+  | _, _ => none
+
+inductive TermTest where
+  | outside (heads : List (DialectName × CtorName))
+  | compare (measure : TermMeasure) (cmp : IntCmp) (bound : Int)
+  deriving DecidableEq, Repr
+
+def TermTest.eval (g : TermTest) (t : Term) : Bool :=
+  match g with
+  | .outside hs => t.outside hs
+  | .compare m cmp bound => (m.read t).any (cmp.evalBool bound)
+
+theorem TermTest.compare_iff (m : TermMeasure) (cmp : IntCmp) (bound : Int) (t : Term) :
+    (TermTest.compare m cmp bound).eval t = true ↔
+    ∃ k, m.read t = some k ∧ cmp.eval bound k := by
+  cases h : m.read t <;> simp [eval, h, IntCmp.evalBool_iff]
+
+theorem TermTest.eval_ctor (g : TermTest) (d n : String) (ts : List Term) :
+    g.eval (.ctor d n ts) = g.eval (.ctor d n []) := by
+  cases g with
+  | outside => rfl
+  | compare m => cases m <;> rfl
+
+#print axioms TermTest.compare_iff
+#print axioms TermTest.eval_ctor
+
 /-- Structural parametric constraint on a compile-time `Term`. -/
 inductive TermConstraint where
   | any
   | eqConst (t : Term)
   | base    (dialect : DialectName) (name : CtorName)
-  | outside (heads : List (DialectName × CtorName))
+  | test    (g : TermTest)
   | param   (dialect : DialectName) (name : CtorName) (params : List TermConstraint)
   | listOf  (elem : TermConstraint) (len : Option IntExpr)
   | intVal  (e : IntExpr)
@@ -510,6 +544,9 @@ inductive TermConstraint where
   | allOf   (cs : List TermConstraint)
   | anyOf   (cs : List TermConstraint)
   deriving Repr
+
+@[match_pattern] abbrev TermConstraint.outside (heads : List (DialectName × CtorName)) :
+    TermConstraint := .test (.outside heads)
 
 /-- Constraint on a variadic / optional sequence of `Term`s. -/
 inductive RangeConstraint where
@@ -568,7 +605,7 @@ def satTermC (ρ : Env) (t : Term) : TermConstraint → Prop
   | .any => True
   | .eqConst t₀ => t = t₀
   | .base d n => ∃ ps, t = .ctor d n ps
-  | .outside hs => t.outside hs = true
+  | .test g => g.eval t = true
   | .param d n pcs =>
       match t with
       | .ctor d' n' ts => d' = d ∧ n' = n ∧ satTermCParams ρ ts pcs
@@ -860,7 +897,7 @@ def TermConstraint.substT (src dst : VarId) : TermConstraint → TermConstraint
   | .any => .any
   | .eqConst t => .eqConst t
   | .base d n => .base d n
-  | .outside hs => .outside hs
+  | .test g => .test g
   | .param d n pcs => .param d n (TermConstraint.substTList src dst pcs)
   | .listOf e len? => .listOf (e.substT src dst) len?
   | .intVal e => .intVal e
@@ -878,7 +915,7 @@ def TermConstraint.substI (src : VarId) (repl : IntExpr) : TermConstraint → Te
   | .any => .any
   | .eqConst t => .eqConst t
   | .base d n => .base d n
-  | .outside hs => .outside hs
+  | .test g => .test g
   | .param d n pcs => .param d n (TermConstraint.substIList src repl pcs)
   | .listOf e len? => .listOf (e.substI src repl) (len?.map (fun le => le.substVar src repl))
   | .intVal e => .intVal (e.substVar src repl)
@@ -975,7 +1012,7 @@ theorem satTermC_congr {ρ₁ ρ₂ : Env} :
       (satTermC ρ₁ t c ↔ satTermC ρ₂ t c)
   | .any, _, _, _ => by simp [satTermC]
   | .eqConst _, _, _, _ => by simp [satTermC]
-  | .base _ _, _, _, _ | .outside _, _, _, _ => by simp [satTermC]
+  | .base _ _, _, _, _ | .test _, _, _, _ => by simp [satTermC]
   | .param d n pcs, t, ht, hi => by
       cases t with
       | ctor d' n' ts =>
@@ -1168,7 +1205,7 @@ theorem satTermC_substT (src dst : VarId) (ρ : Env) :
       satTermC ρ t (c.substT src dst) ↔ satTermC (ρ.setT src (ρ.tVal dst)) t c
   | .any, _ => by simp [TermConstraint.substT, satTermC]
   | .eqConst _, _ => by simp [TermConstraint.substT, satTermC]
-  | .base _ _, _ | .outside _, _ => by simp [TermConstraint.substT, satTermC]
+  | .base _ _, _ | .test _, _ => by simp [TermConstraint.substT, satTermC]
   | .param d n pcs, t => by
       cases t with
       | ctor d' n' ts =>
@@ -1295,7 +1332,7 @@ theorem satTermC_substI (src : VarId) (repl : IntExpr) (ρ : Env) :
       satTermC ρ t (c.substI src repl) ↔ satTermC (ρ.setI src (repl.eval ρ.iVal)) t c
   | .any, _ => by simp [TermConstraint.substI, satTermC]
   | .eqConst _, _ => by simp [TermConstraint.substI, satTermC]
-  | .base _ _, _ | .outside _, _ => by simp [TermConstraint.substI, satTermC]
+  | .base _ _, _ | .test _, _ => by simp [TermConstraint.substI, satTermC]
   | .param d n pcs, t => by
       cases t with
       | ctor d' n' ts =>
@@ -1610,7 +1647,7 @@ def TermConstraint.beq : TermConstraint → TermConstraint → Bool
   | .any, .any => true
   | .eqConst t₁, .eqConst t₂ => t₁ == t₂
   | .base d₁ n₁, .base d₂ n₂ => d₁ == d₂ && n₁ == n₂
-  | .outside xs, .outside ys => xs == ys
+  | .test xs, .test ys => xs == ys
   | .param d₁ n₁ ps₁, .param d₂ n₂ ps₂ =>
       d₁ == d₂ && n₁ == n₂ && TermConstraint.beqList ps₁ ps₂
   | .listOf e₁ l₁, .listOf e₂ l₂ => e₁.beq e₂ && l₁ == l₂
@@ -1657,7 +1694,7 @@ mutual
 theorem TermConstraint.beq_refl : ∀ (a : TermConstraint), a.beq a = true
   | .any => rfl
   | .eqConst t => by simp [TermConstraint.beq]
-  | .base d n | .outside _ => by simp [TermConstraint.beq]
+  | .base d n | .test _ => by simp [TermConstraint.beq]
   | .param d n ps => by simp [TermConstraint.beq, TermConstraint.beqList_refl ps]
   | .listOf e l => by simp [TermConstraint.beq, TermConstraint.beq_refl e]
   | .intVal e => by simp [TermConstraint.beq]

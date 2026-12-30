@@ -87,13 +87,17 @@ private def splice (branch : Option OpSchema) (base : String) (dest : RegionKind
   set { s with
     redirects, steps := s.steps + 1, types := extra ++ s.types
     verdict := Verdict.and s.verdict wf.verdict }
+  -- A call can supply facts not forced by the polymorphic body. Only the
+  -- caller's actual operands can specialize the exit obligations.
+  let pins := inputs.filterMap fun (v, w) => (s.types.lookup w).map (v, ·)
+  let instanceDef := { d with boundary.inputTypes := b.inputTypes ++ pins }
   if single then
-    let nodes ← liftM (trim d entry.nodes)
+    let nodes ← liftM (trim instanceDef entry.nodes)
     return { d.body with blocks := [{ id := tag, nodes := remapNodesHygienic bindings pfx nodes }] }
   if dest != .ssaCFG || d.body.kind != .ssaCFG then
     throw (.unknown, s!"CFG inlining requires an SSACFG region for {name}")
   let some br := branch | throw (.unknown, s!"missing branch schema for {name}")
-  liftM (dischargeCFGExits d)
+  liftM (dischargeCFGExits instanceDef)
   liftM (splitCFG br tag (remapRegionHygienic inputs pfx d.body) results)
 
 /-- Acyclic definitions require at most the registry depth. Siblings do not

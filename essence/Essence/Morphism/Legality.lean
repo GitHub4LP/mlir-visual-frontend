@@ -661,7 +661,7 @@ private def sanitizeCastDomain : TermConstraint → TermConstraint
   | .any => .any
   | .eqConst t => .eqConst t
   | .base d n => .base d n
-  | .outside hs => .outside hs
+  | .test g => .test g
   | .param d n ps => .param d n (sanitizeCastDomainList ps)
   | .listOf e _ => .listOf (sanitizeCastDomain e) none
   | .intVal (.const k) => .intVal (.const k)
@@ -735,8 +735,17 @@ structure CertifiedMorphism where
   rhsOpDom    : List TermConstraint
   rhsResDom   : List TermConstraint
 
-def pickDom (primary fallback : TermConstraint) : TermConstraint :=
-  if primary != .any then primary else fallback
+/-- A signature and its SSA use constrain the same value. Even a broad
+    nontrivial requirement can coexist with a more precise type. -/
+def pickDom (a b : TermConstraint) : TermConstraint :=
+  (meetTermC a b).getD (.anyOf [])
+
+theorem pickDom_iff (a b : TermConstraint) (ρ : Env) (t : Term) :
+    satTermC ρ t (pickDom a b) ↔ satTermC ρ t a ∧ satTermC ρ t b := by
+  rw [pickDom, meetTermC_spec]
+  cases meetTermC a b <;> simp [satTermC, satTermCAny]
+
+#print axioms pickDom_iff
 
 /-- The checked correspondence supplies RHS positions for values, fresh
     names and domains alike. A created port never consumes a matched value. -/

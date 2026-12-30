@@ -38,7 +38,7 @@ private def listDec (ρ : Env) (c : TermConstraint) (sub : ∀ t, Decidable (sat
 mutual
 private def term (ρ : Env) (t : Term) : (c : TermConstraint) → Decidable (satTermC ρ t c)
   | .any => by simp only [satTermC]; infer_instance
-  | .eqConst _ | .intVal _ | .outside _ => by simp only [satTermC]; infer_instance
+  | .eqConst _ | .intVal _ | .test _ => by simp only [satTermC]; infer_instance
   | .base d n => by
     cases t <;> simp [satTermC] <;> infer_instance
   | .param d n ps => by

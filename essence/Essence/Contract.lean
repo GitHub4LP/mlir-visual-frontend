@@ -1,3 +1,4 @@
+import Essence.Contract.Builder
 import Essence.Unify
 import Essence.Composition.Bindings
 
@@ -252,15 +253,40 @@ private theorem bindGroup_sound (r : VarId) (vs : List VarId) (c : Constraint) (
     · exact h _ rfl
   · exact h _ rfl
 
+private def instantiateGroup (r : VarId) (vs : List VarId) (c : Constraint) : List Constraint :=
+  match c with
+  | .rangeSat s (.rangeOf p) =>
+    if s = r then vs.map (fun v => .termSat v p) else [c]
+  | _ => (bindGroup r vs c).toList
+
+private theorem instantiateGroup_sound (r : VarId) (vs : List VarId) (c : Constraint) (ρ : Env)
+    (h : satCore ρ (instantiateGroup r vs c))
+    (eq : ρ.rVal r = vs.map ρ.tVal) : satConstraint ρ c := by
+  unfold instantiateGroup at h
+  split at h
+  · rename_i s p
+    split at h
+    · subst s
+      rw [satConstraint, satRangeC, eq]
+      simp only [satCore, List.forall_mem_map, satConstraint] at h
+      clear eq
+      induction vs with
+      | nil => simp [satTermCListOf]
+      | cons v vs ih =>
+        simp only [List.forall_mem_cons] at h
+        simpa only [List.map_cons, satTermCListOf] using And.intro h.1 (ih h.2)
+    · exact h _ (by simp)
+  · exact bindGroup_sound r vs c ρ (fun d hd => h d (by simp [hd])) eq
+
 private def fillGroup (b : BoundaryContract) (r : VarId) (vs : List VarId) : BoundaryContract :=
-  let f := { b.formula with core := b.formula.core.filterMap (bindGroup r vs) }
+  let f := { b.formula with core := b.formula.core.flatMap (instantiateGroup r vs) }
   if r ∈ b.ranges ∨ r ∈ f.support.rVars then b else { b with formula := f }
 
 private theorem fillGroup_entails (b : BoundaryContract) (r : VarId) (vs : List VarId) :
     (fillGroup b r vs).Entails b := by
   unfold fillGroup
   dsimp only
-  let f := { b.formula with core := b.formula.core.filterMap (bindGroup r vs) }
+  let f := { b.formula with core := b.formula.core.flatMap (instantiateGroup r vs) }
   split
   · exact Entails.refl _
   rename_i fresh
@@ -272,7 +298,7 @@ private theorem fillGroup_entails (b : BoundaryContract) (r : VarId) (vs : List 
     ⟨fun _ _ => rfl, fun _ _ => rfl, fun x hx => same x (fun h => fresh.2 (by subst x; exact hx))⟩
   have core (hs : satCore σ f.core) : satCore σ b.formula.core := by
     intro c hc
-    apply bindGroup_sound r vs c σ (fun d hd => hs d (List.mem_filterMap.mpr ⟨_, hc, hd⟩))
+    apply instantiateGroup_sound r vs c σ (fun d hd => hs d (List.mem_flatMap.mpr ⟨_, hc, hd⟩))
     simp [σ, Env.setR]
   refine ⟨σ, ?_, fun o => ?_⟩
   · exact Prod.ext rfl (List.map_congr_left fun x hx => same x (fun h => fresh.1 (h ▸ hx)))
@@ -303,72 +329,57 @@ theorem fillGroups_entails (b : BoundaryContract) : b.fillGroups.Entails b := by
   | nil => exact Entails.refl _
   | cons p ps ih => exact (ih _).trans (fillGroup_entails b p.1 p.2)
 
-mutual
-/-- Sufficient evidence that a domain has a witness for every assignment.
-    A parameter can refer to another port. No constructor names are special. -/
-private def buildTerm : (d : TermConstraint) → Option (∀ ρ : Env, { t // satTermC ρ t d })
-  | .any => some fun _ => ⟨Term.unitAttr, by simp [satTermC]⟩
-  | .eqConst t => some fun _ => ⟨t, by simp [satTermC]⟩
-  | .base d n => some fun _ => ⟨.ctor d n [], by simp [satTermC]⟩
-  | .intVal i => some fun ρ => ⟨.atom (.int (i.eval ρ.iVal)), by simp [satTermC]⟩
-  | .listOf _ none => some fun _ => ⟨.list [], by simp [satTermC, satTermCListOf]⟩
-  | .var v .any => some fun ρ => ⟨ρ.tVal v, by simp [satTermC]⟩
-  | .param d n ps => do
-    let make ← buildParams ps
-    return fun ρ => ⟨.ctor d n (make ρ).val, by simpa [satTermC] using (make ρ).property⟩
-  | _ => none
-
-private def buildParams : (ds : List TermConstraint) → Option (∀ ρ : Env, { ts // satTermCParams ρ ts ds })
-  | [] => some fun _ => ⟨[], by simp [satTermCParams]⟩
-  | d :: ds => do
-    let head ← buildTerm d
-    let tail ← buildParams ds
-    return fun ρ => ⟨(head ρ).val :: (tail ρ).val, by
-      rw [satTermCParams]; exact ⟨(head ρ).property, (tail ρ).property⟩⟩
-end
-
-/-- Eliminate only a private variable with one defining constraint and no
-    remaining uses. Rebuild it from the actual shared assignment. -/
+/-- Retain the builder's premises when hiding its output. All uses of the
+    hidden term must be accounted for by the one defining constraint. -/
 private def hideTerm (b : BoundaryContract) (c : Constraint) : BoundaryContract :=
   match c with
   | .termSat v d =>
-    let f := { b.formula with core := b.formula.core.erase c }
-    if v ∈ b.terms ++ d.tVars ++ f.support.tVars || (buildTerm d).isNone then b
-    else { b with formula := f }
+    match buildTerm d with
+    | none => b
+    | some plan =>
+      let f := { b.formula with core := plan.needs ++ b.formula.core.erase c }
+      if v ∈ b.terms ++ d.tVars ++ f.support.tVars then b else { b with formula := f }
   | _ => b
 
 private theorem hideTerm_entails (b : BoundaryContract) (c : Constraint) :
     (b.hideTerm c).Entails b := by
   cases c <;> try exact Entails.refl _
   rename_i v d
-  unfold hideTerm
-  dsimp only
-  split
-  · exact Entails.refl _
-  rename_i fresh
-  simp only [Bool.or_eq_true, decide_eq_true_eq, List.mem_append, not_or] at fresh
-  obtain ⟨make, _⟩ := Option.isSome_iff_exists.mp (by cases h : buildTerm d <;> simp_all : (buildTerm d).isSome)
-  intro ρ
-  let f := { b.formula with core := b.formula.core.erase (.termSat v d) }
-  let σ := ρ.setT v (make ρ).val
-  have same (x) (h : x ≠ v) : ρ.tVal x = σ.tVal x := by simp [σ, Env.setT, h]
-  have unused : v ∉ f.support.tVars := fresh.1.2
-  have agrees : Env.agreeOnExt f.support ρ σ :=
-    ⟨fun x hx => same x (fun h => unused (h ▸ hx)), fun _ _ => rfl, fun _ _ => rfl⟩
-  have rebuilt : satTermC σ (σ.tVal v) d := by
-    have ext := satTermC_congr (ρ₁ := ρ) (ρ₂ := σ) d (make ρ).val
-      (fun x hx => same x (fun h => fresh.1.1.2 (h ▸ hx))) (fun _ _ => rfl)
-    simpa [σ, Env.setT] using ext.mp (make ρ).property
-  have core (hs : satCore σ f.core) : satCore σ b.formula.core := by
-    intro c hc
-    by_cases eq : c = .termSat v d
-    · exact eq.symm ▸ rebuilt
-    · exact hs c ((List.mem_erase_of_ne eq).mpr hc)
-  refine ⟨σ, Prod.ext (List.map_congr_left fun x hx =>
-    same x (fun h => fresh.1.1.1 (h ▸ hx))) rfl, fun o => ?_⟩
-  have eq := f.congr_support o agrees
-  exact ⟨fun ha => let h := eq.1.mp ha; ⟨core h.1, h.2⟩,
-    fun hr => eq.2.mpr (Or.imp (mt core) id hr)⟩
+  simp only [hideTerm]
+  cases buildTerm d with
+  | none => exact Entails.refl _
+  | some plan =>
+    dsimp only
+    split
+    · exact Entails.refl _
+    rename_i fresh
+    simp only [List.mem_append, not_or] at fresh
+    intro ρ
+    let f := { b.formula with core := plan.needs ++ b.formula.core.erase (.termSat v d) }
+    let σ := ρ.setT v (plan.make ρ)
+    have same (x) (h : x ≠ v) : ρ.tVal x = σ.tVal x := by simp [σ, Env.setT, h]
+    have unused : v ∉ f.support.tVars := fresh.2
+    have agrees : Env.agreeOnExt f.support ρ σ :=
+      ⟨fun x hx => same x (fun h => unused (h ▸ hx)), fun _ _ => rfl, fun _ _ => rfl⟩
+    have core (hs : satCore ρ f.core) : satCore σ b.formula.core := by
+      intro c hc
+      by_cases eq : c = .termSat v d
+      · subst c
+        have ext := satTermC_congr (ρ₁ := ρ) (ρ₂ := σ) d (plan.make ρ)
+          (fun x hx => same x (fun h => fresh.1.2 (h ▸ hx))) (fun _ _ => rfl)
+        have h := plan.sound ρ fun _ hu => hs _ (List.mem_append_left _ hu)
+        simpa [satConstraint, σ, Env.setT] using ext.mp h
+      · have mem : c ∈ f.core := List.mem_append_right _ ((List.mem_erase_of_ne eq).mpr hc)
+        exact (satConstraint_congr c
+          (fun x hx => agrees.1 x (List.mem_append_left _ (List.mem_flatMap.mpr ⟨c, mem, hx⟩)))
+          (fun _ _ => rfl) (fun _ _ => rfl)).mp (hs c mem)
+    refine ⟨σ, Prod.ext (List.map_congr_left fun x hx =>
+      same x (fun h => fresh.1.1 (h ▸ hx))) rfl, fun o => ?_⟩
+    have eq := f.congr_support o agrees
+    refine ⟨fun ha => ⟨core ha.1, (eq.1.mp ha).2⟩, ?_⟩
+    rintro (bad | op)
+    · exact Or.inl (mt core bad)
+    · exact eq.2.mpr (Or.inr op)
 
 def projectPrivate (b : BoundaryContract) :=
   b.fillGroups.formula.core.foldl hideTerm b.fillGroups

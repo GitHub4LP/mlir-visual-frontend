@@ -26,7 +26,7 @@ def fieldsOrSelf (fields : List Field) : TermProjection :=
 theorem fieldsOrSelf_iff (fields : List Field) (ρ : Env) (t u : Term) :
     (fieldsOrSelf fields).reads ρ t u ↔
       (t.outside (fields.map Field.head) ∧ t = u) ∨ ∃ f ∈ fields, f.project.reads ρ t u := by
-  simp [fieldsOrSelf, alternatives, restrict, self, satTermC]
+  simp [fieldsOrSelf, alternatives, restrict, self, satTermC, TermTest.eval, TermConstraint.outside]
   refine or_congr Iff.rfl ⟨?_, ?_⟩
   · rintro ⟨_, ⟨f, hf, rfl⟩, read⟩
     exact ⟨f, hf, read⟩

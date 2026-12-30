@@ -1,6 +1,7 @@
 import Lean.Data.Json
 import Essence.Constraints.Fields
 import Essence.Constraints.Arity
+import Essence.Unify.Canonical
 
 /-! Read declarations against the schema's ordered slots. Encoding a derived
     schema writes only the resulting kernel formula. -/
@@ -69,7 +70,7 @@ def readSchemaCore (decode : Json → Except String TermConstraint)
       let xs ← (← j.getObjValAs? (List Json) "select").mapM (selectSlot decode s view)
       if kind == "each" then
         let p ← decode (← j.getObjVal? "constraint")
-        atoms := atoms ++ (Selection.each xs p).core.toArray
+        atoms := atoms ++ (Selection.each xs p.normalize).core.toArray
       else if kind == "share" then
         groups := groups.push xs
       else

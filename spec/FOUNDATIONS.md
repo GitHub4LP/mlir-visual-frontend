@@ -52,7 +52,9 @@ Same(B)      ⇔ ∃ u. ∀ (π,t) ∈ B, π(t,u)
 
 [`ContainerType`][types] pulls back an element predicate. [`OpSchema.requireEach` and `share`](../essence/Essence/Constraints/Shared.lean) generate ordinary formulas for individual tests and agreement. For functional reads, agreement means equality of all extracted values, as in [`verifySameOperandsAndResultElementType`][verification]. Check minimum counts separately. For multivalued reads, pairwise overlap need not give a common value.
 
-The [importer](../bridge/ods_to_essence.py) names slots by side and index. [Lean](../essence/Essence/Json/Selection.lean) lowers `each`, `share` and `atLeast` once. The resulting formula is reusable without the importer. [`getElementTypeOrSelf`][compatibility] needs disjoint branches. Read the element of a [declared shaped constructor](../bridge/element_layout.py). Use identity [outside those constructors](../essence/Essence/Constraints/Fields.lean). A scalar whitelist would reject new types. Unconditional identity could confuse a container with its element. Declare every shaped constructor in the input universe.
+The [importer](../bridge/type_predicates.py) follows [predicate combiners](https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/IR/Constraints.td) and record references. Trust a parameterized reading only when the instantiated fields match the declaration. In `load_dialect_schemas`, `type_bindings` supplies local predicate meanings and `projections` supplies [field layouts](../bridge/element_layout.py) for container templates. Unrecognized checks retain their binding dependencies.
+
+[Lean](../essence/Essence/Json/Selection.lean) lowers `each`, `share` and `atLeast` to reusable formulas. Width and length tests read the current value. A condition such as `∀ x ∈ B, width(x) > 0` permits different widths. A single shared variable would require equality. [`getElementTypeOrSelf`][compatibility] reads a field for declared shaped constructors and uses [identity elsewhere](../essence/Essence/Constraints/Fields.lean). Declare every shaped constructor in the input universe.
 
 This covers structural checks. [`ConstantLike`][traits] also promises folding. [Structural checks][verification] alone cannot establish [elementwise behavior][traits].
 
@@ -189,17 +191,17 @@ A new observation can be derived from existing information if it agrees on all c
 [lookup]: ../essence/Essence/Environment.lean#L74-L103
 [compatibility]: https://github.com/llvm/llvm-project/blob/main/mlir/lib/IR/TypeUtilities.cpp
 [gen]: https://github.com/llvm/llvm-project/blob/main/mlir/lib/TableGen/Operator.cpp
-[first]: ../bridge/ods_to_essence.py#L1464-L1469
-[eq]: ../bridge/ods_to_essence.py#L1513-L1520
+[first]: ../bridge/ods_to_essence.py#L985-L990
+[eq]: ../bridge/ods_to_essence.py#L1034-L1041
 [principal]: ../essence/Essence/MetaTheory.lean#L44-L68
 [determined]: ../essence/Essence/MetaTheory.lean#L628-L638
 [typed]: https://github.com/llvm/llvm-project/blob/main/mlir/tools/mlir-tblgen/OpDefinitionsGen.cpp
-[choice]: ../essence/Essence/Unify/Canonical.lean#L793-L806
+[choice]: ../essence/Essence/Unify/Canonical.lean#L813-L826
 [same]: https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/IR/OpBase.td
 [attr_store]: ../bridge/mlir_ir_bridge.py#L647-L664
 [bind]: ../essence/Essence/IR.lean#L1764-L1772
-[attr_check]: ../bridge/ods_to_essence.py#L1177-L1188
-[args]: ../bridge/ods_to_essence.py#L1369-L1376
+[attr_check]: ../bridge/ods_to_essence.py#L700-L711
+[args]: ../bridge/ods_to_essence.py#L890-L897
 [delegate]: ../essence/Essence/IR.lean#L1957-L1965
 [expand]: ../essence/Essence/Morphism/Inline.lean#L48-L56
 [ir]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/LangRef.md#high-level-structure
@@ -210,7 +212,7 @@ A new observation can be derived from existing information if it agrees on all c
 [tau]: ../essence/Essence/Tau.lean#L124-L134
 [adapt]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/DialectConversion.md#type-converter
 [policy]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/DialectConversion.md#modes-of-conversion
-[transfer]: ../essence/Essence/Contract.lean#L9-L27
+[transfer]: ../essence/Essence/Contract.lean#L10-L28
 [assoc]: ../essence/Essence/Tau.lean#L477-L482
 [morph]: ../essence/Essence/Morphism/Core.lean#L1238-L1244
-[driver]: ../essence/Essence/Morphism/Convert.lean#L1552-L1561
+[driver]: ../essence/Essence/Morphism/Convert.lean#L1547-L1556
