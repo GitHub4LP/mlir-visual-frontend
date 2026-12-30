@@ -1,8 +1,8 @@
 module
 
-public import Essence.Observation.Contract
+public import Essence.Observation.Equations
 
-/-! Checking consequences of local equations on symbolic contracts. -/
+/-! Derive sufficient public conditions for an output correspondence. -/
 
 @[expose] public section
 
@@ -12,105 +12,80 @@ open FirstOrder
 
 variable {L : Language} {X Y M : Type}
 
-/-- A declaration can supply equations f(x₀,…,xₙ) = t(x₀,…,xₙ).
-    Right sides may duplicate, discard or transform arguments. -/
-structure Laws (L : Language) where
-  alternatives : ∀ {n}, L.Functions n → List (L.Term (Fin n))
-
 namespace Laws
-
-def Holds (laws : Laws L) (M : Type) [L.Structure M] : Prop :=
-  ∀ {n} (f : L.Functions n) (t), t ∈ laws.alternatives f →
-    ∀ x : Fin n → M, Language.Structure.funMap f x = t.realize x
-
-def empty : Laws L := ⟨fun _ => []⟩
-
-/-- Extend only this theory. No registration changes the ambient Lean context. -/
-def add [∀ n, DecidableEq (L.Functions n)] (laws : Laws L) {n}
-    (symbol : L.Functions n) (rhs : L.Term (Fin n)) : Laws L where
-  alternatives {m} f :=
-    if h : n = m then
-      if (h ▸ symbol : L.Functions m) = f then (h ▸ rhs) :: laws.alternatives f
-      else laws.alternatives f
-    else laws.alternatives f
-
-theorem holds_add [∀ n, DecidableEq (L.Functions n)] [L.Structure M]
-    {laws : Laws L} {n} {f : L.Functions n} {rhs : L.Term (Fin n)}
-    (base : laws.Holds M) (law : ∀ x : Fin n → M, Language.Structure.funMap f x = rhs.realize x) :
-    (laws.add f rhs).Holds M := by
-  intro m g t mem
-  by_cases h : n = m
-  · subst m
-    by_cases eq : f = g
-    · subst g
-      simp only [add, ↓reduceDIte, ↓reduceIte, List.mem_cons] at mem
-      rcases mem with rfl | mem
-      · exact law
-      · exact base _ _ mem
-    · exact base _ _ (by simpa [add, eq] using mem)
-  · exact base _ _ (by simpa [add, h] using mem)
-
-def expand (laws : Laws L) : L.Term X → List (L.Term X)
-  | .var _ => []
-  | .func f args => (laws.alternatives f).map (·.subst args)
-
-theorem expand_sound {laws : Laws L} [L.Structure M] (h : laws.Holds M)
-    {a b : L.Term X} (step : b ∈ laws.expand a) (x : X → M) :
-    a.realize x = b.realize x := by
-  cases a with
-  | var => simp [expand] at step
-  | func f args =>
-    obtain ⟨t, mem, rfl⟩ := List.mem_map.mp step
-    rw [Language.Term.realize_subst]
-    exact h f t mem _
 
 variable [∀ n, DecidableEq (L.Functions n)]
 
-def congruent (test : L.Term X → L.Term X → Bool) : L.Term X → L.Term X → Bool
+def congruent (test : L.Term X → L.Term X → Evidence (Premise L X)) :
+    L.Term X → L.Term X → Evidence (Premise L X)
   | .func (l := m) f a, .func (l := n) g b =>
     if h : m = n then
-      decide (h ▸ f = g) && decide (∀ i, test (a i) (b (Fin.cast h i)) = true)
-    else false
-  | _, _ => false
+      if (h ▸ f : L.Functions n) = g then
+        Evidence.all (List.finRange m) fun i => test (a i) (b (Fin.cast h i))
+      else .missing
+    else .missing
+  | _, _ => .missing
 
-private theorem congruent_sound [L.Structure M] {test : L.Term X → L.Term X → Bool}
-    (x : X → M) (ih : ∀ a b, test a b = true → a.realize x = b.realize x)
-    {a b : L.Term X} (h : congruent test a b = true) : a.realize x = b.realize x := by
+private theorem congruent_sound [L.Structure M]
+    {test : L.Term X → L.Term X → Evidence (Premise L X)}
+    (x : X → M) (ih : ∀ a b, (test a b).Valid (fun p => p.claim.Realize x) → a.realize x = b.realize x)
+    {a b : L.Term X} (h : (congruent test a b).Valid (fun p => p.claim.Realize x)) :
+    a.realize x = b.realize x := by
   cases a with
-  | var => simp [congruent] at h
+  | var => simp [congruent, Evidence.Valid] at h
   | @func m f args =>
     cases b with
-    | var => simp [congruent] at h
+    | var => simp [congruent, Evidence.Valid] at h
     | @func n g bs =>
       by_cases he : m = n
       · subst n
-        simp only [congruent, ↓reduceDIte, Bool.and_eq_true, decide_eq_true_eq] at h
-        obtain ⟨rfl, same⟩ := h
-        exact congrArg (Language.Structure.funMap f) (funext fun i => ih _ _ (same i))
-      · simp [congruent, he] at h
+        by_cases eq : f = g
+        · subst g
+          simp [congruent] at h
+          exact congrArg (Language.Structure.funMap f) (funext fun i => ih _ _ (h i))
+        · simp [congruent, eq, Evidence.Valid] at h
+      · simp [congruent, he, Evidence.Valid] at h
 
 variable [DecidableEq X]
 
-/-- Bounded search. Failure supplies no evidence against the equation. -/
-def proves (laws : Laws L) : Nat → L.Term X → L.Term X → Bool
-  | 0, a, b => decide (a = b)
+/-- Equality follows by identity, congruence, or a guarded equation at either root.
+    Premises enter the result only for routes that reach the requested equation. -/
+def explain (laws : Laws L) : Nat → L.Term X → L.Term X → Evidence (Premise L X)
+  | 0, a, b => if a = b then .proved else .missing
   | k+1, a, b =>
-    let test := laws.proves k
-    decide (a = b) || congruent test a b ||
-      (laws.expand a).any (test · b) || (laws.expand b).any (test a ·)
+    if a = b then .proved else
+    let test := laws.explain k
+    (congruent test a b).orElse fun _ =>
+      (Evidence.any (laws.expand a) fun r =>
+        r.condition.andThen fun _ => test r.rhs b).orElse fun _ =>
+      Evidence.any (laws.expand b) fun r =>
+        r.condition.andThen fun _ => test a r.rhs
+
+theorem explain_sound {laws : Laws L} [L.Structure M] (valid : laws.Holds M)
+    {k : Nat} {a b : L.Term X} (x : X → M)
+    (ok : (laws.explain k a b).Valid (fun p => p.claim.Realize x)) :
+    a.realize x = b.realize x := by
+  induction k generalizing a b with
+  | zero =>
+    by_cases h : a = b
+    · rw [h]
+    · simp [explain, h, Evidence.Valid] at ok
+  | succ k ih =>
+    by_cases h : a = b
+    · rw [h]
+    simp only [explain, ite_eq_right h, Evidence.valid_orElse, Evidence.valid_any, Evidence.valid_andThen] at ok
+    rcases ok with same | ⟨r, hr, guard, eq⟩ | ⟨r, hr, guard, eq⟩
+    · exact congruent_sound x (fun _ _ => ih) same
+    · exact (expand_sound valid hr x guard).trans (ih eq)
+    · exact (ih eq).trans (expand_sound valid hr x guard).symm
+
+def proves (laws : Laws L) (k : Nat) (a b : L.Term X) : Bool :=
+  (laws.explain k a b).closed
 
 theorem proves_sound {laws : Laws L} [L.Structure M] (valid : laws.Holds M)
     {k : Nat} {a b : L.Term X} (ok : laws.proves k a b = true) (x : X → M) :
-    a.realize x = b.realize x := by
-  induction k generalizing a b with
-  | zero => rw [show a = b by simpa [proves] using ok]
-  | succ k ih =>
-    simp only [proves, Bool.or_eq_true, decide_eq_true_eq, List.any_eq_true] at ok
-    rcases ok with ((rfl | h) | ⟨c, hc, eq⟩) | ⟨c, hc, eq⟩
-    · rfl
-    · exact congruent_sound x (fun _ _ => ih) h
-    · exact (expand_sound valid hc x).trans (ih eq)
-    · exact (ih eq).trans (expand_sound valid hc x).symm
+    a.realize x = b.realize x :=
+  explain_sound valid x (Evidence.valid_of_closed ok _)
 
 end Laws
 
@@ -118,20 +93,30 @@ namespace Contract
 
 variable [∀ n, DecidableEq (L.Functions n)] [DecidableEq X]
 
-/-- Infer which outputs coincide when one input tuple is obtained from the
-    other by a supplied wiring. The correspondence need not be bijective. -/
+/-- Return the conditions on the public inputs sufficient for this output pair. -/
+def explain (f : Contract L X Y) (laws : Laws L) (depth : Nat) (wireIn : X → X)
+    (i j : Y) : Evidence (Premise L X) :=
+  laws.explain depth ((f.output i).relabel wireIn) (f.output j)
+
+theorem explain_sound {laws : Laws L} [L.Structure M] (valid : laws.Holds M)
+    (f : Contract L X Y) (depth : Nat) (wireIn : X → X) (i j : Y) (x : X → M)
+    (ok : (f.explain laws depth wireIn i j).Valid fun p => p.claim.Realize x) :
+    f.eval (x ∘ wireIn) i = f.eval x j := by
+  unfold explain at ok
+  have eq := Laws.explain_sound valid x ok
+  rwa [Language.Term.realize_relabel] at eq
+
+/-- The Boolean query requires a proof with no outstanding premises. -/
 def corresponds (f : Contract L X Y) (laws : Laws L) (depth : Nat) (wireIn : X → X)
     (i j : Y) : Bool :=
-  laws.proves depth ((f.output i).relabel wireIn) (f.output j)
+  (f.explain laws depth wireIn i j).closed
 
 theorem corresponds_sound {laws : Laws L} [L.Structure M] (valid : laws.Holds M)
     (f : Contract L X Y) (depth : Nat) (wireIn : X → X) :
     f.Transports (M := M) (fun x x' => x' = x ∘ wireIn)
       (fun y y' => ∀ i j, f.corresponds laws depth wireIn i j = true → y' i = y j) := by
   rintro x _ rfl i j h
-  unfold corresponds at h
-  have eq := Laws.proves_sound valid h x
-  rwa [Language.Term.realize_relabel] at eq
+  exact f.explain_sound valid depth wireIn i j x (Evidence.valid_of_closed h _)
 
 /-- Without additional equations, syntactic comparison is complete for all
     interpretations. Taking the terms themselves as observations separates
@@ -140,7 +125,11 @@ theorem free_iff {L₀ : Language.{0,0}} [∀ n, DecidableEq (L₀.Functions n)]
     (f : Contract L₀ X Y) (wireIn : X → X) (i j : Y) :
     f.corresponds .empty 0 wireIn i j = true ↔
       ∀ (A : Type) [L₀.Structure A] (x : X → A), f.eval (x ∘ wireIn) i = f.eval x j := by
-  simp only [corresponds, Laws.proves, decide_eq_true_eq]
+  have direct : f.corresponds .empty 0 wireIn i j = true ↔
+      (f.output i).relabel wireIn = f.output j := by
+    simp only [corresponds, explain, Laws.explain]
+    split <;> simp_all [Evidence.closed]
+  rw [direct]
   constructor
   · intro eq A inst x
     simpa only [eval, Language.Term.realize_relabel] using

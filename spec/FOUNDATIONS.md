@@ -37,6 +37,8 @@ Each `σᵢ` selects actual bindings and observations. `Γᵢ` accounts for loca
 
 Given input wiring `σ`, infer output correspondences `(i,j)` by proving `tᵢ(σ x) = tⱼ(x)`. Without additional equations, distinct terms are separated by interpreting constructors as themselves. With [local equations](../essence/Essence/Observation/Laws.lean), a successful proof holds in every interpretation satisfying them. Bounded search may leave valid equations open.
 
+**Conditional laws.** A premise of an equation restricts its use in a proof. It need not restrict construction of the graph. Substitute actual arguments into each [premise](../essence/Essence/Observation/Equations.lean). Conjoin the steps of one derivation and retain alternative derivations as a disjunction. [Publish](../essence/Essence/Observation/Export.lean) the resulting condition with the equation when the new symbols denote the derived outputs. A caller can then substitute its own inputs without reopening the graph.
+
 ## How official mechanisms enter the model
 
 Many checks select tuples `B`, project fields and test a relation. A guarded [projection](../essence/Essence/Constraints/Projection.lean) `π(t,u)` reads `u` from `t` when its domain conditions hold. Pulling a predicate back along it gives an ordinary constraint.
