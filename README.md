@@ -23,6 +23,14 @@ Use `verdict` for decisions. In a connection query, `accept` certifies at least 
 
 For refinement, `constraintVerdict` reports boundary implication separately from structural checks. A checked source model with no matching target disproves implication. An incomplete proof can prevent generic scheduling while leaving the verdict `unknown`. Single-site and greedy rewrites check the actual host after substitution. An accepted path preserves boundary acceptance under the same external assignment and oracle. Signature requirements follow symbols across reordering and deletion. A pending lookup with a `scope` belongs to its original table.
 
+## Symbolic observations
+
+Use `EssenceKernel.observe(declarations, graph, arguments, definitions=...)` or `essence_cli observe` to compare outputs after rewiring the inputs. Each declaration supplies a `schema` and an `actions` list. Listing a primitive assumes its observed results are total functions in the fixed environment. An empty list assumes no extra equations.
+
+Pass definitions in dependency order. A node can reference a declared or derived operation with `"use": ["dialect", "name"]` in place of its schema. The [example](bridge/test_observation.py) compares a graph with its nested version.
+
+An action specifies operand and result group sizes in `inputs` and `outputs`. Given `arguments = σ` and `results = ρ`, it promises `F(x ∘ σ)[i] = F(x)[ρ[i]]`. Indices refer to flattened values. Optional `conditions` pair predicate names with argument indices. The query returns a `correspondence` matrix comparing rewired rows with original columns. Entries are `proved`, `unknown` or sufficient conditions. Inspect `wellFormedness` separately.
+
 ## Composite operations
 
 `EssenceSession.define_op` registers a polymorphic schema and its graph. Lean binds every return by position, unions possible aliases and requires a common source for exact forwarding. Inlining joins CFG exits through a continuation. The [multi-block proof](spec/MODEL_AUDIT.md) separates the inserted branches’ constraints from the retained graph. It checks the actual host in both directions before returning it.

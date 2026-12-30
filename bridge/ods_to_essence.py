@@ -2172,6 +2172,12 @@ class EssenceKernel:
     def derive(self, composite: Dict[str, Any], rounds: int = 8) -> Dict[str, Any]:
         return self._call(["derive", "--rounds", str(rounds)], composite)
 
+    def observe(self, declarations: list, graph: dict, arguments: list[int], *,
+                definitions: Sequence[dict] = (), depth: int = 2) -> dict:
+        """Check output correspondences under explicitly supplied observation laws."""
+        return self._call(["observe"], dict(declarations=declarations, definitions=definitions,
+                                            graph=graph, arguments=arguments, depth=depth))
+
     def inline(
         self,
         host: Dict[str, Any],

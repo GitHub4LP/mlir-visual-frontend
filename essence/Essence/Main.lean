@@ -2,6 +2,7 @@ import Lean.Data.Json
 import Essence
 import Essence.Examples
 import Essence.Json
+import Essence.Observation.Query
 
 open Essence
 open Essence.Examples
@@ -328,6 +329,10 @@ def runAuditImport : IO UInt32 := do
 
 def main (args : List String) : IO UInt32 := do
   match args with
+  | ["observe"] =>
+      match (Json.parse (← readAllStdin)).bind Observation.Query.run with
+      | .ok j => IO.println j.compress; return 0
+      | .error msg => IO.eprintln s!"Observation query: {msg}"; return 1
   | [] | ["selftest"] => runSelftest
   | ["derive"] => runDerive 8
   | ["derive", "--rounds", nStr] =>
@@ -348,5 +353,5 @@ def main (args : List String) : IO UInt32 := do
   | ["dialect-convert"] => runDialectConvertCLI
   | ["audit-import"] => runAuditImport
   | _ =>
-      IO.eprintln "Usage: essence_cli [selftest | derive [--rounds N] | inline | check-wf | inspect-schemas | refine | connectable | check-rewrite | check-morphism | apply-rewrite | greedy-rewrite | dialect-convert | audit-import]"
+      IO.eprintln "Usage: essence_cli [selftest | derive [--rounds N] | observe | inline | check-wf | inspect-schemas | refine | connectable | check-rewrite | check-morphism | apply-rewrite | greedy-rewrite | dialect-convert | audit-import]"
       return 2

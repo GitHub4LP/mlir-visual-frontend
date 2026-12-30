@@ -1,5 +1,5 @@
 import Essence.Observation.Export
-import Essence.Observation.Summary
+import Essence.Observation.Program
 
 /-! Symbolic observations with explicit local premises. -/
 
@@ -13,6 +13,7 @@ namespace Essence.Observation
 #print axioms Laws.holds_extend
 #print axioms Laws.holds_add_guarded
 #print axioms Laws.holds_add
+#print axioms Laws.transport_sound
 #print axioms Laws.explain_sound
 #print axioms Laws.proves_sound
 #print axioms Contract.explain_sound
@@ -22,5 +23,8 @@ namespace Essence.Observation
 #print axioms Wiring.bind_sound
 #print axioms Summary.derive_sound
 #print axioms Summary.instantiate_preserves
+#print axioms Library.declare_preserves
+#print axioms Library.define_sound
+#print axioms Preserves.derive
 
 end Essence.Observation

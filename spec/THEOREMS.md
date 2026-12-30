@@ -8,6 +8,8 @@ The [symbolic observation audit](../essence/Essence/Observation.lean) covers sub
 
 `Contract.explain_sound` proves the returned conditions sufficient. `Evidence.valid_discharge` requires evidence for each removed premise. `Contract.publish_sound` justifies adding the conditional equation to a local theory under its symbol binding.
 
+`Laws.transport_sound` lowers a tuple law to equations under the same premises. `Library.define_sound` identifies the provider at a new use. `Preserves.derive` carries earlier successful derivations through environment extension.
+
 [`TermProjection`](../essence/Essence/Constraints/Projection.lean) pairs each field selection with a proof of its inverse image. `bind_iff` characterizes a shared variable and `shared_iff` lifts it across groups. The proofs assume the supplied layout and slot selection.
 
 The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind the [composition laws](FOUNDATIONS.md). `Formula.derived_joint` factors a derived signature through the shared bindings. `Joint.Preserves.comp` and `Choice.Preserves.comp` lift distinct replacement conditions through a sequence. `Joint.commit_comp_iff` characterizes safe early commitment. `derived_inference_commit` applies it to reported result types.

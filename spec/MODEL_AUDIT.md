@@ -21,7 +21,9 @@ The output swap of `P` discharges the input swap of `s`. Hence `s(P(x,y)) = s(P(
 
 **Conditional reuse.** Let `s(a,b) = s(b,a)` require `P(a)`. Swapping the inputs of `s(f(x,x),f(y,y))` is justified by `P(f(x,x)) ∨ P(f(y,y))`. Either side can supply the proof. The same experiment exports this equation and calls the new symbol on the outer arguments of a triple. Evidence about the middle argument cannot discharge either premise.
 
-**Boundary.** This Lean API requires explicit bindings, a fixed interpretation and a single dataflow block in dependency order. It specializes to actual group sizes. The caller must justify totality, the binding of published symbols, premise discharge and the schema requirements. A missing summary or proof leaves the question open. Importing laws, reordering effects and registering traits remain separate obligations.
+**Binding.** The [library](../essence/Essence/Observation/Library.lean) resolves primitive and derived uses by dialect and name in one immutable environment. A fresh definition preserves successful derivations. Duplicate names fail. The [query](../bridge/test_observation.py) also checks group specialization and keeps unresolved verifiers visible alongside proved equations.
+
+**Boundary.** Each definition uses one dataflow block in dependency order. The caller supplies a fixed interpretation, totality assumptions and any additional equations. Published symbols require a binding proof. Premise discharge and the schema requirements remain separate. The query grants no authority to reorder effects or register traits.
 
 For each admissible host `C`, compare `C[G]` with `C[use(derive(G))]` under the same bindings, environment and opaque oracle. Exact observations must agree up to renaming. Conservative summaries must cover every possible visible effect, alias and dependency. Missing evidence cannot justify purity, deletion, an empty edge set or an interface capability. Preserve the obligation and its source. A summary that loses known facts fails this test even if the formula is exact.
 
