@@ -99,6 +99,8 @@ For compiled rules, `guardCount` counts the guards. `check` and `mode` describe 
 
 ## Conversion boundaries
 
+`check_morphism` checks the full constraints jointly at all directly reused ports. Private values still need a witness. `valid` requires core implication. If only an instance can be checked, `canSpecialize` allows the driver to try concrete bindings. A successful instance leaves the generic verdict unresolved.
+
 In a morphism's `boundary`, `createdOperands` and `createdResults` list zero-based RHS positions with no source. Source arities fill the remaining positions in order. For example, `operandArities: [2]` with `createdOperands: [1]` links one input to slots 0 and 2. Target domains cover the whole RHS.
 
 The [driver](essence/Essence/Morphism/Legality.lean) splices single-block rules with one SSA value per port. Creation requires distinct RHS bindings and locally defined results. New results stay private. A new input uses a zero-input cast and keeps an `unknown` obligation until materialized.

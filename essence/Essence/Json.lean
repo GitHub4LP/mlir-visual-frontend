@@ -1178,6 +1178,8 @@ instance : ToJson GraphMorphismReport where
   toJson r := mkObj
     [ ("valid", toJson r.valid)
     , ("verdict", toJson r.verdict)
+    , ("constraintVerdict", toJson r.constraintVerdict)
+    , ("canSpecialize", toJson r.canSpecialize)
     , ("isIdentity", toJson r.isIdentity)
     , ("lhsWF", toJson r.lhsWF)
     , ("rhsWF", toJson r.rhsWF)

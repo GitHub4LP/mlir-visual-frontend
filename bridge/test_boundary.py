@@ -1225,6 +1225,46 @@ class TestBoundary(unittest.TestCase):
             else:
                 self.assertEqual((report["stepsApplied"], report["status"]), (0, "blocked"), case)
 
+    def test_private_results_preserve_joint_obligations(self):
+        def fragment(name, private=False, relation=None):
+            sc = dict(declaration(name), operands=[port("i"), port("j")],
+                      results=[port("o")] if private else [])
+            if relation:
+                x, y = ("i", "j") if relation == "termEq" else ("ri", "rj")
+                sc["formula"] = dict(core=[dict(kind=relation, lhs=x, rhs=y)], opaques=[])
+            n = dict(id="n", schema=sc, operandVals=[["%x"], ["%y"]],
+                     resultVals=[["%r"]] if private else [])
+            return graph("pair", [n], ["%x", "%y"], ["%r"] if private else [])
+
+        src = fragment("source")
+        boundary = dict(operandArities=[1, 1], resultArities=[], createdResults=[0])
+        target = dict(mode="full", legalDialects=["decl"], illegalOps=["decl.source"])
+
+        def apply(lhs, rhs, widths):
+            types = {v: term_int(w) for v, w in zip(("%x", "%y"), widths)}
+            rule = dict(name="grow", lhs=lhs, rhs=rhs, boundary=boundary)
+            return self.kernel.dialect_convert(src, target, [rule], declaration("cast"), value_types=types)
+
+        for relation in ("termEq", "rangeEq"):
+            for private in (False, True):
+                rhs = fragment("target", private, relation)
+                report = self.kernel.check_morphism(src, rhs, [1, 1], [], created_results=[0] if private else [])
+                self.assertEqual(report["constraintVerdict"], "unknown")
+                self.assertFalse(report["valid"])
+            self.assertTrue(report["canSpecialize"])
+            for widths in ((), (8,), (8, 16)):
+                self.assertEqual(apply(src, rhs, widths)["status"], "blocked")
+            concrete = apply(src, rhs, (8, 8))
+            self.assertTrue(concrete["converted"])
+            self.assertEqual(concrete["pathVerdict"], "unknown")
+
+        pinned = deepcopy(src)
+        pinned["boundary"]["inputTypes"] = [["%x", term_int(8)]]
+        free = fragment("target", True)
+        self.assertTrue(apply(src, free, ())["converted"])
+        self.assertTrue(apply(pinned, free, (8, 16))["converted"])
+        self.assertFalse(apply(pinned, free, (16, 16))["converted"])
+
     def test_creation_without_a_source_port(self):
         start = dict(id="from", schema=dict(declaration("empty"), operands=[], results=[]))
         lhs = graph("from", [start], [], [])

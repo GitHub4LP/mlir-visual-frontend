@@ -74,6 +74,11 @@ theorem verdict_accept_iff (typeOf : ValueId → Option Term) (nodes : List IRNo
 
 end RewriteGuard
 
+/-- A proof under input pins applies only at bindings with those types. -/
+def CompositeBoundary.pinsMatch (b : CompositeBoundary) (bindings : SSAMap)
+    (typeOf : ValueId → Option Term) : Bool :=
+  b.inputTypes.all fun (v, t) => ((bindings.lookup v).bind typeOf) == some t
+
 namespace Concrete
 
 /-- Every SSA value participating in the replacement must have type evidence. -/
@@ -83,22 +88,21 @@ def values (before after : List IRNode) (redirects : List (ValueId × ValueId)) 
 
 /-- Check the original cores in two environments with identical concrete SSA types.
     Conflicting pins, missing evidence and inconclusive searches all fail closed. -/
-def checkMatch (evidence : List (ValueId × Term)) (before after : List IRNode)
-    (redirects : List (ValueId × ValueId)) : Bool :=
-  let vs := values before after redirects
+def checkAt (vs : List ValueId) (evidence : List (ValueId × Term)) (before after : List IRNode)
+    (redirects : SSAMap) : Bool :=
   let types := evidence.filter fun p => vs.contains p.1
   let pins := types.map fun (v, t) => Constraint.termSat (valTVar v) (.eqConst t)
   let eqs := SSA.equalities redirects
   vs.all (fun v => types.any (·.1 == v)) &&
     hasModel pins (nodesFormula before).core && hasModel pins ((nodesFormula after).core ++ eqs)
 
-theorem checkMatch_sound (evidence : List (ValueId × Term)) (before after : List IRNode)
-    (redirects : List (ValueId × ValueId)) (h : checkMatch evidence before after redirects = true) :
+theorem checkAt_sound (vs : List ValueId) (evidence : List (ValueId × Term)) (before after : List IRNode)
+    (redirects : List (ValueId × ValueId)) (h : checkAt vs evidence before after redirects = true) :
     ∃ ρ₁ ρ₂, satCore ρ₁ (nodesFormula before).core ∧ satCore ρ₂ (nodesFormula after).core ∧
-      (∀ v ∈ values before after redirects, ∃ t, (v, t) ∈ evidence ∧
+      (∀ v ∈ vs, ∃ t, (v, t) ∈ evidence ∧
         ρ₁.tVal (valTVar v) = t ∧ ρ₂.tVal (valTVar v) = t) ∧
       ∀ x y, (x, y) ∈ redirects → ρ₂.tVal (valTVar x) = ρ₂.tVal (valTVar y) := by
-  simp only [checkMatch, Bool.and_eq_true] at h
+  simp only [checkAt, Bool.and_eq_true] at h
   obtain ⟨ρ₁, hp₁, hb⟩ := hasModel_sound _ _ h.1.2
   obtain ⟨ρ₂, hp₂, ha⟩ := hasModel_sound _ _ h.2
   obtain ⟨ha, he⟩ := (satCore_append _ _ _).mp ha
@@ -115,6 +119,18 @@ theorem checkMatch_sound (evidence : List (ValueId × Term)) (before after : Lis
     simpa only [satConstraint, satTermC] using And.intro h1 h2
   · intro x y hxy
     exact he (.termEq (valTVar x) (valTVar y)) (List.mem_map.mpr ⟨(x, y), hxy, rfl⟩)
+
+def checkMatch (evidence : List (ValueId × Term)) (before after : List IRNode)
+    (redirects : SSAMap) : Bool :=
+  checkAt (values before after redirects) evidence before after redirects
+
+theorem checkMatch_sound (evidence : List (ValueId × Term)) (before after : List IRNode)
+    (redirects : List (ValueId × ValueId)) (h : checkMatch evidence before after redirects = true) :
+    ∃ ρ₁ ρ₂, satCore ρ₁ (nodesFormula before).core ∧ satCore ρ₂ (nodesFormula after).core ∧
+      (∀ v ∈ values before after redirects, ∃ t, (v, t) ∈ evidence ∧
+        ρ₁.tVal (valTVar v) = t ∧ ρ₂.tVal (valTVar v) = t) ∧
+      ∀ x y, (x, y) ∈ redirects → ρ₂.tVal (valTVar x) = ρ₂.tVal (valTVar y) := by
+  exact checkAt_sound _ _ _ _ _ h
 
 end Concrete
 end Essence

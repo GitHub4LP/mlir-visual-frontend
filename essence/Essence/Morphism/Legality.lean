@@ -725,6 +725,8 @@ def flatSlotDomains (core : List Constraint) (slots : List PortSlot) : List Term
     `typeConverter?` is attached) and its derived LHS/RHS port domains. -/
 structure CertifiedMorphism where
   verdict     : Verdict
+  requireModel : Bool := false
+  instanceTypes : List (ValueId × Term) := []
   gm          : GraphMorphism
   effBoundary : BoundaryMorphism
   lhsOpDom    : List TermConstraint
@@ -748,12 +750,10 @@ private def spliceSide {src tgt : CompositeBoundary} (τ : Tau src tgt) (side : 
   let mut casts := []
   let mut bindings := []
   for (v, i) in host.zipIdx do
-    let positions := τ.targetIndices side i
+    let (positions, direct) := τ.route side i mask changesTypes
     if positions.isEmpty then continue
     let values ← positions.mapM (fun j => rhs[j]?)
-    -- Creation alone leaves 1:1 links unchanged. Preserve the legacy
-    -- cast default for arity-only morphisms with no created ports.
-    if values.length == 1 && !(mask[i]?.getD (changesTypes || τ.created.isEmpty)) then
+    if direct then
       bindings := bindings ++ values.zip [v]
     else
       let temps := positions.map fresh
@@ -818,7 +818,20 @@ private def spliceMatchedMorphism (cm : CertifiedMorphism) (valDom : ValueId →
   let types := gm.rhsTypes.filterMap fun (v, ty) =>
     let w := mapHygienicVal vmap privatePrefix v
     if fresh.contains w && !hRes.contains w then some (w, ty) else none
-  return (⟨gm.name, cm.verdict, types⟩, replaceMatchedIndices blkNodes matchedIdxs (before ++ spliced ++ after))
+  let typeOf := fun v => (cm.instanceTypes.lookup v).orElse fun _ =>
+    match valDom v with
+    | .eqConst t => some t
+    | _ => none
+  guard (lhs.pinsMatch ((lhs.operands.flatMap Prod.snd).zip hOps) typeOf)
+  guard (rhs.pinsMatch vmap fun v => (types.lookup v).orElse fun _ => typeOf v)
+  let replacement := before ++ spliced ++ after
+  if cm.requireModel then
+    -- The host fixes the matched boundary. Only private definitions can
+    -- take their types from the replacement or an existential witness.
+    let ports := (hOps ++ hRes).eraseDups
+    let pins ← ports.mapM fun v => return (v, ← typeOf v)
+    guard (Concrete.checkAt (ports ++ types.map Prod.fst) (pins ++ types) matched replacement [])
+  return (⟨gm.name, cm.verdict, types⟩, replaceMatchedIndices blkNodes matchedIdxs replacement)
 
 /-- Collect all illegal DAG subgraph matches in a block across all certified `GraphMorphism`s. -/
 private def collectMorphismMatchesInBlock (tgt : ConversionTarget) (valDom : ValueId → TermConstraint)

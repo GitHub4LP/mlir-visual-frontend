@@ -1739,22 +1739,36 @@ theorem targetFor_entails (a b : BoundaryContract) : (targetFor a b).Entails b :
   · exact alignedTarget_entails a b
   · exact (fillGroups_entails _).trans (alignedTarget_entails a b)
 
-/-- This projection omits only opaque calls. An independent component can
-    be solved separately if the witness shares no variable with the boundary
-    or with the constraints discharged by the caller. -/
+private def coreOnly (b : BoundaryContract) : BoundaryContract :=
+  { b with formula := ⟨b.formula.core, []⟩ }
+
+private def checkedCore (a t : BoundaryContract) : Bool :=
+  let known := covered a.formula.core
+  let coupled := t.coupled known
+  a.terms == t.terms && a.ranges == t.ranges && t.localWitness (fun c => known c && !coupled c)
+
+/-- Opaque arguments are hidden only for the core judgment. Try alignment
+    first, then eliminate private witnesses before aligning the two scopes. -/
 def coversCore (a b : BoundaryContract) : Bool :=
-  let t := a.targetFor b
-  a.terms == t.terms && a.ranges == t.ranges && t.localWitness (covered a.formula.core)
+  a.checkedCore (a.targetFor b.coreOnly) ||
+  a.checkedCore (a.targetFor b.coreOnly.projectPrivate)
+
+private theorem coreWitness (a b : BoundaryContract) (h : a.coversCore b) :
+    ∃ t : BoundaryContract, t.Entails b.coreOnly ∧ a.terms = t.terms ∧ a.ranges = t.ranges ∧
+      t.localWitness (fun c => covered a.formula.core c && !(t.coupled (covered a.formula.core)) c) := by
+  simp only [coversCore, checkedCore, Bool.or_eq_true, Bool.and_eq_true, _root_.beq_iff_eq] at h
+  rcases h with h | h
+  · exact ⟨_, targetFor_entails a b.coreOnly, h.1.1, h.1.2, h.2⟩
+  · exact ⟨_, (targetFor_entails a _).trans (projectPrivate_entails b.coreOnly), h.1.1, h.1.2, h.2⟩
 
 theorem coversCore_sound (a b : BoundaryContract) (h : a.coversCore b) : a.CoreEntails b := by
   intro ρ hr
-  simp only [coversCore, Bool.and_eq_true, _root_.beq_iff_eq] at h
-  obtain ⟨τ, he, hs⟩ := localWitness_sound _ _ h.2 ρ
-    (fun _ hc => covered_sound _ _ hr _ (List.mem_filter.mp hc).2)
-  obtain ⟨σ, he', hs'⟩ := (targetFor_entails a b).core τ hs
+  obtain ⟨t, transfer, ht, hrange, hw⟩ := coreWitness a b h
+  obtain ⟨τ, he, hs⟩ := localWitness_sound _ _ hw ρ
+    (fun _ hc => covered_sound _ _ hr _ (Bool.and_eq_true_iff.mp (List.mem_filter.mp hc).2).1)
+  obtain ⟨σ, he', hs'⟩ := transfer.core τ hs
   refine ⟨σ, ?_, hs'⟩
-  rw [← he', ← he]
-  simp only [observe, h.1.1, h.1.2]
+  exact (show a.observe ρ = t.observe ρ by simp only [observe, ht, hrange]).trans (he.trans he')
 
 private theorem noOpaqueTarget (a b : BoundaryContract) (h : a.coversCore b)
     (ho : b.formula.opaques.isEmpty) : a.Entails b := by
@@ -1764,11 +1778,10 @@ private theorem noOpaqueTarget (a b : BoundaryContract) (h : a.coversCore b)
     refine ⟨σ, he, fun o => ?_⟩
     have accept : b.formula.Accepts o σ := ⟨ht, by rw [List.isEmpty_iff.mp ho]; rfl⟩
     exact ⟨fun _ => accept, fun hr => False.elim (Formula.accepts_not_rejects accept hr)⟩
-  · obtain ⟨σ, he, _⟩ := targetFor_entails a b ρ
-    refine ⟨σ, ?_, fun o => ⟨fun ha => False.elim (hs ha.1), fun _ => Or.inl hs⟩⟩
-    simp only [coversCore, Bool.and_eq_true, _root_.beq_iff_eq] at h
-    rw [← he]
-    simp only [observe, h.1.1, h.1.2]
+  · obtain ⟨t, transfer, ht, hr, _⟩ := coreWitness a b h
+    obtain ⟨σ, he, _⟩ := transfer ρ
+    have eq : a.observe ρ = t.observe ρ := by simp only [observe, ht, hr]
+    exact ⟨σ, eq.trans he, fun _ => ⟨fun ha => False.elim (hs ha.1), fun _ => Or.inl hs⟩⟩
 
 /-- A failed search in either direction carries no truth value. -/
 def check (a b : BoundaryContract) : Verdict :=

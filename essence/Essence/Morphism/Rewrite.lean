@@ -768,8 +768,7 @@ private def pinsMatch (rw : GraphRewrite) (ins : List ValueId)
     (types : List (ValueId × Term)) : Bool :=
   [rw.lhs.boundary, rw.rhs.boundary].all fun b =>
     let bindings := (b.operands.flatMap Prod.snd).zip ins
-    b.inputTypes.all fun (v, t) =>
-      ((bindings.lookup v).bind (fun w => types.lookup w)) == some t
+    b.pinsMatch bindings (fun v => types.lookup v)
 
 /-- Stable benefit order, followed by position order within a block. -/
 private def findRuleMatchesInBlock (rules : List ScheduledRewrite) (stepTag : String)

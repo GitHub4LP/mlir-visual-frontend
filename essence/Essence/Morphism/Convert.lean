@@ -657,15 +657,18 @@ private def bindTargetTypeConverter (targetSpec : ConversionTargetSpec) (gm : Gr
       if targetSpec.typeConversions.isEmpty then gm
       else { gm with typeConverter? := some targetSpec.typeConverter }
 
-private def certifyMorphisms (targetSpec : ConversionTargetSpec) (morphisms : List GraphMorphism) :
+private def certifyMorphisms (targetSpec : ConversionTargetSpec) (morphisms : List GraphMorphism)
+    (types : List (ValueId × Term)) :
     List CertifiedMorphism :=
   morphisms.filterMap fun rawGm =>
     let gm := bindTargetTypeConverter targetSpec rawGm
     let report := checkGraphMorphism gm
-    if report.valid then
+    if report.valid || report.canSpecialize then
       let dL := deriveComposite gm.lhs gm.rounds
       let dR := deriveComposite gm.rhs gm.rounds
-      some { verdict     := report.verdict
+      some { verdict     := if report.valid then report.verdict else .unknown
+             requireModel := !report.valid
+             instanceTypes := types
              gm          := gm
              effBoundary := gm.effectiveBoundary dL
              lhsOpDom    := flatSlotDomains dL.schema.formula.core dL.schema.operands
@@ -1133,15 +1136,15 @@ private theorem initConversionState_wf_preserved (host : CompositeDef) (targetSp
   · exact hwf
 
 private def materializeConversion (host : CompositeDef) (spec : ConversionTargetSpec)
-    (rules : List GraphMorphism) (cast : OpSchema) (fuel : Nat) :=
+    (rules : List GraphMorphism) (cast : OpSchema) (fuel : Nat) (types : List (ValueId × Term)) :=
   let start := initConversionState host spec cast (diagnoseCompositeWF host)
-  dialectConvLoop spec (certifyMorphisms spec rules) cast fuel 0
+  dialectConvLoop spec (certifyMorphisms spec rules (types ++ host.boundary.inputTypes)) cast fuel 0
     start.1 start.2.1 start.2.2.1 start.2.2.2
 
 /-- The actual graph and concrete evidence just before cancellation. -/
 def materializedInstance (host : CompositeDef) (spec : ConversionTargetSpec)
     (rules : List GraphMorphism) (cast : OpSchema) (fuel : Nat) (types : List (ValueId × Term)) :=
-  let c := materializeConversion host spec rules cast fuel
+  let c := materializeConversion host spec rules cast fuel types
   c.1.instanceFormula (c.2.2.2.1.generatedTypes ++ types)
 
 private def conversionEngineStatus (ok cfree legal atomic : Bool) (steps : Nat) : EngineStatus :=
@@ -1187,7 +1190,9 @@ private def conversionInstanceVerdict (c : CompositeDef) (types : List (ValueId 
 def runDialectConversion (host : CompositeDef) (targetSpec : ConversionTargetSpec)
     (morphisms : List GraphMorphism) (castSchema : OpSchema)
     (maxSteps : Nat := 16) (types : List (ValueId × Term) := []) : DialectConversionReport :=
-  let rejected  := (morphisms.filter (fun gm => !(checkGraphMorphism (bindTargetTypeConverter targetSpec gm)).valid)).map (·.name)
+  let rejected := (morphisms.filter (fun gm =>
+    let r := checkGraphMorphism (bindTargetTypeConverter targetSpec gm)
+    !(r.valid || r.canSpecialize))).map (·.name)
   let initWF    := diagnoseCompositeWF host
   if !initWF.wellFormed || !host.passesConstraints types then
     let initPair := targetForHost targetSpec host
@@ -1208,7 +1213,7 @@ def runDialectConversion (host : CompositeDef) (targetSpec : ConversionTargetSpe
       convertedValues := [],
       host := host, wfReport := initWF }
   else
-    let convRes := materializeConversion host targetSpec morphisms castSchema maxSteps
+    let convRes := materializeConversion host targetSpec morphisms castSchema maxSteps types
     let evidence := convRes.2.2.2.1.generatedTypes ++ types
     let cancelRes := castCancelLoop (convRes.1.castContext evidence) maxSteps ([], convRes.2.2.2.1.verdict) convRes.1 convRes.2.1
     let finalHost := cancelRes.1
@@ -1295,10 +1300,11 @@ theorem runDialectConversion_sound (host : CompositeDef) (targetSpec : Conversio
     · let s := initConversionState host targetSpec castSchema (diagnoseCompositeWF host)
       have h0 : s.2.1 = diagnoseCompositeWF s.1 :=
         initConversionState_wf_eq host targetSpec castSchema (diagnoseCompositeWF host) rfl
-      let c := dialectConvLoop targetSpec (certifyMorphisms targetSpec morphisms) castSchema
+      let certified := certifyMorphisms targetSpec morphisms (types ++ host.boundary.inputTypes)
+      let c := dialectConvLoop targetSpec certified castSchema
         maxSteps 0 s.1 s.2.1 s.2.2.1 s.2.2.2
       have h1 : c.2.1 = diagnoseCompositeWF c.1 :=
-        dialectConvLoop_wf_eq targetSpec (certifyMorphisms targetSpec morphisms) castSchema
+        dialectConvLoop_wf_eq targetSpec certified castSchema
           maxSteps 0 s.1 s.2.1 s.2.2.1 s.2.2.2 h0
       have h2 := castCancelLoop_wf_eq (c.1.castContext (c.2.2.2.1.generatedTypes ++ types)) maxSteps ([], c.2.2.2.1.verdict) c.1 c.2.1 h1
       split at hok
@@ -1356,7 +1362,7 @@ theorem runDialectConversion_redirects (host : CompositeDef) (spec : ConversionT
     (r.pathVerdict = .accept ∨ (∀ e ∈ r.castRedirects, e.2 = .accept) →
       ∀ ρ, satCore ρ (materializedInstance host spec rules cast fuel types).core →
         ∀ v, ρ.tVal (valTVar (r.castRedirects.resolve v)) = ρ.tVal (valTVar v)) := by
-  let c := materializeConversion host spec rules cast fuel
+  let c := materializeConversion host spec rules cast fuel types
   let pins := c.2.2.2.1.generatedTypes ++ types
   have typed := fun ρ (hs : satCore ρ (c.1.instanceFormula pins).core) =>
     castCancelLoop_typed (c.1.castContext pins) fuel ([], c.2.2.2.1.verdict) c.1 c.2.1 ρ
@@ -1470,10 +1476,11 @@ theorem runDialectConversion_wf_preserved (host : CompositeDef)
   · let s := initConversionState host targetSpec castSchema (diagnoseCompositeWF host)
     have h0 : checkCompositeWF s.1 = true :=
       initConversionState_wf_preserved host targetSpec castSchema (diagnoseCompositeWF host) hwf
-    let c := dialectConvLoop targetSpec (certifyMorphisms targetSpec morphisms) castSchema
+    let certified := certifyMorphisms targetSpec morphisms (types ++ host.boundary.inputTypes)
+    let c := dialectConvLoop targetSpec certified castSchema
       maxSteps 0 s.1 s.2.1 s.2.2.1 s.2.2.2
     have h1 : checkCompositeWF c.1 = true :=
-      dialectConvLoop_wf_preserved targetSpec (certifyMorphisms targetSpec morphisms) castSchema
+      dialectConvLoop_wf_preserved targetSpec certified castSchema
         maxSteps 0 s.1 s.2.1 s.2.2.1 s.2.2.2 h0
     split
     · exact hwf

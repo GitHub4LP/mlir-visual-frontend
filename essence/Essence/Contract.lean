@@ -46,6 +46,36 @@ theorem Formula.congr_support (f : Formula) (o : ExtOracle) {ρ σ : Env}
       simp only [evalOpaques, args p (by simp), ih (fun q hq => args q (by simp [hq]))]
   simp only [Accepts, Rejects, core, ops, iff_self, and_self]
 
+/-- Joint refinement of two complete formulas. The relation describes the
+    observations that survive. One witness must work for every interpretation
+    in the family, including interpretations that leave a hook undecided. -/
+def Formula.Transfers {ι : Type} (a b : Formula) (link : Env → Env → Prop)
+    (interpret : ι → ExtOracle) : Prop :=
+  ∀ ρ, ∃ σ, link ρ σ ∧ ∀ i,
+    (a.Accepts (interpret i) ρ → b.Accepts (interpret i) σ) ∧
+    (b.Rejects (interpret i) σ → a.Rejects (interpret i) ρ)
+
+namespace Formula.Transfers
+variable {a b c : Formula} {R S : Env → Env → Prop} {ι : Type} {o : ι → ExtOracle}
+
+/-- Both steps must use the same intermediate assignment. -/
+theorem comp {T : Env → Env → Prop} (h : a.Transfers b R o) (k : b.Transfers c S o)
+    (join : ∀ ρ σ δ, R ρ σ → S σ δ → T ρ δ) : a.Transfers c T o := by
+  intro ρ
+  obtain ⟨σ, r, ab⟩ := h ρ
+  obtain ⟨δ, s, bc⟩ := k σ
+  exact ⟨δ, join ρ σ δ r s, fun i => ⟨(bc i).1 ∘ (ab i).1, (ab i).2 ∘ (bc i).2⟩⟩
+
+/-- A generic proof applies under additional local assumptions about hooks.
+    The converse would silently promote a conditional result to a universal one. -/
+theorem restrict {κ : Type} (h : a.Transfers b R o) (f : κ → ι) :
+    a.Transfers b R (o ∘ f) := by
+  intro ρ
+  obtain ⟨σ, r, ok⟩ := h ρ
+  exact ⟨σ, r, fun i => ok (f i)⟩
+
+end Formula.Transfers
+
 structure BoundaryContract where
   terms : List VarId
   ranges : List VarId
@@ -53,8 +83,8 @@ structure BoundaryContract where
 
 /-- Ports are positional. Observe the same named signature variables on both
     sides of a refinement, including when uses are reordered or removed. -/
-def OpSchema.contractOn (s : OpSchema) (uses : List SymbolUseSpec) : BoundaryContract :=
-  let ports := s.operands ++ s.results
+def OpSchema.contractOn (s : OpSchema) (uses : List SymbolUseSpec)
+    (ports : List PortSlot := s.operands ++ s.results) : BoundaryContract :=
   { terms := ports.filterMap (·.elemVar?) ++ s.properties.map (·.termVar) ++
       uses.filterMap (·.sigVar?)
     ranges := ports.map (·.rangeVar) ++ s.regions.flatMap (fun r => [r.entryArgRange, r.yieldedRange]) ++
@@ -75,6 +105,10 @@ def Entails (a b : BoundaryContract) : Prop :=
   ∀ ρ, ∃ σ, a.observe ρ = b.observe σ ∧ ∀ o,
     (a.formula.Accepts o ρ → b.formula.Accepts o σ) ∧
     (b.formula.Rejects o σ → a.formula.Rejects o ρ)
+
+theorem entails_iff_transfers (a b : BoundaryContract) :
+    a.Entails b ↔ a.formula.Transfers b.formula (fun ρ σ => a.observe ρ = b.observe σ) id :=
+  Iff.rfl
 
 private inductive Binding where
   | term (src dst : VarId)
@@ -104,10 +138,8 @@ private theorem bind_entails (c : BoundaryContract) (s : Binding) :
 
 theorem Entails.trans {a b c : BoundaryContract} (hab : a.Entails b) (hbc : b.Entails c) :
     a.Entails c := by
-  intro ρ
-  obtain ⟨σ, he, h⟩ := hab ρ
-  obtain ⟨τ, he', h'⟩ := hbc σ
-  exact ⟨τ, he.trans he', fun o => ⟨(h' o).1 ∘ (h o).1, (h o).2 ∘ (h' o).2⟩⟩
+  rw [entails_iff_transfers] at hab hbc ⊢
+  exact hab.comp hbc fun _ _ _ e e' => e.trans e'
 
 /-- Match by first occurrence, boundary first. Temporary names keep swaps
     simultaneous, even when a target has two names for the same group. -/
@@ -160,6 +192,18 @@ theorem specialize_entails (b : BoundaryContract) (terms : List (VarId × VarId)
 /-- A target-only component can have its own checked witness when it
     mentions no boundary variable and shares none with the covered part. -/
 private def deps (c : Constraint) : List VarId := c.tVars ++ c.iVars ++ c.rVars
+
+/-- A private witness must solve an entire connected component. Keeping a
+    redundant known equation on a private variable can otherwise prevent its
+    witness from being chosen. The disjointness check below remains decisive. -/
+def coupled (t : BoundaryContract) (known : Constraint → Bool) : Constraint → Bool :=
+  let seeds := (t.formula.core.filter fun c => !known c).flatMap deps
+  if seeds.isEmpty then fun _ => false else
+    let edges := t.formula.core.flatMap fun c => match deps c with
+      | [] => []
+      | v :: vs => vs.flatMap fun w => [(v, w), (w, v)]
+    let vars := computeEscapingValues edges seeds
+    fun c => (deps c).any vars.contains
 
 def localWitness (t : BoundaryContract) (known : Constraint → Bool) : Bool :=
   let rest := t.formula.core.filter (fun c => !known c)
@@ -254,7 +298,7 @@ private def bindGroup (r : VarId) (vs : List VarId) (c : Constraint) : Option Co
   | .rangeAt s (.const i) v =>
     if s = r ∧ 0 ≤ i then
       match vs[i.toNat]? with
-      | some w => some (.termEq v w)
+      | some w => if v == w then none else some (.termEq v w)
       | none => some c
     else some c
   | _ => some c
@@ -271,9 +315,12 @@ private theorem bindGroup_sound (r : VarId) (vs : List VarId) (c : Constraint) (
     · rename_i e
       split at h
       · rename_i w hw
-        have v := h _ rfl
-        simp only [satConstraint] at v
-        simp [satConstraint, IntExpr.eval, e.1, e.2, eq, hw, v]
+        split at h
+        · rename_i same
+          simp [satConstraint, IntExpr.eval, e.1, e.2, eq, hw, beq_iff_eq.mp same]
+        · have v := h _ rfl
+          simp only [satConstraint] at v
+          simp [satConstraint, IntExpr.eval, e.1, e.2, eq, hw, v]
       · exact h _ rfl
     · exact h _ rfl
   · exact h _ rfl
@@ -328,6 +375,85 @@ theorem fillGroups_entails (b : BoundaryContract) : b.fillGroups.Entails b := by
   induction ps generalizing b with
   | nil => exact Entails.refl _
   | cons p ps ih => exact (ih _).trans (fillGroup_entails b p.1 p.2)
+
+mutual
+/-- Sufficient evidence that a domain has a witness for every assignment.
+    A parameter can refer to another port. No constructor names are special. -/
+private def buildTerm : (d : TermConstraint) → Option (∀ ρ : Env, { t // satTermC ρ t d })
+  | .any => some fun _ => ⟨Term.unitAttr, by simp [satTermC]⟩
+  | .eqConst t => some fun _ => ⟨t, by simp [satTermC]⟩
+  | .base d n => some fun _ => ⟨.ctor d n [], by simp [satTermC]⟩
+  | .intVal i => some fun ρ => ⟨.atom (.int (i.eval ρ.iVal)), by simp [satTermC]⟩
+  | .listOf _ none => some fun _ => ⟨.list [], by simp [satTermC, satTermCListOf]⟩
+  | .var v .any => some fun ρ => ⟨ρ.tVal v, by simp [satTermC]⟩
+  | .param d n ps => do
+    let make ← buildParams ps
+    return fun ρ => ⟨.ctor d n (make ρ).val, by simpa [satTermC] using (make ρ).property⟩
+  | _ => none
+
+private def buildParams : (ds : List TermConstraint) → Option (∀ ρ : Env, { ts // satTermCParams ρ ts ds })
+  | [] => some fun _ => ⟨[], by simp [satTermCParams]⟩
+  | d :: ds => do
+    let head ← buildTerm d
+    let tail ← buildParams ds
+    return fun ρ => ⟨(head ρ).val :: (tail ρ).val, by
+      rw [satTermCParams]; exact ⟨(head ρ).property, (tail ρ).property⟩⟩
+end
+
+/-- Eliminate only a private variable with one defining constraint and no
+    remaining uses. Rebuild it from the actual shared assignment. -/
+private def hideTerm (b : BoundaryContract) (c : Constraint) : BoundaryContract :=
+  match c with
+  | .termSat v d =>
+    let f := { b.formula with core := b.formula.core.erase c }
+    if v ∈ b.terms ++ d.tVars ++ f.support.tVars || (buildTerm d).isNone then b
+    else { b with formula := f }
+  | _ => b
+
+private theorem hideTerm_entails (b : BoundaryContract) (c : Constraint) :
+    (b.hideTerm c).Entails b := by
+  cases c <;> try exact Entails.refl _
+  rename_i v d
+  unfold hideTerm
+  dsimp only
+  split
+  · exact Entails.refl _
+  rename_i fresh
+  simp only [Bool.or_eq_true, decide_eq_true_eq, List.mem_append, not_or] at fresh
+  obtain ⟨make, _⟩ := Option.isSome_iff_exists.mp (by cases h : buildTerm d <;> simp_all : (buildTerm d).isSome)
+  intro ρ
+  let f := { b.formula with core := b.formula.core.erase (.termSat v d) }
+  let σ := ρ.setT v (make ρ).val
+  have same (x) (h : x ≠ v) : ρ.tVal x = σ.tVal x := by simp [σ, Env.setT, h]
+  have unused : v ∉ f.support.tVars := fresh.1.2
+  have agrees : Env.agreeOnExt f.support ρ σ :=
+    ⟨fun x hx => same x (fun h => unused (h ▸ hx)), fun _ _ => rfl, fun _ _ => rfl⟩
+  have rebuilt : satTermC σ (σ.tVal v) d := by
+    have ext := satTermC_congr (ρ₁ := ρ) (ρ₂ := σ) d (make ρ).val
+      (fun x hx => same x (fun h => fresh.1.1.2 (h ▸ hx))) (fun _ _ => rfl)
+    simpa [σ, Env.setT] using ext.mp (make ρ).property
+  have core (hs : satCore σ f.core) : satCore σ b.formula.core := by
+    intro c hc
+    by_cases eq : c = .termSat v d
+    · exact eq.symm ▸ rebuilt
+    · exact hs c ((List.mem_erase_of_ne eq).mpr hc)
+  refine ⟨σ, Prod.ext (List.map_congr_left fun x hx =>
+    same x (fun h => fresh.1.1.1 (h ▸ hx))) rfl, fun o => ?_⟩
+  have eq := f.congr_support o agrees
+  exact ⟨fun ha => let h := eq.1.mp ha; ⟨core h.1, h.2⟩,
+    fun hr => eq.2.mpr (Or.imp (mt core) id hr)⟩
+
+def projectPrivate (b : BoundaryContract) :=
+  b.fillGroups.formula.core.foldl hideTerm b.fillGroups
+
+theorem projectPrivate_entails (b : BoundaryContract) : b.projectPrivate.Entails b := by
+  refine Entails.trans ?_ (fillGroups_entails b)
+  unfold projectPrivate
+  generalize b.fillGroups.formula.core = cs
+  generalize b.fillGroups = t
+  induction cs generalizing t with
+  | nil => exact Entails.refl _
+  | cons c cs ih => exact (ih _).trans (hideTerm_entails t c)
 
 theorem localWitness_sound (t : BoundaryContract) (known : Constraint → Bool)
     (h : t.localWitness known) (ρ : Env) (hk : satCore ρ (t.formula.core.filter known)) :

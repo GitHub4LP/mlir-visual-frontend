@@ -34,6 +34,20 @@ All metatheorems depend solely on standard Lean axioms `[propext, Classical.choi
 
 namespace Essence
 
+/-- Compose the formula guarantees of two checked rules. The same assignment
+    to the middle graph witnesses both links, even when the rules observe
+    different ports. This does not assert that a driver can find either step. -/
+theorem checkGraphMorphism_compose (a b : GraphMorphism)
+    (mid : a.rhs = b.lhs) (rounds : a.rounds = b.rounds)
+    (ha : (checkGraphMorphism a).verdict = .accept)
+    (hb : (checkGraphMorphism b).verdict = .accept) :
+    (deriveComposite a.lhs a.rounds).schema.formula.Transfers
+      (deriveComposite b.rhs b.rounds).schema.formula (Relation.Comp a.agrees b.agrees) id := by
+  have first := checkGraphMorphism_transfers a ha
+  rw [mid, rounds] at first
+  rw [rounds]
+  exact first.comp (checkGraphMorphism_transfers b hb) fun _ σ _ r s => ⟨σ, r, s⟩
+
 -- Axiom audit for Morphism.lean (all must depend ONLY on [propext, Classical.choice, Quot.sound])
 #print axioms resultTypeSource_sound
 #print axioms inferIntermediateTypes_fresh
@@ -90,6 +104,7 @@ namespace Essence
 #print axioms DRR.compile_sound
 #print axioms CompositeDef.instanceUnsat_sound
 #print axioms CompositeDef.passesConstraints_spec
+#print axioms Concrete.checkAt_sound
 #print axioms Concrete.checkMatch_sound
 #print axioms RewriteGuard.verdict_accept_iff
 #print axioms rewriteRootAt_preserves_context
@@ -129,6 +144,13 @@ namespace Essence
 #print axioms full_conversion_eliminates_all_casts
 #print axioms partial_conversion_preserves_boundary_cast
 #print axioms graphMorphism_id_reduces_to_rewrite
+#print axioms Formula.Transfers.comp
+#print axioms Formula.Transfers.restrict
+#print axioms BoundaryContract.entails_iff_transfers
+#print axioms BoundaryContract.projectPrivate_entails
+#print axioms checkGraphMorphism_core_sound
+#print axioms checkGraphMorphism_transfers
+#print axioms checkGraphMorphism_compose
 #print axioms checkGraphMorphism_sound
 #print axioms checkGraphMorphism_tau
 #print axioms checkGraphMorphism_verdict_reject_iff

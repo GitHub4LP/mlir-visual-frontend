@@ -1026,6 +1026,7 @@ def GraphMorphism.effectiveBoundary (gm : GraphMorphism) (dL : DerivedComposite)
 structure GraphMorphismReport where
   valid       : Bool
   verdict     : Verdict := .accept
+  constraintVerdict : Verdict
   isIdentity  : Bool
   lhsWF       : Bool
   rhsWF       : Bool
@@ -1033,6 +1034,12 @@ structure GraphMorphismReport where
   rhsUnsat    : Bool
   violations  : List RefinementViolation
   deriving Repr
+
+/-- An inconclusive core implication can be checked on a concrete match.
+    Structural failures and refuted implications cannot be bypassed. -/
+def GraphMorphismReport.canSpecialize (r : GraphMorphismReport) : Bool :=
+  !r.isIdentity && !r.valid && r.lhsWF && r.rhsWF && !r.lhsUnsat && !r.rhsUnsat &&
+    r.violations.isEmpty && r.constraintVerdict == .unknown
 
 /-- Effect subsumption allowing explicitly licensed `EffectKind`s (e.g., `[.alloc]` or `[.read]`
     for bufferization morphisms). When `allowed = []`, reduces identically to `effectSetSubsumes`. -/
@@ -1079,6 +1086,42 @@ def domainAgreementVerdict (dSup dExp : TermConstraint) : Verdict :=
 def Tau.targetIndices {src tgt} (τ : Tau src tgt) (side : PortSide) (i : Nat) : List Nat :=
   τ.links.filterMap fun (p, q) => if p == ⟨side, i⟩ then some q.index else none
 
+/-- Read the same ordered links in the checker and the materializer. The
+    second component says whether the host value itself is reused. -/
+def Tau.route {src tgt} (τ : Tau src tgt) (side : PortSide) (i : Nat)
+    (mask : List Bool) (changesTypes : Bool) : List Nat × Bool :=
+  let js := τ.targetIndices side i
+  (js, js.length == 1 && !(mask[i]?.getD (changesTypes || τ.created.isEmpty)))
+
+/-- Keep all constraints on both sides. A non-identity correspondence
+    compares the jointly retained ports, including their ordered ranges.
+    Retyped and private ports still need a witness in the target formula. -/
+def BoundaryMorphism.contracts {src tgt} (b : BoundaryMorphism) (τ : Tau src tgt)
+    (lhs rhs : OpSchema) : BoundaryContract × BoundaryContract :=
+  let uses := rhs.mechanisms.symbol.symbolUses
+  if b.isIdentity lhs.operands.length lhs.results.length then
+    (lhs.contractOn uses, rhs.contract)
+  else
+    let direct (side : PortSide) (mask : List Bool) (xs ys : List PortSlot) :=
+      xs.zipIdx.filterMap fun (x, i) => do
+        let ([j], true) := τ.route side i mask b.changesTypes | none
+        let y ← ys[j]?
+        -- Compare scalar aliases only when both sides provide them.
+        if x.elemVar?.isSome && y.elemVar?.isSome then return (x, y)
+        return ({ x with elemVar? := none }, { y with elemVar? := none })
+    let pairs := direct .input b.operandCastMask lhs.operands rhs.operands ++
+      direct .output b.resultCastMask lhs.results rhs.results
+    (lhs.contractOn uses (pairs.map Prod.fst), rhs.contractOn uses (pairs.map Prod.snd))
+
+def GraphMorphism.contracts (gm : GraphMorphism) : BoundaryContract × BoundaryContract :=
+  let lhs := deriveComposite gm.lhs gm.rounds
+  let rhs := deriveComposite gm.rhs gm.rounds
+  let b := gm.effectiveBoundary lhs
+  b.contracts (b.toTau gm.lhs.boundary gm.rhs.boundary) lhs.schema rhs.schema
+
+def GraphMorphism.agrees (gm : GraphMorphism) (ρ σ : Env) : Prop :=
+  gm.contracts.1.observe ρ = gm.contracts.2.observe σ
+
 /-- The converter constrains only linked targets, in group order. A manual
     arity cannot bypass a converter's domain requirements. -/
 def TypeConverterSpec.boundaryChecks {src tgt} (tc : TypeConverterSpec)
@@ -1116,6 +1159,7 @@ def checkGraphMorphism (gm : GraphMorphism) : GraphMorphismReport :=
     let rep := checkGraphRewrite { name := gm.name, lhs := gm.lhs, rhs := gm.rhs, rounds := gm.rounds }
     { valid      := rep.valid
       verdict    := rep.verdict
+      constraintVerdict := rep.refinement.constraintVerdict
       isIdentity := true
       lhsWF      := rep.lhsWF
       rhsWF      := rep.rhsWF
@@ -1138,6 +1182,11 @@ def checkGraphMorphism (gm : GraphMorphism) : GraphMorphismReport :=
     let resDomViols := checkTargetDomains dR.schema.formula.core dR.schema.results effB.targetResDomains "result"
     let tcChecks := gm.typeConverter?.toList.flatMap (·.boundaryChecks dL.schema dR.schema τ)
     let tcViols := tcChecks.filterMap fun (v, issue) => if v == .reject then some issue else none
+    let (src, tgt) := effB.contracts τ dL.schema dR.schema
+    let constraintVerdict := src.check tgt
+    let failures := if constraintVerdict == .reject then
+        { dimension := "constraints", message := "no target model for a retained boundary assignment" } :: tcViols
+      else tcViols
     let viols : List RefinementViolation :=
       (if opLenOk then [] else [{ dimension := "boundary", message := "operandArities length mismatch with LHS" }]) ++
       (if opSumOk then [] else [{ dimension := "boundary", message := "linked and created operand counts mismatch RHS" }]) ++
@@ -1147,22 +1196,64 @@ def checkGraphMorphism (gm : GraphMorphism) : GraphMorphismReport :=
       (if isoOk then [] else [{ dimension := "placement", message := "RHS loses IsolatedFromAbove" }]) ++
       (if effOk then [] else [{ dimension := "effect", message := "RHS introduces unlicensed memory effects beyond LHS" }]) ++
       (if specOk then [] else [{ dimension := "speculatability", message := "RHS weakens speculatability" }]) ++
-      opDomViols ++ resDomViols ++ tcViols
-    let ok := dL.wellFormed && dR.wellFormed && !dL.unsat && !dR.unsat && viols.isEmpty
-    let unaccountedOpaques := dR.schema.formula.opaques.filter (fun o => !dL.schema.formula.opaques.contains o)
+      opDomViols ++ resDomViols ++ failures
+    let coreOK := constraintVerdict == .accept || src.coversCore tgt
+    let ok := dL.wellFormed && dR.wellFormed && !dL.unsat && !dR.unsat && coreOK && viols.isEmpty
     let covered := dR.schema.dependencies.all dL.schema.dependencies.contains &&
       dR.schema.mechanisms.symbol.symbolUses.all dL.schema.mechanisms.symbol.symbolUses.contains
     -- A source-free input still needs a materialization at the match site.
-    let checks := refinementVerdict viols.isEmpty (unaccountedOpaques.isEmpty && covered &&
-      effB.createdOperands.isEmpty && tcChecks.all (·.1 == .accept))
+    let checks := refinementVerdict viols.isEmpty (covered && effB.createdOperands.isEmpty &&
+      tcChecks.all (·.1 == .accept) && constraintVerdict == .accept)
     { valid      := ok
       verdict    := Verdict.and (graphPairVerdict dL dR) checks
+      constraintVerdict
       isIdentity := false
       lhsWF      := dL.wellFormed
       rhsWF      := dR.wellFormed
       lhsUnsat   := dL.unsat
       rhsUnsat   := dR.unsat
       violations := viols }
+
+private theorem refinementVerdict_accept_right {x y : Bool} :
+    refinementVerdict x y = .accept → y = true := by
+  cases x <;> cases y <;> decide
+
+/-- Generic execution requires a witness for the modeled constraints
+    even when an external verifier remains open. -/
+theorem checkGraphMorphism_core_sound (gm : GraphMorphism)
+    (ok : (checkGraphMorphism gm).valid = true) :
+    gm.contracts.1.CoreEntails gm.contracts.2 := by
+  unfold checkGraphMorphism at ok
+  unfold GraphMorphism.contracts
+  dsimp only at ok ⊢
+  split at ok
+  · rename_i same
+    simp only [BoundaryMorphism.contracts, same, ↓reduceIte]
+    exact checkGraphRewrite_core_sound _ ok
+  · have core := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp ok).1).2
+    rw [Bool.or_eq_true, beq_iff_eq] at core
+    exact core.elim (fun h => (BoundaryContract.check_accept _ _ h).core)
+      (BoundaryContract.coversCore_sound _ _)
+
+/-- A single witness transfers the complete formula on the observed
+    boundary for both rewrites and conversions. -/
+theorem checkGraphMorphism_transfers (gm : GraphMorphism)
+    (ok : (checkGraphMorphism gm).verdict = .accept) :
+    (deriveComposite gm.lhs gm.rounds).schema.formula.Transfers
+      (deriveComposite gm.rhs gm.rounds).schema.formula gm.agrees id := by
+  unfold checkGraphMorphism at ok
+  unfold GraphMorphism.agrees GraphMorphism.contracts
+  dsimp only at ok ⊢
+  split at ok
+  · rename_i same
+    simp only [BoundaryMorphism.contracts, same, ↓reduceIte]
+    exact (checkGraphRewrite_verdict_accept_sound _ ok).2
+  · rename_i general
+    have checks := refinementVerdict_accept_right (Verdict.and_accept_iff.mp ok).2
+    simp only [Bool.and_eq_true, beq_iff_eq] at checks
+    have law := BoundaryContract.check_accept _ _ checks.2
+    simp only [BoundaryMorphism.contracts, general] at law ⊢
+    exact law
 
 theorem checkGraphMorphism_verdict_reject_iff (gm : GraphMorphism) :
     let r := checkGraphMorphism gm
@@ -1195,8 +1286,9 @@ theorem checkGraphMorphism_verdict_accept_valid (gm : GraphMorphism)
   · rename_i hid
     simp only [hid, ↓reduceIte, Bool.false_eq_true, not_or] at hn ⊢
     have ok (x : Bool) (h : ¬ x = false) : x = true := by simpa using h
-    rw [Bool.and_eq_true]
-    exact ⟨ok _ hn.1, ok _ hn.2⟩
+    have checks := refinementVerdict_accept_right (Verdict.and_accept_iff.mp hacc).2
+    rw [Bool.and_eq_true, Bool.and_eq_true, Bool.or_eq_true]
+    exact ⟨⟨ok _ hn.1, Or.inl (Bool.and_eq_true_iff.mp checks).2⟩, ok _ hn.2⟩
 
 /-- The non-identity driver can only schedule complete, disjoint correspondences. -/
 theorem checkGraphMorphism_tau (gm : GraphMorphism) (ok : (checkGraphMorphism gm).valid = true)
@@ -1259,7 +1351,7 @@ theorem checkGraphMorphism_sound (gm : GraphMorphism)
   | false =>
       simp only [hid, Bool.false_eq_true, ↓reduceIte] at hok
       simp only [Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_iff, List.append_eq_nil_iff] at hok
-      rcases hok with ⟨⟨⟨⟨hlhsWF, hrhsWF⟩, _⟩, _⟩, hviols⟩
+      rcases hok with ⟨⟨⟨⟨⟨hlhsWF, hrhsWF⟩, _⟩, _⟩, _⟩, hviols⟩
       have hiso := hviols.1.1.1.1.1.2
       have heff := hviols.1.1.1.1.2
       have hspec := hviols.1.1.1.2
