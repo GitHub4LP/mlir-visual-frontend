@@ -1,10 +1,10 @@
-# Lean 4 Metatheorem Classification Index (`#print axioms` Audit)
+# Lean theorem index
 
-> **Axiom Audit**: Every theorem below is audited by `#print axioms` (`0` `sorryAx`; all depend strictly on standard Lean 4 axioms `[propext, Classical.choice, Quot.sound]`).
->
-> **Guarantee Scope (Tier 1 Only)**: Every theorem below proves a **model-internal** property of the Essence Lean 4 formalization (`Term`, `Constraint`, `IR`, `OpSchema`, `CompositeDef`, `GraphRewrite`, `TypeConverter`, `TypeConverterSpec`, `GraphMorphism`).
-> - **Import fidelity** (ODS/IR → Essence JSON) is **not** a Lean theorem — it is audited by `ImportStatus` (`exact` / `opaque_boundary` / `fallback`) with live source-side vs. emitted inventory reconciliation (`silentDrops = unaccountedCount`, `reconciled`) and LLVM MLIR 22 C++ differential tests.
-> - **Runtime program semantic equivalence** (e.g. bitvector/tensor value preservation) is **explicitly out of scope** (`spec/REQUIREMENTS.md` §2.4).
+These proofs concern the supplied model. Audit them with `#print axioms` under the [verification rules](REQUIREMENTS.md). Check [import fidelity](MODEL_AUDIT.md) independently. Runtime equivalence is outside scope.
+
+## Composition
+
+The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind the [composition laws](FOUNDATIONS.md). `Formula.derived_joint` factors a derived signature through the shared bindings. `Joint.Preserves.comp` and `Choice.Preserves.comp` lift distinct replacement conditions through a sequence. `Joint.commit_comp_iff` characterizes safe early commitment. `derived_inference_commit` applies it to reported result types.
 
 ---
 

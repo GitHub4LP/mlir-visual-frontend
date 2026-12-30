@@ -97,23 +97,23 @@ Close each row when its law holds for arbitrary inputs in scope, the implementat
 | Contextual composition | Transport the boundary contract through abstraction, physical inlining, substitution and rewriting, including failure paths. | Cover nested bindings, open ports and scoped symbols. Identify or check each premise at the actual use. A checked local premise can remain explicit. |
 | Conversion | One correspondence must survive identity, composition, internal transfers, legality, materialization and cast removal. | The driver covers single-value function ports through the first return. Extend positional correspondence to other exits, grouped ports, internal sites and module signatures. A zero-input cast still needs a provider. |
 
-**Evidence boundary.** The [pinned source][mlir] and the installed TableGen files can differ. A match of file names with the reference inventory at `b4b0ff22` establishes no semantic coverage. Account for each in-scope mechanism by source, judgment, composition law and evidence. A new declaration using covered mechanisms must need no kernel change. Reference scope questions about meta-language execution, pass orchestration, exchange formats and boundary dialects remain open. Separate [kernel proofs](THEOREMS.md), import fidelity and upstream differential checks. Runtime equivalence is outside scope.
+**Evidence boundary.** Follow [upstream MLIR][mlir] for design and mechanisms. Installed TableGen files and bindings can differ. File inventories alone cannot establish semantic coverage. A declaration using covered mechanisms should need no kernel change. Keep [kernel proofs](THEOREMS.md), import fidelity and upstream differential checks separate. Scope questions about meta-language execution, pass orchestration, exchange formats and boundary dialects remain open.
 
-[mlir]: https://github.com/llvm/llvm-project/tree/b9638fe100411a17348f4091cb4753777ae00ea8/mlir
-[ods]: https://github.com/llvm/llvm-project/blob/b9638fe100411a17348f4091cb4753777ae00ea8/mlir/docs/DefiningDialects/Operations.md
-[ir]: https://github.com/llvm/llvm-project/blob/b9638fe100411a17348f4091cb4753777ae00ea8/mlir/docs/LangRef.md
-[flow]: https://github.com/llvm/llvm-project/blob/b9638fe100411a17348f4091cb4753777ae00ea8/mlir/include/mlir/Interfaces/ControlFlowInterfaces.td
-[symbols]: https://github.com/llvm/llvm-project/blob/b9638fe100411a17348f4091cb4753777ae00ea8/mlir/docs/SymbolsAndSymbolTables.md
-[interfaces]: https://github.com/llvm/llvm-project/blob/b9638fe100411a17348f4091cb4753777ae00ea8/mlir/docs/Interfaces.md
-[layout]: https://github.com/llvm/llvm-project/blob/b9638fe100411a17348f4091cb4753777ae00ea8/mlir/docs/DataLayout.md
-[effects]: https://github.com/llvm/llvm-project/blob/b9638fe100411a17348f4091cb4753777ae00ea8/mlir/include/mlir/Interfaces/SideEffectInterfaces.td
-[dps]: https://github.com/llvm/llvm-project/blob/b9638fe100411a17348f4091cb4753777ae00ea8/mlir/include/mlir/Interfaces/DestinationStyleOpInterface.td
-[buf]: https://github.com/llvm/llvm-project/blob/b9638fe100411a17348f4091cb4753777ae00ea8/mlir/include/mlir/Dialect/Bufferization/IR/BufferizableOpInterface.td
-[return]: https://github.com/llvm/llvm-project/blob/b9638fe100411a17348f4091cb4753777ae00ea8/mlir/include/mlir/Interfaces/ControlFlowInterfaces.h#L383-L398
-[inline]: https://github.com/llvm/llvm-project/blob/b9638fe100411a17348f4091cb4753777ae00ea8/mlir/lib/Transforms/Utils/InliningUtils.cpp#L270-L400
-[verifier]: https://github.com/llvm/llvm-project/blob/b9638fe100411a17348f4091cb4753777ae00ea8/mlir/lib/IR/Verifier.cpp#L527-L551
-[patterns]: https://github.com/llvm/llvm-project/blob/b9638fe100411a17348f4091cb4753777ae00ea8/mlir/docs/PatternRewriter.md
-[canon]: https://github.com/llvm/llvm-project/blob/b9638fe100411a17348f4091cb4753777ae00ea8/mlir/docs/Canonicalization.md
-[dead]: https://github.com/llvm/llvm-project/blob/b9638fe100411a17348f4091cb4753777ae00ea8/mlir/lib/Interfaces/SideEffectInterfaces.cpp#L469-L475
-[tokens]: https://github.com/llvm/llvm-project/blob/b9638fe100411a17348f4091cb4753777ae00ea8/mlir/docs/Tokens.md
-[conversion]: https://github.com/llvm/llvm-project/blob/b9638fe100411a17348f4091cb4753777ae00ea8/mlir/docs/DialectConversion.md
+[mlir]: https://github.com/llvm/llvm-project/tree/main/mlir
+[ods]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/DefiningDialects/Operations.md
+[ir]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/LangRef.md
+[flow]: https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/Interfaces/ControlFlowInterfaces.td
+[symbols]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/SymbolsAndSymbolTables.md
+[interfaces]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/Interfaces.md
+[layout]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/DataLayout.md
+[effects]: https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/Interfaces/SideEffectInterfaces.td
+[dps]: https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/Interfaces/DestinationStyleOpInterface.td
+[buf]: https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/Dialect/Bufferization/IR/BufferizableOpInterface.td
+[return]: https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/Interfaces/ControlFlowInterfaces.h
+[inline]: https://github.com/llvm/llvm-project/blob/main/mlir/lib/Transforms/Utils/InliningUtils.cpp
+[verifier]: https://github.com/llvm/llvm-project/blob/main/mlir/lib/IR/Verifier.cpp
+[patterns]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/PatternRewriter.md
+[canon]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/Canonicalization.md
+[dead]: https://github.com/llvm/llvm-project/blob/main/mlir/lib/Interfaces/SideEffectInterfaces.cpp
+[tokens]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/Tokens.md
+[conversion]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/DialectConversion.md

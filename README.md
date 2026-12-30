@@ -1,69 +1,21 @@
-# mlir-visual-frontend — MLIR Essence Metamodel
+# MLIR Essence
 
-> **Requirements & Guardrails**: Read [`spec/REQUIREMENTS.md`](spec/REQUIREMENTS.md) first. This repository models the **essence of MLIR** (builtin & upstream dialects and above) in pure Lean 4 so MLIR ops, functions, and `Graph ⇄ Graph` transformations can be composed and reasoned about with mathematical confidence. It does **not** build UI/frontends, LLVM lowering/JIT, or per-op execution semantics.
+Build reusable MLIR operations and reason about their static contracts. The Lean 4 kernel derives an `OpSchema` from a graph. A new graph can use that schema alongside native declarations. The Python bridge translates TableGen and MLIR, calls Lean and checks results against upstream MLIR.
 
-A formally verified **MLIR Essence Metamodel** whose single source of truth is a pure **Lean 4 + Mathlib** kernel (`essence/`, 0 `sorryAx`), paired with a thin declarative **`eudsl-tblgen` → Essence** bridge (`bridge/`) that ingests real upstream LLVM MLIR `.td` dialects directly without duplicating any modeling or solving logic in Python.
+Start with the [requirements](spec/REQUIREMENTS.md) and [modeling foundations](spec/FOUNDATIONS.md). The [implementation audit](spec/MODEL_AUDIT.md) tracks unresolved obligations. The [theorem index](spec/THEOREMS.md) states the scope of the proofs. The [original design](spec/mlir-essence-v1.md) is a reference.
 
-## Core Design Principles (`spec/mlir-essence-v1.md`)
+## Where to start
 
-1. **Single Authoritative Lean 4 Kernel (No "Two Skins")**: All constraint canonicalization, principal-signature derivation, structural well-formedness checking (`L1–L8`), and 7-family mechanism synthesis live once in pure Lean 4 (`essence/Essence/`).
-2. **Universal laws** cover arbitrary declarations and graphs under the hypotheses in the [theorem index](spec/THEOREMS.md).
-3. **Unified Open Compile-Time Terms (`Term`)**: Builtin and dialect Types, Attributes, Properties, AffineMaps, and IntegerSets share one open parameterized representation `Term.ctor dialect name params`, eliminating hardcoded dialect enumerations.
-4. **Mechanism families** organize placement, flow, symbols, effects, segments, inference and high-level interfaces. Argument-bound `OpaquePred` obligations retain unresolved native checks.
-5. **Shared schema**. Native declarations and derived graphs use `OpSchema`. The [composition audit](spec/MODEL_AUDIT.md) states the conditions for replacing one with the other.
+| Task | Entry points |
+|---|---|
+| Import declarations and IR | [TableGen](bridge/ods_to_essence.py), [MLIR](bridge/mlir_ir_bridge.py), [session API](bridge/essence_session.py) |
+| Interpret a declaration | [Terms and formulas](essence/Essence/Term.lean), [schemas and graphs](essence/Essence/IR.lean), [environment](essence/Essence/Environment.lean) |
+| Derive a schema | [Canonicalization](essence/Essence/Unify/Canonical.lean), [derivation laws](essence/Essence/MetaTheory.lean) |
+| Reason about composition | [Shared bindings and choice](essence/Essence/Composition/), [boundary contracts](essence/Essence/Contract.lean), [queries](essence/Essence/Query.lean) |
+| Transform graphs | [Composite library](bridge/composite_lib.py), [boundary maps](essence/Essence/Tau.lean), [graph transformations](essence/Essence/Morphism/) |
+| Run the kernel | [CLI](essence/Essence/Main.lean), [examples](essence/Essence/Examples.lean), [verification](scripts/check_all.sh) |
 
-## Machine-Checked Universal Metatheorems (`MetaTheory.lean`, `Query.lean`, `Interface.lean`, `Affine.lean`, `Dominance.lean`, `Morphism.lean`)
-
-Every `#print axioms` check depends solely on standard Lean axioms `[propext, Classical.choice, Quot.sound]` (zero `sorryAx`, zero custom axioms; full theorem-by-theorem proof-depth index in [`spec/THEOREMS.md`](spec/THEOREMS.md)):
-
-1. **Composite formulas** preserve existential acceptance, universal rejection and uncertainty under the same external assignment and oracle. Physical splicing has additional hypotheses.
-2. **Principal signatures** retain the residual constraints. Each accepting assignment has a witness satisfying the reported domains, equalities, orders and bounds (`principal_signature_maximal`). Precision of individual projections can vary.
-3. **Theorem 3 — 7-Family Mechanism Synthesis Soundness**: Soundness/characterization of `IsolatedFromAbove` (`synth_isolatedFromAbove_iff`), multi-level `SymbolTable` scoping & nested private visibility isolation (`synth_symbol_scoping_sound`, `lookupSymbolPath_nested_private_hidden`), resource-scoped effect & aliasing escape conservation (`synth_effects_escaping_preserved`), local allocation elimination (`synth_effects_all_local_noMemEffect`), `Pure = NoMemoryEffect ∧ AlwaysSpeculatable` (`synth_pure_iff`), `SameOperandsAndResultType`, functional determinacy of reported result types (`synth_inferableResultSlot_at`), and Family 7 high-level interface synthesis (`synth_bufferizable_no_external_effects`, `synth_destinationStyle_sound`, `synth_inferShapedType_sound`).
-4. **Theorem 4 — Deep Recursive Structural Laws & Diagnostics**: `diagnoseCompositeWF` / `checkCompositeWF` recursively enforces L1 (dominance & isolation), Placement (`HasParent` & `HasAncestor`), L3 (segment arity, `SameVariadic*Size`, `SingleBlock`), L4 (terminators, no mid-block terminators, successor block-arg counts, `RegionBranchTerminator`), and L5 (recursive `SymbolTable` uniqueness), with structured per-node/per-block diagnostics (`wellformedness_implies_L1_L3_L4_L5`, `diagnoseCompositeWF_sound`, `derived_node_preserves_L3`).
-5. **Theorem 5 — Refinement and port connectability**. The boundary contract includes shared integer, term and range constraints. Generic refinement transfers the modeled core at unchanged boundary values. Full acceptance also preserves three-valued judgments for every opaque oracle. A positive connection verdict requires a common model of the original schemas and wire.
-6. **First-Class Open Interfaces (`Essence/Interface.lean`)**: Open `ShapedTypeInterface` (`ExternalModel`), generic `InterfaceRegistry` (`DialectExtension` non-interference), `DataLayoutSpec` (`DLTI`), `Callable`/`Call` signature & private-visibility closure, `RegionBranch` flow closure, `DestinationStyleOpInterface` + `BufferizableOpInterface` in-place reuse safety, `OffsetSizeAndStrideOpInterface`, `LoopLikeOpInterface` + `BranchOpInterface`, and `InferShapedTypeOpInterface` / `ValueBoundsOpInterface`.
-7. **Graph transformations**. Lean checks rewrite refinement, inlining and dialect conversion. The executable boundary maps each source port to zero or more targets. Independent target creation remains open. Execution, path evidence and the attempted output contract have separate results.
-8. **L7 AffineMap & Index-Space Algebra (`Essence/Affine.lean`)**: Proved `IntExpr.eval_substMap`, `AffineMap` composition semantics (`affineMap_compose_eval`, `affineMap_eval_identity`, `affineMap_compose_results_len`), and `linalg`-style indexing-map rank consistency (`checkIndexingMapsRankConsistent_sound`).
-
-## Scope of Formal Guarantees (What Is Proved vs. What Is Not)
-
-> **Structural & constraint soundness is NOT program operational semantic equivalence.**
-
-| Layer | Guarantee | Mechanism |
-|---|---|---|
-| **1. Model-internal laws** | [Lean proofs](spec/THEOREMS.md) | Theorems cover the submitted declarations, graph and assumptions. A driver guard establishes only the properties checked by that guard. |
-| **2. ODS and IR fidelity** | [Import audit and differential tests](spec/MODEL_AUDIT.md) | `ImportStatus` separates declaration capture from modeled behavior. `reconciled` indicates a comparison ran. Zero detected differences apply only to the supplied inventory. Conflicting ODS loads fail before replacement. |
-| **3. Runtime behavior** | Outside scope | Structural and constraint checks cannot establish that two programs compute the same values. |
-
-## Repository Layout
-
-- [`spec/REQUIREMENTS.md`](spec/REQUIREMENTS.md) — Non-negotiable requirements, scope boundaries, and `Graph ⇄ Graph` north star.
-- [`spec/MODEL_AUDIT.md`](spec/MODEL_AUDIT.md) — Mechanism coverage, counterexamples and completion criteria.
-- [`spec/THEOREMS.md`](spec/THEOREMS.md) — Classification index of `#print axioms`-audited theorems by proof depth (`Core Metatheorem` / `Driver Guard Theorem` / `Structural Helper`) and guarantee tier.
-- [`spec/mlir-essence-v1.md`](spec/mlir-essence-v1.md) — Complete MLIR Essence v1 formal specification.
-- [`essence/`](essence/) — Pure Lean 4 + Mathlib kernel & CLI:
-  - `Essence/Term.lean` — Unified `Term`, 3-sort constraints (`TermVar`/`IntVar`/`RangeVar`), `OpaquePred`, 3-valued denotational semantics.
-  - `Essence/Verdict.lean` — Three-valued Kleene `Verdict`, multi-channel `consensus`/`agree`, and fail-closed two-axis exactness (`declaration` vs `body`).
-  - `Essence/IR.lean` — 7 Mechanism families, nested `IRNode`/`IRBlock`/`IRRegion`, `OpDef`, L1–L8 laws, and multi-exit boundary visibility diagnostics.
-  - `Essence/Tau.lean` — First-class relational boundary correspondence `Tau` (`1:N`, `N:1`, explicit `dropped`/`created`, composition laws) fused with `BoundaryMorphism.toTau`.
-  - `Essence/Dominance.lean` — CompCertSSA/MLIR propositional CFG path dominance (`CFGPath`, `BlockDominatesInSSACFG`, `BlockDominatesInRegion`), Mathlib `Preorder` & `Speculatability` `LinearOrder`/`BoundedOrder`, cyclic loop elimination (`CFGPath.toSimple_bounded`), soundness & completeness of `computeDominators` (`computeDominators_sound`, `computeDominators_complete`, `computeDominators_iff`), multi-exit boundary visibility proofs, and cross-region hierarchical dominance (`DominatesAcrossRegions`).
-  - `Essence/Unify.lean` + `Essence/Unify/{Meet,Propagate,DiffLogic,Canonical}.lean` — Modularized certified canonicalizer (`Meet`: `ExtEquiv`, `simplifyTC`, `meetTermC`; `Propagate`: `implicationsOfTermC`, `unpackCore`, `mergeTermSats`, `propagateDerived`; `DiffLogic`: `IntVar` difference-logic closure, contradiction checking, exact variable elimination; `Canonical`: contextual `.var`-across-`anyOf` refinement `refineCoreWithDoms`, `canonicalize`, principal projections, `deriveComposite`).
-  - `Essence/MetaTheory.lean` — Universal Metatheorems 1–4.
-  - `Essence/Contract.lean`, `Essence/Unify/Witness.lean`, `Essence/Query.lean` — Boundary observations, checked model witnesses, schema refinement and port connectability.
-  - `Essence/Environment.lean` — Open interface registrations and scoped layout requirements checked at each use.
-  - `Essence/Interface.lean` — Open `ShapedTypeInterface`, `Callable`/`Call`, `RegionBranch`, `DestinationStyle`/`Bufferizable`/`OffsetSizeStride`, `LoopLike`/`Branch`, and `ValueBounds`.
-  - `Essence/Affine.lean` — L7 `AffineMap` & `IntegerSet` evaluation, composition, and indexing-map rank consistency.
-  - `Essence/Morphism.lean` + `Essence/Morphism/{SSA,Core,Port,Redirect,DRR,Instance,Context,Instantiation,Abstraction,Substitution,Nesting,Visibility,Diagnostics,Rewrite,Binding,Renaming,Exit,Continuation,CFGSplice,Splice,CFGEquiv,Inline,Legality,Convert}.lean` — Graph morphisms, declarative rules, instance evidence, [nested substitution](spec/MODEL_AUDIT.md), rewriting, inlining and dialect conversion.
-  - `Essence/Examples.lean` — Executable cross-mechanism walkthroughs (`arith`, `tensor`, `scf`, `memref`, `func`, `builtin.module`).
-  - `Essence/Json.lean` — Thin `Lean.Data.Json` wire codec (kept strictly outside the proof kernel).
-  - `Essence/Main.lean` — `essence_cli` (`selftest | derive [--rounds N] | inline | check-wf | inspect-schemas | audit-import | refine | connectable | check-rewrite | check-morphism | apply-rewrite | greedy-rewrite | dialect-convert`).
-- [`bridge/`](bridge/) — Thin declarative `eudsl-tblgen` + `mlir.ir` ↔ Essence JSON bridge (zero solver logic):
-  - `ods_to_essence.py` — TableGen declaration translation, source reconciliation (`audit_schema_import` and `audit_schemas_import`) and the `EssenceKernel` CLI wrapper.
-  - `mlir_ir_bridge.py` — Bidirectional real MLIR IR (`mlir.ir`) ↔ Essence JSON translator (`.mlir` → `CompositeDef` + unified `ImportStatus` via `parse_mlir_with_status` → Lean 4 `derive` → MLIR generic assembly round-trip).
-  - `composite_lib.py` — Thin `CompositeLibrary` (`OpDef` registry, refinement-checked registration, cross-level connectability, hygienic recursive inlining to verifiable native MLIR).
-  - `essence_session.py` — Thin declarative `EssenceSession` facade & CLI unifying `derive`, `check_wf`, `define_op`, `can_connect`, `inline_to_mlir`, `rewrite`, `convert`, and zero-code `.td` loading over real `.mlir` files.
-  - `test_bridge.py`, `test_ir_bridge.py`, `test_query.py`, `test_mlir_oracle.py`, `test_composite_lib.py`, `test_morphism.py`, `test_drr.py`, `test_session.py` — Full integration suite including bidirectional differential oracle against real LLVM MLIR C++ `Operation.verify()`.
-- [`scripts/check_all.sh`](scripts/check_all.sh) — End-to-end verification script.
+Lean proofs are relative to the supplied declarations and assumptions. `ImportStatus` records translation limits. Reconciliation covers the supplied inventory. A driver's verdict covers the obligations it checks. Runtime equivalence is outside scope.
 
 ## Reading query results
 
@@ -117,7 +69,7 @@ On Linux the full suite builds the [branch adapter](bridge/successors.cpp) with 
 bash scripts/check_all.sh
 ```
 
-Or run the Lean 4 kernel directly:
+To run only the Lean kernel, use the following command.
 
 ```bash
 cd essence && lake build && lake exe essence_cli selftest
