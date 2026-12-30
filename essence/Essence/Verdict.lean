@@ -1,3 +1,7 @@
+module
+
+@[expose] public section
+
 /-!
 # MLIR Essence — Three-Valued Verdict & Two-Axis Exactness (`Essence.Verdict`)
 

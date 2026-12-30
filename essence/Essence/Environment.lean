@@ -1,5 +1,9 @@
-import Essence.Term
-import Essence.Verdict
+module
+
+public import Essence.Term
+public import Essence.Verdict
+
+public section
 
 /-! Static interface and effective layout requirements at a graph use site. -/
 

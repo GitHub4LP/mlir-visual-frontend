@@ -20,6 +20,7 @@ namespace Composition
 #print axioms Joint.commit_comp_iff
 #print axioms Choice.requires_mono
 #print axioms Choice.requires_comp
+#print axioms Choice.precondition_comp
 #print axioms Choice.comp_assoc
 #print axioms Choice.identity_comp
 #print axioms Choice.comp_identity

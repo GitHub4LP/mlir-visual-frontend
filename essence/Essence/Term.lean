@@ -1,3 +1,7 @@
+module
+
+public section
+
 /-!
 # MLIR Essence Metamodel — Unified Compile-Time Terms & 3-Sort Dependent Constraints (`Essence.Term`)
 
@@ -405,6 +409,8 @@ structure Env where
   tVal : VarId → Term
   iVal : VarId → Int
   rVal : VarId → List Term
+
+@[expose] public section
 
 namespace Env
 
@@ -1800,5 +1806,7 @@ instance : DecidableEq Constraint := fun a b =>
   decidable_of_iff (a == b) _root_.beq_iff_eq
 
 deriving instance DecidableEq for Formula
+
+end
 
 end Essence

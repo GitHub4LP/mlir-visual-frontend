@@ -1,6 +1,7 @@
 module
 
 public import Essence.Composition.Joint
+public import Mathlib.Order.Hom.Basic
 
 /-! Guarantees when each stage commits before the next stage solves its constraints. -/
 
@@ -26,8 +27,11 @@ namespace Choice
 def requires (f : Choice X Y) (q : Set Y) : Set X :=
   f.certified ∩ f.possible.core q
 
+def precondition (f : Choice X Y) : Set Y →o Set X :=
+  ⟨f.requires, monotone_const.inf SetRel.core_mono⟩
+
 theorem requires_mono (f : Choice X Y) : Monotone f.requires :=
-  fun _ _ h => Set.inter_subset_inter Set.Subset.rfl (SetRel.core_mono h)
+  f.precondition.monotone
 
 def comp (f : Choice X Y) (g : Choice Y Z) : Choice X Z where
   toJoint := f.toJoint.comp g.toJoint
@@ -41,6 +45,10 @@ def comp (f : Choice X Y) (g : Choice Y Z) : Choice X Z where
 theorem requires_comp (f : Choice X Y) (g : Choice Y Z) (q : Set Z) :
     (f.comp g).requires q = f.requires (g.requires q) := by
   simp only [requires, comp, Joint.comp, SetRel.core_comp, SetRel.core_inter, Set.inter_assoc]
+
+theorem precondition_comp (f : Choice X Y) (g : Choice Y Z) :
+    (f.comp g).precondition = f.precondition.comp g.precondition :=
+  DFunLike.ext _ _ (requires_comp f g)
 
 theorem comp_assoc (f : Choice W X) (g : Choice X Y) (h : Choice Y Z) :
     (f.comp g).comp h = f.comp (g.comp h) := by
@@ -61,7 +69,7 @@ private theorem identity_dom : (SetRel.id : SetRel X X).dom = Set.univ :=
 
 /-- Preservation of every output guarantee under independent commitment. -/
 def Preserves (old new : Choice X Y) : Prop :=
-  ∀ q, old.requires q ⊆ new.requires q
+  old.precondition ≤ new.precondition
 
 theorem preserves_iff (f g : Choice X Y) :
     f.Preserves g ↔ f.certified ⊆ g.certified ∧
@@ -77,9 +85,8 @@ theorem preserves_iff (f g : Choice X Y) :
 theorem Preserves.comp {f f' : Choice X Y} {g g' : Choice Y Z}
     (hf : f.Preserves f') (hg : g.Preserves g') :
     (f.comp g).Preserves (f'.comp g') := by
-  intro q
-  rw [requires_comp, requires_comp]
-  exact Set.Subset.trans (hf _) (f'.requires_mono (hg q))
+  rw [Preserves, precondition_comp, precondition_comp]
+  exact OrderHom.comp_mono hf hg
 
 end Choice
 

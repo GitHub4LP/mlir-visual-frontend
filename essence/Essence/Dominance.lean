@@ -1,7 +1,12 @@
-import Mathlib.Order.Lattice
-import Mathlib.Data.Finset.Card
-import Essence.IR
-import Essence.Verdict
+module
+
+public import Mathlib.Order.Lattice
+public import Mathlib.Data.Finset.Card
+public import Essence.IR
+import all Essence.IR
+public import Essence.Verdict
+
+public section
 
 /-!
 # MLIR Essence — Propositional CFG Path Dominance, Completeness & Cross-Region Hierarchy (`Essence.Dominance`)
@@ -35,12 +40,10 @@ def Speculatability.rank : Speculatability → Nat
   | .recursive   => 2
   | .always      => 3
 
-private theorem Speculatability.rank_injective : Function.Injective Speculatability.rank := by
-  intro a b h
-  cases a <;> cases b <;> simp [Speculatability.rank] at h ⊢
-
 instance : LinearOrder Speculatability :=
-  LinearOrder.lift' Speculatability.rank Speculatability.rank_injective
+  LinearOrder.lift' Speculatability.rank (by
+    intro a b h
+    cases a <;> cases b <;> simp [Speculatability.rank] at h ⊢)
 
 instance : BoundedOrder Speculatability where
   top := .always

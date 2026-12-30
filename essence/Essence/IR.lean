@@ -1,7 +1,11 @@
-import Batteries.Data.List.Lemmas
-import Essence.Term
-import Essence.Verdict
-import Essence.Environment
+module
+
+public import Batteries.Data.List.Lemmas
+public import Essence.Term
+public import Essence.Verdict
+public import Essence.Environment
+
+public section
 
 /-!
 # MLIR Essence Metamodel — Complete IR Ontology, Mechanism Families & Interaction Laws (`Essence.IR`)
@@ -210,7 +214,7 @@ namespace EffectSet
 
 def empty : EffectSet := .known []
 
-def union : EffectSet → EffectSet → EffectSet
+@[expose] def union : EffectSet → EffectSet → EffectSet
   | .unknown, _ => .unknown
   | _, .unknown => .unknown
   | .known a, .known b => .known (a ++ b.filter (fun x => !a.contains x))
@@ -2165,8 +2169,7 @@ private theorem operands_ok {α β : Type} (xs : List α) (p : α → Bool) (msg
   simpa [List.filter_eq_nil_iff, List.all_eq_true] using h
 
 mutual
-/-- The diagnostic path uses the same hierarchical dominance test as structural WF. -/
-theorem diagRegionL1_empty (s : List ValueId) (r : IRRegion) (h : checkRegionWF_L1 s r = true) :
+private theorem diagRegionL1_empty_aux (s : List ValueId) (r : IRRegion) (h : checkRegionWF_L1 s r = true) :
     diagRegionL1 s r = [] := by
   rw [diagRegionL1]
   rw [checkRegionWF_L1] at h
@@ -2230,9 +2233,14 @@ private theorem diagRegionsL1_empty (s : List ValueId) (rs : List IRRegion) (h :
   | nil => rw [diagRegionsL1]
   | cons r rs =>
     rw [checkRegionsWF_L1, Bool.and_eq_true] at h
-    rw [diagRegionsL1, diagRegionL1_empty s r h.1, diagRegionsL1_empty s rs h.2]; rfl
+    rw [diagRegionsL1, diagRegionL1_empty_aux s r h.1, diagRegionsL1_empty s rs h.2]; rfl
 termination_by sizeOf rs
 end
+
+/-- The diagnostic path uses the same hierarchical dominance test as structural WF. -/
+theorem diagRegionL1_empty (s : List ValueId) (r : IRRegion) (h : checkRegionWF_L1 s r = true) :
+    diagRegionL1 s r = [] :=
+  diagRegionL1_empty_aux s r h
 
 def checkIndexingMapsDimConsistent (n : IRNode) : Bool :=
   match n.propTerms.find? (fun kv => kv.1 == "indexing_maps") with
