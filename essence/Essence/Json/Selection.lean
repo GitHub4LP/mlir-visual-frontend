@@ -1,4 +1,5 @@
 import Lean.Data.Json
+import Essence.Term.Partition
 import Essence.Constraints.Fields
 import Essence.Constraints.Arity
 import Essence.Constraints.Ports
@@ -11,7 +12,16 @@ namespace Essence.JsonCodec
 
 open Lean (Json FromJson ToJson)
 
-deriving instance ToJson, FromJson for ShapedLayout, Aspect, ComparisonScope, GroupRelation, BindingRef
+deriving instance ToJson, FromJson for ShapedLayout, Aspect, ComparisonScope, BindingRef
+deriving instance ToJson for GroupRelation
+
+instance : FromJson GroupRelation where
+  fromJson? j := do
+    let columns ← match j.getObjVal? "columns" with
+      | .ok v => Lean.fromJson? (α := List (List Nat)) v
+      | .error _ => pure []
+    return ⟨← j.getObjValAs? _ "scope", ← j.getObjValAs? _ "aspects",
+      ← j.getObjValAs? _ "layouts", columns⟩
 
 private def fieldFromJson (decode : Json → Except String TermConstraint) (j : Json) :
     Except String TermProjection.Field := do
@@ -70,11 +80,18 @@ private def readRelation (s : OpSchema) (item : Json)
     | .error _ => pure []
   let layouts := builtinLayouts ++ extra
   unless (layouts.map fun l => (l.dialect, l.name)).Nodup do throw "Repeated shaped constructor"
-  let selected ← item.getObjValAs? (List Json) "select"
+  let (selected, widths) ← match item.getObjVal? "columns" with
+    | .ok j =>
+      if (item.getObjVal? "select").isOk then throw "Supply either select or columns"
+      let cols ← Lean.fromJson? (α := List (List Json)) j
+      if cols.isEmpty then throw "Expected at least one column"
+      pure (cols.flatten, cols.map List.length)
+    | .error _ => pure (← item.getObjValAs? (List Json) "select", [])
   if (item.getObjVal? "view").isOk || selected.any (·.getObjVal? "view" |>.isOk) then
     throw "Use aspects to specify relation projections"
   let refs ← selected.mapM fun j => return (← selectSlot decode s .self j).ref
-  return .relate ⟨scope, aspects, layouts⟩ refs
+  let columns := Rows.positions widths
+  return .relate ⟨scope, aspects, layouts, columns⟩ refs
 
 def readSchemaCore (decode : Json → Except String TermConstraint)
     (atom : Json → Except String Constraint) (s : OpSchema) (items : List Json) :

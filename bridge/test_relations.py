@@ -72,6 +72,64 @@ class TestRelations(unittest.TestCase):
         self.assertTrue(r["wellFormed"], r["wfDiagnostics"])
         self.assertEqual(r["unsat"], conflict)
 
+    def test_flat_wire_format(self):
+        # Before position-indexed comparisons, every relation was flat.
+        atom = dict(kind="relation", test=dict(scope="first", aspects=["exact"], layouts=[]),
+                    refs=[dict(range=dict(r="xs"))])
+        schema = dict(dialect="fresh", name="flat", results=[],
+                      operands=[dict(name="items", rangeVar="xs", variadicity="variadic")],
+                      formula=dict(core=[atom], opaques=[]))
+        self.check(schema, [["i8", "i8"]], conflict=False)
+        self.check(schema, [["i8", "i16"]], conflict=True)
+
+    def test_aligned_columns(self):
+        def slot(i):
+            return dict(name=str(i), rangeVar=str(i), variadicity="variadic")
+
+        a, b = [dict(slot=["operand", i]) for i in range(2)]
+        r = dict(slot=["result", 0])
+        relation = dict(kind="relate", columns=[[a, b], [r]], scope="first", aspects=["exact"])
+        schema = dict(dialect="fresh", name="linked", operands=[slot(0), slot(1)],
+                      results=[slot(2)], formula=dict(core=[relation], opaques=[]))
+        for groups in ([[], ["i8", "i16"]], [["i8"], ["i16"]], [["i8", "i16"], []]):
+            self.check(schema, groups, ["i8", "i16"], conflict=False)
+            self.check(schema, groups, ["i16", "i8"], conflict=True)
+            self.check(schema, groups, ["i8"], conflict=True)
+        self.check(schema, [[], []], [], conflict=False)
+        self.check(schema, [[None], ["i16"]], [None, "i8"], conflict=True)
+
+        # Align different numbers of groups and repeat a selection in a new column.
+        relation.update(columns=[[b, a], [r], [b, a]], scope="pairs")
+        self.check(schema, [["i8"], ["i16"]], ["i16", "i8"], conflict=False)
+        self.check(schema, [["i8"], ["i16"]], ["i8", "i16"], conflict=True)
+        relation["aspects"] = [dict(fieldOrSelf=dict(field="element"))]
+        self.check(schema, [["vector<3xi8>"], ["tensor<4xi16>"]], ["i16", "i8"], conflict=False)
+        self.check(schema, [["vector<3xi8>"], ["tensor<4xi16>"]], ["i8", "i16"], conflict=True)
+
+    def test_aligned_reuse_without_pins(self):
+        def group(name):
+            return dict(name=name, rangeVar=name, variadicity="variadic")
+
+        columns = [[dict(slot=[side, 0])] for side in ("operand", "result")]
+        relation = dict(kind="relate", scope="first", aspects=["exact"], columns=columns)
+        schema = dict(dialect="fresh", name="pair", operands=[group("inputs")], results=[group("results")],
+                      formula=dict(core=[relation], opaques=[]))
+        env = [dict(schema=schema, actions=[])]
+        g = relation_graph(schema, [[None, None]], [None, None])
+        rep = self.kernel.observe(env, g, [1, 0])
+        for name in ("reversed", "restored"):
+            c = rep["contract"]
+            facts = c["schema"]["mechanisms"]["algebraic"]
+            self.assertEqual(facts["inferableResultSlots"], [0, 1])
+            self.assertFalse(facts["sameOperandsAndResultType"])
+            n = dict(id="call", use=["sym", g["name"]], operandVals=[["y"], ["x"]],
+                     resultVals=[["u"], ["v"]])
+            g = graph(name, [n], ["x", "y"], ["u", "v"])
+            rep = self.kernel.observe(env, g, [1, 0], contracts=[c])
+            self.assertNotEqual(rep["transport"]["types"], "accept")
+            preserved = self.kernel.observe(env, g, [1, 0], results=[1, 0], contracts=[c])
+            self.assertEqual(preserved["transport"]["types"], "accept")
+
     def test_partial_group_evidence(self):
         a, b = "tensor<4xi32>", "tensor<8xi32>"
         self.check(self.schemas["trial.a"], [[a, None, b]], conflict=True)

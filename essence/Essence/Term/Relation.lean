@@ -1,6 +1,7 @@
 module
 
 public import Essence.Term.Value
+public import Essence.Term.Rows
 
 /-! Ordered comparisons on actual values. Each projection records a partial
     tuple. Missing tuples and dynamic dimensions impose no equality. -/
@@ -40,6 +41,8 @@ structure GroupRelation where
   scope : ComparisonScope
   aspects : List Aspect
   layouts : List ShapedLayout := builtinLayouts
+  /-- Ordered group indices per column. Empty means a single flat comparison. -/
+  columns : List (List Nat) := []
   deriving DecidableEq, Repr
 
 namespace GroupRelation
@@ -90,6 +93,12 @@ def check (p : GroupRelation) (ts : List Term) : Bool :=
   | .first, t :: rest => rest.all (p.test t)
   | .pairs, t :: rest => decide ((t :: rest).Pairwise (fun x y => p.test x y = true))
 
+def checkGroups (p : GroupRelation) (groups : List (List Term)) : Bool :=
+  (Rows.make p.columns groups).any (·.all p.check)
+
+theorem checkGroups_flat (p : GroupRelation) (h : p.columns = []) (gs : List (List Term)) :
+    p.checkGroups gs = p.check gs.flatten := by simp [checkGroups, Rows.make, h]
+
 end GroupRelation
 
 def compatShapeTerm (a b : Term) : Bool :=
@@ -120,8 +129,8 @@ def values (t : VarId → Term) (r : VarId → List Term) : BindingRef → List 
   | .range v => r v
 
 theorem rename_values (xs : List BindingRef) (t r) (f g : VarId → VarId) :
-    (xs.map (rename f g)).flatMap (values t r) = xs.flatMap (values (t ∘ f) (r ∘ g)) := by
-  rw [List.flatMap_map]
+    (xs.map (rename f g)).map (values t r) = xs.map (values (t ∘ f) (r ∘ g)) := by
+  rw [List.map_map]
   congr 1
   funext b
   cases b <;> rfl
@@ -129,12 +138,12 @@ theorem rename_values (xs : List BindingRef) (t r) (f g : VarId → VarId) :
 theorem values_congr (xs : List BindingRef) {t u r s}
     (ht : ∀ v ∈ xs.filterMap term?, t v = u v)
     (hr : ∀ v ∈ xs.filterMap range?, r v = s v) :
-    xs.flatMap (values t r) = xs.flatMap (values u s) := by
+    xs.map (values t r) = xs.map (values u s) := by
   induction xs with
   | nil => rfl
   | cons x xs ih =>
     have sub : xs ⊆ x :: xs := fun _ h => List.mem_cons_of_mem _ h
-    rw [List.flatMap_cons, List.flatMap_cons, ih
+    rw [List.map_cons, List.map_cons, ih
       (fun _ hv => ht _ (List.filterMap_subset _ sub hv))
       (fun _ hv => hr _ (List.filterMap_subset _ sub hv))]
     cases x with

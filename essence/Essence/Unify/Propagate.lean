@@ -1,5 +1,6 @@
 import Essence.Unify.Meet
 import Essence.Constraints.Consequences
+import Essence.Constraints.Rows
 
 /-!
 # MLIR Essence — Implication Extraction & Constraint Propagation (`Unify/Propagate.lean`)
@@ -301,7 +302,7 @@ def unpackOne : Constraint → List Constraint
   | other                      => [other]
 
 def unpackCore (cs : List Constraint) : List Constraint :=
-  cs.foldr (fun c acc => unpackOne c ++ acc) []
+  RelationEvidence.exposeRows (cs.flatMap unpackOne)
 
 theorem satCore_unpackOne (ρ : Env) (c : Constraint) :
     satCore ρ (unpackOne c) ↔ satConstraint ρ c := by
@@ -371,13 +372,13 @@ theorem satCore_append (ρ : Env) (a b : List Constraint) :
 
 theorem satCore_unpackCore (ρ : Env) (cs : List Constraint) :
     satCore ρ (unpackCore cs) ↔ satCore ρ cs := by
-  induction cs with
-  | nil => simp [unpackCore, satCore]
-  | cons c rest ih =>
-      simp only [unpackCore, List.foldr_cons, satCore_append, satCore_unpackOne]
-      simp only [unpackCore] at ih
-      rw [ih]
-      simp only [satCore, List.mem_cons, forall_eq_or_imp]
+  rw [unpackCore, RelationEvidence.exposeRows_iff]
+  constructor
+  · exact fun h c hc => (satCore_unpackOne ρ c).mp fun d hd =>
+      h d (List.mem_flatMap.mpr ⟨c, hc, hd⟩)
+  · intro h d hd
+    obtain ⟨c, hc, mem⟩ := List.mem_flatMap.mp hd
+    exact (satCore_unpackOne ρ c).mpr (h c hc) d mem
 
 /-- Merge all `termSat v tc` constraints per variable `v` via `meetTermC`. -/
 def insertTermSatMap (v : VarId) (tc : TermConstraint) :

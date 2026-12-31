@@ -64,6 +64,48 @@ private theorem found {α : Type} {l : List (VarId × α)} {v t}
   obtain ⟨_, _, rfl, _⟩ := List.lookup_eq_some_iff.mp h
   simp
 
+/-- A variable is available for each member only when its ordered tuple is
+    known. An empty tuple is different from a missing tuple. -/
+def names (rs : List (VarId × List VarId)) : BindingRef → Option (List VarId)
+  | .term v => some [v]
+  | .range r => rs.lookup r
+
+theorem names_sound {cs : List Constraint} {ρ : Env} (h : satCore ρ cs)
+    {xs : List BindingRef} {gs : List (List VarId)}
+    (known : xs.mapM (names (rangeTuples cs)) = some gs) :
+    xs.map (BindingRef.values ρ.tVal ρ.rVal) = gs.map (List.map ρ.tVal) := by
+  induction xs generalizing gs with
+  | nil => simp at known; simp [← known]
+  | cons x xs ih =>
+    simp only [List.mapM_cons, bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at known
+    obtain ⟨g, first, rest, more, rfl⟩ := known
+    simp only [List.map_cons, ih more, List.cons.injEq, and_true]
+    cases x with
+    | term v => simp [names] at first; rw [← first]; rfl
+    | range r => exact rangeTuples_sound h (found first)
+
+def rows? (cs : List Constraint) (p : GroupRelation) (xs : List BindingRef) :=
+  (xs.mapM (names (rangeTuples cs))).bind (Rows.make p.columns)
+
+theorem rows_iff {cs : List Constraint} {ρ : Env} (h : satCore ρ cs)
+    {xs : List BindingRef} {rs : List (List VarId)} {p : GroupRelation}
+    (found : rows? cs p xs = some rs) :
+    satConstraint ρ (.relate p xs) ↔ ∀ row ∈ rs, p.check (row.map ρ.tVal) = true := by
+  obtain ⟨gs, known, eq⟩ := Option.bind_eq_some_iff.mp found
+  rw [satConstraint, names_sound h known, GroupRelation.checkGroups, Rows.make_map, eq]
+  simp [List.all_eq_true]
+
+#print axioms rows_iff
+
+theorem rows_sound {cs : List Constraint} {ρ : Env} (h : satCore ρ cs)
+    {xs : List BindingRef} {gs : List (List VarId)} {p : GroupRelation}
+    (known : xs.mapM (names (rangeTuples cs)) = some gs)
+    (ok : satConstraint ρ (.relate p xs)) :
+    ∃ rs, Rows.make p.columns gs = some rs ∧ ∀ row ∈ rs, p.check (row.map ρ.tVal) = true := by
+  rw [satConstraint, names_sound h known, GroupRelation.checkGroups, Rows.make_map] at ok
+  cases hr : Rows.make p.columns gs <;> simp [hr, List.all_eq_true] at ok ⊢
+  exact ok
+
 theorem read_sound {cs : List Constraint} {ρ : Env} (h : satCore ρ cs) (x : BindingRef) :
     Sample (read (pins cs) (rangeTuples cs) x) (x.values ρ.tVal ρ.rVal) := by
   have term (a : VarId) : Sample [(pins cs).lookup a] [ρ.tVal a] := by
@@ -111,18 +153,46 @@ theorem Sample.detects_sound {p : GroupRelation} (a : Sample xs ys)
       exact (p.first_iff s _ _).mpr fun t ht => hs t (a.sublist.subset ht)
 
 def conflict (cs : List Constraint) (p : GroupRelation) (xs : List BindingRef) : Bool :=
-  detects p (xs.flatMap (read (pins cs) (rangeTuples cs)))
+  let rs := rangeTuples cs
+  let ts := pins cs
+  if p.columns.isEmpty then detects p (xs.flatMap (read ts rs))
+  else
+    match xs.mapM (names rs) with
+    | none => false
+    | some gs =>
+      match Rows.make p.columns gs with
+      | none => true
+      | some rows => rows.any fun row => detects p (row.map (ts.lookup ·))
 
 theorem conflict_sound {cs : List Constraint} {ρ : Env} (h : satCore ρ cs)
     {p : GroupRelation} {xs : List BindingRef}
     (ok : satConstraint ρ (.relate p xs)) : conflict cs p xs = false := by
-  have sample : Sample (xs.flatMap (read (pins cs) (rangeTuples cs)))
-      (xs.flatMap (BindingRef.values ρ.tVal ρ.rVal)) := by
-    clear ok
-    induction xs with
-    | nil => exact .nil
-    | cons x xs ih => exact (read_sound h x).append ih
-  exact sample.detects_sound (p := p) ok
+  dsimp only [conflict]
+  split
+  · rename_i flat
+    have sample : Sample (xs.flatMap (read (pins cs) (rangeTuples cs)))
+        (xs.flatMap (BindingRef.values ρ.tVal ρ.rVal)) := by
+      clear ok
+      induction xs with
+      | nil => exact .nil
+      | cons x xs ih => exact (read_sound h x).append ih
+    rw [satConstraint, p.checkGroups_flat (List.isEmpty_iff.mp flat)] at ok
+    exact sample.detects_sound (p := p) ok
+  · split
+    · rfl
+    · rename_i gs known
+      obtain ⟨rows, eq, good⟩ := rows_sound h known ok
+      rw [eq]
+      apply List.any_eq_false.mpr
+      intro row hr
+      rw [Bool.not_eq_true]
+      refine Sample.detects_sound (p := p) ?_ (good row hr)
+      clear hr
+      induction row with
+      | nil => exact .nil
+      | cons v vs ih => exact (read_sound h (.term v)).append ih
+
+#print axioms rows_sound
 
 end RelationEvidence
 

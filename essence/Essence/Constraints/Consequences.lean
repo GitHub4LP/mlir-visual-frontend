@@ -89,41 +89,41 @@ theorem identityOn_sound {p : GroupRelation} {cs : List Constraint} {ρ : Env} {
     simpa [read, agrees, compatDimList, compatDimTerm, outside x hx, outside y hy] using test
   | _ => contradiction
 
-/-- The same consequence applies to any scalar projections and port roles.
-    Variable-size groups need an assignment before their members can be named. -/
+/-- Derive equalities within each comparison row. Known groups can name their
+    members even when their types are still unknown. -/
+def rowEqualities (p : GroupRelation) (cs : List Constraint) (vs : List VarId) : List Constraint :=
+  if p.identityOn cs vs then
+    match vs with
+    | [] => []
+    | x :: xs => xs.map (.termEq x ·)
+  else []
+
 def equalities (cs : List Constraint) : Constraint → List Constraint
   | .relate p refs =>
-    let vs := refs.filterMap BindingRef.term?
-    if refs == vs.map BindingRef.term && p.identityOn cs vs then
-      match vs with
-      | [] => []
-      | x :: xs => xs.map (.termEq x ·)
-    else []
+    ((RelationEvidence.rows? cs p refs).getD []).flatMap (p.rowEqualities cs)
   | _ => []
 
 theorem equalities_sound {cs : List Constraint} {ρ : Env} (h : satCore ρ cs)
     (c : Constraint) (hc : c ∈ cs) : satCore ρ (equalities cs c) := by
-  have ok := h c hc
   cases c <;> try exact fun _ h => False.elim (List.not_mem_nil h)
   rename_i p refs
-  simp only [equalities]
-  generalize refs.filterMap BindingRef.term? = vs
-  split
-  · rename_i he
-    simp only [Bool.and_eq_true, beq_iff_eq] at he
-    obtain ⟨rfl, ident⟩ := he
-    have reads (ws : List VarId) :
-        (ws.map BindingRef.term).flatMap (BindingRef.values ρ.tVal ρ.rVal) = ws.map ρ.tVal := by
-      induction ws <;> simp [BindingRef.values, *]
-    simp only [satConstraint, reads] at ok
-    cases vs with
-    | nil => simp [satCore]
-    | cons x xs =>
-      simp only [List.map_cons] at ok
-      simp only [satCore, List.forall_mem_map, satConstraint]
-      exact fun y hy => identityOn_sound h ident (by simp) (by simp [hy])
-        (against_first ok _ (List.mem_map_of_mem hy))
-  · simp [satCore]
+  cases found : RelationEvidence.rows? cs p refs with
+  | none => simp [equalities, found, satCore]
+  | some rows =>
+    simp only [satCore, equalities, found, Option.getD_some, List.forall_mem_flatMap]
+    intro vs hv
+    have ok := (RelationEvidence.rows_iff h found).mp (h _ hc) vs hv
+    unfold rowEqualities
+    split
+    · rename_i ident
+      cases vs with
+      | nil => simp
+      | cons x xs =>
+        simp only [List.map_cons] at ok
+        simp only [List.forall_mem_map, satConstraint]
+        exact fun y hy => identityOn_sound h ident (by simp) (by simp [hy])
+          (against_first ok _ (List.mem_map_of_mem hy))
+    · simp
 
 #print axioms equalities_sound
 #print axioms of_constant

@@ -16,11 +16,12 @@ private theorem sameRef_sound {cs : List Constraint} {ρ : Env} (h : satCore ρ 
   · exact congrArg (fun t => [t]) (coreForcesEq_sound _ _ _ _ eq h)
   · exact sameRange_sound h _ _ eq
 
+private def constant (cs : List Constraint) : List VarId → Bool
+  | [] => true
+  | x :: xs => xs.all (coreForcesEq cs x)
+
 def coversRelation (cs : List Constraint) (p : GroupRelation) (xs : List BindingRef) : Bool :=
-  (match xs with
-   | [] => true
-   | .term v :: vs => (.term v :: vs).all (sameRef cs (.term v))
-   | _ => false) ||
+  (RelationEvidence.rows? cs p xs).any (·.all (constant cs)) ||
   cs.any fun c => match c with
     | .relate q ys => p == q && xs.isEqv ys (sameRef cs)
     | _ => false
@@ -28,26 +29,28 @@ def coversRelation (cs : List Constraint) (p : GroupRelation) (xs : List Binding
 theorem coversRelation_sound {cs : List Constraint} {ρ : Env} (h : satCore ρ cs)
     {p : GroupRelation} {xs : List BindingRef} (ok : coversRelation cs p xs) :
     satConstraint ρ (.relate p xs) := by
-  rw [satConstraint]
   simp only [coversRelation, Bool.or_eq_true] at ok
   rcases ok with same | known
-  · cases xs with
-    | nil => simp [GroupRelation.check]
-    | cons x xs =>
-      cases x with
-      | range => contradiction
-      | term v =>
-        apply p.of_constant _ (ρ.tVal v)
-        intro t ht
-        obtain ⟨x, hx, hm⟩ := List.mem_flatMap.mp ht
-        rw [← sameRef_sound h (.term v) x (List.all_eq_true.mp same x hx)] at hm
-        exact List.mem_singleton.mp hm
+  · cases found : RelationEvidence.rows? cs p xs with
+    | none => simp [found] at same
+    | some rows =>
+      simp only [found, Option.any_some, List.all_eq_true] at same
+      apply (RelationEvidence.rows_iff h found).mpr
+      intro vs hv
+      have eq := same vs hv
+      cases vs with
+      | nil => simp [GroupRelation.check]
+      | cons x xs =>
+        apply p.of_constant _ (ρ.tVal x)
+        simp only [List.forall_mem_map, List.mem_cons]
+        rintro y (rfl | hy)
+        · rfl
+        · exact (coreForcesEq_sound _ _ _ _ (List.all_eq_true.mp eq y hy) h).symm
   · obtain ⟨c, hc, test⟩ := List.any_eq_true.mp known
     cases c <;> try contradiction
     simp only [Bool.and_eq_true, beq_iff_eq] at test
     obtain ⟨rfl, he⟩ := test
-    have eq := same_values (BindingRef.values ρ.tVal ρ.rVal) (sameRef_sound h) he
-    rw [List.flatMap_def, eq, ← List.flatMap_def]
+    rw [satConstraint, same_values (BindingRef.values ρ.tVal ρ.rVal) (sameRef_sound h) he]
     exact h _ hc
 
 #print axioms coversRelation_sound

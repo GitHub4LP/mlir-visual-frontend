@@ -27,6 +27,8 @@ Set `environment.owners` from nearest to outermost. Set `ownersComplete` when th
 
 A failed generic rewrite can list `sitePremises`. Greedy rewriting and conversion may try the rule in a concrete host. Its path remains conditional.
 
+For `kind="relate"`, use `select` for one flat comparison or `columns` for an ordered list of selections. Each column concatenates its groups. Apply the same `scope` and `aspects` to each aligned row. See [grouped examples](bridge/test_relations.py).
+
 ## Symbolic observations
 
 Use `EssenceKernel.observe(declarations, graph, arguments, definitions=...)` or `essence_cli observe` to compare outputs after rewiring the inputs. Each declaration supplies a `schema` and an `actions` list. Listing a primitive assumes its observed results are total functions in the fixed environment. An empty list assumes no extra equations.

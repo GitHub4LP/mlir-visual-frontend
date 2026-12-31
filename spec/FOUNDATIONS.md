@@ -89,6 +89,8 @@ Substitute the field equation forward and choose `t = E(z)` backward. The first 
 
 Let two selectors return ordered positions `A,B`. A correspondence is an index family `J` with maps `l : J → A` and `r : J → B`. For a declared relation `R`, impose `∀ j, R(readA(l j), readB(r j))`. A zip first requires equal lengths. A correspondence alone implies neither coverage nor equality. Check totality, order and uniqueness where required.
 
+[Ordered relations](../essence/Essence/Term/Rows.lean) can align any number of columns. Each column concatenates selected groups in order. Require equal lengths and apply the comparison to each row. For `[a,b]` and `[c,d]` with exact agreement this yields `a = c ∧ b = d`. No equation between rows follows. A missing group binding leaves the relation in the formula. [Reusing a result](../bridge/test_relations.py) preserves the correspondence even when the groups are private.
+
 * [Loop verification][loop] pairs initial values with iteration arguments. It checks yielded values when nonempty and loop results when provided. Region branch verification can supply its own type compatibility.
 * [Destination verification][dps] selects tensor inits from the method-provided range and checks their count and tied result types. A tie alone gives no [in-place guarantee][buf].
 * [Successor operands][succ] pair forwarded positions with arguments after the produced prefix. Those earlier arguments need a different origin.
@@ -245,7 +247,7 @@ Use explicit local assumptions for specialized laws. Establish consistency befor
 [builders]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/DefiningDialects/Operations.md#builder-methods
 [replace]: https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/IR/PatternMatch.h
 [flow]: https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/Interfaces/ControlFlowInterfaces.td
-[projection]: ../essence/Essence/IR.lean#L1334-L1347
+[projection]: ../essence/Essence/IR.lean
 [resources]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/Rationale/SideEffectsAndSpeculation.md#resource-hierarchy-and-scope
 [alias]: https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/Analysis/AliasAnalysis.h
 [scope]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/LangRef.md#value-scoping
@@ -254,11 +256,11 @@ Use explicit local assumptions for specialized laws. Establish consistency befor
 [origins]: https://github.com/llvm/llvm-project/blob/main/mlir/lib/Interfaces/ControlFlowInterfaces.cpp
 [calls]: https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/Interfaces/CallInterfaces.td
 [returns]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/LangRef.md#control-flow-and-ssacfg-regions
-[rows]: ../essence/Essence/IR.lean#L1237-L1245
+[rows]: ../essence/Essence/IR.lean
 [attr]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/LangRef.md#attributes
-[lift]: ../essence/Essence/Morphism/Nesting.lean#L126-L144
+[lift]: ../essence/Essence/Morphism/Nesting.lean
 [inspect]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/DefiningDialects/Operations.md#custom-verifier-code
-[families]: ../essence/Essence/IR.lean#L373-L382
+[families]: ../essence/Essence/IR.lean
 [types]: https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/IR/CommonTypeConstraints.td
 [facts]: ../essence/Essence/IR.lean
 [lookup]: ../essence/Essence/Environment.lean#L74-L103

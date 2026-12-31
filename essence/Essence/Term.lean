@@ -288,7 +288,7 @@ end
 def satConstraint (ρ : Env) : Constraint → Prop
   | .termSat v c       => satTermC ρ (ρ.tVal v) c
   | .termEq v₁ v₂      => ρ.tVal v₁ = ρ.tVal v₂
-  | .relate test refs  => test.check (refs.flatMap (BindingRef.values ρ.tVal ρ.rVal)) = true
+  | .relate test refs  => test.checkGroups (refs.map (BindingRef.values ρ.tVal ρ.rVal)) = true
   | .rangeSat r c      => satRangeC ρ (ρ.rVal r) c
   | .rangeEq r₁ r₂     => ρ.rVal r₁ = ρ.rVal r₂
   | .rangeAt r idx v   =>
@@ -942,7 +942,8 @@ theorem satConstraint_substT (src dst : VarId) (ρ : Env) (c : Constraint) :
       simp only [Constraint.substT, satConstraint, Env.setT]
       by_cases h1 : v₁ == src <;> by_cases h2 : v₂ == src <;> simp [h1, h2]
   | relate p xs =>
-      simp [Constraint.substT, satConstraint, BindingRef.rename_values, Function.comp_def, Env.setT, apply_ite]
+      simp only [Constraint.substT, satConstraint, BindingRef.rename_values]
+      simp [Function.comp_def, Env.setT, apply_ite]
   | rangeSat r rc =>
       simp only [Constraint.substT, satConstraint, Env.setT]
       exact satRangeC_substT src dst ρ rc (ρ.rVal r)
@@ -1125,7 +1126,8 @@ theorem satConstraint_substR (src dst : VarId) (ρ : Env) (c : Constraint) :
       exact satTermC_congr tc (ρ.tVal v) (fun _ _ => rfl) (fun _ _ => rfl)
   | termEq _ _ => simp [Constraint.substR, satConstraint, Env.setR]
   | relate _ _ =>
-      simp [Constraint.substR, satConstraint, BindingRef.rename_values, Function.comp_def, Env.setR, apply_ite]
+      simp only [Constraint.substR, satConstraint, BindingRef.rename_values]
+      simp [Function.comp_def, Env.setR, apply_ite]
   | rangeSat r rc =>
       simp only [Constraint.substR, satConstraint, Env.setR]
       by_cases h : r == src
