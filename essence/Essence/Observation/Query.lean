@@ -1,5 +1,4 @@
-import Essence.Observation.Rewire
-import Essence.Json
+import Essence.Observation.Publication
 
 /-! JSON for observation queries. All derivation and binding live in Lean. -/
 
@@ -7,21 +6,13 @@ namespace Essence.Observation.Query
 
 open Lean (Json toJson fromJson?)
 
-private def expr {X : Type} (var : X → Json) : signature.Term X → Json
-  | .var i => var i
-  | .func f ts =>
-    let k : Symbol := f
-    Json.mkObj [("op", toJson (k.dialect, k.name)), ("result", toJson k.position),
-      ("inputs", toJson k.inputs), ("outputs", toJson k.outputs),
-      ("args", toJson (List.ofFn fun i => expr var (ts i)))]
-
 private def premise {n} (p : Premise signature (Fin n)) : Except String Json := do
   match p.claim with
   | .rel pred args =>
     let input : Fin n ⊕ Fin 0 → Json := Sum.elim (fun i => toJson i.val) Fin.elim0
     let label : String := pred
     return Json.mkObj [("source", toJson p.source), ("predicate", toJson label),
-      ("args", toJson (List.ofFn fun i => expr input (args i)))]
+      ("args", toJson (List.ofFn fun i => Publication.expr input (args i)))]
   | _ => throw "Expected a declared observation predicate"
 
 private def evidence {n} : Evidence (Premise signature (Fin n)) → Except String Json
@@ -67,6 +58,10 @@ def run (j : Json) : Except String Json := do
       let a ← action raw
       let some next := a.register s laws | throw s!"Invalid action for {s.fullName}"
       laws := next
+  let primitives := lib
+  if let .ok contracts := j.getObjVal? "contracts" then
+    for raw in ← (fromJson? contracts : Except String (List Json)) do
+      lib ← Publication.load raw primitives lib
   let mut checks := #[]
   for raw in ← j.getObjValAs? (List Json) "definitions" do
     let c ← graph lib raw
@@ -75,6 +70,7 @@ def run (j : Json) : Except String Json := do
     lib := next
   let source ← graph lib (← j.getObjVal? "graph")
   let (env, a) ← (lib.define source).mapError reprStr
+  let contract : Publication := ⟨a, lib.dependencies source⟩
   checks := checks.push (a.schema.fullName, diagnoseCompositeWF source)
   let mut b := a
   if let .ok raw := j.getObjVal? "replacement" then
@@ -99,7 +95,8 @@ def run (j : Json) : Except String Json := do
   let proofs := w.explain laws depth
   let report := Json.mkObj [("types", toJson types), ("equations", ← evidence proofs),
     ("verdict", toJson (Rewire.verdict types proofs))]
-  return Json.mkObj [("schema", toJson a.schema), ("correspondence", toJson answers),
+  return Json.mkObj [("schema", toJson a.schema), ("contract", ← contract.publish),
+    ("correspondence", toJson answers),
     ("transport", report),
     ("wellFormedness", toJson checks)]
 

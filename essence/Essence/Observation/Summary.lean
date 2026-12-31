@@ -1,4 +1,5 @@
 import Essence.Observation.Wiring
+import Essence.Constraints.Ports
 import Essence.Unify.Canonical
 
 /-! Pair the ordinary derived schema with reusable observations of a dataflow graph. -/
@@ -18,6 +19,18 @@ structure Summary (L : Language) where
   observations : Contract L (Fin inputs.sum) (Fin outputs.sum)
 
 namespace Summary
+
+/-- Includes every group boundary and the complete symbolic tuple. -/
+instance [∀ n, DecidableEq (L.Functions n)] : DecidableEq (Summary L)
+  | ⟨a, i, o, ⟨x⟩⟩, ⟨b, j, p, ⟨y⟩⟩ => by
+    by_cases h : i = j
+    · subst j
+      by_cases k : o = p
+      · subst p
+        simp only [Summary.mk.injEq, heq_eq_eq, Contract.mk.injEq]
+        infer_instance
+      · exact isFalse fun e => k (congrArg Summary.outputs e)
+    · exact isFalse fun e => h (congrArg Summary.inputs e)
 
 /-- A primitive can give each observed result a symbol on the complete
     argument tuple. Sharing a symbol across uses fixes its interpretation. -/
@@ -49,7 +62,9 @@ def derive (resolve : Resolver L) (c : CompositeDef) (rounds : Nat := 8) :
   let ins := c.boundary.operands.map Prod.snd
   let outs := c.boundary.results.map Prod.snd
   let result ← Wiring.bind resolve block.nodes ins.flatten outs.flatten
-  return ⟨d.schema, ins.map List.length, outs.map List.length,
+  -- Canonicalization can redirect a singleton read to an equal variable.
+  -- Expose the same scalar/range laws as any declaration at the public boundary.
+  return ⟨d.schema.withPortLaws, ins.map List.length, outs.map List.length,
     cast (by rw [List.length_flatten, List.length_flatten]) result⟩
 
 /-- Reuse transports only position indices. The actual term tuple is unchanged. -/
@@ -62,11 +77,11 @@ theorem instantiate_preserves {s : Summary L} {node : IRNode} {actual}
   obtain ⟨_, rfl⟩ := ok
   exact cast_heq _ _
 
-/-- A successful public derivation retains the ordinary schema and the complete
+/-- A successful public derivation retains the elaborated schema and the complete
     observation for each result position in the source graph. -/
 theorem derive_sound {resolve : Resolver L} {c : CompositeDef} {rounds : Nat} {s : Summary L}
     (ok : derive resolve c rounds = some s) :
-    s.schema = (deriveComposite c rounds).schema ∧
+    s.schema = (deriveComposite c rounds).schema.withPortLaws ∧
     ∃ block terms, c.body.blocks = [block] ∧
       Wiring.bind resolve block.nodes (c.boundary.operands.map Prod.snd).flatten
         (c.boundary.results.map Prod.snd).flatten = some terms ∧ HEq s.observations terms := by

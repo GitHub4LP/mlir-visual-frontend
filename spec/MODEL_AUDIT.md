@@ -54,7 +54,7 @@ The output swap of `P` discharges the input swap of `s`. Hence `s(P(x,y)) = s(P(
 
 **Conditional reuse.** Let `s(a,b) = s(b,a)` require `P(a)`. Swapping the inputs of `s(f(x,x),f(y,y))` is justified by `P(f(x,x)) ∨ P(f(y,y))`. Either side can supply the proof. The same experiment exports this equation and calls the new symbol on the outer arguments of a triple. Evidence about the middle argument cannot discharge either premise.
 
-**Binding.** The [library](../essence/Essence/Observation/Library.lean) resolves primitive and derived uses by dialect and name in one immutable environment. A fresh definition preserves successful derivations. Duplicate names fail. The [query](../bridge/test_observation.py) also checks group specialization and keeps unresolved verifiers visible alongside proved equations.
+**Binding.** The [library](../essence/Essence/Observation/Library.lean) resolves primitive and derived uses by dialect and name in one immutable environment. A fresh definition preserves successful derivations. Duplicate names fail. The [query](../bridge/test_observation.py) reloads [publications](../essence/Essence/Observation/Publication.lean) across processes without the body. It checks all primitive schemas, including dependencies of unused results. Changing a law changes what can be proved under that same binding.
 
 **Boundary.** Each definition uses one dataflow block in dependency order. The caller supplies a fixed interpretation, totality assumptions and any additional equations. Published symbols require a binding proof. Premise discharge and the schema requirements remain separate. The query grants no authority to reorder effects or register traits.
 

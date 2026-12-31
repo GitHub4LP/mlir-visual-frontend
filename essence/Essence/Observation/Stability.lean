@@ -11,11 +11,15 @@ variable {L : Language} {r s : Resolver L}
 def Preserves (r s : Resolver L) : Prop :=
   ∀ n f, r n = some f → s n = some f
 
-namespace Preserves
+/-- A caller only needs bindings for its actual occurrences. -/
+def PreservesOn (r s : Resolver L) (ns : List IRNode) : Prop :=
+  ∀ n ∈ ns, ∀ f, r n = some f → s n = some f
 
-theorem run (same : Preserves r s) {A : Type} (apply : Wiring.Apply L A)
+namespace PreservesOn
+
+theorem run {A : Type} (apply : Wiring.Apply L A)
     (outs : List ValueId) (nodes : List IRNode) (env : Wiring.Scope A) {out}
-    (ok : Wiring.run r apply outs nodes env = some out) :
+    (same : PreservesOn r s nodes) (ok : Wiring.run r apply outs nodes env = some out) :
     Wiring.run s apply outs nodes env = some out := by
   induction nodes generalizing env with
   | nil => exact ok
@@ -27,12 +31,13 @@ theorem run (same : Preserves r s) {A : Type} (apply : Wiring.Apply L A)
       cases h : r n with
       | none => simp [h] at ok
       | some contract =>
-        rw [same n _ h]
+        rw [same n (by simp) _ h]
         cases k : Wiring.read env n.operandVals.flatten <;> simp [h, k] at ok ⊢
-        exact ih _ ok
+        exact ih _ (fun m hm => same m (List.mem_cons_of_mem _ hm)) ok
     · contradiction
 
-theorem bind (same : Preserves r s) (ns : List IRNode) (ins outs : List ValueId) {summary}
+theorem bind (ns : List IRNode) (ins outs : List ValueId) {summary}
+    (same : PreservesOn r s ns)
     (ok : Wiring.bind r ns ins outs = some summary) :
     Wiring.bind s ns ins outs = some summary := by
   simp only [Wiring.bind, guard, Option.bind_eq_bind] at ok ⊢
@@ -44,7 +49,8 @@ theorem bind (same : Preserves r s) (ns : List IRNode) (ins outs : List ValueId)
     exact ⟨x, same.run _ _ _ _ hx, h⟩
   · contradiction
 
-theorem derive (same : Preserves r s) (c : CompositeDef) (k : Nat) {summary}
+theorem derive (c : CompositeDef) (k : Nat) {summary}
+    (same : PreservesOn r s (c.body.blocks.flatMap IRBlock.nodes))
     (ok : Summary.derive r c k = some summary) :
     Summary.derive s c k = some summary := by
   simp only [Summary.derive, guard, Option.bind_eq_bind] at ok ⊢
@@ -53,8 +59,35 @@ theorem derive (same : Preserves r s) (c : CompositeDef) (k : Nat) {summary}
   split at ok
   · split at ok <;> simp_all
     obtain ⟨x, hx, he⟩ := Option.bind_eq_some_iff.mp ok
-    exact Option.bind_eq_some_iff.mpr ⟨x, same.bind _ _ _ hx, he⟩
+    exact Option.bind_eq_some_iff.mpr ⟨x, PreservesOn.bind _ _ _ (by simpa using same) hx, he⟩
   · contradiction
 
-end Preserves
+end PreservesOn
+
+theorem Preserves.run (same : Preserves r s) {A : Type} (apply : Wiring.Apply L A)
+    (outs : List ValueId) (nodes : List IRNode) (env : Wiring.Scope A) {out}
+    (ok : Wiring.run r apply outs nodes env = some out) :
+    Wiring.run s apply outs nodes env = some out :=
+  PreservesOn.run apply outs nodes env (fun n _ => same n) ok
+
+theorem Preserves.bind (same : Preserves r s) (ns : List IRNode) (ins outs : List ValueId) {summary}
+    (ok : Wiring.bind r ns ins outs = some summary) :
+    Wiring.bind s ns ins outs = some summary :=
+  PreservesOn.bind ns ins outs (fun n _ => same n) ok
+
+theorem Preserves.derive (same : Preserves r s) (c : CompositeDef) (k : Nat) {summary}
+    (ok : Summary.derive r c k = some summary) :
+    Summary.derive s c k = some summary :=
+  PreservesOn.derive c k (fun n _ => same n) ok
+
+/-- Even failure is invariant when every use sees the same contract. -/
+theorem Summary.derive_congr (c : CompositeDef) (k : Nat)
+    (agree : ∀ n ∈ c.body.blocks.flatMap IRBlock.nodes, r n = s n) :
+    Summary.derive r c k = Summary.derive s c k := by
+  apply Option.ext
+  intro a
+  constructor
+  · exact PreservesOn.derive c k (fun n hn _ h => (agree n hn).symm.trans h)
+  · exact PreservesOn.derive c k (fun n hn _ h => (agree n hn).trans h)
+
 end Essence.Observation

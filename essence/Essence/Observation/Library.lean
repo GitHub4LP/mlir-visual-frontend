@@ -13,6 +13,7 @@ variable {L : Language}
 private structure Provider (L : Language) where
   schema : OpSchema
   atUse : Resolver L
+  requires : List OpSchema
 
 structure Library (L : Language) where
   private mk ::
@@ -36,17 +37,37 @@ def resolve (lib : Library L) : Resolver L := fun n => do
   let provider ← lib.entries.lookup? n.schema.dialect n.schema.name
   provider.atUse n
 
-private def insert (lib : Library L) (s : OpSchema) (apply : Resolver L) :
+private def needs (lib : Library L) (n : IRNode) :=
+  ((lib.entries.lookup? n.schema.dialect n.schema.name).map (·.requires)).getD []
+
+/-- The binding includes static dependencies even if no output is read. -/
+def binding (lib : Library L) (n : IRNode) := (lib.resolve n, lib.needs n)
+
+def dependencies (lib : Library L) (c : CompositeDef) : List OpSchema :=
+  ((c.body.blocks.flatMap IRBlock.nodes).flatMap lib.needs).eraseDups
+
+theorem binding_congr {a b : Library L} (c : CompositeDef) (k : Nat)
+    (agree : ∀ n ∈ c.body.blocks.flatMap IRBlock.nodes, a.binding n = b.binding n) :
+    Summary.derive a.resolve c k = Summary.derive b.resolve c k ∧
+      a.dependencies c = b.dependencies c := by
+  constructor
+  · exact Summary.derive_congr c k fun n hn => congrArg Prod.fst (agree n hn)
+  · unfold dependencies
+    simp only [List.flatMap_def]
+    congr 2
+    exact List.map_congr_left fun n hn => congrArg Prod.snd (agree n hn)
+
+private def insert (lib : Library L) (s : OpSchema) (deps : List OpSchema) (apply : Resolver L) :
     Except Issue (Library L) :=
   if (lib.entries.lookup? s.dialect s.name).isSome then .error (.duplicate s.fullName)
-  else .ok ⟨lib.entries.registerExtension s.dialect s.name ⟨s, apply⟩⟩
+  else .ok ⟨lib.entries.registerExtension s.dialect s.name ⟨s, apply, deps⟩⟩
 
 /-- Give the whole family of specializations a model at declaration time.
     Supplying one assumes total observations under the declaration's premises. -/
 def declare (lib : Library L) (s : OpSchema)
     (symbols : ∀ (ins outs : List Nat), Fin outs.sum → L.Functions ins.sum) :
     Except Issue (Library L) :=
-  lib.insert s fun n =>
+  lib.insert s [s] fun n =>
     let ins := n.operandVals.map List.length
     let outs := n.resultVals.map List.length
     (Summary.primitive s ins outs (symbols ins outs)).instantiate n
@@ -61,16 +82,20 @@ private def diagnose (lib : Library L) (c : CompositeDef) : Issue := Id.run do
       if (lib.resolve n).isNone then return .incompatible n.id n.schema.fullName
   return .unsupported (c.dialect ++ "." ++ c.name)
 
-/-- Only a summary derived within this environment may become a definition.
-    The result can be used by later definitions with no hand-written resolver. -/
+/-- Bind the public contract alone. External declarations are assumptions.
+    A local definition obtains the same contract by derivation. -/
+def provide (lib : Library L) (s : Summary L) (deps : List OpSchema) : Except Issue (Library L) :=
+  lib.insert s.schema deps s.instantiate
+
+/-- No body is retained by the resolver. -/
 def define (lib : Library L) (c : CompositeDef) (rounds : Nat := 8) :
     Except Issue (Library L × Summary L) := do
   let some s := Summary.derive lib.resolve c rounds | throw (lib.diagnose c)
-  let next ← lib.insert s.schema s.instantiate
+  let next ← lib.provide s (lib.dependencies c)
   return (next, s)
 
-private theorem insert_preserves {lib next : Library L} {s : OpSchema} {apply : Resolver L}
-    (ok : lib.insert s apply = .ok next) : Preserves lib.resolve next.resolve := by
+private theorem insert_preserves {lib next : Library L} {s : OpSchema} {deps} {apply : Resolver L}
+    (ok : lib.insert s deps apply = .ok next) : Preserves lib.resolve next.resolve := by
   unfold insert at ok
   split at ok
   · contradiction
@@ -85,33 +110,51 @@ private theorem insert_preserves {lib next : Library L} {s : OpSchema} {apply : 
       rw [interfaceRegistry_register_preserves_other _ _ _ _ _ _ (by simpa using same)]
       exact found
 
-private theorem insert_at {lib next : Library L} {s : OpSchema} {apply : Resolver L}
-    (ok : lib.insert s apply = .ok next) (n : IRNode) (bound : n.schema = s) :
-    next.resolve n = apply n := by
-  unfold insert at ok
+theorem binding_provide {lib next : Library L} {s : Summary L} {deps}
+    (ok : lib.provide s deps = .ok next) (n : IRNode) :
+    next.binding n =
+      if s.schema.dialect == n.schema.dialect && s.schema.name == n.schema.name then
+        (s.instantiate n, deps) else lib.binding n := by
+  unfold provide insert at ok
   split at ok
   · contradiction
   · cases ok
-    simp [resolve, InterfaceRegistry.registerExtension, InterfaceRegistry.lookup?, bound]
+    by_cases h : (s.schema.dialect == n.schema.dialect && s.schema.name == n.schema.name) = true <;>
+      simp [binding, needs, resolve, InterfaceRegistry.registerExtension, InterfaceRegistry.lookup?, h]
 
 theorem declare_preserves {lib next : Library L} {s : OpSchema} {symbols}
     (ok : lib.declare s symbols = .ok next) : Preserves lib.resolve next.resolve :=
   insert_preserves ok
 
-theorem define_sound {lib next : Library L} {c : CompositeDef} {rounds} {s}
+theorem provide_sound {lib next : Library L} {s : Summary L} {deps}
+    (ok : lib.provide s deps = .ok next) :
+    Preserves lib.resolve next.resolve ∧
+      ∀ n : IRNode, n.schema = s.schema → next.resolve n = s.instantiate n :=
+  ⟨insert_preserves ok, fun n eq => by
+    have same := binding_provide ok n
+    simp only [eq, beq_self_eq_true, Bool.and_self, ↓reduceIte] at same
+    exact congrArg Prod.fst same⟩
+
+theorem define_provides {lib next : Library L} {c : CompositeDef} {rounds} {s}
     (ok : lib.define c rounds = .ok (next, s)) :
-    Summary.derive lib.resolve c rounds = some s ∧ Preserves lib.resolve next.resolve ∧
-      ∀ n : IRNode, n.schema = s.schema → next.resolve n = s.instantiate n := by
+    Summary.derive lib.resolve c rounds = some s ∧
+    lib.provide s (lib.dependencies c) = .ok next := by
   unfold define at ok
   split at ok
   · rename_i summary derived
-    cases step : lib.insert summary.schema summary.instantiate with
+    cases step : lib.provide summary (lib.dependencies c) with
     | error => simp [step] at ok
     | ok result =>
       simp [step] at ok
       rcases ok with ⟨rfl, rfl⟩
-      exact ⟨derived, insert_preserves step, insert_at step⟩
+      exact ⟨derived, step⟩
   · contradiction
+
+theorem define_sound {lib next : Library L} {c : CompositeDef} {rounds} {s}
+    (ok : lib.define c rounds = .ok (next, s)) :
+    Summary.derive lib.resolve c rounds = some s ∧ Preserves lib.resolve next.resolve ∧
+      ∀ n : IRNode, n.schema = s.schema → next.resolve n = s.instantiate n :=
+  ⟨(define_provides ok).1, provide_sound (define_provides ok).2⟩
 
 end Library
 end Essence.Observation

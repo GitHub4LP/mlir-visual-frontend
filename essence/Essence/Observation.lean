@@ -26,6 +26,8 @@ namespace Essence.Observation
 #print axioms Library.declare_preserves
 #print axioms Library.define_sound
 #print axioms Preserves.derive
+#print axioms Summary.derive_congr
+#print axioms Library.provide_sound
 #print axioms Summary.instance_positions
 #print axioms Summary.constraints_exact
 #print axioms Rewire.check_accept

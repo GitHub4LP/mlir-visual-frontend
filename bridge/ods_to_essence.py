@@ -1640,10 +1640,10 @@ class EssenceKernel:
         return self._call(["derive", "--rounds", str(rounds)], composite)
 
     def observe(self, declarations: list, graph: dict, arguments: list[int], *,
-                definitions: Sequence[dict] = (), depth: int = 2,
+                definitions: Sequence[dict] = (), contracts: Sequence[dict] = (), depth: int = 2,
                 replacement: Optional[dict] = None, results: Optional[list[int]] = None) -> dict:
         """Check the joint type contract and laws on a target-to-source wiring."""
-        payload = dict(declarations=declarations, definitions=definitions,
+        payload = dict(declarations=declarations, definitions=definitions, contracts=contracts,
                        graph=graph, arguments=arguments, depth=depth)
         if replacement is not None:
             payload["replacement"] = replacement

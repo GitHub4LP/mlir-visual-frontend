@@ -36,15 +36,19 @@ def slot(v):
     return dict(name=v, elemVar=v, rangeVar="r_" + v, variadicity="single")
 
 
-def wrap(kernel, schema, pins=()):
+def fragment(name, binding, pins=()):
     def port(v):
         return dict(slot=slot(v), vals=[v])
 
     boundary = dict(operands=[port("x"), port("y")], results=[port("z")],
                     regionKind="graphRegion", inputTypes=list(zip(("x", "y"), pins)))
-    node = dict(id="use", schema=schema, operandVals=[["x"], ["y"]], resultVals=[["z"]])
+    node = dict(id="use", operandVals=[["x"], ["y"]], resultVals=[["z"]], **binding)
     body = dict(id="body", kind="graphRegion", blocks=[dict(id="entry", nodes=[node])])
-    return kernel.derive(dict(dialect="example", name="wrapped", boundary=boundary, body=body))
+    return dict(dialect="example", name=name, boundary=boundary, body=body)
+
+
+def wrap(kernel, schema, pins=()):
+    return kernel.derive(fragment("wrapped", dict(schema=schema), pins))
 
 
 def sink(term):
@@ -113,7 +117,17 @@ class ProjectionTest(unittest.TestCase):
 
         kernel = EssenceKernel()
         f32, f64 = term_float("f32", 32), term_float("f64", 64)
-        for current in (schema, wrap(kernel, schema)["schema"]):
+        # The conditional law is a separate premise, independent of the ODS type tests.
+        action = dict(inputs=[1, 1], outputs=[1], arguments=[1, 0], results=[0],
+                      conditions=[["ready", [1]]])
+        env = [dict(schema=schema, actions=[action])]
+        first = kernel.observe(env, fragment("inner", dict(use=["example", "probe"])), [1, 0])
+        second = kernel.observe(env, fragment("outer", dict(use=["example", "inner"])), [1, 0],
+                                contracts=[first["contract"]])
+        self.assertEqual(second["transport"]["verdict"], "unknown")
+        self.assertEqual({p["source"] for p in second["transport"]["equations"]["any"]},
+                         {"example.probe.ready"})
+        for current in (schema, wrap(kernel, schema)["schema"], second["schema"]):
             self.assertTrue(wrap(kernel, current, [tile(term_int(8)), term_int(8)])["unsat"])
             self.assertTrue(wrap(kernel, current, [tile(f32), f64])["unsat"])
             derived = wrap(kernel, current, [tile(f32), f32])

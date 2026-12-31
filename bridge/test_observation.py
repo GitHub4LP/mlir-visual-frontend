@@ -86,6 +86,54 @@ class ObservationTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Invalid result wiring"):
             self.kernel.observe([op], target, [1, 0], results=[1])
 
+    def test_body_free_composition(self):
+        # Each call starts a fresh kernel. Only the public contract crosses the cut.
+        guarded = dict(self.swap, conditions=[["allowed", [0]]])
+        primitives = [declaration("f"), declaration("s", [guarded])]
+        pair = self.kernel.observe(primitives, self.definitions[0], [1, 0])["contract"]
+        wrap = self.kernel.observe(primitives, self.definitions[1], [1, 0],
+                                   contracts=[pair])["contract"]
+        self.assertEqual({s["name"] for s in wrap["requires"]}, {"f", "s"})
+        for actions, expected in (([guarded], None), ([], "unknown"), ([self.swap], "proved")):
+            env = [declaration("f"), declaration("s", actions)]
+            direct = self.kernel.observe(env, self.nested, [1, 0], definitions=self.definitions)
+            reused = self.kernel.observe(env, self.nested, [1, 0], contracts=[wrap])
+            for key in ("contract", "transport", "correspondence"):
+                self.assertEqual(reused[key], direct[key])
+            eq = reused["transport"]["equations"]
+            if expected is None:
+                self.assertEqual({p["predicate"] for p in eq["any"]}, {"allowed"})
+            else:
+                self.assertEqual(eq, expected)
+
+    def test_hidden_requirements(self):
+        # The unused result contributes no term, but the input still has a type restriction.
+        check = declaration("check")
+        check["schema"]["formula"]["core"] = [
+            dict(kind="termSat", var="a", constraint=tc_eq_const(term_int(8)))]
+        body = graph("restricted", [use("check", "xy", "u")], "y")
+        result = self.kernel.observe([check], body, [1, 0])
+        contract = result["contract"]
+        self.assertEqual(contract["terms"], [1])
+        caller = graph("caller", [use("restricted", "xy", "z")])
+        bound = self.kernel.observe([check], caller, [1, 0], contracts=[contract])
+        self.assertEqual(bound["transport"]["types"], "reject")
+        for env in ([], [declaration("check")]):
+            with self.assertRaisesRegex(RuntimeError, "dependency trial.check"):
+                self.kernel.observe(env, caller, [1, 0], contracts=[contract])
+
+    def test_contract_binding(self):
+        env = [declaration("f")]
+        pair = self.kernel.observe(env, self.definitions[0], [1, 0])["contract"]
+        caller = graph("read", [use("pair", "xy", "uv")], "uv")
+        invalid = (dict(pair, outputs=[2]), dict(pair, terms=[2, 0]),
+                   dict(pair, terms=[0]), dict(pair, requires=[]))
+        for bad in invalid:
+            with self.assertRaisesRegex(RuntimeError, "Invalid groups|Unbound|tuple length|Undeclared"):
+                self.kernel.observe(env, caller, [1, 0], contracts=[bad])
+        with self.assertRaisesRegex(RuntimeError, "duplicate"):
+            self.kernel.observe(env, caller, [1, 0], contracts=[pair, pair])
+
     def test_bindings(self):
         declarations = [declaration("f"), declaration("s")]
         with self.assertRaisesRegex(RuntimeError, "duplicate"):

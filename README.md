@@ -27,7 +27,9 @@ For refinement, `constraintVerdict` reports boundary implication separately from
 
 Use `EssenceKernel.observe(declarations, graph, arguments, definitions=...)` or `essence_cli observe` to compare outputs after rewiring the inputs. Each declaration supplies a `schema` and an `actions` list. Listing a primitive assumes its observed results are total functions in the fixed environment. An empty list assumes no extra equations.
 
-Pass definitions in dependency order. A node can reference a declared or derived operation with `"use": ["dialect", "name"]` in place of its schema. The [example](bridge/test_observation.py) compares a graph with its nested version.
+Pass definitions in dependency order. A node can use `"use": ["dialect", "name"]` in place of its schema. To reuse a result in a fresh process, pass `contracts=[result["contract"]]` and the same primitive schemas, including dependencies of hidden results. The caller supplies the laws again. [Examples](bridge/test_observation.py) cover repeated export and withdrawal of a premise.
+
+A contract carries the grouped schema and symbolic outputs for one dataflow block. Loading checks bindings and group sizes. Externally supplied contracts are trusted declarations. The round-trip guarantee covers unmodified kernel exports. Keep the body for inlining.
 
 An action specifies operand and result group sizes in `inputs` and `outputs`. Given `arguments = σ` and `results = ρ`, it promises `F(x ∘ σ)[i] = F(x)[ρ[i]]`. Optional `conditions` pair predicate names with argument indices.
 

@@ -10,6 +10,8 @@ The [symbolic observation audit](../essence/Essence/Observation.lean) covers sub
 
 `Laws.transport_sound` lowers a tuple law to equations under the same premises. `Library.define_sound` identifies the provider at a new use. `Preserves.derive` carries earlier successful derivations through environment extension.
 
+[`Publication.publish_sound` and `reuse`](../essence/Essence/Observation/Publication.lean) check round-trip identity and compare local definition with loading its export. When the caller's other bindings agree, both yield the same summary or failure and the same dependencies at re-export. This assumes successful binding in each library. It does not prove expansion equivalence.
+
 [`Rewire.verdict_accept`](../essence/Essence/Observation/Rewire.lean) combines type transfer with the selected equations. `PreservesAt.comp` composes the judgments. [`Rewire.Transfers.joint`](../essence/Essence/Observation/Transport.lean) lifts the result to the accepted and possible tuples of the instantiated schemas before canonicalization.
 
 [`TermProjection`](../essence/Essence/Constraints/Projection.lean) pairs each field selection with a proof of its inverse image. [`Selection.common_iff_pairwise`](../essence/Essence/Constraints/Selection.lean) relates sharing to equality for functional reads. [`Formula.accepts_sharing` and `rejects_sharing`](../essence/Essence/Constraints/Shared.lean) characterize hiding the witness for every oracle. [`Formula.anchor_exact`](../essence/Essence/Constraints/Quantify.lean) characterizes when comparisons against the first selection preserve both judgments.

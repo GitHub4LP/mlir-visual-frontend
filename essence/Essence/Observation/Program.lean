@@ -63,16 +63,16 @@ def selection (n m : Nat) (positions : List Nat) : Option (Fin n → Fin m) :=
     some fun i => ⟨positions[i.val]'(h.1.symm ▸ i.isLt), h.2 _ (List.getElem_mem _)⟩
   else none
 
-namespace Action
-
-private def fits (slots : List PortSlot) (sizes : List Nat) : Bool :=
+def fitsGroups (slots : List PortSlot) (sizes : List Nat) : Bool :=
   slots.length == sizes.length &&
     (slots.zip sizes).all fun (p, n) => p.variadicity.validCount n
+
+namespace Action
 
 /-- Build equations outⱼ(x) = outᵢ(σ x) for the declared specialization.
     Invalid references never create partial laws. -/
 def register (a : Action) (s : OpSchema) (laws : Laws signature) : Option (Laws signature) := do
-  guard (fits s.operands a.inputs && fits s.results a.outputs)
+  guard (fitsGroups s.operands a.inputs && fitsGroups s.results a.outputs)
   let n := a.inputs.sum
   let m := a.outputs.sum
   let some σ := selection n n a.arguments | none
