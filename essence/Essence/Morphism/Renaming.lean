@@ -23,7 +23,7 @@ theorem Leaf.binding (h : Leaf n) :
       (fun acc (s, vs) => acc ++ bindPortSlot n.id s vs) []) ++ bindNodeProps n,
        (PropertySlot.pending n.schema.properties n.propTerms n.propTypes).map (OpaquePred.prefixVars n.id)⟩ := by
   simp [IRNode.attachment, IRNode.bindingFormula, bindNodeSymUses, pendingBindings,
-    bindNodeRegionBranches, bindNodeSuccessors, fixedRegions, fixedSuccessors,
+    bindNodeRegionBranches, bindNodeSuccessors, fixedRegions, fixedSuccessors, IRNode.regionEqualities,
     h.regions, h.successors, h.regionSlots, h.successorSlots, h.flow, h.uses,
     regionsFormula, Formula.empty, Formula.append]
 
@@ -125,7 +125,10 @@ theorem Renaming.flat_formula (h : Renaming m p ns ρ η) (flat : ∀ n ∈ ns, 
     have tail := ih ⟨h.values, fun x hx => h.locals x (List.mem_cons_of_mem _ hx)⟩ flat.2
     obtain ⟨edges, hooks⟩ := flow (m := m) flat.1 priv o
     have bound : satCore ρ ((rename m p n).bindingFormula []).core ↔ satCore η (n.bindingFormula []).core := by
-      simp only [IRNode.bindingFormula, satCore_append, props priv, successors priv h.values, edges]
+      have none : n.regionEqualities = [] := by simp [IRNode.regionEqualities, flat.1.regions]
+      have none' : (rename m p n).regionEqualities = [] := by
+        simp [IRNode.regionEqualities, rename, flat.1.regions, remapRegionsHygienic]
+      simp only [IRNode.bindingFormula, none, none', List.append_nil, satCore_append, props priv, successors priv h.values, edges]
       simp only [rename, List.zip_map_right, List.foldl_map, bindNodeSymUses, flat.1.uses,
         List.flatMap_nil, satCore_foldBindings, Prod.map, id, port priv h.values,
         show satCore ρ [] ↔ satCore η [] by simp [satCore]]

@@ -1,4 +1,5 @@
 import Essence.Morphism.Transfer
+import Essence.Flow.Expansion
 
 /-!
 # MLIR Essence — Executable Dialect & Signature Conversion Driver (`Morphism/Convert.lean`)
@@ -127,22 +128,25 @@ def convertCompositeBoundary (typeRules : List TypeConversionRule)
               body     := { c.body with blocks := blksAfterOut } }
           (newComp, convAll)
 
-/-- **Universal Structural Region-Op Signature Conversion** (`convertRegionOpSignature`):
-    Converts ANY dynamically illegal structured region-bearing op (`RegionBranchOpInterface` /
-    `LoopLikeOpInterface` such as `scf.for` with `iter_args`, `scf.if`, `scf.while`, `affine.for`)
-    with ARBITRARY nested body ops — supporting both `1:1` (`tensor ↦ memref`) and `1:N`
-    (`complex<f32> ↦ (f32, f32)`) type unpacking:
-    - Converts matching operands (inserts pre-casts `src -> tgt₁, …, tgtₙ`);
-    - Converts matching results (inserts post-casts `tgt₁, …, tgtₙ -> src`);
-    - Converts matching nested region block arguments (prepends `tgt₁, …, tgtₙ -> src` casts);
-    - Converts matching `RegionBranchTerminator` (`scf.yield`) operands (inserts `src -> tgt₁, …, tgtₙ` casts). -/
+/-- Transport the same incidence relation as the type and origin analyses.
+    Each occurrence is split in order, including repeated source values. -/
+private def resizedRouting (n : IRNode) (rules : List TypeConversionRule)
+    (valDom : ValueId → TermConstraint) : Option RegionRouting := do
+  match n.schema.mechanisms.flow.routing with
+  | .observed plan | .declared plan =>
+    let width := fun v => ((matchTypeConversionMany rules (valDom v)).map List.length).getD 1
+    return .observed (← plan.expand? (n.transferTable.map width width))
+  | .pending => none
+  | .positional =>
+    guard (!n.schema.mechanisms.flow.regionBranches.isEmpty)
+    return .positional
+
+/-- Convert the operation, block arguments and terminators together. -/
 def convertRegionOpSignature (typeRules : List TypeConversionRule)
     (valDom : ValueId → TermConstraint) (castSchema : OpSchema) (pfx : String) (n : IRNode) :
     Option (List IRNode × ValueTransfers) :=
-  if n.regions.isEmpty ||
-     (n.schema.mechanisms.flow.regionBranches.isEmpty && !n.schema.mechanisms.interfaces.isLoopLike) then
-    none
-  else
+  if n.regions.isEmpty then none else do
+    let routing ← resizedRouting n typeRules valDom
     let (newOpVals, preCasts, inConv) :=
       convertValGroupsManyByRules typeRules valDom castSchema pfx "rin" true n.operandVals
     let (newResVals, postCasts, outConv) :=
@@ -180,8 +184,10 @@ def convertRegionOpSignature (typeRules : List TypeConversionRule)
     let allConv := inConv ++ outConv ++ regConv
     if allConv.isEmpty then none
     else
-      let newN : IRNode := { n with operandVals := newOpVals, resultVals := newResVals, regions := newRegs }
-      some (preCasts ++ [newN] ++ postCasts, allConv)
+      let schema := { n.schema with mechanisms.flow.routing := routing }
+      let newN := { n with schema, operandVals := newOpVals, resultVals := newResVals, regions := newRegs }
+      guard (routing.valid newN.transferTable)
+      return (preCasts ++ [newN] ++ postCasts, allConv)
 
 mutual
 /-- Collect all top-down structural conversions of dynamically illegal region-bearing ops

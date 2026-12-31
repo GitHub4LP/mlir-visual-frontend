@@ -95,11 +95,6 @@ private theorem aliases (n : IRNode) : instantiateAliases (node σ n) =
     (instantiateAliases n).map (Prod.map id (redirected σ)) :=
   instantiateAliases_map id (redirected σ) rfl (by simp [node]) rfl
 
-private theorem exitEdges (n : IRNode) :
-    ((node σ n).regions.flatMap fun r => r.yields.flatMap ((node σ n).resultVals.flatten.zip ·)) =
-      (n.regions.flatMap fun r => r.yields.flatMap (n.resultVals.flatten.zip ·)).map (Prod.map id (redirected σ)) := by
-  simp only [node, listRegions, List.flatMap_map, yields, List.zip_map_right, List.map_flatMap]
-
 mutual
 theorem regionEffects (r : IRRegion) :
     Transport σ (effectiveEffectsRegion r) (effectiveEffectsRegion (substValsRegion σ r)) ∧
@@ -149,7 +144,7 @@ private theorem nodeEffects (ns : List IRNode) :
       simp only [node, spec]
     rw [nodes, List.map_cons, ← nodes]
     simp only [effectiveEffectsNodes, effectiveSpecNodes, collectEscapeEdgesNodes,
-      List.map_append, spec', aliases, exitEdges, tail, rest, own'.union f]
+      List.map_append, spec', aliases, regionOrigins, tail, rest, own'.union f]
     exact ⟨trivial, trivial, by rw [show (node σ n).regions = substValsRegions σ n.regions from rfl, edges]⟩
 termination_by sizeOf ns
 decreasing_by all_goals subst_vars <;> simp_wf <;> omega

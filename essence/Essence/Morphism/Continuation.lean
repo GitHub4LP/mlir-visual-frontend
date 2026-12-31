@@ -60,7 +60,13 @@ private theorem noEdges (t : IRNode) (localNode : t.regions = []) (empty : nodeA
     rintro ⟨x, y⟩ h
     have mem := instantiateAliases_result h
     simp [empty] at mem
-  simp [collectEscapeEdgesNodes, localNode, none, collectEscapeEdgesRegions]
+  have noTargets : t.regionOrigins = [] := by
+    apply List.eq_nil_iff_forall_not_mem.mpr
+    rintro ⟨x, y⟩ h
+    have mem := t.schema.mechanisms.flow.routing.destination t.transferTable h
+    change t.resultVals.flatten = [] at empty
+    simp [IRNode.transferTable, TransferTable.ofBindings, empty, localNode] at mem
+  simp [collectEscapeEdgesNodes, localNode, none, noTargets, collectEscapeEdgesRegions]
 
 private theorem route_ok (h : route br join arity b = .ok c) :
     c.nodes = (partitionBlock b.nodes).1 ++ (partitionBlock b.nodes).2.map (toJoin br join) ∧
@@ -285,6 +291,13 @@ theorem renamedYields (r : IRRegion) :
   | some t =>
     cases h : t.schema.mechanisms.flow.isRegionBranchTerminator <;>
       simp [rename, guard, h, List.map_flatten] <;> rfl
+
+theorem renamedFlowBindings (r : IRRegion) :
+    (remapRegionHygienic m p r).flowBindings =
+      (r.flowBindings.1.map (List.map (mapHygienicVal m p)),
+        r.flowBindings.2.map (List.map (mapHygienicVal m p))) := by
+  simp only [IRRegion.flowBindings, renamedBlocks, renamedYields, List.head?_map,
+    Option.map_map, Function.comp_def, renamedBlock]
 
 private theorem renamedFacts (r : IRRegion) (project : SuccessorFlow → List ValueId → List α)
     (push : α → α) (law : ∀ (s : SuccessorFlow) (args : List ValueId),

@@ -12,6 +12,7 @@ import Essence.Morphism.CFGEquiv
 import Essence.Morphism.CFGEscape
 import Essence.Morphism.CFGDominance
 import Essence.Morphism.Convert
+import Essence.Morphism.Routing
 
 /-!
 # MLIR Essence — Unified `Graph ⇄ Graph` Morphism Algebra (`Morphism.lean`)

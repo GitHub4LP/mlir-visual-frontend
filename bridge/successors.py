@@ -47,3 +47,4 @@ else:
     _native = _load()
     read_edges = getattr(_native, "read", None)
     read_positions = getattr(_native, "positions", None)
+    read_routes = getattr(_native, "routes", None)

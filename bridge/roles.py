@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from itertools import product
 
-from successors import read_positions
+from successors import read_positions, read_routes
 
 
 @dataclass(frozen=True)
@@ -70,3 +70,41 @@ def observe_roles(op, schema, operands, results, events, node_id):
     return {**schema, "dependencies": deps, "formula": {**f, "opaques": [*f["opaques"], *pending]},
             "positionBindings": dict(operands=list(map(len, operands)),
                                      results=list(map(len, results)), claims=claims)}
+
+def observe_routing(op, schema, regions, events, node_id):
+    """Keep every route, including observed empty tuples and zero successors."""
+    flow = schema.get("mechanisms", {}).get("flow", {})
+    if flow.get("routing") != "pending" or not regions:
+        return schema
+    inventory = schema.get("_importInventory", {})
+    native = read_routes(op._CAPIPtr) if read_routes and inventory.get("sourceName") == op.name else None
+    expected = [(-1, -1, len(op.operands))]
+    outputs = [len(op.results)]
+    for i, region in enumerate(regions):
+        blocks = region["blocks"]
+        outputs.append(len(blocks[0]["args"]) if blocks else 0)
+        for j, block in enumerate(blocks):
+            if block["nodes"]:
+                last = block["nodes"][-1]
+                if last["schema"]["mechanisms"]["flow"]["isRegionBranchTerminator"]:
+                    expected.append((i, j, sum(map(len, last["operandVals"]))))
+    matched = native is not None and native[0] == expected
+    provider = "mlir::RegionBranchOpInterface"
+    events.append(dict(kind="opaque_interface_body", op=op.name, nodeId=node_id,
+                       hook=f"{provider}.getSuccessorRegions", instanceMapping=matched))
+    if native is not None and not matched:
+        events.append(dict(kind="unresolved_branch_points", op=op.name, nodeId=node_id))
+    deps = list(schema.get("dependencies", []))
+    for method in ("getSuccessorRegions", "getSuccessorInputs", "getEntrySuccessorOperands",
+                   "areTypesCompatible"):
+        deps.append(dict(kind="interface", dialect=schema["dialect"], name=schema["name"],
+                         id=provider, method=method))
+    if not matched:
+        return {**schema, "dependencies": deps}
+    edges = [dict(source=dict(point=src, indices=list(range(start, start + count))),
+                  target=dict(point=dst, indices=positions))
+             for src, start, count, dst, positions in native[1]]
+    plan = dict(inputs=[n for _, _, n in expected], outputs=outputs, edges=edges,
+                exact=inventory.get("regionTypeEquality") is True)
+    bound = {**flow, "routing": dict(observed=dict(plan=plan))}
+    return {**schema, "dependencies": deps, "mechanisms": {**schema["mechanisms"], "flow": bound}}

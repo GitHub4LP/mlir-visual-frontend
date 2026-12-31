@@ -101,20 +101,45 @@ private theorem opPorts (h : satCore ρ (equalities σ)) (n : IRNode) :
   apply fold ρ _ _ _ _ rfl
   exact fun p => port h n.id p.1 p.2
 
-private theorem branches (h : satCore ρ (equalities σ)) (n : IRNode) :
-    (bindNodeRegionBranches (node σ n)).map (satConstraint ρ) =
-    (bindNodeRegionBranches n).map (satConstraint ρ) := by
-  have flows : (node σ n).regions.map IRRegion.flowBindings = (n.regions.map IRRegion.flowBindings).map
+private theorem bindingsMap (σ : SSAMap) (n : IRNode) : (node σ n).regions.map IRRegion.flowBindings = (n.regions.map IRRegion.flowBindings).map
       (fun (args, exits) => (args, exits.map (List.map (redirected σ)))) := by
     simp only [node, listRegions, List.map_map, Function.comp_def, IRRegion.flowBindings, yields]
     simp only [substValsRegion, blocks, List.head?_map, Option.map_map, Function.comp_def, block]
+
+theorem transferTable (σ : SSAMap) (n : IRNode) :
+    (node σ n).transferTable = n.transferTable.map (redirected σ) id := by
+  rw [IRNode.transferTable, IRNode.transferTable, ← TransferTable.ofBindings_map]
+  rw [bindingsMap]
+  simp [node, ← List.map_flatten]
+
+theorem regionOrigins (σ : SSAMap) (n : IRNode) :
+    (node σ n).regionOrigins = n.regionOrigins.map (Prod.map id (redirected σ)) := by
+  rw [IRNode.regionOrigins, IRNode.regionOrigins, transferTable, RegionRouting.origins_map]
+  rfl
+
+private theorem routed (h : satCore ρ (equalities σ)) (n : IRNode) :
+    ((node σ n).regionEqualities).map (satConstraint ρ) = n.regionEqualities.map (satConstraint ρ) := by
+  have size : (node σ n).regions.isEmpty = n.regions.isEmpty := by simp [node, listRegions]
+  have routing : (node σ n).schema = n.schema := rfl
+  simp only [IRNode.regionEqualities, size, routing, regionOrigins]
+  split
+  · rfl
+  cases n.schema.mechanisms.flow.routing <;> simp [List.map_map, Function.comp_def]
+  all_goals split <;> simp [Function.comp_def, satConstraint, typed h]
+
+private theorem branches (h : satCore ρ (equalities σ)) (n : IRNode) :
+    (bindNodeRegionBranches (node σ n)).map (satConstraint ρ) =
+    (bindNodeRegionBranches n).map (satConstraint ρ) := by
+  have flows := bindingsMap σ n
   have sizes : fixedRegions (node σ n) = fixedRegions n := by simp [fixedRegions, node, listRegions]
   simp only [bindNodeRegionBranches, sizes]
   split
   · rfl
-  · simp only [flows, List.zip_map_right, List.flatMap_map, List.map_append, List.map_flatMap,
-      Prod.map, id, values h]
-    rfl
+  · have schema : (node σ n).schema = n.schema := rfl
+    by_cases positional : (n.schema.mechanisms.flow.routing == .positional) = true <;>
+      simp only [schema, positional, Bool.false_eq_true, ↓reduceIte, flows, List.zip_map_right, List.flatMap_map,
+        List.map_append, List.map_flatMap, Prod.map, id, ← List.map_flatten, List.flatMap_cons,
+        List.flatMap_nil, values h] <;> rfl
 
 private theorem arguments (h : satCore ρ (equalities σ)) (n : IRNode) :
     (bindNodeSuccessors (node σ n)).map (satConstraint ρ) =
@@ -158,7 +183,7 @@ private theorem Same.evidence {a b} (h : Same ρ a b) (o : ExtOracle) :
 private theorem binding (h : satCore ρ (equalities σ)) (n : IRNode) (s : List String) :
     Same ρ ((node σ n).bindingFormula s) (n.bindingFormula s) := by
   constructor
-  · simp only [IRNode.bindingFormula, List.map_append, branches h, arguments h]
+  · simp only [IRNode.bindingFormula, List.map_append, branches h, arguments h, routed h]
     have idEq : (node σ n).id = n.id := rfl
     simp only [idEq, opPorts h]
     rfl

@@ -101,9 +101,88 @@ fail:
   return nullptr;
 }
 
+// Enumerate the same potential edges as the RegionBranch verifier. Source 0
+// denotes parent operands. Subsequent sources are terminators in region/block
+// order. Target 0 denotes parent results, followed by region entry arguments.
+static PyObject *readRoutes(PyObject *, PyObject *capsule) {
+  auto *op = unwrap(mlirPythonCapsuleToOperation(capsule));
+  if (!op)
+    return nullptr;
+  auto branch = mlir::dyn_cast<mlir::RegionBranchOpInterface>(op);
+  if (!branch)
+    Py_RETURN_NONE;
+  auto *rows = PyList_New(0);
+  if (!rows)
+    return nullptr;
+  auto points = branch.getAllRegionBranchPoints();
+  auto *sites = PyList_New(points.size());
+  if (!sites) {
+    Py_DECREF(rows);
+    return nullptr;
+  }
+  for (auto [i, point] : llvm::enumerate(points)) {
+    auto *origin = point.isParent()
+                       ? op
+                       : point.getTerminatorPredecessorOrNull().getOperation();
+    int ri = -1, bi = -1;
+    if (!point.isParent()) {
+      auto *parent = origin->getParentRegion();
+      ri = parent->getRegionNumber();
+      bi = std::distance(parent->begin(), origin->getBlock()->getIterator());
+    }
+    auto *site = Py_BuildValue("(iiI)", ri, bi, origin->getNumOperands());
+    if (!site)
+      goto fail;
+    PyList_SET_ITEM(sites, i, site);
+    llvm::SmallVector<mlir::RegionSuccessor> next;
+    branch.getSuccessorRegions(point, next);
+    for (auto successor : next) {
+      auto *region = successor.getSuccessor();
+      auto src = branch.getSuccessorOperands(point, successor);
+      auto dst = branch.getSuccessorInputs(successor);
+      unsigned start = src.empty() ? 0 : src.getBeginOperandIndex();
+      llvm::SmallVector<unsigned> args;
+      for (auto value : dst) {
+        if (region) {
+          auto arg = mlir::dyn_cast<mlir::BlockArgument>(value);
+          if (!arg || region->empty() || arg.getOwner() != &region->front())
+            goto invalid;
+          args.push_back(arg.getArgNumber());
+        } else {
+          auto result = mlir::dyn_cast<mlir::OpResult>(value);
+          if (!result || result.getOwner() != op)
+            goto invalid;
+          args.push_back(result.getResultNumber());
+        }
+      }
+      {
+        auto *indices = positions(args, [](unsigned j) { return j; });
+        if (!indices)
+          goto fail;
+        auto *edge = Py_BuildValue("(IIIIN)", unsigned(i), start, unsigned(src.size()),
+                                   region ? region->getRegionNumber() + 1 : 0u, indices);
+        if (!edge)
+          goto fail;
+        int status = PyList_Append(rows, edge);
+        Py_DECREF(edge);
+        if (status < 0)
+          goto fail;
+      }
+    }
+  }
+  return Py_BuildValue("(NN)", sites, rows);
+invalid:
+  PyErr_SetString(PyExc_ValueError, "successor input belongs to a different endpoint");
+fail:
+  Py_DECREF(sites);
+  Py_DECREF(rows);
+  return nullptr;
+}
+
 static PyMethodDef methods[] = {
     {"read", readEdges, METH_O, nullptr},
     {"positions", readPositions, METH_O, nullptr},
+    {"routes", readRoutes, METH_O, nullptr},
     {}};
 static PyModuleDef module = {PyModuleDef_HEAD_INIT, "_successors", nullptr, -1, methods};
 PyMODINIT_FUNC PyInit__successors() {

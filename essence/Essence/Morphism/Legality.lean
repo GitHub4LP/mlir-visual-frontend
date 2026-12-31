@@ -1073,33 +1073,24 @@ theorem callSiteCoConvVerdictNode_accept_sound (symReg : IRRegion)
                   have hpV := houtV _ (List.mem_map.mpr ⟨(v, expT), hp, rfl⟩)
                   simpa [satTermC] using (domainAgreementVerdict_sound (valDom v) (.eqConst expT)).1 hpV ρ t hsat
 
-/-- Check one region-bearing op's co-conversion obligation: every child region whose exit
-    flows to parent results (`isLoopLike` or `RegionBranch` edge `regionTerm idx _ → parentExit`)
-    must have matching `RegionBranchTerminator` yield arity and agreeing yield/result domains. -/
+/-- Check precisely the pairs selected by the routing contract. A custom
+    compatibility method does not justify either type equality or rejection. -/
 def regionOpCoConvVerdictNode (valDom : ValueId → TermConstraint) (n : IRNode) : Verdict :=
-  if n.regions.isEmpty then .accept
-  else
-    let parentRes := nodeAllResults n
-    let checksRegion (idx : Nat) : Bool :=
-      n.schema.mechanisms.interfaces.isLoopLike ||
-      n.schema.mechanisms.flow.regionBranches.any (fun e =>
-        match e.src, e.dst with
-        | .regionTerm rIdx _, .parentExit => rIdx == idx
-        | _, _ => false)
-    Verdict.all (n.regions.zipIdx.map fun (r, idx) =>
-      if !checksRegion idx then .accept
-      else
-        Verdict.all (r.blocks.map fun b =>
-          match blockTerminator? b with
-          | none => .accept
-          | some term =>
-              if !term.schema.mechanisms.flow.isRegionBranchTerminator then .accept
-              else
-                let yVals := nodeAllOperands term
-                if yVals.length != parentRes.length then .reject
-                else
-                  Verdict.all ((yVals.zip parentRes).map fun (yv, rv) =>
-                    domainAgreementVerdict (valDom yv) (valDom rv))))
+  if n.regions.isEmpty then .accept else
+  let pairs := n.regionOrigins
+  let agreement := Verdict.all (pairs.map fun (dst, src) =>
+    domainAgreementVerdict (valDom src) (valDom dst))
+  match n.schema.mechanisms.flow.routing with
+  | .pending => .unknown
+  | .observed plan | .declared plan =>
+    if !plan.fits n.transferTable then .reject
+    else if plan.exact || pairs.isEmpty then agreement else .unknown
+  | .positional =>
+    let edges := n.schema.mechanisms.flow.regionBranches
+    if edges.isEmpty && !n.schema.mechanisms.interfaces.isLoopLike then .accept
+    else if edges.any (·.compatMode != .exact) then .unknown
+    else if n.transferTable.inputs.tail.any (·.length != (nodeAllResults n).length) then .reject
+    else agreement
 
 /-- Resolve the destination even when forwarding is unknown. A known
     produced prefix contributes to arity but has no source operand. -/

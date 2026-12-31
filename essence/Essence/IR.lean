@@ -5,6 +5,7 @@ public import Essence.Term
 public import Essence.Property
 public import Essence.Verdict
 public import Essence.Environment
+public import Essence.Flow.Routing
 
 public section
 
@@ -145,6 +146,7 @@ def InvocationBounds.mul (a b : InvocationBounds) : InvocationBounds :=
              | _, _           => none }
 
 structure FlowMech where
+  routing                  : RegionRouting := .positional
   isRegionBranchTerminator : Bool := false
   regionBranches           : List RegionBranchEdge := []
   invocationBounds         : List InvocationBounds := []
@@ -1263,6 +1265,12 @@ def IRRegion.yields (r : IRRegion) : List (List ValueId) :=
 
 def IRRegion.flowBindings (r : IRRegion) := (r.blocks.head?.map (·.args), r.yields)
 
+def IRNode.transferTable (n : IRNode) : TransferTable ValueId ValueId :=
+  .ofBindings n.operandVals.flatten n.resultVals.flatten (n.regions.map IRRegion.flowBindings)
+
+def IRNode.regionOrigins (n : IRNode) :=
+  n.schema.mechanisms.flow.routing.origins n.transferTable
+
 mutual
 /-- Backward edges for declared aliases, CFG forwarding and region yields. -/
 def collectEscapeEdgesRegion (r : IRRegion) : List (ValueId × ValueId) :=
@@ -1278,8 +1286,7 @@ def collectEscapeEdgesNodes : List IRNode → List (ValueId × ValueId)
   | [] => []
   | n :: ns =>
       have := n.sizeOf_regions_lt
-      let yieldEdges := n.regions.flatMap fun reg => reg.yields.flatMap (n.resultVals.flatten.zip ·)
-      instantiateAliases n ++ yieldEdges ++ collectEscapeEdgesRegions n.regions ++ collectEscapeEdgesNodes ns
+      instantiateAliases n ++ n.regionOrigins ++ collectEscapeEdgesRegions n.regions ++ collectEscapeEdgesNodes ns
 termination_by ns => sizeOf ns
 
 def collectEscapeEdgesRegions : List IRRegion → List (ValueId × ValueId)
@@ -1776,6 +1783,14 @@ def bindNodeSuccessors (n : IRNode) : List Constraint :=
   (n.schema.successors.zip n.successors).flatMap fun (s, _, vs) =>
     if vs.mode == .unresolved then [] else bindValues (nsVar n.id s.argRange) vs.values
 
+/-- A transfer and a type compatibility policy are independent inputs. -/
+def IRNode.regionEqualities (n : IRNode) : List Constraint :=
+  if n.regions.isEmpty then [] else
+    match n.schema.mechanisms.flow.routing with
+    | .observed p | .declared p => if p.exact then
+        n.regionOrigins.map (fun e => .termEq (valTVar e.1) (valTVar e.2)) else []
+    | _ => []
+
 /-- Exact branch links constrain the full range. A compatibility check
     needs its own evidence and cannot be strengthened to type equality. -/
 def bindNodeRegionBranches (n : IRNode) : List Constraint :=
@@ -1786,7 +1801,8 @@ def bindNodeRegionBranches (n : IRNode) : List Constraint :=
   if !fixedRegions n then edges else
   let regions := (n.schema.regions.zip (n.regions.map IRRegion.flowBindings)).flatMap fun (slot, args, exits) =>
     let entry := args.toList.flatMap (bindValues (nsVar n.id slot.entryArgRange))
-    entry ++ exits.flatMap (bindValues (nsVar n.id slot.yieldedRange))
+    let rows := if n.schema.mechanisms.flow.routing == .positional then exits else [exits.flatten]
+    entry ++ rows.flatMap (bindValues (nsVar n.id slot.yieldedRange))
   regions ++ edges
 
 def pendingBindings (n : IRNode) : List OpaquePred :=
@@ -1799,7 +1815,13 @@ def pendingBindings (n : IRNode) : List OpaquePred :=
   let successors := if fixedSuccessors n then [] else
     [OpaquePred.mk "flow.successorGroups" [] [] (n.schema.successors.map fun s => s.argRange)]
   let properties := PropertySlot.pending n.schema.properties n.propTerms n.propTypes
-  (compat ++ regions ++ successors ++ properties).map (OpaquePred.prefixVars n.id)
+  let routing := n.schema.mechanisms.flow.routing
+  let routes := if n.schema.regions.isEmpty || !routing.needsEvidence then [] else
+    [OpaquePred.mk s!"flow.routes:{n.schema.fullName}"
+      (n.schema.properties.flatMap PropertySlot.variables) (routing.indices.map fun i => .const (Int.ofNat i))
+      ((n.schema.operands ++ n.schema.results).map PortSlot.rangeVar ++
+        n.schema.regions.flatMap fun r => [r.entryArgRange, r.yieldedRange])]
+  (compat ++ regions ++ successors ++ properties ++ routes).map (OpaquePred.prefixVars n.id)
 
 /-- Constraints contributed by the actual bindings, separate from the reusable schema. -/
 def IRNode.bindingFormula (n : IRNode) (scope : List String) : Formula :=
@@ -1808,7 +1830,7 @@ def IRNode.bindingFormula (n : IRNode) (scope : List String) : Formula :=
   let resCs := (n.schema.results.zip n.resultVals).foldl
     (fun acc (s, vs) => acc ++ bindPortSlot n.id s vs) []
   let propCs := bindNodeProps n
-  let rbCs := bindNodeRegionBranches n ++ bindNodeSuccessors n
+  let rbCs := bindNodeRegionBranches n ++ bindNodeSuccessors n ++ n.regionEqualities
   let symUseCs := bindNodeSymUses n scope
   ⟨opCs ++ resCs ++ propCs ++ rbCs ++ symUseCs, pendingBindings n⟩
 
@@ -1818,7 +1840,8 @@ theorem IRNode.bindingFormula_regions (n : IRNode) (s : List String) {xs ys : Li
     (h : xs.map IRRegion.flowBindings = ys.map IRRegion.flowBindings) :
     ({ n with regions := xs } : IRNode).bindingFormula s = ({ n with regions := ys } : IRNode).bindingFormula s := by
   have len : xs.length = ys.length := by simpa using congrArg List.length h
-  simp only [bindingFormula, bindNodeRegionBranches, pendingBindings, fixedRegions, len, h]
+  simp only [bindingFormula, bindNodeRegionBranches, pendingBindings, fixedRegions, regionEqualities,
+    regionOrigins, transferTable, List.isEmpty_iff_length_eq_zero, len, h]
   rfl
 
 def forwardingEq (edge : ValueId × ValueId) : Constraint :=
@@ -2263,7 +2286,7 @@ def checkNodeInterfacesWF (bid : BlockId) (n : IRNode) : List WFDiagnostic :=
   let shape := n.schema.mechanisms.segment
   let valid := shape.observed?.all (· == partition) && shape.alignments.all fun columns =>
     (Rows.make columns ((partition.1 ++ partition.2).map List.range)).isSome
-  let positions := wfGuard valid
+  let positions := wfGuard (valid && n.schema.mechanisms.flow.routing.valid n.transferTable)
     "Interface" (some n.id) (some bid) s!"Position evidence for '{fn}' uses a different grouping"
   let loopDiags :=
     if !ifaces.isLoopLike then []

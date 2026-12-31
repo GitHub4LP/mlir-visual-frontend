@@ -28,14 +28,32 @@ private theorem arg_defined {bs : List IRBlock} {b : IRBlock} (mem : b ∈ bs) (
     cases a
     rcases List.mem_cons.mp mem with rfl | h <;> simp [blocksAllDefined, *]
 
-private theorem mappedYields (m : SSAMap) (p : String) (n : IRNode) :
+private theorem mappedOrigins (m : SSAMap) (p : String) (n : IRNode) :
     let f := mapHygienicVal m p
-    let exits := fun (a : IRNode) => a.regions.flatMap fun t => t.yields.flatMap (a.resultVals.flatten.zip ·)
-    exits (rename m p n) = (exits n).map (Prod.map f f) := by
+    (rename m p n).regionOrigins = n.regionOrigins.map (Prod.map f f) := by
   have regs (rs) : remapRegionsHygienic m p rs = rs.map (remapRegionHygienic m p) := by
     induction rs <;> simp [remapRegionsHygienic, *]
-  simp only [rename, regs, List.flatMap_map, renamedYields, ← List.map_flatten,
-    List.zip_map, List.map_flatMap]
+  dsimp only
+  rw [IRNode.regionOrigins, IRNode.regionOrigins, ← RegionRouting.origins_map]
+  simp only [IRNode.transferTable, ← TransferTable.ofBindings_map, rename, regs, List.map_map,
+    Function.comp_def, renamedFlowBindings, ← List.map_flatten]
+
+private theorem target_defined (n : IRNode) (h : (x, y) ∈ n.regionOrigins) :
+    x ∈ nodeAllResults n ++ regionsAllDefined n.regions := by
+  have target := n.schema.mechanisms.flow.routing.destination n.transferTable h
+  simp only [IRNode.transferTable, TransferTable.ofBindings, List.flatten_cons, List.mem_append] at target
+  rw [List.mem_append]
+  refine target.imp id ?_
+  generalize n.regions = rs
+  induction rs with
+  | nil => simp
+  | cons r rs ih =>
+    simp only [List.map_cons, List.flatten_cons, List.mem_append, regionsAllDefined]
+    apply Or.imp _ ih
+    simp only [IRRegion.flowBindings, regionAllDefined]
+    cases r.blocks with
+    | nil => simp
+    | cons b bs => exact fun mem => arg_defined (by simp) mem
 
 /-- Each backward edge starts at a definition. Track both endpoints
     through the same renaming, including edges inside child regions. -/
@@ -85,14 +103,12 @@ private theorem mapNodes (ns : List IRNode) : Mapped m p (nodesAllDefined ns)
       instantiateAliases_map _ _ rfl rfl rfl
     rw [renamedNodes, List.map_cons, ← renamedNodes]
     simp only [Mapped, collectEscapeEdgesNodes, nodesAllDefined, List.map_append, links,
-      mappedYields]
+      mappedOrigins]
     simp only [show (rename m p n).regions = remapRegionsHygienic m p n.regions from rfl,
       eq, tail, List.mem_append, true_and]
     rintro a b (((edge | edge) | edge) | edge)
     · exact .inl (.inl (instantiateAliases_result edge))
-    · obtain ⟨_, _, e⟩ := List.mem_flatMap.mp edge
-      obtain ⟨_, _, zipped⟩ := List.mem_flatMap.mp e
-      exact .inl (.inl (List.of_mem_zip zipped).1)
+    · exact .inl (List.mem_append.mp (target_defined n edge))
     · exact .inl (.inr (defs _ _ edge))
     · exact .inr (rest _ _ edge)
 termination_by sizeOf ns
@@ -221,7 +237,9 @@ private theorem call_iff :
       (y, v) ∈ (vs.map f).zip vs ↔ v ∈ vs ∧ f v = y := by
     induction vs <;> simp [*]; grind
   have same : collectEscapeEdgesNodes [n] = instantiateAliases n := by
-    simp [collectEscapeEdgesNodes, s.regions, collectEscapeEdgesRegions]
+    have route : n.schema.mechanisms.flow.routing = .positional := by rw [s.decl]; rfl
+    simp [collectEscapeEdgesNodes, s.regions, collectEscapeEdgesRegions, IRNode.regionOrigins,
+      route, RegionRouting.origins, IRNode.transferTable, TransferTable.ofBindings]
   rw [same, IRNode.aliases_iff s.decl s.shape s.inputs s.outputs, args]
   simp only [pair, and_assoc]
 

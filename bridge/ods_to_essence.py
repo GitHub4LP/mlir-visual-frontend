@@ -1133,18 +1133,10 @@ def operator_to_essence_schema(
             "entryArgRange": entry_rv,
             "yieldedRange": yield_rv,
         })
-        # Note: RegionBranchOpInterface edges to parentExit are synthesized only
-        # in `load_dialect_schemas` after resolving `implicitTerminator` to verify
-        # that the terminator is a pure ReturnLike leaf RegionBranchTerminator
-        # (never blindly assuming e.g. scf.while's scf.condition or scf.forall.in_parallel!).
-        if has_region_branch_iface and results and implicit_terminator is not None:
-            flow["regionBranches"].append({
-                "src": {"kind": "regionTerm", "regionIdx": i, "termOp": implicit_terminator},
-                "dst": {"kind": "parentExit"},
-                "srcRangeVar": yield_rv,
-                "dstRangeVar": results[0]["rangeVar"],
-                "compatMode": "exact",
-            })
+
+    # The terminator's name alone cannot identify its destinations or forwarded positions.
+    if has_region_branch_iface:
+        flow["routing"] = "pending"
 
     successors: List[Dict[str, Any]] = []
     for i in range(op.get_num_successors()):
@@ -1367,30 +1359,11 @@ def load_dialect_schemas(
         pl = schema["mechanisms"]["placement"]
         pl["hasParent"] = _resolve_cpp_op_refs(pl.get("hasParent"), schema["dialect"], cpp_map, dialect_cpp_map)
         pl["hasAncestor"] = _resolve_cpp_op_refs(pl.get("hasAncestor"), schema["dialect"], cpp_map, dialect_cpp_map)
-        # Resolve RegionSlot.implicitTerminator and prune any speculative
-        # RegionBranchEdge whose terminator is NOT a pure leaf ReturnLike
-        # RegionBranchTerminator (e.g. scf.forall.in_parallel, scf.reduce).
         for rg in schema["regions"]:
             it = rg.get("implicitTerminator")
             if it:
                 resolved = _resolve_cpp_op_refs([it], schema["dialect"], cpp_map, dialect_cpp_map)
                 rg["implicitTerminator"] = resolved[0] if resolved else it
-        valid_rbs = []
-        for edge in schema["mechanisms"]["flow"]["regionBranches"]:
-            top = edge["src"].get("termOp")
-            if top is not None:
-                resolved = _resolve_cpp_op_refs([top], schema["dialect"], cpp_map, dialect_cpp_map)
-                top_name = resolved[0] if resolved else top
-                tschema = schemas.get(top_name)
-                if tschema is not None:
-                    tpl = tschema["mechanisms"]["placement"]
-                    tfl = tschema["mechanisms"]["flow"]
-                    if not (tpl.get("returnLike") and tfl.get("isRegionBranchTerminator")
-                            and not tpl.get("noTerminator") and not tschema.get("regions")):
-                        continue
-                edge["src"]["termOp"] = top_name
-            valid_rbs.append(edge)
-        schema["mechanisms"]["flow"]["regionBranches"] = valid_rbs
     return schemas
 
 

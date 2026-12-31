@@ -40,6 +40,8 @@ The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind t
 
 [Path tests](../essence/Essence/Scope.lean) characterize both decisions over all completions. [`UseEnvironment.completion_iff` and `check_bind`](../essence/Essence/Environment/Completion.lean) use a common suffix across all queries. `CompositeDef.environment_at_site` relates checking the original body to checking its free requirements. `sitePremises_sound` checks schema refinement with the listed assumptions added to the source.
 
+[Region transfers](../essence/Essence/Flow/Routing.lean) preserve arity and commute with separate maps on uses and definitions. [`expand_read` and `expand_sound`](../essence/Essence/Flow/Expansion.lean) transport selections through ordered splits with equal widths per pair. [`routed_types` and `routed_domains`](../essence/Essence/Morphism/Routing.lean) relate precise edges to type equations and domain inclusion. Native route discovery remains a separate assumption.
+
 ## Proof-Depth Legend
 
 | Tag | Meaning |
@@ -132,7 +134,7 @@ The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind t
 | 34 | `shapedRegistry_sameElementType_symm` | Core Metatheorem | `sameElementType` across open shaped-type codecs is symmetric. |
 | 35 | `checkCallSiteMatchesCallee_sound` | Core Metatheorem | Valid `CallOpInterface`/`CallableOpInterface` check implies exact signature match and public/reachable visibility. |
 | 36 | `checkCallSiteMatchesCallee_nested_private_rejected` | Core Metatheorem | Calls to nested private callables are rejected. |
-| 37 | `checkNodeRegionBranchFlow_sound` | Core Metatheorem | Valid `RegionBranchOpInterface` check implies arity/type consistency along all region-branch edges. |
+| 37 | `checkNodeRegionBranchFlow_sound` | Core Metatheorem | The legacy checker covers its declared whole-range edges. See the position-based transfer laws above. |
 | 38 | `checkDestinationStyle_sound` | Core Metatheorem | Valid `DestinationStyleOpInterface` check implies `inits` count matches results. |
 | 39 | `checkInPlaceBufferizable_sound` | Core Metatheorem | Valid `BufferizableOpInterface` check implies destination-style + no conflicting aliasing. |
 | 40 | `checkOffsetSizeStride_sound` | Core Metatheorem | Valid `OffsetSizeAndStrideOpInterface` check implies static/dynamic count consistency. |

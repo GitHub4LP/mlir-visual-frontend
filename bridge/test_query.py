@@ -420,6 +420,14 @@ class QueryEndToEndTests(unittest.TestCase):
             self.assertEqual(derived["wellFormed"], well_formed)
             self.assertEqual(derived["wfDiagnostics"], rep["diagnostics"])
 
+        # Seeing a native answer once leaves the mapping conditional. For
+        # this isolated verifier test supply that exact plan as a local law.
+        check("unknown", True)
+        provider = branch["schema"]
+        routing = provider["mechanisms"]["flow"]["routing"]
+        self.assertTrue(routing["observed"]["plan"]["edges"])
+        provider["mechanisms"]["flow"]["routing"] = dict(declared=routing["observed"])
+        comp["boundary"]["environment"]["declarations"] = [provider]
         check("accept", True)
         add["schema"]["formula"]["opaques"] = [
             {"id": "custom", "termDeps": [], "intDeps": [], "rangeDeps": []}

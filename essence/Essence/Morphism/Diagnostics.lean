@@ -10,7 +10,8 @@ variable (σ : SSAMap)
 
 private theorem interfaces (n : IRNode) (bid : BlockId) :
     checkNodeInterfacesWF bid (node σ n) = checkNodeInterfacesWF bid n := by
-  simp [checkNodeInterfacesWF, node, List.foldl_map, listRegions,
+  simp only [checkNodeInterfacesWF, transferTable, RegionRouting.valid_map]
+  simp [node, List.foldl_map, listRegions,
     List.any_map, Function.comp_def, substValsRegion, blocks]
 
 private def Tables (a b : Option IRRegion) :=

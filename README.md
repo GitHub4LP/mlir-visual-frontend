@@ -31,6 +31,8 @@ For `kind="relate"`, use `select` for one flat comparison or `columns` for an or
 
 [Instance bindings](bridge/roles.py) use operand positions followed by result positions. Whole groups can vary in size under the recorded method premise. Partial selections require the observed partition. Type ties alone confer no storage or forwarding claim.
 
+For [region routing](bridge/test_routing.py), `observed` carries a method premise. `declared` supplies the same plan as a local assumption. `pending` makes no claim about destinations. Expanding a plan requires equal split widths at both ends of every pair. The transformed method answer remains a premise.
+
 ## Symbolic observations
 
 Use `EssenceKernel.observe(declarations, graph, arguments, definitions=...)` or `essence_cli observe` to compare outputs after rewiring the inputs. Each declaration supplies a `schema` and an `actions` list. Listing a primitive assumes its observed results are total functions in the fixed environment. An empty list assumes no extra equations.

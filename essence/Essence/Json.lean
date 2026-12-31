@@ -524,10 +524,13 @@ instance : FromJson InvocationBounds where
       { lower := ← getOpt j "lower" 0
         upper := ← getOptOption j "upper" }
 
+deriving instance ToJson, FromJson for Endpoint, RegionTransfer, RoutingPlan, RegionRouting
+
 instance : ToJson FlowMech where
   toJson m := mkObj
     [ ("isRegionBranchTerminator", toJson m.isRegionBranchTerminator)
     , ("regionBranches", toJson m.regionBranches)
+    , ("routing", toJson m.routing)
     , ("invocationBounds", toJson m.invocationBounds) ]
 
 instance : FromJson FlowMech where
@@ -535,6 +538,7 @@ instance : FromJson FlowMech where
     return
       { isRegionBranchTerminator := ← getOpt j "isRegionBranchTerminator" false
         regionBranches           := ← getOpt j "regionBranches" []
+        routing                  := ← getOpt j "routing" .positional
         invocationBounds         := ← getOpt j "invocationBounds" [] }
 
 instance : ToJson Visibility where

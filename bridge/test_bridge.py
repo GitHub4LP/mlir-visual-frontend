@@ -373,81 +373,22 @@ class TestOdsToEssenceBridge(unittest.TestCase):
         """Real ODS scf.if resolves RecursiveMemoryEffects + RecursivelySpeculatable:
         pure body (arith.addi) -> Pure; conditionally-speculatable body (arith.divsi) ->
         NoMemoryEffect & conditional & !Pure."""
-        def make_if_comp(op_name: str) -> Dict[str, Any]:
-            return {
-                "dialect": "user",
-                "name": f"if_{op_name.replace('.', '_')}",
-                "boundary": {
-                    "operands": [
-                        {"slot": _port_slot("cond"), "vals": ["%cond"]},
-                        {"slot": _port_slot("a"), "vals": ["%a"]},
-                        {"slot": _port_slot("b"), "vals": ["%b"]},
-                    ],
-                    "results": [{"slot": _port_slot("out"), "vals": ["%out"]}],
-                },
-                "body": {
-                    "id": "r_top",
-                    "kind": "ssaCFG",
-                    "blocks": [{
-                        "id": "bb0",
-                        "args": ["%cond", "%a", "%b"],
-                        "nodes": [
-                            {
-                                "id": "n_if",
-                                "schema": self.schemas["scf.if"],
-                                "operandVals": [["%cond"]],
-                                "resultVals": [["%out"]],
-                                "regions": [
-                                    {
-                                        "id": "r_then",
-                                        "kind": "ssaCFG",
-                                        "blocks": [{
-                                            "id": "bb_then",
-                                            "args": [],
-                                            "nodes": [
-                                                {
-                                                    "id": "n_op",
-                                                    "schema": self.schemas[op_name],
-                                                    "operandVals": [["%a"], ["%b"]],
-                                                    "resultVals": [["%t"]],
-                                                },
-                                                {
-                                                    "id": "n_y1",
-                                                    "schema": self.schemas["scf.yield"],
-                                                    "operandVals": [["%t"]],
-                                                    "resultVals": [],
-                                                },
-                                            ],
-                                        }],
-                                    },
-                                    {
-                                        "id": "r_else",
-                                        "kind": "ssaCFG",
-                                        "blocks": [{
-                                            "id": "bb_else",
-                                            "args": [],
-                                            "nodes": [
-                                                {
-                                                    "id": "n_y2",
-                                                    "schema": self.schemas["scf.yield"],
-                                                    "operandVals": [["%a"]],
-                                                    "resultVals": [],
-                                                },
-                                            ],
-                                        }],
-                                    },
-                                ],
-                            },
-                            {
-                                "id": "n_ret",
-                                "schema": self.schemas["func.return"],
-                                "operandVals": [["%out"]],
-                                "resultVals": [],
-                            },
-                        ],
-                    }],
-                },
-            }
+        from mlir_ir_bridge import parse_mlir_func
+
+        def make_if_comp(op_name: str):
+            # Only the instance provider identifies which values reach the parent.
+            return parse_mlir_func(f"""
+            module {{
+              func.func @choose(%cond: i1, %a: i32, %b: i32) -> i32 {{
+                %out = scf.if %cond -> (i32) {{
+                  %t = {op_name} %a, %b : i32
+                  scf.yield %t : i32
+                }} else {{
+                  scf.yield %a : i32
+                }}
+                return %out : i32
+              }}
+            }}""", self.schemas)[0]
 
         res_pure = self.kernel.derive(make_if_comp("arith.addi"))
         self.assertFalse(res_pure["unsat"])
@@ -456,7 +397,7 @@ class TestOdsToEssenceBridge(unittest.TestCase):
         self.assertEqual(eff_pure["effects"], {"kind": "known", "effects": []})
         self.assertEqual(eff_pure["speculatability"], "always")
         self.assertTrue(eff_pure["isPure"])
-        self.assertTrue(_has_eq(res_pure["interPortEqs"], "ext:a", "ext:out"))
+        self.assertTrue(_has_eq(res_pure["interPortEqs"], "ext:arg1", "ext:res0"))
 
         res_div = self.kernel.derive(make_if_comp("arith.divsi"))
         self.assertFalse(res_div["unsat"])

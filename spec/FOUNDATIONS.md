@@ -93,6 +93,7 @@ Let two selectors return ordered positions `A,B`. A correspondence is an index f
 
 * [Loop verification][loop] pairs initial values with iteration arguments. It checks yielded values when nonempty and loop results when provided. Region branch verification can supply its own type compatibility.
 * [Destination verification][dps] selects tensor inits from the method-provided range and checks their count and tied result types. A tie alone gives no [in-place guarantee][buf].
+* [Region branches][flow] select positions from the parent operands or a terminator. An edge can target entry arguments or parent results. [Transport](../essence/Essence/Flow/Expansion.lean) an edge through a type split by replacing each linked pair with equally many ordered pairs. Matching total widths is insufficient.
 * [Successor operands][succ] pair forwarded positions with arguments after the produced prefix. Those earlier arguments need a different origin.
 
 Compose `A ← J → B` and `B ← K → C` using pairs `(j,k)` with the same middle **position**. Preserve repeated occurrences. Join their constraints on the same middle assignments before hiding them. Replacing this join by a direct test needs a separate law. Compatibility can hold through a dynamic dimension between two incompatible sizes.

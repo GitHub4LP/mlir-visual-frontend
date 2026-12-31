@@ -204,8 +204,8 @@ private theorem speculation (c : RegionContext) {xs ys : List IRNode}
 
 private theorem aliases (c : RegionContext) {xs ys : List IRNode} (stable : c.Stable xs ys)
     (h : NoNewAliases xs ys) : NoNewAliases [c.plug xs] [c.plug ys] := by
-  have yields := congrArg Prod.snd stable.flow
-  change (c.block.plug xs).body.yields = (c.block.plug ys).body.yields at yields
+  have same : (c.plug xs).regionOrigins = (c.plug ys).regionOrigins := by
+    simp [IRNode.regionOrigins, IRNode.transferTable, plug, stable.flow]
   have regions (a b : List IRRegion) : collectEscapeEdgesRegions (a ++ b) =
       collectEscapeEdgesRegions a ++ collectEscapeEdgesRegions b := by
     induction a <;> simp [collectEscapeEdgesRegions, *, List.append_assoc]
@@ -213,7 +213,7 @@ private theorem aliases (c : RegionContext) {xs ys : List IRNode} (stable : c.St
       e ∈ collectEscapeEdgesNodes [c.plug ns] ↔
         e ∈ collectEscapeEdgesRegion (c.block.plug ns).body ∨
         e ∈ instantiateAliases c.owner ∨
-        e ∈ (c.plug ns).regions.flatMap (fun r => r.yields.flatMap (c.owner.resultVals.flatten.zip ·)) ∨
+        e ∈ (c.plug ns).regionOrigins ∨
         e ∈ collectEscapeEdgesRegions c.before ∨ e ∈ collectEscapeEdgesRegions c.after := by
     have own : instantiateAliases (c.plug ns) = instantiateAliases c.owner := rfl
     simp only [collectEscapeEdgesNodes, own, List.append_nil, List.mem_append]
@@ -228,7 +228,7 @@ private theorem aliases (c : RegionContext) {xs ys : List IRNode} (stable : c.St
     | seed hs => exact .seed hs
     | step he _ ih => exact .step ((edges _ _).mpr (.inl he)) ih
   · refine .step ((edges _ (d, v)).mpr (.inr ?_)) (.seed (by simp))
-    simpa only [plug, List.flatMap_append, List.flatMap_cons, yields] using hv
+    simpa only [same] using hv
 
 /-- Reuse the local effect obligations across recursive and nonrecursive
     owners, preserving yield aliases even when the owner hides child effects. -/
