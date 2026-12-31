@@ -2,7 +2,7 @@ import Essence.Morphism.Properties
 import Essence.Morphism.Occurrence
 import Essence.Morphism.Splice
 
-/-! Factor property expansion into specialization and a value-only splice. -/
+/-! Bind fixed fields and forward public fields through a single-block expansion. -/
 
 namespace Essence.Inline
 
@@ -109,13 +109,15 @@ theorem Specialization.equiv (s : Specialization ctx call bare d out k) (rounds 
   rw [s.name, BlockContext.useFrame, s.pins, s.frame]
   exact reframe _ _ _ _ _ _
 
-/-- Only the local specialization check and the ordinary splice premises
-    are required. No check of the resulting whole graph is assumed. -/
+/-- Specialize the supplied fields and forward the remaining ones. The
+    surrounding blocks are unchanged. No whole-graph verdict is assumed. -/
 theorem Specialization.splice {m τ : SSAMap} {p : String} {ns xs : List IRNode}
-    (s : Specialization ctx call bare d out k) (plan : Splice ctx bare out k m τ p ns xs)
+    {routes : Relay} {common : Formula} {dst : BlockContext}
+    (s : Specialization ctx call bare d out k)
+    (plan : Splice ctx bare out k m τ p ns xs dst routes common)
     (cut : trim out xs = .ok ns) (rounds : Nat) :
     Formula.ExtEquiv (ctx.plug [call]).extVars (deriveComposite (ctx.plug [call]) rounds).schema.formula
-      (deriveComposite (expanded ctx m τ p ns) rounds).schema.formula := by
+      (deriveComposite (expanded dst m τ p ns) rounds).schema.formula := by
   rw [s.visible]
   exact (s.equiv rounds).trans (plan.equiv rounds cut)
 

@@ -159,6 +159,8 @@ The [documented implication][traits] from type to shape needs stronger premises.
 
 For [`AllTypesMatch`][same] with result `i8`, [MLIR and Lean](../bridge/test_property.py) distinguish `7 : i8` from `7 : i16`. A payload alone loses this distinction. [A typed property](../essence/Essence/Property.lean) exposes `termVar` and `typeVar` separately through delegation. Select the latter only when the getter preserves the typed attribute. Missing type evidence for a supplied payload leaves a pending check. [Expansion][expand] uses the same links in reverse. Check supplied values against existing assignments. Keep caller-visible fields in both sides of the contract comparison, even when fixed. [Compose their bindings](../essence/Essence/Composition/Delegation.lean) through the renamed owners before hiding private fields.
 
+[Local expansion](../essence/Essence/Morphism/Splice.lean) replaces `x = u ∧ u = y` with `x = y` after hiding `u`. Reconstruct `u` from the renamed owner even if the body never reads `y`. Every alias must see that same value. Keep all unrelated requirements and opaque arguments fixed.
+
 ## When is a claim closed?
 
 Require a law for the admitted constructions, independent evidence of faithful import, and an implementation that realizes the law. Use held-out declarations and compositions. Keep unresolved obligations traceable and separate from demonstrated coverage.

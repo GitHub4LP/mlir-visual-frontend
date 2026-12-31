@@ -16,3 +16,4 @@ import Essence.Morphism
 import Essence.Examples
 import Essence.Examples.Observation
 import Essence.Examples.Selection
+import Essence.Examples.Delegation

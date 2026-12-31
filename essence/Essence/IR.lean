@@ -1541,7 +1541,7 @@ theorem eliminateLocalEffects_all_local_pure (es : List EffectInstance)
 
 def nsVar (pfx : String) (v : VarId) : VarId := pfx ++ "." ++ v
 
-def valTVar (v : ValueId) : VarId := "$val." ++ v
+@[expose] def valTVar (v : ValueId) : VarId := "$val." ++ v
 
 def slotRVar (pfx : String) (slot : String) : VarId := pfx ++ "." ++ slot
 
