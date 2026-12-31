@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import mlir.ir as ir
 
 from successors import read_edges
+from roles import observe_roles
 
 from ods_to_essence import (
     EssenceKernel,
@@ -679,6 +680,8 @@ class _IRLowerer:
             out_regs.append(self.lower_region(reg, kind=rkind))
         self._account(nid, "Regions", region_ids, [reg["id"] for reg in out_regs])
 
+        schema = observe_roles(op, schema, operand_vals, result_vals, self.import_events, nid)
+
         # Successors with branch arguments
         out_succs: List[Dict[str, Any]] = []
         succ_list = list(op.successors)
@@ -719,7 +722,8 @@ class _IRLowerer:
                     obligation = dict(id=f"ir.BranchOpInterface.getSuccessorOperands:{op_name}",
                                       termDeps=[], intDeps=[], rangeDeps=ranges)
                     schema["formula"] = {**formula, "opaques": [*formula.get("opaques", []), obligation]}
-        if schema.get("formula", {}).get("opaques") or any(e["mode"] != "exact" for e in out_succs):
+        if (schema.get("formula", {}).get("opaques") or schema.get("positionBindings", {}).get("claims")
+                or any(e["mode"] != "exact" for e in out_succs)):
             self.opaque_nodes += 1
         self._account(nid, "Successors", [block_ids.get(b) for b in succ_list], [s["blockId"] for s in out_succs])
 

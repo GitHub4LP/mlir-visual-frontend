@@ -10,12 +10,7 @@ variable (σ : SSAMap)
 
 private theorem interfaces (n : IRNode) (bid : BlockId) :
     checkNodeInterfacesWF bid (node σ n) = checkNodeInterfacesWF bid n := by
-  have lens (i : Nat) : (((node σ n).operandVals[i]?).getD []).length =
-      (n.operandVals[i]?.getD []).length := by
-    simp only [node, List.getElem?_map]
-    cases n.operandVals[i]? <;> simp
-  simp only [checkNodeInterfacesWF, lens]
-  simp only [node, List.foldl_map, List.length_map, List.isEmpty_map, listRegions,
+  simp [checkNodeInterfacesWF, node, List.foldl_map, listRegions,
     List.any_map, Function.comp_def, substValsRegion, blocks]
 
 private def Tables (a b : Option IRRegion) :=

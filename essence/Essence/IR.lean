@@ -317,6 +317,9 @@ structure SegmentMech where
   attrSizedSuccessorSegments : Bool := false
   sameVariadicOperandSize    : Bool := false
   sameVariadicResultSize     : Bool := false
+  /-- Grouping used by observed position selectors. -/
+  observed?                  : Option (List Nat × List Nat) := none
+  alignments                 : List (List (List Nat)) := []
   deriving DecidableEq, Repr
 
 -- Family 6: Algebraic & Inference Properties
@@ -2251,27 +2254,17 @@ def checkIndexingMapsDimConsistent (n : IRNode) : Bool :=
       | m0 :: rest => rest.all (fun m => m.numDims == m0.numDims)
   | _ => true
 
-/-- Executable structural verification of the 4 core mid/high-level MLIR OpInterface
-    contracts (`DestinationStyle`, `LoopLike`, `Branch`, `OffsetSizeAndStride`). -/
+/-- A positional claim is specific to the grouping in which it was read. -/
 def checkNodeInterfacesWF (bid : BlockId) (n : IRNode) : List WFDiagnostic :=
   let ifaces := n.schema.mechanisms.interfaces
   let fn := n.schema.fullName
   let totalOps := n.operandVals.foldl (fun a g => a + g.length) 0
-  let totalRes := n.resultVals.foldl (fun a g => a + g.length) 0
-  let dpsDiags :=
-    if ifaces.derivedFacts?.isSome || !ifaces.isDestinationStyle then []
-    else
-      let outsIdx? :=
-        (n.schema.operands.zipIdx).find? (fun (s, _) =>
-          s.name == "outputs" || s.name == "outs" || s.name == "inits" || s.name == "init")
-      let ok :=
-        match outsIdx? with
-        | some (_, idx) =>
-            let outsCount := (n.operandVals[idx]?.getD []).length
-            totalRes == 0 || totalRes == outsCount
-        | none => totalOps >= totalRes
-      wfGuard ok "Interface" (some n.id) (some bid)
-        s!"DestinationStyleOp '{fn}' violates DPS contract (results={totalRes}, operands={totalOps})"
+  let partition := (n.operandVals.map List.length, n.resultVals.map List.length)
+  let shape := n.schema.mechanisms.segment
+  let valid := shape.observed?.all (· == partition) && shape.alignments.all fun columns =>
+    (Rows.make columns ((partition.1 ++ partition.2).map List.range)).isSome
+  let positions := wfGuard valid
+    "Interface" (some n.id) (some bid) s!"Position evidence for '{fn}' uses a different grouping"
   let loopDiags :=
     if !ifaces.isLoopLike then []
     else
@@ -2298,7 +2291,7 @@ def checkNodeInterfacesWF (bid : BlockId) (n : IRNode) : List WFDiagnostic :=
       let ok := totalOps >= 1 && listsOk
       wfGuard ok "Interface" (some n.id) (some bid)
         s!"OffsetSizeAndStrideOp '{fn}' has mismatched static_offsets/sizes/strides or missing source operand"
-  dpsDiags ++ loopDiags ++ branchDiags ++ ossDiags
+  positions ++ loopDiags ++ branchDiags ++ ossDiags
 
 def checkCallSiteInSymTable (symTab? : Option IRRegion) (n : IRNode) : Bool :=
   match symTab? with

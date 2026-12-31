@@ -1,4 +1,4 @@
-"""Optional Linux adapter for BranchOpInterface, built against matching wheels."""
+"""Read MLIR interface positions in the binding's runtime using matching wheels."""
 from importlib import metadata, util
 from pathlib import Path
 import sysconfig
@@ -16,7 +16,7 @@ def _load(path=None):
             spec = util.spec_from_file_location("_successors", path)
             module = util.module_from_spec(spec)
             spec.loader.exec_module(module)
-            return module.read
+            return module
     except (metadata.PackageNotFoundError, ImportError):
         pass
     return None
@@ -44,4 +44,6 @@ if __name__ == "__main__":
             raise SystemExit("cannot load the successor adapter")
         candidate.replace(path)
 else:
-    read_edges = _load()
+    _native = _load()
+    read_edges = getattr(_native, "read", None)
+    read_positions = getattr(_native, "positions", None)

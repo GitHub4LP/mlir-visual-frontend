@@ -319,6 +319,19 @@ def _default_inference_check(rec, traits):
             and "".join(compare.split()) == "returnlhs==rhs;")
 
 
+def _declared_equality(rec, tr):
+    """A concrete success cannot establish the default polymorphic relation."""
+    return (
+        _get_str(tr, "cppNamespace").strip(":") == "mlir"
+        and "areTypesCompatible" not in _get_str_list(tr, "alwaysOverriddenMethods")
+        and "areTypesCompatible" not in _get_str(rec, "extraClassDeclaration")
+        and any(_get_str(m, "name") == "areTypesCompatible"
+                and not _get_str(m, "body").strip()
+                and _get_str(m, "defaultBody").strip() == "return lhs == rhs;"
+                for m in _get_def_list(tr, "methods"))
+    )
+
+
 def _normalize_trait_name(tname: str) -> str:
     for pfx in ("::mlir::OpTrait::", "mlir::OpTrait::", "::mlir::", "mlir::"):
         if tname.startswith(pfx):
@@ -637,6 +650,7 @@ def operator_to_essence_schema(
     has_dps_iface = False
     has_region_branch_iface = False
     successor_type_equality = False
+    region_type_equality = False
     has_infer_type_iface = False
     op_level_effects: List[Dict[str, Any]] = []
     pred_idx = 0
@@ -963,6 +977,7 @@ def operator_to_essence_schema(
                 flow["isRegionBranchTerminator"] = True
             elif tname == "RegionBranchOpInterface::Trait":
                 has_region_branch_iface = True
+                region_type_equality = _declared_equality(rec, tr)
             elif tname == "SymbolTable":
                 symbol["isSymbolTable"] = True
             elif tname in ("SymbolOpInterface::Trait", "FunctionOpInterface::Trait"):
@@ -994,16 +1009,7 @@ def operator_to_essence_schema(
                 interfaces["isLoopLike"] = True
             elif tname == "BranchOpInterface::Trait":
                 interfaces["isBranchOp"] = True
-                # A successful check on concrete types cannot establish this polymorphic law.
-                successor_type_equality = (
-                    _get_str(tr, "cppNamespace").strip(":") == "mlir"
-                    and "areTypesCompatible" not in _get_str_list(tr, "alwaysOverriddenMethods")
-                    and "areTypesCompatible" not in _get_str(rec, "extraClassDeclaration")
-                    and any(_get_str(m, "name") == "areTypesCompatible"
-                            and not _get_str(m, "body").strip()
-                            and _get_str(m, "defaultBody").strip() == "return lhs == rhs;"
-                            for m in _get_def_list(tr, "methods"))
-                )
+                successor_type_equality = _declared_equality(rec, tr)
             elif tname in ("InferShapedTypeOpInterface::Trait", "ReifyRankedShapedTypeOpInterface::Trait"):
                 interfaces["isInferShapedType"] = True
             elif tname == "ValueBoundsOpInterface::Trait":
@@ -1084,19 +1090,6 @@ def operator_to_essence_schema(
         src_verifiers_total += 1
         opaques.append(dict(id=f"ods.interface_verifier:{full_name}:InferTypeOpInterface",
                             termDeps=list(all_term_vars), rangeDeps=list(all_range_vars), intDeps=[]))
-
-    # Generic LoopLikeOpInterface contract: variadic loop init args match variadic loop results
-    if interfaces["isLoopLike"] and len(results) == 1 and results[0]["variadicity"] == "variadic":
-        init_slots = [
-            o for o in operands
-            if o["variadicity"] == "variadic" and o["name"] in ("initArgs", "inits")
-        ]
-        if len(init_slots) == 1:
-            core.append({
-                "kind": "rangeEq",
-                "lhs": init_slots[0]["rangeVar"],
-                "rhs": results[0]["rangeVar"],
-            })
 
     # Symbol uses from symbol-ref properties (e.g. func.call's `callee`)
     for pname in sym_ref_prop_names:
@@ -1191,16 +1184,10 @@ def operator_to_essence_schema(
         spec = "never"
 
     aliasing: List[Dict[str, Any]] = []
-    if has_view_like and operands and results:
-        aliasing.append({"resultSlot": 0, "operandSlot": 0})
-    if has_dps_iface and operands and results:
-        outs_idx = next(
-            (i for i, o in enumerate(operands) if o["name"] in ("outputs", "outs", "dest", "init")),
-            len(operands) - 1,
-        )
-        edge = {"resultSlot": 0, "operandSlot": outs_idx}
-        if edge not in aliasing:
-            aliasing.append(edge)
+    if has_view_like or has_dps_iface:
+        # A method declaration alone selects no source. Keep the full may-alias bound.
+        aliasing = [dict(resultSlot=r, operandSlot=o)
+                    for r in range(len(results)) for o in range(len(operands))]
 
     effect_mech = {
         "effects": eff_set,
@@ -1253,6 +1240,7 @@ def operator_to_essence_schema(
     inventory = {
         "sourceRecord": rec.get_name(),
         "successorTypeEquality": successor_type_equality,
+        "regionTypeEquality": region_type_equality,
         "sourceName": ".".join(filter(None, (_get_str(dialect_rec, "name"), _get_str(rec, "opName")))),
         "sourceSlots": _source_slots(rec),
         # A translation snapshot detects later loss or rebinding, independently

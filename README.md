@@ -29,6 +29,8 @@ A failed generic rewrite can list `sitePremises`. Greedy rewriting and conversio
 
 For `kind="relate"`, use `select` for one flat comparison or `columns` for an ordered list of selections. Each column concatenates its groups. Apply the same `scope` and `aspects` to each aligned row. See [grouped examples](bridge/test_relations.py).
 
+[Instance bindings](bridge/roles.py) use operand positions followed by result positions. Whole groups can vary in size under the recorded method premise. Partial selections require the observed partition. Type ties alone confer no storage or forwarding claim.
+
 ## Symbolic observations
 
 Use `EssenceKernel.observe(declarations, graph, arguments, definitions=...)` or `essence_cli observe` to compare outputs after rewiring the inputs. Each declaration supplies a `schema` and an `actions` list. Listing a primitive assumes its observed results are total functions in the fixed environment. An empty list assumes no extra equations.
@@ -85,7 +87,7 @@ The [driver](essence/Essence/Morphism/Legality.lean) splices single-block rules 
 
 ## Quick Verification
 
-On Linux the full suite builds the [branch adapter](bridge/successors.cpp) with a C++20 compiler, Python headers and an `mlir-wheel` matching the exact `mlir-python-bindings` build. Run `python bridge/successors.py` to build it separately. Without the adapter, imports keep successor mappings unresolved and treat all branch operands as possible sources.
+On Linux the full suite builds the [native interface adapter](bridge/successors.cpp) with a C++20 compiler, Python headers and an `mlir-wheel` matching the exact `mlir-python-bindings` build. Run `python bridge/successors.py` to build it separately. Without the adapter, method positions remain unresolved and possible sources stay conservative.
 
 ```bash
 bash scripts/check_all.sh

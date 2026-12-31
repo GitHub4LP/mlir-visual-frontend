@@ -82,8 +82,11 @@ class TestOdsToEssenceBridge(unittest.TestCase):
         store_effs = store["mechanisms"]["effect"]["effects"]["effects"]
         self.assertTrue(any(e["kind"] == "write" and e["target"] == {"kind": "operandSlot", "index": 1} for e in store_effs))
 
+        # ODS declares a view but does not identify the returned source position.
+        # The instance test checks the precise edge against the native method.
         subview = self.schemas["memref.subview"]
-        self.assertEqual(subview["mechanisms"]["effect"]["aliasing"], [{"resultSlot": 0, "operandSlot": 0}])
+        self.assertCountEqual(subview["mechanisms"]["effect"]["aliasing"],
+                              [dict(resultSlot=0, operandSlot=i) for i in range(len(subview["operands"]))])
 
         scf_if = self.schemas["scf.if"]
         self.assertTrue(scf_if["mechanisms"]["effect"]["recursiveMemoryEffects"])

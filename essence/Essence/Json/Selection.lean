@@ -3,6 +3,7 @@ import Essence.Term.Partition
 import Essence.Constraints.Fields
 import Essence.Constraints.Arity
 import Essence.Constraints.Ports
+import Essence.Constraints.Positions
 import Essence.Unify.Canonical
 
 /-! Read declarations against the schema's ordered slots. Encoding a derived
@@ -123,5 +124,22 @@ def readSchemaCore (decode : Json → Except String TermConstraint)
     let core := Selection.atLeast (sigVars ++ f.support.iVars) n xs
     f.append ⟨core, []⟩) schema.formula
   return { schema with formula := f }.withPortLaws
+
+/-- An instance supplies the grouping in which its methods returned positions.
+    The exported wire format uses ordinary formula and segment fields. -/
+def readPositionBindings (s : OpSchema) (j : Json) : Except String OpSchema := do
+  let .ok evidence := j.getObjVal? "positionBindings" | return s
+  let ins ← evidence.getObjValAs? (List Nat) "operands"
+  let outs ← evidence.getObjValAs? (List Nat) "results"
+  let claims ← (← evidence.getObjValAs? (List Json) "claims").mapM fun c => do
+    let test : GroupRelation := {
+      scope := ← c.getObjValAs? _ "scope"
+      aspects := ← c.getObjValAs? _ "aspects"
+      columns := ← c.getObjValAs? _ "columns" }
+    let storage ← match c.getObjVal? "storage" with
+      | .ok v => Lean.fromJson? (α := Bool) v
+      | .error _ => pure false
+    return PositionBinding.Claim.mk (← c.getObjValAs? _ "provider") (← c.getObjValAs? _ "methods") test storage
+  PositionBinding.apply s ins outs claims
 
 end Essence.JsonCodec

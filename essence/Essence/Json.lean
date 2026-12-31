@@ -711,7 +711,9 @@ instance : ToJson SegmentMech where
     , ("attrSizedRegionSegments", toJson m.attrSizedRegionSegments)
     , ("attrSizedSuccessorSegments", toJson m.attrSizedSuccessorSegments)
     , ("sameVariadicOperandSize", toJson m.sameVariadicOperandSize)
-    , ("sameVariadicResultSize", toJson m.sameVariadicResultSize) ]
+    , ("sameVariadicResultSize", toJson m.sameVariadicResultSize)
+    , ("observed", toJson m.observed?)
+    , ("alignments", toJson m.alignments) ]
 
 instance : FromJson SegmentMech where
   fromJson? j := do
@@ -722,7 +724,9 @@ instance : FromJson SegmentMech where
         attrSizedRegionSegments    := ← getOpt j "attrSizedRegionSegments" false
         attrSizedSuccessorSegments := ← getOpt j "attrSizedSuccessorSegments" false
         sameVariadicOperandSize    := ← getOpt j "sameVariadicOperandSize" false
-        sameVariadicResultSize     := ← getOpt j "sameVariadicResultSize" false }
+        sameVariadicResultSize     := ← getOpt j "sameVariadicResultSize" false
+        observed?                  := ← getOptOption j "observed"
+        alignments                 := ← getOpt j "alignments" [] }
 
 instance : ToJson AlgebraicMech where
   toJson m := mkObj
@@ -877,7 +881,8 @@ instance : FromJson OpSchema where
         formula    := ⟨[], ← getOpt f "opaques" []⟩
         mechanisms := ← getOpt j "mechanisms" {}
         dependencies := ← getOpt j "dependencies" [] }
-    readSchemaCore fromJson? fromJson? s (← getOpt f "core" [])
+    let base ← readSchemaCore fromJson? fromJson? s (← getOpt f "core" [])
+    readPositionBindings base j
 
 deriving instance ToJson, FromJson for ModelSource
 
