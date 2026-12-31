@@ -6,91 +6,115 @@
 
 ## The proposed model
 
-**A declaration presents a theory over named, typed bindings. A graph composes theories. Its public contract is what survives hiding the private bindings.** The [Lean proofs](THEOREMS.md) cover static formulas and a fragment of symbolic observations. The general model below remains a design target.
+**Start with the distinctions a caller can observe.** [MLIR][ir] gives us containment, ordered occurrences, references and declarations. A contract presents how these fit together, which assignments are legal and what follows from them. Its [schema][facts] and [mechanism families][families] are views. This is a candidate basis. The [audit](MODEL_AUDIT.md) separates its predictions from implemented guarantees.
 
-| Ingredient | Role |
+### What must be represented
+
+| Given by the source | Distinguishing use |
 |---|---|
-| Bindings | Sorts, constructors, fields, groups and scopes say what can be named, shared or hidden. Equal types can belong to distinct SSA definitions. |
-| Requirements | Predicates say which assignments and environments admit a use. A missing provider leaves a requirement open. |
-| Laws | Conditional conclusions describe what follows, possibly across several uses. A primitive [declaration][ir] supplies trusted premises with provenance. A definition must derive its conclusions. |
+| Sorted identities, constructors and fields | Two uses of one SSA definition differ from uses of two definitions of equal type. A use can observe both a property's payload and its type. |
+| Finite ordered positions with maps to entities | Repetition, argument order and group boundaries survive even when values coincide. An absent role differs from a present empty range. |
+| Ownership and a scoped environment `Γ` | Owners govern [region semantics][regions]. [SSA capture][scope], [symbol paths][symbols] and [layout composition][layout] consult different parts of the environment. Moving a use can change its answer. |
+| Typed observations with a declared provider | Equal signatures can admit different effects or equations. A registered method can fail. A derived equation grants no [registration][interfaces]. |
 
-Fix the visible environment `Γ` and one interpretation `I` of the declared symbols satisfying the trusted laws. Interpret only the observations under study. Give each occurrence fresh private bindings. Reuse the same interpretation wherever the declaration is used. Let `b` be public bindings, `h` private bindings and `w` observations such as result types, exit tuples or visible resource effects.
+A declaration names the bindings, states **requirements** for formation and supplies **conditional laws** for observations. A definition has the same public form and must derive its laws.
+
+### How declarations generate contracts
+
+| Construction | Rule |
+|---|---|
+| Form data | Use typed fields, products, tagged alternatives and indexed families. An ordered group of length `n` is a map from `Fin n`. A use maps its position to its definition. A block argument has its own identity. |
+| Read | Select roles from fields or supplied queries. Project under the read's guard. Record the provider, arguments, scope, assumptions and any state dependency. Share answers only for the same deterministic query under those dependencies. |
+| Relate | Apply equality, interpreted relations and local laws to selected terms. Use Boolean connectives, case analysis and bounded quantification. Keep an uninterpreted call with its arguments when a meaning is missing. |
+| Bind | Rename private identities freshly. Substitute actual references for formal ones. Join on shared bindings and hide private witnesses by existential quantification after their last use. Retain caller dependencies as parameters. |
+| Aggregate | Fold over a known finite structure using a declared step and base. For inductive dependencies over a complete lattice, use a least fixed point with a monotonicity proof. |
+
+**One meaning for these constructions.** Fix `Γ` and an interpretation `I` satisfying the trusted laws. At public assignment `b`, a contract denotes a set of joint observation records. Keep shared symbols fixed across uses. A field may itself be a response to caller inputs. Write `ρ` for the current assignment. The core operations on records are
 
 ```text
-K_G(Γ,I,b,w) ⇔ ∃ h. wiring_G(Γ,b,h,w) ∧ ⋀ᵢ Kᵢ(Γᵢ,I,σᵢ(b,h,w))
+return e                { e(ρ) }
+require p then F        F(ρ) if p(ρ), otherwise ∅
+choose F or H           F(ρ) ∪ H(ρ)
+let x ← F in H          ⋃ { H(ρ[x ↦ v]) | v ∈ F(ρ) }
 ```
 
-Each `σᵢ` selects actual bindings and observations. `Γᵢ` accounts for local scope. Wiring includes observation rules such as routing a complete exit tuple or combining effects on shared resources. The result has the same form as a declaration. Functions and modules also bind callable signatures, symbols and visibility. [Mechanism families][families] organize projections of a contract. [Derived facts][facts] confer no native registration.
+Binding once and reading twice preserves sharing. Two independent choices can differ. A formation check filters assignments. A symmetry law `p ⇒ q` permits using `q` under `p` without requiring `p` for formation. Prove a guarantee for every admitted record and interpretation. Check feasibility separately to exclude vacuity.
+
+Extensions supply typed declarations and expressions. Interpret a hook only with explicit assumptions and dependencies. A residual C++ call preserves the dependency but earns no coverage for the mechanism inside it. See the [worked tests](DERIVATIONS.md).
 
 ## Closure under reuse
 
-Fix the public questions and the allowed ways to build a context `C[·]` before choosing the export `E(G)`. A context has a hole with a matching boundary. Include contexts where filling the hole fails. Requiring success on both sides would hide lost restrictions.
-
-For a transparent definition, reuse must commute with expansion. Fix the caller's bindings, environment, symbol interpretation and oracle. Compare the **joint** sets of accepted assignments `A` and possible assignments `P` (those not rejected), up to fresh private names.
+Fix the questions and allowed contexts `C[·]`, including failed insertions. A principal contract represents all public answers jointly. For transparent definitions with export `E`, require under the same caller bindings, interpretation and oracle
 
 ```text
-D(C[use(E(G))]) = D(C[G])       for D ∈ {A, P} on exact observations
+D(C[use(E(G))]) = D(C[G])     for D ∈ {accepted, not rejected} on exact assignments.
 ```
 
-Each use gives private bindings fresh names. Share one witness across all reads of a binding and one interpretation across uses of a symbol. Hide only private choices. For example, `∃ parent. parent = P` would erase the requirement on the actual parent.
+Keep one witness per shared choice. Discharge only stable premises. Hiding the parent in `∃ parent. parent = P` would erase a check on the caller. A call that retains its own scope follows its declared contract. Moving the body requires a destination proof.
 
-Discharge a requirement inside the definition only if its evidence survives reuse. Otherwise substitute actual bindings into the requirement and check it in the caller's environment. Calls that retain a separate scope follow their declared call contract. Moving the body needs an additional proof about the destination.
-
-| Public question | Required evidence |
-|---|---|
-| Can I build or connect it? | Exhibit a joint assignment. A builder may use only information available when it commits. |
-| What can I conclude? | Prove the claim for every admitted model. Retain its premises. For a conservative bound, prove coverage and state which distinctions it preserves. |
-| Can I reuse it? | Derive the next contract from the exported one and actual bindings. Keep unresolved obligations with their sources and dependencies. |
-| Can I transform it? | Prove the required direction of preservation under the boundary map. Physical expansion also needs hygienic wiring. |
-
-**Sufficiency test.** If equal exports give different exact answers in one allowed context, the export has lost information. If the answers agree semantically but search stalls, improve the proof procedure. A wider effect bound needs a separate precision check. The [audit](MODEL_AUDIT.md#closure-review) distinguishes these cases.
-
-**Proof strategy.** Prove identity and a lifting law for each context constructor. The conclusion must have the same form as the premise so that induction covers arbitrary nesting. Recheck the law when adding an observation. A principal contract represents this observable meaning. Different formulas and proof terms may represent the same contract.
+Prove identity and preservation through each context constructor, then induct on nesting. One distinguishing context [refutes sufficiency](MODEL_AUDIT.md#closure-review). Check conservative bounds separately for coverage and precision. Incomplete proof search alone cannot refute the representation.
 
 ### Deriving laws from wiring
 
-Suppose the observations are total functions in a fixed interpretation. Give each primitive output a symbol applied to the input tuple. Substitute along SSA definitions to obtain a [tuple of terms](../essence/Essence/Observation/Contract.lean) over public inputs. To reuse it, substitute the caller's terms for those inputs. This preserves shared symbols and removes private SSA names.
+For total symbolic functions in one interpretation, substitute along SSA edges to obtain a [tuple of terms](../essence/Essence/Observation/Contract.lean) over public inputs. For input wiring `σ`, relate outputs by proving `tᵢ(σ x) = tⱼ(x)`. In a free term algebra, distinct terms separate. [Local equations](../essence/Essence/Observation/Laws.lean) can identify more terms.
 
-Given input wiring `σ`, infer output correspondences `(i,j)` by proving `tᵢ(σ x) = tⱼ(x)`. Without additional equations, distinct terms are separated by interpreting constructors as themselves. With [local equations](../essence/Essence/Observation/Laws.lean), a successful proof holds in every interpretation satisfying them. Bounded search may leave valid equations open.
-
-**Conditional laws.** A premise of an equation restricts its use in a proof. It need not restrict construction of the graph. Substitute actual arguments into each [premise](../essence/Essence/Observation/Equations.lean). Conjoin the steps of one derivation and retain alternative derivations as a disjunction. [Publish](../essence/Essence/Observation/Export.lean) the resulting condition with the equation when the new symbols denote the derived outputs. A caller can then substitute its own inputs without reopening the graph.
+Substitute actuals into each [premise](../essence/Essence/Observation/Equations.lean). Conjoin steps of one derivation and disjoin alternatives. [Export](../essence/Essence/Observation/Export.lean) the equation with this sufficient condition and the binding of its output symbols. A caller can now substitute again. See the [symmetry test](MODEL_AUDIT.md#what-must-survive-composition).
 
 ## How official mechanisms enter the model
 
-A [slot](../essence/Essence/Constraints/Ports.lean) denotes an ordered range. For a mandatory singleton with scalar view `v`, the range is `[v]`. Legal wiring implies this equation. The declaration reader applies `OpSchema.withPortLaws` automatically. Use the same constructor on raw Lean schemas.
+### One construction for type constraints and structural traits
 
-A [selection](../essence/Essence/Constraints/Selection.lean) pairs each actual binding `t` with a guarded [projection](../essence/Essence/Constraints/Projection.lean) `π`. A variadic port contributes every member. Let `B` collect these pairs.
+A [selection](../essence/Essence/Constraints/Selection.lean) gives a family `B` of terms `tᵢ` and guarded [reads](../essence/Essence/Constraints/Projection.lean) `πᵢ`. One variadic slot contributes every actual member. One mandatory singleton identifies its scalar and sole range member through [port laws](../essence/Essence/Constraints/Ports.lean).
 
 ```text
 pull(π,P)(t) ⇔ ∃ u. π(t,u) ∧ P(u)
 Like(P)(t)   ⇔ P(t) ∨ pull(valueContainerElement,P)(t)
-Each(P,B)    ⇔ ∀ (π,t) ∈ B, pull(π,P)(t)
-Same(B)      ⇔ ∃ u. ∀ (π,t) ∈ B, π(t,u)
+Each(P,B)    ⇔ ∀ i. ∃ u. πᵢ(tᵢ,u) ∧ P(u)
+Same(B)      ⇔ ∃ u. ∀ i. πᵢ(tᵢ,u)
 ```
 
-[`ContainerType`][types] pulls back an element predicate. [`OpSchema.requireEach` and `share`](../essence/Essence/Constraints/Shared.lean) generate ordinary formulas for individual tests and agreement. For functional reads, agreement means equality of all extracted values, as in [`verifySameOperandsAndResultElementType`][verification]. Check minimum counts separately. For multivalued reads, pairwise overlap need not give a common value.
+[`ContainerType`][types] guards the element read. `TypeOrValueSemanticsContainer` supplies the choice in `Like`. Instantiating `P` with `AnyFloat` gives `FloatLike`. Even `AnyType` excludes tokens. [ODS predicate combiners][pred] include source substitution and concatenation. Interpret the resulting predicate only when its meaning and bindings are known.
 
-The [importer](../bridge/type_predicates.py) follows [predicate combiners](https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/IR/Constraints.td) and record references. Trust a parameterized reading only when the instantiated fields match the declaration. In `load_dialect_schemas`, `type_bindings` supplies local predicate meanings and `projections` supplies [field layouts](../bridge/element_layout.py) for container templates. Unrecognized checks retain their binding dependencies.
+Moving the binder for `u` outside the group changes independent tests into agreement. For functional reads, `Same` expresses the comparison in [`verifySameOperandsAndResultElementType`][verification] using [`getElementTypeOrSelf`][compatibility]. Require at least one operand and one result separately. Pairwise overlap of multivalued reads may lack a common witness. [Ordered comparisons](../essence/Essence/Term/Relation.lean) can instead select all pairs or a designated reference.
 
-[Lean](../essence/Essence/Json/Selection.lean) lowers `each`, `share`, `atLeast` and `relate` to reusable formulas. [Ordered relations](../essence/Essence/Term/Relation.lean) flatten the selected groups before comparing projected fields across `pairs` or against the `first` actual value. Width and length tests read the current value. A condition such as `∀ x ∈ B, width(x) > 0` permits different widths. A single shared variable would require equality. [`getElementTypeOrSelf`][compatibility] reads a field for declared shaped constructors and uses [identity elsewhere](../essence/Essence/Constraints/Fields.lean). Declare every shaped constructor in the input universe.
-
-This covers structural checks. [`ConstantLike`][traits] also promises folding. [Structural checks][verification] alone cannot establish [elementwise behavior][traits].
-
-## How a graph yields a schema
-
-1. **Instantiate.** Give private names fresh identities at each use. Substitute the same actual field into every read, including opaque arguments.
-2. **Connect.** Form [nested regions and blocks][regions]. Each SSA use refers to one definition. Block arguments introduce fresh names related to incoming tuples by [edge contracts][flow]. Check arity, scope, and required dominance. Discharge a dependency locally only if a visible provider meets its contract.
-3. **Abstract.** Choose public bindings `b`. Export remaining requirements and visible effects. Hide private assignments `h` after joining all their uses. Retain the definition for expansion.
-
-Fix the wiring, `Γ`, and an interpretation of opaque predicates. Track [joint assignments][semantics] in **A** (accepted) and **P** (not rejected). Then `A ⊆ P`. Retain the reasons for uncertainty in `P ∖ A`. For either set `D`, let `W` express the wiring and scope conditions and `σᵢ` bind occurrence `i`.
+**Derive and reuse.** Let a nonempty group `X` satisfy `Each(Like(P),X)` on identity reads and let every element read `E(x)` equal a private type `t`. Connect a constructor `z = C(s,t)` with formation condition `ok(s,t)` and functional field `E(C(s,t)) = t`. Hiding `t` gives exactly
 
 ```text
-D_G(b) ⇔ ∃ h. D_W(b,h) ∧ ∀ i, Dᵢ(σᵢ(b,h))
+X ≠ [] ∧ Each(Like(P),X) ∧ z = C(s,E(z)) ∧ ok(s,E(z)) ∧ ∀ x ∈ X, E(x) = E(z).
 ```
 
-For two formulas with outer observations `x,z`, [Lean](../essence/Essence/Composition/Formula.lean) computes a sufficient shared tuple `(reads(F) ∪ x) ∩ (reads(H) ∪ z)` by sort. Reads include opaque arguments. Joining on this tuple recovers exactly the [principal static relation][principal] of the conjunction. A derived schema preserves every observation of public variables. [Regrouping](../essence/Essence/Composition/Joint.lean) keeps the intermediate tuples fixed. Scope and wiring still need their own checks.
+Substitute the field equation forward and choose `t = E(z)` backward. The first input now determines the field. With `s` fixed it determines `z` on admitted inputs. A second use with `z` in its input group must then share the same field. This derives a new joint signature and an inference rule from the wiring. [`ConstantLike`][traits] also promises folding. Such a promise needs a supplied law or a proof.
 
-**A class closed under composition.** Suppose two declarations require `p, q`, determine static output tuples by `f, g`, and bound unordered effects by `U, V` on common resource identities. When both participate in sequence and the first exports everything the second reads, substitution gives
+### Relating roles across boundaries
+
+Let two selectors return ordered positions `A,B`. A correspondence is an index family `J` with maps `l : J → A` and `r : J → B`. For a declared relation `R`, impose `∀ j, R(readA(l j), readB(r j))`. A zip first requires equal lengths. A correspondence alone implies neither coverage nor equality. Check totality, order and uniqueness where required.
+
+* [Loop verification][loop] pairs initial values with iteration arguments. It checks yielded values when nonempty and loop results when provided. Region branch verification can supply its own type compatibility.
+* [Destination verification][dps] selects tensor inits from the method-provided range and checks their count and tied result types. A tie alone gives no [in-place guarantee][buf].
+* [Successor operands][succ] pair forwarded positions with arguments after the produced prefix. Those earlier arguments need a different origin.
+
+Compose `A ← J → B` and `B ← K → C` using pairs `(j,k)` with the same middle **position**. Preserve repeated occurrences. Join their constraints on the same middle assignments before hiding them. Replacing this join by a direct test needs a separate law. Compatibility can hold through a dynamic dimension between two incompatible sizes.
+
+## How a graph yields a contract
+
+Instantiate each declaration under the actual owner. Give shared symbols one interpretation and private binders fresh identities. Choose public fields. Generate clauses from the graph itself.
+
+| Structure | Generated obligation |
+|---|---|
+| SSA use `i ↦ d` | Resolve one visible definition with the required dominance. Substitute its identity at the use and read its type. Type equality alone cannot supply the producer. |
+| [Control edge][flow] | Select the target block and an incoming tuple. Check the declared alignment and compatibility. Share one edge choice across the tuple when tracing origins. |
+| Nesting | Bind arguments at entry. Honor isolation and owner restrictions. Resolve symbols and environmental requirements under their own scope rules. Keep dependencies on the eventual host open. |
+| Observation | Substitute into its premises and conclusion together. Combine only by a justified rule for that observation. Preserve the provider and assumptions across export. |
+
+For static clauses, track [joint assignments][semantics] in **A** (accepted) and **P** (not rejected) under one oracle. Retain reasons for uncertainty in `P ∖ A`. For either set `D`, joining two clauses on the shared tuple `y` and hiding it gives
+
+```text
+D(H ∘ F)(x,z) ⇔ ∃ y. D(F)(x,y) ∧ D(H)(y,z).
+```
+
+[Lean](../essence/Essence/Composition/Formula.lean) takes `(reads(F) ∪ x) ∩ (reads(H) ∪ z)` by sort, including opaque arguments. This suffices for the [principal static relation][principal]. [Regrouping](../essence/Essence/Composition/Joint.lean) preserves it when intermediate tuples stay fixed. This result concerns the generated formulas. Scope checks and the fidelity of their generation require independent evidence.
+
+For deterministic outputs `f,g`, requirements `p,q` and unordered effect bounds `U,V` on shared resources, substitution specializes this rule when both fragments participate.
 
 ```text
 requires    p(x) ∧ q(f(x))
@@ -98,7 +122,22 @@ determines  g(f(x))
 bounds      U(x) ∪ V(f(x))
 ```
 
-The result has the same form and can feed another declaration. The identity returns its input with no requirements or effects. Conjunction, function composition, and union make regrouping associative.
+The result can feed another declaration. Conjunction, function composition and union make regrouping associative. Identity returns its input with no requirements or effects.
+
+### Which observations need more than a join?
+
+**Priority and absence.** Adding a higher priority denial can revoke an earlier approval. Positive joins over a growing set of facts cannot do this. Use a complete ordered input or an explicit absence premise. [ConversionTarget][dispatch] selects the operation, dialect or default policy in priority order. Within the selected callback chain, take the first answer from newest to oldest, including false. If all dynamic legality callbacks abstain, the target gives no ruling. It does not retry a lower scope. Keep a known no-ruling answer, an unmodeled callback and unfinished proof search separate. An incomplete [symbol use query][uses] likewise cannot certify an empty set.
+
+**Finite containment.** Select children under a guard, fold their answers and combine with the local answer. Recursive legality skips child checks. [Recursive effects][effects] include children and available local effects. With neither a provider nor recursive coverage the effect query is unanswered. Preserve order and multiplicity for list observations. Set union implements a coarser bound.
+
+**Induction.** On a complete finite graph with fixed roots and resolved edges, the reachability step of [symbol liveness][live] follows paths from roots. For an isolated cycle with no roots, both the empty and full vertex sets solve `X = roots ∪ post(X)`. Least closure derives only reachable members. For boundary nodes `B` export
+
+```text
+r = reach(roots) ∩ B        T = reachability restricted to B × B
+u(D) = r ∪ T[D]             for external demands D ⊆ B
+```
+
+Include zero-length paths. Cut paths at boundary visits to obtain this summary and concatenate the pieces to recover paths. This requires every crossing to be exposed. [Feedback elimination](DERIVATIONS.md#feedback) proves the general monotone law. A cycle in a [graph region][graph] alone implies no iteration.
 
 ## Who chooses intermediate bindings?
 
@@ -180,16 +219,25 @@ A check `r` is redundant in `K ∧ r` iff `D(K) ⊆ D(r)` for `D ∈ {A,P}` on t
 
 For symmetric projections, [pairwise compatibility](../essence/Essence/Constraints/Agreement.lean) holds exactly when one partial tuple extends every reading. Keep the first known value at each coordinate, including the length. This construction leaves missing coordinates open. A directional requirement such as supplying an encoding has its own test.
 
-For [`AllTypesMatch`][same] with result `i8`, [MLIR and Lean](../bridge/test_property.py) distinguish `7 : i8` from `7 : i16`. A payload alone loses this distinction. [A typed property](../essence/Essence/Property.lean) exposes `termVar` and `typeVar` separately through delegation. Select the latter only when the getter preserves the typed attribute. Missing type evidence for a supplied payload leaves a pending check. [Expansion][expand] uses the same links in reverse. Check supplied values against existing assignments. Keep caller-visible fields in both sides of the contract comparison, even when fixed. [Compose their bindings](../essence/Essence/Composition/Delegation.lean) through the renamed owners before hiding private fields.
-
-[Single-block](../essence/Essence/Morphism/Splice.lean) and [CFG](../essence/Essence/Morphism/CFGEquiv.lean) expansion use the [same rule](../essence/Essence/Morphism/Frame.lean). Hide `u` in `x = u ∧ u = y` to obtain `x = y`. Recover `u` from the renamed owner, even if the body never reads `y`. Every alias must see that value. Removing an owner requires separate evidence. Reusing its name cannot transfer its fields.
+With [`AllTypesMatch`][same] and result `i8`, [MLIR and Lean](../bridge/test_property.py) distinguish `7 : i8` from `7 : i16`. A [typed property](../essence/Essence/Property.lean) can expose its type separately when the getter preserves it. Keep missing evidence pending. [Compose bindings](../essence/Essence/Composition/Delegation.lean) through renamed owners before hiding fields. [Expansion][expand] recovers each hidden field from its owner and checks all public aliases against it. Reusing a removed owner's name cannot transfer its fields.
 
 ## When is a claim closed?
 
-Require a law for the admitted constructions, independent evidence of faithful import, and an implementation that realizes the law. Use held-out declarations and compositions. Keep unresolved obligations traceable and separate from demonstrated coverage.
+An observation factors through an export on its image exactly when equal exports give equal observations. This is an information test. A usable construction also needs a rule in the language, an implementation and independent evidence of faithful import. Test held-out declarations and combinations. Require a distinguishing context before extending the basis.
 
-A new observation can be derived from existing information if it agrees on all cases that information identifies. To reuse a replacement law, the observation must also respect its order. Import familiar declarations without kernel changes. Require a distinguishing context before adding a primitive. Allow specialized contracts with explicit local assumptions and checked proofs. Preserve independent judgments under registration. Establish consistency before claiming feasibility. Add no global Lean axioms.
+Use explicit local assumptions for specialized laws. Establish consistency before claiming feasibility. Preserve independent judgments under registration. Add no global Lean axioms.
 
+[symbols]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/SymbolsAndSymbolTables.md
+[layout]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/DataLayout.md
+[interfaces]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/Interfaces.md
+[pred]: https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/IR/Constraints.td
+[loop]: https://github.com/llvm/llvm-project/blob/main/mlir/lib/Interfaces/LoopLikeInterface.cpp
+[dps]: https://github.com/llvm/llvm-project/blob/main/mlir/lib/Interfaces/DestinationStyleOpInterface.cpp
+[buf]: https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/Dialect/Bufferization/IR/BufferizableOpInterface.td
+[succ]: https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/Interfaces/ControlFlowInterfaces.h
+[dispatch]: https://github.com/llvm/llvm-project/blob/main/mlir/lib/Transforms/Utils/DialectConversion.cpp
+[uses]: https://github.com/llvm/llvm-project/blob/main/mlir/lib/IR/SymbolTable.cpp
+[live]: https://github.com/llvm/llvm-project/blob/main/mlir/lib/Transforms/SymbolDCE.cpp
 [traits]: https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/IR/OpDefinition.h
 [verification]: https://github.com/llvm/llvm-project/blob/main/mlir/lib/IR/Operation.cpp
 [semantics]: ../essence/Essence/Constraints/Boundary.lean

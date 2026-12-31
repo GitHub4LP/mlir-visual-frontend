@@ -29,17 +29,17 @@ Define the semantics and judgments before choosing algorithms. Test constructibi
 
 ## 3. Graph composition and transformation
 
-Relate the boundary contracts of two graphs under a correspondence `τ`. State the observations, admissible contexts and preservation order for each transformation.
+Relate the boundary contracts of two graphs under a port and type correspondence `τ`. State the observations, admissible contexts and preservation order for each transformation.
 
 ```text
-   Graph₁ ────(τ : Port/Type Morphism)────▶ Graph₂
-     │                                        │
-  derive                                   derive
-     ▼                                        ▼
-  Schema₁ ────────── ⊑_τ (Refines) ────────▶ Schema₂
+   Graph₁ ──────── τ ───────▶ Graph₂
+      │                         │
+    derive                    derive
+      ▼                         ▼
+  Contract₁ ────── ⊑_τ ─────▶ Contract₂
 ```
 
-- **Derivation.** Infer a principal signature with joint constraints, properties, effects, environment dependencies and structural diagnostics. Distinguish exact facts from conservative bounds. Derived facts confer no native interface registration.
+- **Derivation.** The signature is one projection of the contract. Infer a principal signature with joint constraints, properties, effects, environment dependencies and structural diagnostics. Distinguish exact facts from conservative bounds. Derived facts confer no native interface registration.
 - **Abstraction and inlining.** Preserve observations both ways. Realize the boundary mapping without capture and check the host's structural obligations.
 - **Rewriting.** Prove replacement safe in every admitted context. Account for uses, symbols, effects, captures and constraints. Erasure also requires that no retained use depends on the erased definition.
 - **Dialect and type conversion.** Transport bindings through `τ`, including dropped and created ports. Adapt uses and meet the conversion target's legality policy. Justify materialization and cast elimination.
