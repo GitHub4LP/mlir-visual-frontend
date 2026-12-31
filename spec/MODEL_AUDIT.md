@@ -1,8 +1,30 @@
 # MLIR mechanism audit
 
-**Status.** [Abstraction](../essence/Essence/Morphism/Abstraction.lean) relates both formula decisions at a block use. [Physical bindings](../essence/Essence/Morphism/Binding.lean) and [private witnesses](../essence/Essence/Morphism/Renaming.lean) connect that result to [single-block](../essence/Essence/Morphism/Splice.lean) and [multi-block](../essence/Essence/Morphism/CFGEquiv.lean) inlining. [Schema refinement](../essence/Essence/Morphism/Instantiation.lean), [region lifting](../essence/Essence/Morphism/Nesting.lean) and [SSA redirection](../essence/Essence/Morphism/Diagnostics.lean) establish conditional substitution.
+[Requirements](REQUIREMENTS.md) govern scope. Prove general laws in Lean relative to trusted declarations. Use instances to test those laws. [Theorems](THEOREMS.md) record the proof boundaries.
 
-[Requirements](REQUIREMENTS.md) govern scope. **No per-op models, special cases or proofs.** Trust primitive declarations. Prove laws for arbitrary declarations, graphs, environments and admissible contexts. Keep Lean as the sole semantic authority. Cover builtin, high- and mid-level dialects and user extensions. Exclude low-level targets and UI.
+## Closure review
+
+**Finding.** [Derivation](../essence/Essence/Unify/Canonical.lean) returns a schema and a report. [Registration](../bridge/composite_lib.py) checks `wellFormed` and `unsat`, then `schema_map` exposes only the schema. [Symbolic observations](../essence/Essence/Observation/Summary.lean) have a separate resolver and exclude attached properties, regions and successors. None of these outputs alone establishes [closure under reuse](FOUNDATIONS.md#closure-under-reuse).
+
+### Distinguishing experiments
+
+These kernel experiments use anonymous [graph constructors](../bridge/test_boundary.py) and trusted declarations. Compare direct derivation with a fresh caller given only the exported schema.
+
+| Construction | Observed difference | Consequence |
+|---|---|---|
+| Under parent `P`, wrap either a unary declaration restricted to `P` or an unrestricted one. Keep the public name and wiring fixed. | Equal schemas. In `Q` the two bodies reject and accept respectively. The restricted wrapper checks as accepted, then inlining rejects. | The schema cannot decide transparent placement. Retain the [parent predicate][parent] for the destination. A retained owner has its own scope. |
+| In a CFG, define a value in the entry block, branch to a self-loop with no exit and export the value. | [Output visibility](../essence/Essence/IR.lean) is unresolved. A caller exporting the result reports accepted WF without resolving it. | Separate local WF from certification of the definition. A pending obligation must survive reuse or block the stronger claim. |
+| Export one allocation twice. Drop both results in the caller. | Direct composition hides the allocation. [Effect export](../essence/Essence/IR.lean) widens it to a global target that remains visible after reuse. | Precision loss. No unsound omission follows from this observation. Exact escape reasoning needs the shared resource identity. |
+
+### Implementation decision
+
+Keep `OpSchema` as the public signature and static projection. Use one declaration binding for the schema, remaining formation requirements, conditional laws and effect guarantees. Reuse [formula composition](../essence/Essence/Composition/Formula.lean), [observation substitution](../essence/Essence/Observation/Wiring.lean) and [environment resolution](../essence/Essence/Environment.lean) with the **same** binding map. Keep the body for expansion. Retire paths that certify a use from the schema alone once their callers have migrated.
+
+**First proof.** For any transparent acyclic block, checking its exported requirements at a use must agree with first substituting the actual bindings into the body and then checking its requirements. Discharge a premise early only with stable evidence. Test registration and re-export under changed parents and with compatible, missing and conflicting providers.
+
+**First acceptance boundary.** Combine that proof with ordered groups, typed properties, total symbolic observations and effects on shared resources. Prove closure under fresh application, wiring with sharing, hiding and re-export. Withhold the body, vary the caller and withdraw a premise on new declarations. Direct, regrouped and repeatedly wrapped graphs must preserve both formula decisions, the [conditional distinction](#what-must-survive-composition) and the promised effect precision. A blanket unknown fails.
+
+Then extend the lifting proof to [region owners][ir], control-flow edges and symbol scopes, including functions and modules. [Local refinement](../essence/Essence/Morphism/Nesting.lean) already lifts through a region under explicit stability and freshness premises. Rewriting and conversion must supply the relevant premises for their correspondence. Do not add another family of cases while the existing constructors fail their law.
 
 ## What must survive composition
 
@@ -24,8 +46,6 @@ The output swap of `P` discharges the input swap of `s`. Hence `s(P(x,y)) = s(P(
 **Binding.** The [library](../essence/Essence/Observation/Library.lean) resolves primitive and derived uses by dialect and name in one immutable environment. A fresh definition preserves successful derivations. Duplicate names fail. The [query](../bridge/test_observation.py) also checks group specialization and keeps unresolved verifiers visible alongside proved equations.
 
 **Boundary.** Each definition uses one dataflow block in dependency order. The caller supplies a fixed interpretation, totality assumptions and any additional equations. Published symbols require a binding proof. Premise discharge and the schema requirements remain separate. The query grants no authority to reorder effects or register traits.
-
-For each admissible host `C`, compare `C[G]` with `C[use(derive(G))]` under the same bindings, environment and opaque oracle. Exact observations must agree up to renaming. Conservative summaries must cover every possible visible effect, alias and dependency. Missing evidence cannot justify purity, deletion, an empty edge set or an interface capability. Preserve the obligation and its source. A summary that loses known facts fails this test even if the formula is exact.
 
 **Abstraction boundary.** Require a matching derived declaration, legal segments and separate private names. The caller and definition share external assignments and agree on every group’s ordered types. Under one oracle, a host accepts for some witness exactly when both sides accept for a compatible pair. It rejects for all witnesses exactly when every pair rejects on at least one side.
 
@@ -103,7 +123,7 @@ At the outer block, keep delegated bindings and CFG forwarding. Check placement,
 
 ## Mechanism coverage and reuse
 
-Target modules are under [Essence](../essence/Essence/). Reference names are under `mlir-essence/Essence` at `9927a7c5b1b1661d2a4471e53bed34cce7f8f0b3`. Reuse mechanisms within the existing kernel.
+Target modules are under [Essence](../essence/Essence/). In `mlir-essence/Essence` (reviewed at `9927a7c`), `Residual` shows how to defer a decision until bindings and an oracle are supplied. Reuse that principle. `Definition.boundaryPorts` assumes fixed single ports and `useVerdict` rechecks the definition. Neither provides the independent grouped reuse required here.
 
 | Official mechanism | Target evidence and gap | Reference to absorb |
 |---|---|---|
@@ -128,6 +148,7 @@ Close each row when its law holds for arbitrary inputs in scope, the implementat
 
 **Evidence boundary.** Follow [upstream MLIR][mlir] for design and mechanisms. Installed TableGen files and bindings can differ. File inventories alone cannot establish semantic coverage. A declaration using covered mechanisms should need no kernel change. Keep [kernel proofs](THEOREMS.md), import fidelity and upstream differential checks separate. Scope questions about meta-language execution, pass orchestration, exchange formats and boundary dialects remain open.
 
+[parent]: https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/IR/OpDefinition.h
 [mlir]: https://github.com/llvm/llvm-project/tree/main/mlir
 [ods]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/DefiningDialects/Operations.md
 [ir]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/LangRef.md

@@ -22,18 +22,34 @@ K_G(Γ,I,b,w) ⇔ ∃ h. wiring_G(Γ,b,h,w) ∧ ⋀ᵢ Kᵢ(Γᵢ,I,σᵢ(b,h,w)
 
 Each `σᵢ` selects actual bindings and observations. `Γᵢ` accounts for local scope. Wiring includes observation rules such as routing a complete exit tuple or combining effects on shared resources. The result has the same form as a declaration. Functions and modules also bind callable signatures, symbols and visibility. [Mechanism families][families] organize projections of a contract. [Derived facts][facts] confer no native registration.
 
-**One contract supports different questions.**
+## Closure under reuse
 
-| Question | Judgment |
+Fix the public questions and the allowed ways to build a context `C[·]` before choosing the export `E(G)`. A context has a hole with a matching boundary. Include contexts where filling the hole fails. Requiring success on both sides would hide lost restrictions.
+
+For a transparent definition, reuse must commute with expansion. Fix the caller's bindings, environment, symbol interpretation and oracle. Compare the **joint** sets of accepted assignments `A` and possible assignments `P` (those not rejected), up to fresh private names.
+
+```text
+D(C[use(E(G))]) = D(C[G])       for D ∈ {A, P} on exact observations
+```
+
+Each use gives private bindings fresh names. Share one witness across all reads of a binding and one interpretation across uses of a symbol. Hide only private choices. For example, `∃ parent. parent = P` would erase the requirement on the actual parent.
+
+Discharge a requirement inside the definition only if its evidence survives reuse. Otherwise substitute actual bindings into the requirement and check it in the caller's environment. Calls that retain a separate scope follow their declared call contract. Moving the body needs an additional proof about the destination.
+
+| Public question | Required evidence |
 |---|---|
-| Can I build or connect it? | Join the requirements with the proposed wiring. Exhibit a legal witness. For automatic construction, supply a method using only information available at the choice point. |
-| What follows? | A public claim must hold for every admitted interpretation and compatible assignment. To prove determination, take two uses agreeing on the known fields and show the requested fields agree. Establish feasibility separately. |
-| Can I reuse it? | Substitute the contract into the next graph. Exact observations must agree with expansion in every admitted context. Bounds must remain sound and retain the precision promised to callers. |
-| Can I transform it? | Relate the two boundaries, transport the required witnesses and preserve the caller's observations. Equivalence requires both directions. The transformation determines the obligations below. |
+| Can I build or connect it? | Exhibit a joint assignment. A builder may use only information available when it commits. |
+| What can I conclude? | Prove the claim for every admitted model. Retain its premises. For a conservative bound, prove coverage and state which distinctions it preserves. |
+| Can I reuse it? | Derive the next contract from the exported one and actual bindings. Keep unresolved obligations with their sources and dependencies. |
+| Can I transform it? | Prove the required direction of preservation under the boundary map. Physical expansion also needs hygienic wiring. |
 
-**Sufficiency.** If two definitions export the same summary but an admitted caller distinguishes them, no algorithm reading only that summary can answer the caller exactly. The [composition audit](MODEL_AUDIT.md#what-must-survive-composition) exhibits this loss. Retain joint requirements and the premises of public laws. Derive consequences on demand where enumerating them would lose information.
+**Sufficiency test.** If equal exports give different exact answers in one allowed context, the export has lost information. If the answers agree semantically but search stalls, improve the proof procedure. A wider effect bound needs a separate precision check. The [audit](MODEL_AUDIT.md#closure-review) distinguishes these cases.
 
-**Deriving laws from wiring.** Suppose the observations are total functions in a fixed interpretation. Give each primitive output a symbol applied to the input tuple. Substitute along SSA definitions to obtain a [tuple of terms](../essence/Essence/Observation/Contract.lean) over public inputs. To reuse it, substitute the caller's terms for those inputs. This preserves shared symbols and removes private SSA names.
+**Proof strategy.** Prove identity and a lifting law for each context constructor. The conclusion must have the same form as the premise so that induction covers arbitrary nesting. Recheck the law when adding an observation. A principal contract represents this observable meaning. Different formulas and proof terms may represent the same contract.
+
+### Deriving laws from wiring
+
+Suppose the observations are total functions in a fixed interpretation. Give each primitive output a symbol applied to the input tuple. Substitute along SSA definitions to obtain a [tuple of terms](../essence/Essence/Observation/Contract.lean) over public inputs. To reuse it, substitute the caller's terms for those inputs. This preserves shared symbols and removes private SSA names.
 
 Given input wiring `σ`, infer output correspondences `(i,j)` by proving `tᵢ(σ x) = tⱼ(x)`. Without additional equations, distinct terms are separated by interpreting constructors as themselves. With [local equations](../essence/Essence/Observation/Laws.lean), a successful proof holds in every interpretation satisfying them. Bounded search may leave valid equations open.
 
