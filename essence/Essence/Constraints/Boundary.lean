@@ -54,6 +54,20 @@ def Formula.ExtEquiv (ext : ExtVars) (Φ₁ Φ₂ : Formula) : Prop :=
   (∀ 𝒪 ρ_ext, Φ₁.ExistsAccepts ext 𝒪 ρ_ext ↔ Φ₂.ExistsAccepts ext 𝒪 ρ_ext) ∧
   (∀ 𝒪 ρ_ext, Φ₁.AllReject ext 𝒪 ρ_ext ↔ Φ₂.AllReject ext 𝒪 ρ_ext)
 
+/-- Add only constraints absent from the existing conjunction. -/
+def dedupAdd (existing extra : List Constraint) : List Constraint :=
+  extra.filter fun c => !existing.contains c
+
+theorem satCore_dedupAdd (ρ : Env) (cs extra : List Constraint) :
+    satCore ρ (cs ++ dedupAdd cs extra) ↔ satCore ρ cs ∧ satCore ρ extra := by
+  simp [satCore, dedupAdd]
+  grind
+
+theorem dedupAdd_twice (cs extra : List Constraint) :
+    dedupAdd (cs ++ dedupAdd cs extra) extra = [] := by
+  simp [dedupAdd, List.filter_eq_nil_iff]
+  grind
+
 /-- All variables read by a formula, including the arguments supplied to hooks. -/
 def Formula.support (f : Formula) : ExtVars :=
   ⟨f.core.flatMap Constraint.tVars ++ f.opaques.flatMap (·.termDeps),

@@ -1,6 +1,7 @@
 import Lean.Data.Json
 import Essence.Constraints.Fields
 import Essence.Constraints.Arity
+import Essence.Constraints.Ports
 import Essence.Unify.Canonical
 
 /-! Read declarations against the schema's ordered slots. Encoding a derived
@@ -86,6 +87,6 @@ def readSchemaCore (decode : Json → Except String TermConstraint)
   let f := counts.foldl (fun (f : Formula) (n, xs) =>
     let core := Selection.atLeast (sigVars ++ f.support.iVars) n xs
     f.append ⟨core, []⟩) schema.formula
-  return { schema with formula := f }
+  return { schema with formula := f }.withPortLaws
 
 end Essence.JsonCodec

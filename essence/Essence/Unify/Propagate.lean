@@ -530,9 +530,6 @@ theorem satTermCListOf_getElem? (ρ : Env) (ts : List Term) (tc : TermConstraint
       | zero => simp at hget; subst hget; exact hlist.1
       | succ k => simp at hget; exact ih k hlist.2 hget
 
-def dedupAdd (existing extra : List Constraint) : List Constraint :=
-  extra.filter fun c => !existing.contains c
-
 def propTermSatOne : Constraint → List Constraint
   | .termSat _ tc => implicationsOfTermC tc
   | _ => []

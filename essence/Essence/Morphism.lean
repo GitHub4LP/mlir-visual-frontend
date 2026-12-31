@@ -1,4 +1,5 @@
 import Essence.Morphism.Core
+import Essence.Morphism.Signature
 import Essence.Morphism.DRR
 import Essence.Morphism.Rewrite
 import Essence.Morphism.Abstraction
@@ -151,6 +152,7 @@ theorem checkGraphMorphism_compose (a b : GraphMorphism)
 #print axioms BoundaryContract.projectPrivate_entails
 #print axioms checkGraphMorphism_core_sound
 #print axioms checkGraphMorphism_transfers
+#print axioms checkGraphMorphism_signature
 #print axioms checkGraphMorphism_compose
 #print axioms checkGraphMorphism_sound
 #print axioms checkGraphMorphism_tau

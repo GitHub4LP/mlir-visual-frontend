@@ -1188,6 +1188,7 @@ def checkGraphMorphism (gm : GraphMorphism) : GraphMorphismReport :=
         { dimension := "constraints", message := "no target model for a retained boundary assignment" } :: tcViols
       else tcViols
     let viols : List RefinementViolation :=
+      checkSlotGroups dL.schema.fixedGroups dR.schema.fixedGroups "property/region/successor" ++
       (if opLenOk then [] else [{ dimension := "boundary", message := "operandArities length mismatch with LHS" }]) ++
       (if opSumOk then [] else [{ dimension := "boundary", message := "linked and created operand counts mismatch RHS" }]) ++
       (if resLenOk then [] else [{ dimension := "boundary", message := "resultArities length mismatch with LHS" }]) ++

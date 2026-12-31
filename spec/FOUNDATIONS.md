@@ -41,6 +41,8 @@ Given input wiring `σ`, infer output correspondences `(i,j)` by proving `tᵢ(�
 
 ## How official mechanisms enter the model
 
+A [slot](../essence/Essence/Constraints/Ports.lean) denotes an ordered range. For a mandatory singleton with scalar view `v`, the range is `[v]`. Legal wiring implies this equation. The declaration reader applies `OpSchema.withPortLaws` automatically. Use the same constructor on raw Lean schemas.
+
 A [selection](../essence/Essence/Constraints/Selection.lean) pairs each actual binding `t` with a guarded [projection](../essence/Essence/Constraints/Projection.lean) `π`. A variadic port contributes every member. Let `B` collect these pairs.
 
 ```text
@@ -123,6 +125,8 @@ U = V  ⇔  ∀ k, Fₖ(U) ⊆ U
 `V` is the least set closed under every `Fₖ`, so `U ⊆ V`. Closure of `U` gives the reverse inclusion.
 
 ## How guarantees induce replacement rules
+
+A [signature](../essence/Essence/Constraints/Signature.lean) is an ordered product of slots. Keep each role, its options and the grouping of term and range observations. With this layout fixed, equal flat assignments recover equal values in every slot. Internal names may change. Property keys participate in lookup. A [port map][tau] changes the SSA correspondence and [preserves the other slots](../essence/Essence/Morphism/Signature.lean).
 
 For a [positional map](../essence/Essence/Observation/Rewire.lean) `(σ,ρ)` selecting source inputs and outputs for a target, require a common target assignment at those positions and prove `target(x ∘ σ) = source(x) ∘ ρ` under the declared premises. The assignment must transfer acceptance forward and rejection backward across opaque interpretations. The two obligations compose under the same maps. They cover the chosen types and observations only.
 
@@ -209,7 +213,7 @@ A new observation can be derived from existing information if it agrees on all c
 [tau]: ../essence/Essence/Tau.lean#L124-L134
 [adapt]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/DialectConversion.md#type-converter
 [policy]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/DialectConversion.md#modes-of-conversion
-[transfer]: ../essence/Essence/Contract.lean#L10-L28
+[transfer]: ../essence/Essence/Constraints/Transfer.lean
 [assoc]: ../essence/Essence/Tau.lean#L477-L482
-[morph]: ../essence/Essence/Morphism/Core.lean#L1238-L1244
+[morph]: ../essence/Essence/Morphism/Core.lean
 [driver]: ../essence/Essence/Morphism/Convert.lean#L1547-L1556

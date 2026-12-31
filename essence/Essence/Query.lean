@@ -2,6 +2,7 @@ import Essence.Term
 import Essence.IR
 import Essence.Unify
 import Essence.Contract
+import Essence.Constraints.Signature
 
 /-!
 # Schema refinement and port connectability
@@ -1446,6 +1447,18 @@ structure RefinementReport where
   violations : List RefinementViolation
   deriving DecidableEq, Repr
 
+def checkSlotGroups (xs ys : List SlotGroup.Bindings) (part : String) :
+    List RefinementViolation :=
+  let a := xs.map SlotGroup.shape
+  let b := ys.map SlotGroup.shape
+  if a = b then [] else
+    let i := (a.zip b).findIdx fun (x, y) => x != y
+    [⟨"slots", s!"{part} mismatch at position {i} (role, options or grouping)"⟩]
+
+theorem checkSlotGroups_nil_iff (xs ys : List SlotGroup.Bindings) (part : String) :
+    checkSlotGroups xs ys part = [] ↔ xs.map SlotGroup.shape = ys.map SlotGroup.shape := by
+  simp [checkSlotGroups]
+
 private def checkCond (cond : Bool) (dim msg : String) : List RefinementViolation :=
   if cond then [{ dimension := dim, message := msg }] else []
 
@@ -1884,9 +1897,6 @@ def checkSchemaRefinement (user derived : OpSchema) : RefinementReport :=
   let opPairs := user.operands.zip derived.operands
   let resPairs := user.results.zip derived.results
   let allPairs := opPairs ++ resPairs
-  let varViols := allPairs.filterMap fun (us, ds) =>
-    if us.variadicity == ds.variadicity then none
-    else some { dimension := "slots", message := s!"port '{us.name}' variadicity mismatch" }
   let dExtVars := derived.operands.filterMap (·.elemVar?) ++ derived.results.filterMap (·.elemVar?)
   let domPairs := allPairs.filterMap fun (us, ds) =>
     match us.elemVar?, ds.elemVar? with
@@ -1912,14 +1922,8 @@ def checkSchemaRefinement (user derived : OpSchema) : RefinementReport :=
       | _, _ => none
   let relViols := checkCrossPortEqs user.formula.core derived.formula.core mappedVars
   let structureViols :=
-    checkCond (user.operands.length != derived.operands.length)
-      "slots" s!"operand count mismatch: user={user.operands.length} derived={derived.operands.length}" ++
-    checkCond (user.results.length != derived.results.length)
-      "slots" s!"result count mismatch: user={user.results.length} derived={derived.results.length}" ++
-    checkCond (user.regions.length != derived.regions.length)
-      "slots" s!"region count mismatch: user={user.regions.length} derived={derived.regions.length}" ++
-    checkCond (user.successors.length != derived.successors.length)
-      "slots" s!"successor count mismatch: user={user.successors.length} derived={derived.successors.length}" ++
+    checkSlotGroups user.portGroups derived.portGroups "operand/result" ++
+    checkSlotGroups user.fixedGroups derived.fixedGroups "property/region/successor" ++
     checkCond (user.mechanisms.placement.isolatedFromAbove && !derived.mechanisms.placement.isolatedFromAbove)
       "placement" "user claims IsolatedFromAbove but composite has free SSA captures" ++
     (checkCond (!missingSyms.isEmpty)
@@ -1940,8 +1944,8 @@ def checkSchemaRefinement (user derived : OpSchema) : RefinementReport :=
       "algebraic" "user claims SameOperandsAndResultType but derived ports are not unified" ++
     checkCond (!badInfer.isEmpty)
       "algebraic" "user claims non-inferable result slot(s)" ++
-    (varViols ++ checkCond (!user.validElements || !derived.validElements)
-      "alias" "inconsistent element and slot bindings")
+    checkCond (!user.validElements || !derived.validElements)
+      "alias" "inconsistent element and slot bindings"
   let residual := checkCond (!coreOK || constraintVerdict == .reject) "constraints"
     (if constraintVerdict == .reject then "a source model has no target model with the same boundary"
      else "unproved obligations in the complete boundary contract")
@@ -2185,6 +2189,21 @@ theorem checkSchemaRefinement_verdict_accept_sound (user derived : OpSchema)
   simp only [checkSchemaRefinement, schemaVerdict_accept_iff] at h ⊢
   exact ⟨h.2.1, BoundaryContract.check_accept _ _ h.2.2⟩
 
+theorem checkSchemaRefinement_layout (user derived : OpSchema)
+    (h : (checkSchemaRefinement user derived).refines = true) :
+    user.portGroups.map SlotGroup.shape = derived.portGroups.map SlotGroup.shape ∧
+    user.fixedGroups.map SlotGroup.shape = derived.fixedGroups.map SlotGroup.shape := by
+  simp only [checkSchemaRefinement, List.isEmpty_iff, List.append_eq_nil_iff,
+    checkSlotGroups_nil_iff, and_assoc] at h
+  exact ⟨h.1, h.2.1⟩
+
+theorem checkSchemaRefinement_signature (user derived : OpSchema)
+    (h : (checkSchemaRefinement user derived).verdict = .accept) :
+    user.SignatureRefines derived := by
+  obtain ⟨ok, law⟩ := checkSchemaRefinement_verdict_accept_sound _ _ h
+  obtain ⟨ports, fixed⟩ := checkSchemaRefinement_layout _ _ ok
+  exact OpSchema.signatureRefines_of_entails ports fixed (checkSchemaRefinement_symbols _ _ ok) law
+
 theorem checkSchemaRefinement_verdict_reject_iff (user derived : OpSchema) :
     let r := checkSchemaRefinement user derived
     r.verdict = .reject ↔ r.structureRefines = false ∨ r.constraintVerdict = .reject := by
@@ -2405,6 +2424,7 @@ theorem checkPortConnectable_single_to_range_unsat_sound (srcSchema dstSchema : 
 #print axioms BoundaryContract.check_accept
 #print axioms BoundaryContract.check_reject
 #print axioms checkSchemaRefinement_core_sound
+#print axioms checkSchemaRefinement_signature
 #print axioms checkSchemaRefinement_verdict_accept_sound
 #print axioms checkSchemaRefinement_verdict_reject_iff
 #print axioms checkPortConnectable_verdict_reject_iff

@@ -98,6 +98,8 @@ The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind t
 | 31c | `BoundaryContract.fillGroups_entails` | Structural Helper | Constructing a private range from its length and ordered terms preserves all original obligations, including repeated reads and opaque dependencies. |
 | 31d | `Formula.Transfers.comp` / `Formula.Transfers.restrict` / `BoundaryContract.entails_iff_transfers` | Core Metatheorem | Transfers compose through one shared assignment and specialize to families of oracle interpretations. Equality of observations recovers ordinary implication. |
 | 31e | `BoundaryContract.projectPrivate_entails` | Structural Helper | Eliminated private terms and groups can be reconstructed from the remaining assignment. |
+| 31f | `PortSlot.laws_iff` / `laws_of_binding` / `OpSchema.withPortLaws_iff` / `withPortLaws_idem` | Core Metatheorem | Declaration elaboration enforces singleton size and agreement of scalar and range views. Legal wiring entails these equations. Repeating elaboration preserves the schema. |
+| 31g | `SlotGroup.decode` / `checkSchemaRefinement_signature` / `SignatureRefines.trans` | Core Metatheorem | One witness preserves the ordered slot observations and retained signatures through successive refinements. |
 | 32 | `checkPortConnectable_verdict_reject_iff` / `checkPortConnectable_verdict_accept_no_opaques` | Core Metatheorem | Rejection rules out compatibility. Acceptance leaves no opaque predicates. |
 | 32a | `canonicalize_modelVerdict_accept` / `checkPortConnectable_accept_model` | Core Metatheorem | An accepted model check supplies a model of the original formula for every oracle. This includes both schemas and their wire for a connection. |
 | 32b | `incompatibleResidues_sound` | Core Metatheorem | Inconsistent integer residues rule out a model of the equality. |
@@ -162,6 +164,7 @@ The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind t
 | 64 | `graphMorphism_id_reduces_to_rewrite` | Core Metatheorem | `GraphMorphism` with `τ = id` reduces exactly to `GraphRewrite`. |
 | 65 | `checkGraphMorphism_sound` / `checkGraphMorphism_tau` | Core Metatheorem | Validity implies WF and isolation preservation, plus purity preservation without effect or speculation relaxations. Non-identity mappings account for all ports and declare each creation once. |
 | 65a | `checkGraphMorphism_core_sound` / `checkGraphMorphism_transfers` / `checkGraphMorphism_compose` | Core Metatheorem | Valid rules transfer core models on the retained boundary. Accepted rules transfer both formula decisions for every oracle and compose at the same intermediate graph and derivation depth. |
+| 65b | `checkGraphMorphism_signature` | Core Metatheorem | The witness for the retained ports also preserves every property, region and successor group. |
 | 66 | `checkGraphMorphism_effects_sound` | Core Metatheorem | Valid `GraphMorphism` prevents introducing unauthorized escaping/unknown effects. |
 | 67 | `checkGraphMorphism_targetDomains_sound` | Core Metatheorem | Valid `GraphMorphism` guarantees RHS ports lie semantically inside declared target domains in every model. |
 | 68 | `applyGraphRewrite_sound` | Driver Guard Theorem | Successful splicing requires a valid rule, WF and consistent instance checks. The original host bounds the new effects, speculation and aliases. |
