@@ -1,7 +1,7 @@
 module
 
 public import Essence.Term
-public import Essence.Verdict
+public import Essence.Scope
 
 public section
 
@@ -122,25 +122,41 @@ theorem OpInterfaces.register_other (reg : OpInterfaces) (d n id a b : String)
 structure UseEnvironment where
   interfaces : OpInterfaces := .empty
   layouts : List (List String × DataLayoutSpec) := []
+  scope : UseScope := {}
+  closed : Bool := false
   deriving Repr
+
+def UseEnvironment.enter (env : UseEnvironment) (s : UseScope) :=
+  { env with scope := env.scope.enter s }
 
 inductive EnvironmentUse where
   | interface (dialect name id : String) (method : Option String)
   | layout (expected : DataLayoutEntry) (scopes : List (Option String))
+  | owner (source : String) (test : PathTest String) (inside : List String)
   deriving DecidableEq, Repr
 
 namespace EnvironmentUse
 
-def under (scope : Option String) : EnvironmentUse → EnvironmentUse
-  | .layout e path => .layout e (scope :: path)
+/-- Preserve the free part of a requirement across a lexical boundary. -/
+def under (s : UseScope) : EnvironmentUse → EnvironmentUse
+  | .layout e path => .layout e (s.layouts ++ path)
+  | .owner src q path => .owner src q (path ++ s.owners)
   | q => q
+
+@[simp] theorem under_empty (q : EnvironmentUse) : q.under {} = q := by
+  cases q <;> simp [under]
+
+theorem under_enter (q : EnvironmentUse) (s t : UseScope) :
+    (q.under t).under s = q.under (s.enter t) := by
+  cases q <;> simp [under, UseScope.enter]
 
 /-- A missing scope key cannot select the ambient layout. Conflicting
     evidence never depends on registration or entry order. -/
 def resolve (env : UseEnvironment) : EnvironmentUse → Verdict
   | .interface d n id m => env.interfaces.resolve d n id m
+  | .owner _ q path => q.check (path ++ env.scope.owners) env.closed
   | .layout e path =>
-    match path.mapM id with
+    match (env.scope.layouts ++ path).mapM id with
     | none => .unknown
     | some keys =>
       let specs := env.layouts.filterMap fun (k, s) => if k == keys then some s else none
@@ -153,43 +169,115 @@ def resolve (env : UseEnvironment) : EnvironmentUse → Verdict
 
 theorem unresolved_scope (env : UseEnvironment) (e : DataLayoutEntry) (path : List (Option String)) :
     resolve env (.layout e (none :: path)) = .unknown := by
-  rfl
+  simp [resolve, List.mapM_append]
 
-end EnvironmentUse
+theorem resolve_under (env : UseEnvironment) (s : UseScope) (q : EnvironmentUse) :
+    (q.under s).resolve env = q.resolve (env.enter s) := by
+  cases q <;> simp [under, resolve, UseEnvironment.enter, UseScope.enter]
 
-def UseEnvironment.check (env : UseEnvironment) (uses : List EnvironmentUse) :=
-  Verdict.all (uses.map (EnvironmentUse.resolve env))
+/-- Discharge only answers forced by the bound prefix, even in an empty
+    external environment. Preserve all other queries for the caller. -/
+def bind (s : UseScope) (q : EnvironmentUse) : Option EnvironmentUse :=
+  let r := q.under s
+  if r.resolve {} == .accept then none else some r
 
-/-- Missing evidence cannot refute a lookup. -/
-@[simp] theorem UseEnvironment.empty_not_rejected (qs : List EnvironmentUse) :
-    ({} : UseEnvironment).check qs ≠ .reject := by
-  simp only [ne_eq, check, Verdict.all_reject_iff, List.mem_map]
-  rintro ⟨_, ⟨q, _, rfl⟩, he⟩
+theorem stable {q : EnvironmentUse} (ok : q.resolve {} = .accept) (env : UseEnvironment) :
+    q.resolve env = .accept := by
   cases q with
   | interface => contradiction
   | layout e path =>
-    simp only [EnvironmentUse.resolve] at he
-    split at he <;> contradiction
+    simp only [resolve] at ok
+    split at ok <;> contradiction
+  | owner src test path =>
+    simp [resolve, PathTest.accept_iff] at ok ⊢
+    exact fun tail _ => ok _
 
-/-- A local replacement may discharge dependencies but cannot acquire any.
-    Every common environment preserves both decided directions. -/
+theorem resolve_bind (env : UseEnvironment) (s : UseScope) (q : EnvironmentUse) :
+    ((q.bind s).map (resolve env)).getD .accept = q.resolve (env.enter s) := by
+  unfold bind
+  simp only [← resolve_under]
+  split
+  · rename_i h
+    exact (stable (eq_of_beq h) env).symm
+  · rfl
+
+end EnvironmentUse
+
+def EnvironmentUse.headDomain (env : UseEnvironment) : EnvironmentUse → Option (List String)
+  | .owner _ test path => test.headDomain (path ++ env.scope.owners)
+  | _ => none
+
+def UseEnvironment.consistent (env : UseEnvironment) (uses : List EnvironmentUse) : Bool :=
+  PathTest.compatible (uses.filterMap (EnvironmentUse.headDomain env))
+
+/-- Keep a single host for every obligation. -/
+def UseEnvironment.check (env : UseEnvironment) (uses : List EnvironmentUse) : Verdict :=
+  if env.consistent uses then Verdict.all (uses.map (EnvironmentUse.resolve env)) else .reject
+
+theorem UseEnvironment.consistent_iff (e : UseEnvironment) (qs : List EnvironmentUse) :
+    e.consistent qs = true ↔
+      ∃ a, ∀ q ∈ qs, ∀ d, q.headDomain e = some d → a ∈ d := by
+  rw [consistent, PathTest.compatible_iff]
+  apply exists_congr
+  intro a
+  simp only [List.mem_filterMap]
+  grind
+
+theorem UseEnvironment.check_accept_iff (e : UseEnvironment) (qs : List EnvironmentUse) :
+    e.check qs = .accept ↔ ∀ q ∈ qs, q.resolve e = .accept := by
+  have possible (h : ∀ q ∈ qs, q.resolve e = .accept) : e.consistent qs = true := by
+    apply (e.consistent_iff qs).mpr
+    refine ⟨default, fun q hq d hd => ?_⟩
+    have ok := h q hq
+    cases q with
+    | owner src test path =>
+      simp only [EnvironmentUse.resolve, PathTest.accept_iff] at ok
+      exact test.head_mem _ (ok [] (by simp)) hd
+    | _ => contradiction
+  unfold check
+  split
+  · simp [Verdict.all_accept_iff]
+  · exact iff_of_false (by decide) (mt possible (by assumption))
+
+theorem UseEnvironment.check_ne_reject_iff (e : UseEnvironment) (qs : List EnvironmentUse) :
+    e.check qs ≠ .reject ↔
+      e.consistent qs = true ∧ ∀ q ∈ qs, q.resolve e ≠ .reject := by
+  unfold check
+  split <;> simp_all [Verdict.all_reject_iff]
+
+theorem UseEnvironment.check_under (e : UseEnvironment) (s : UseScope) (qs : List EnvironmentUse) :
+    e.check (qs.map (EnvironmentUse.under s)) = (e.enter s).check qs := by
+  have eq : (EnvironmentUse.headDomain e) ∘ (EnvironmentUse.under s) =
+      EnvironmentUse.headDomain (e.enter s) := by
+    funext q
+    cases q <;> simp [EnvironmentUse.headDomain, EnvironmentUse.under, enter, UseScope.enter]
+  simp [check, consistent, List.filterMap_map, eq, Function.comp_def, EnvironmentUse.resolve_under]
+  rfl
+
+/-- Removing requirements preserves both decided directions. -/
 theorem UseEnvironment.check_mono {xs ys : List EnvironmentUse} (sub : ys ⊆ xs) :
     Verdict.Refines3 (fun e : UseEnvironment => e.check ys) (fun e => e.check xs) := by
   constructor
   · intro e h
-    simp only [check, Verdict.all_accept_iff] at h ⊢
-    exact fun v hv => h v (List.map_subset _ sub hv)
-  · intro e h
-    simp only [check, Verdict.all_reject_iff] at h ⊢
-    obtain ⟨v, hv, rfl⟩ := h
-    exact ⟨_, List.map_subset _ sub hv, rfl⟩
+    simp only [check_accept_iff] at h ⊢
+    exact fun _ hq => h _ (sub hq)
+  · intro e
+    apply Classical.byContradiction
+    simp only [not_imp, check_ne_reject_iff, consistent_iff]
+    rintro ⟨bad, ⟨a, shared⟩, ok⟩
+    exact (e.check_ne_reject_iff ys).mpr
+      ⟨(e.consistent_iff ys).mpr ⟨a, fun _ hq => shared _ (sub hq)⟩, fun _ hq => ok _ (sub hq)⟩ bad
 
 #print axioms interfaceRegistry_register_preserves_other
 #print axioms dataLayout_valid_alignment_le
 #print axioms OpInterfaces.method_accept_iff
 #print axioms OpInterfaces.register_other
 #print axioms EnvironmentUse.unresolved_scope
-#print axioms UseEnvironment.empty_not_rejected
+#print axioms EnvironmentUse.resolve_bind
+#print axioms EnvironmentUse.under_enter
+#print axioms UseEnvironment.check_under
+#print axioms UseEnvironment.check_accept_iff
+#print axioms UseEnvironment.check_ne_reject_iff
 #print axioms UseEnvironment.check_mono
 
 end Essence

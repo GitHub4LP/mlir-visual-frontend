@@ -163,7 +163,7 @@ private theorem checked (c : CompositeDef) (strict : Bool) :
           c.delegation.errors = [] ∧ allNodes c := by
       simp only [diagnoseCompositeWF, diagnoseDefinitionWF, h, ite_true, diagRegionL1_empty _ _ dom,
         diagRegionStruct_iff,
-        List.append_eq_nil_iff, List.map_eq_nil_iff, List.map_map, Function.comp_def, term.1, symbols.1,
+        List.append_eq_nil_iff, List.map_eq_nil_iff, term.1, symbols.1,
         allNodes, activeTable, CompositeDef.environmentVerdict, UseEnvironment.check, wfGuard_empty,
         bne_iff_ne]
       grind
@@ -221,7 +221,7 @@ theorem WellPlaced.diagnose (wf : ctx.WellPlaced xs ys σ) (defs : SameDefinitio
     let report := diagnoseCompositeWF (redirectResults (ctx.plug ys) σ)
     report.wellFormed = true ∧ (strict = true → report.verdict = .accept) := by
   obtain ⟨structural, nodes, out, env, errors, pending⟩ := (checked _ strict).mp ⟨src, decided⟩
-  have he : (redirectResults (ctx.plug ys) σ).boundary.environment = (ctx.plug xs).boundary.environment := by
+  have he : (redirectResults (ctx.plug ys) σ).boundary.site = (ctx.plug xs).boundary.site := by
     cases σ <;> rfl
   have deps' := ctx.environment_mono xs ys deps
   have uses' := ctx.symbols_mono defs uses

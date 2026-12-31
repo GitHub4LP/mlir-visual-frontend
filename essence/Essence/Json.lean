@@ -764,6 +764,8 @@ instance : ToJson EnvironmentUse where
     | .interface d n id method => mkObj [("kind", toJson "interface"), ("dialect", toJson d),
         ("name", toJson n), ("id", toJson id), ("method", toJson method)]
     | .layout e path => mkObj [("kind", toJson "layout"), ("expected", toJson e), ("scopes", toJson path)]
+    | .owner src test path => mkObj [("kind", toJson "owner"), ("source", toJson src),
+        ("first", toJson test.first), ("allowed", toJson test.allowed), ("inside", toJson path)]
 
 instance : FromJson EnvironmentUse where
   fromJson? j := do
@@ -773,6 +775,9 @@ instance : FromJson EnvironmentUse where
       let n ← j.getObjValAs? String "name"
       return .interface d n (← j.getObjValAs? String "id") (← getOptOption j "method")
     | "layout" => return .layout (← j.getObjValAs? DataLayoutEntry "expected") (← getOpt j "scopes" [])
+    | "owner" =>
+      let test := PathTest.mk (← j.getObjValAs? Bool "first") (← j.getObjValAs? (List String) "allowed")
+      return .owner (← j.getObjValAs? String "source") test (← getOpt j "inside" [])
     | k => throw s!"Unknown environment dependency: {k}"
 
 private def checksJson (cs : List (EnvironmentUse × Verdict)) :=
@@ -882,7 +887,9 @@ instance : ToJson UseEnvironment where
         mkObj [("dialect", toJson d), ("name", toJson n), ("source", toJson src),
           ("id", toJson m.id), ("methods", toJson m.methods)]))
     , ("layouts", toJson (e.layouts.map fun (path, spec) =>
-        mkObj [("scopes", toJson path), ("entries", toJson spec.entries)])) ]
+        mkObj [("scopes", toJson path), ("entries", toJson spec.entries)]))
+    , ("owners", toJson e.scope.owners), ("ownersComplete", toJson e.closed)
+    , ("layoutScopes", toJson e.scope.layouts) ]
 
 instance : FromJson UseEnvironment where
   fromJson? j := do
@@ -894,7 +901,9 @@ instance : FromJson UseEnvironment where
       let keys ← getOpt x "scopes" ([] : List String)
       return (keys, DataLayoutSpec.mk (← x.getObjValAs? (List DataLayoutEntry) "entries"))) j "layouts"
     let schemas ← getOpt j "declarations" ([] : List OpSchema)
-    return schemas.foldl UseEnvironment.registerSchema ⟨⟨models⟩, layouts⟩
+    let scope : UseScope := ⟨← getOpt j "owners" [], ← getOpt j "layoutScopes" []⟩
+    return schemas.foldl UseEnvironment.registerSchema
+      ⟨⟨models⟩, layouts, scope, ← getOpt j "ownersComplete" false⟩
 
 private def hasMappingHook (s : OpSchema) :=
   s.formula.opaques.any (·.id.startsWith "ir.BranchOpInterface.getSuccessorOperands:")
@@ -1020,7 +1029,7 @@ instance : ToJson CompositeBoundary where
         | none => Json.null
         | some (vis, nm) => mkObj [("visibility", toJson vis), ("name", toJson nm)])
     , ("regionKind", toJson b.regionKind)
-    , ("enclosingOp", optJson b.enclosingOp?) ]
+    , ("enclosingOp", optJson b.enclosingOp?), ("bindsOwner", toJson b.bindsOwner) ]
 
 instance : FromJson CompositeBoundary where
   fromJson? j := do
@@ -1068,7 +1077,8 @@ instance : FromJson CompositeBoundary where
         isSymbolTable := ← getOpt j "isSymbolTable" false
         symbolDef?    := symbolDef?
         regionKind    := ← getOpt j "regionKind" RegionKind.ssaCFG
-        enclosingOp?  := ← getOptOption j "enclosingOp" }
+        enclosingOp?  := ← getOptOption j "enclosingOp"
+        bindsOwner    := ← getOpt j "bindsOwner" false }
 
 instance : ToJson CompositeDef where
   toJson c := mkObj
@@ -1182,7 +1192,8 @@ instance : ToJson GraphRewriteReport where
     , ("rhsWF", toJson r.rhsWF)
     , ("lhsUnsat", toJson r.lhsUnsat)
     , ("rhsUnsat", toJson r.rhsUnsat)
-    , ("refinement", toJson r.refinement) ]
+    , ("refinement", toJson r.refinement)
+    , ("sitePremises", toJson r.sitePremises) ]
 
 def inlineJson (j : Json) : Except String Json := do
   let host ← j.getObjValAs? CompositeDef "host"
@@ -1222,6 +1233,7 @@ instance : ToJson GraphMorphismReport where
     , ("constraintVerdict", toJson r.constraintVerdict)
     , ("unmatchedCalls", toJson r.unmatchedCalls)
     , ("canSpecialize", toJson r.canSpecialize)
+    , ("sitePremises", toJson r.sitePremises)
     , ("isIdentity", toJson r.isIdentity)
     , ("lhsWF", toJson r.lhsWF)
     , ("rhsWF", toJson r.rhsWF)

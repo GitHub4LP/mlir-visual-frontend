@@ -34,6 +34,8 @@ The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind t
 
 ---
 
+[Path tests](../essence/Essence/Scope.lean) characterize both decisions over all completions. [`UseEnvironment.completion_iff` and `check_bind`](../essence/Essence/Environment/Completion.lean) use a common suffix across all queries. `CompositeDef.environment_at_site` relates checking the original body to checking its free requirements. `sitePremises_sound` checks schema refinement with the listed assumptions added to the source.
+
 ## Proof-Depth Legend
 
 | Tag | Meaning |
@@ -95,8 +97,8 @@ The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind t
 | 25c | `checkSchemaRefinement_dependencies` | Core Metatheorem | Refinement introduces no new interface or layout requirement. |
 | 26 | `checkSchemaRefinement_iso_sound` | Core Metatheorem | Schema refinement `s₂ ⊑ s₁` preserves or strengthens `IsolatedFromAbove`. |
 | 27 | `checkSchemaRefinement_crossPortEq_sound` | Core Metatheorem | Every cross-port equality required by refined schema `s₂` holds in every model of `s₁`. |
-| 28 | `checkPortConnectable_unsat_sound` | Core Metatheorem | When the default connection query rejects two single ports, no model can connect them. |
-| 29 | `checkPortConnectable_single_to_range_unsat_sound` | Core Metatheorem | When the default query rejects a single-to-variadic connection, no model can connect them. |
+| 28 | `checkPortConnectable_unsat_sound` | Core Metatheorem | If the shared site permits the requirements, rejecting two single ports rules out a joint type witness. |
+| 29 | `checkPortConnectable_single_to_range_unsat_sound` | Core Metatheorem | With the site consistent, rejecting a single-to-range link rules out a joint type witness at the chosen position. |
 | 30 | `Formula.verdict_accept_iff` / `Formula.verdict_reject_iff` / `Formula.verdict_append` / `Formula.refines3_of_core_and_opaques` | Core Metatheorem | Exact three-valued `Formula.verdict` characterization and compositional `Verdict.Refines3` refinement from core entailment + opaque containment. |
 | 30a | `Formula.transfer_iff_calls` / `BoundaryContract.entails_iff_calls` | Core Metatheorem | Universal oracle transfer is equivalent to core implication and inclusion of actual requests under the same witness. |
 | 30b | `rangeTuples_sound` / `BoundaryContract.assumptions_iff` / `sameCall_sound` / `compare_open` | Core Metatheorem | Joint assumptions preserve assignments. Reconstructed ranges and proved equal arguments preserve calls. Adding unmatched requests as premises suffices for the proposed transfer. |
@@ -136,7 +138,7 @@ The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind t
 | 44 | `interfaceRegistry_register_preserves_other` | Structural Helper | Registering a new OpInterface contract does not disturb existing contracts. |
 | 45 | `dataLayout_valid_alignment_le` | Core Metatheorem | Valid `DataLayout` entry satisfies `abiAlign ≤ prefAlign`. |
 | 45a | `OpInterfaces.method_accept_iff` / `OpInterfaces.register_other` | Core Metatheorem | A method requires a nonempty deciding tier with unanimous evidence. Unrelated registrations cannot affect the lookup. |
-| 45b | `EnvironmentUse.unresolved_scope` / `UseEnvironment.empty_not_rejected` / `UseEnvironment.check_mono` | Core Metatheorem | Missing layout scopes stay unknown. An empty environment cannot refute a lookup. Removing requirements preserves acceptance forward and rejection backward. |
+| 45b | `EnvironmentUse.unresolved_scope` / `UseEnvironment.check_mono` | Core Metatheorem | Missing layout scopes stay unknown. Removing requirements preserves acceptance forward and rejection backward. |
 
 ---
 
@@ -254,7 +256,7 @@ The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind t
 | 106f.3 | `Inline.bindResults_normalized` | Core Metatheorem | Fresh, distinct results preserve final providers when a later binding reroutes an earlier one. |
 | 106f.4 | `Inline.Realizes.push` / `Inline.pull` / `Inline.Renaming.formula` | Core Metatheorem | Build private assignments in both directions. Renaming flat nodes preserves acceptance and rejection under the same opaque oracle. |
 | 106f.5 | `Inline.Splice.equiv` | Core Metatheorem | [Open links](../essence/Essence/Morphism/Frame.lean) and SSA groups share a reconstructed assignment. Under the [single-block premises](MODEL_AUDIT.md), expansion preserves both boundary judgments. |
-| 106f.6 | `Inline.checkTransfer_sound` / `Inline.trim_sound` | Driver Guard Theorem | Deleted returns forward the declared values and pass the exit checks. Checked transfers have empty effective effects, unconditional speculatability and no symbol or environment requirements. |
+| 106f.6 | `Inline.checkTransfer_sound` / `Inline.trim_sound` | Driver Guard Theorem | Deleted returns forward the declared values and pass the exit checks. Checked transfers have empty effective effects, unconditional speculatability and no symbol or explicit provider dependencies. Placement is checked before removal. |
 | 106f.7 | `Inline.checkExits_restore` / `Inline.cfgExits_equiv` | Core Metatheorem | A joint witness restores the removed exits for acceptance and non-rejection. Before branch insertion the retained formula agrees with the original at fixed boundary and exit types. |
 | 106f.8 | `Inline.splitCFG_connections` / `Inline.splitCFG_checks` / `Inline.splitCFG_forwarding` | Core Metatheorem | Splitting a multi-block SSA CFG without entry predecessors adds the return links to both escape and equality relations. At matching SSA types, pending checks keep both arguments under renaming. At a bound call the equations recover the original CFG and return equations. |
 | 106f.9 | `Inline.splitCFG_layout` / `Inline.CFGSplice.connections` / `.returns` / `.dominates` | Core Metatheorem | At a [separated insertion](MODEL_AUDIT.md), the suffix keeps its returns and the host gains exactly the fragment's successor facts, including unresolved checks. With fresh block IDs the call block dominates the body and continuation. |

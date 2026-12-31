@@ -803,8 +803,7 @@ private def spliceMatchedMorphism (cm : CertifiedMorphism) (valDom : ValueId →
   let rhs := gm.rhs.boundary
   let ops := rhs.operands.flatMap Prod.snd
   let res := rhs.results.flatMap Prod.snd
-  let body := rhsBlk.nodes.filter fun n =>
-    !n.schema.mechanisms.placement.returnLike && n.schema.fullName != "essence.type_pin"
+  let body := rhsBlk.patternNodes.filter fun n => n.schema.fullName != "essence.type_pin"
   let (before, vmap, after) ←
     if b.isIdentity lhs.operands.length lhs.results.length then do
       guard (ops.length == hOps.length && res.length == hRes.length)

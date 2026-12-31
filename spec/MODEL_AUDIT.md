@@ -9,7 +9,7 @@
 | Same task | Current evidence | Required construction |
 |---|---|---|
 | Apply an unfamiliar constraint to an ordered group | [Local predicates](../bridge/type_predicates.py) and [Lean selections](../essence/Essence/Json/Selection.lean) handle known reads and layouts. Some roles are guessed during import. | Obtain positions from a declared selector or instance query. Generate tests by projection and quantification. |
-| Reuse a definition in another scope | [Derivation](../essence/Essence/Unify/Canonical.lean) returns a schema and report. [Registration](../bridge/composite_lib.py) checks `wellFormed` and `unsat`, then `schema_map` exposes the schema. | Keep the caller-dependent requirements and their bindings. Decide them under the new owner. |
+| Reuse a definition in another scope | [Derivation](../essence/Essence/Unify/Canonical.lean) exports scoped requirements. [Registration](../bridge/composite_lib.py) still exposes the schema alone. | Recheck free requirements at the destination. Other unresolved formation evidence can still disappear. |
 | Infer a behavior through several uses | [Symbolic substitution](../essence/Essence/Observation/Wiring.lean) can distinguish wiring that the static relation forgets. [Summary](../essence/Essence/Observation/Summary.lean) excludes attached properties, regions and successors. | Instantiate conditional laws and static requirements with one substitution. Preserve common symbols and private choices. |
 | Derive observations from dependencies | A joint relation captures shared choices. A recursive equation alone can also admit unsupported facts. | State the selection rule. [Monotone feedback](DERIVATIONS.md#feedback) supports independent export given a least-closure interpretation. The MLIR instantiation is open. |
 
@@ -27,7 +27,7 @@ Using anonymous [graph constructors](../bridge/test_boundary.py), compare direct
 
 | Construction | Observed difference | Consequence |
 |---|---|---|
-| Under parent `P`, wrap either a unary declaration restricted to `P` or an unrestricted one. Keep the public name and wiring fixed. | Equal schemas. In `Q` the two bodies reject and accept respectively. The restricted wrapper checks as accepted, then inlining rejects. | The schema cannot decide transparent placement. Retain the [parent predicate][parent] for the destination. A retained owner has its own scope. |
+| [Place and reuse](../bridge/test_scope.py) a restricted declaration in different owners. | The former export lost the restriction. Now transparent uses recheck it and retained owners bind it. Pairwise feasible sites may have no common owner. | Use one shared path. Keep outer dependencies open. Physical expansion still needs destination checks. |
 | In a CFG, define a value in the entry block, branch to a self-loop with no exit and export the value. | [Output visibility](../essence/Essence/IR.lean) is unresolved. A caller exporting the result reports accepted WF without resolving it. | Separate local WF from certification of the definition. A pending obligation must survive reuse or block the stronger claim. |
 | Export one allocation twice. Drop both results in the caller. | Direct composition hides the allocation. [Effect export](../essence/Essence/IR.lean) widens it to a global target that remains visible after reuse. | Precision loss. No unsound omission follows from this observation. Exact escape reasoning needs the shared resource identity. |
 

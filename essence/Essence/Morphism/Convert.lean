@@ -663,11 +663,11 @@ private def certifyMorphisms (targetSpec : ConversionTargetSpec) (morphisms : Li
   morphisms.filterMap fun rawGm =>
     let gm := bindTargetTypeConverter targetSpec rawGm
     let report := checkGraphMorphism gm
-    if report.valid || report.canSpecialize then
+    if report.schedulable then
       let dL := deriveComposite gm.lhs gm.rounds
       let dR := deriveComposite gm.rhs gm.rounds
       some { verdict     := if report.valid then report.verdict else .unknown
-             requireModel := !report.valid
+             requireModel := report.canSpecialize
              instanceTypes := types
              gm          := gm
              effBoundary := gm.effectiveBoundary dL
@@ -1187,7 +1187,7 @@ def runDialectConversion (host : CompositeDef) (targetSpec : ConversionTargetSpe
     (maxSteps : Nat := 16) (types : List (ValueId × Term) := []) : DialectConversionReport :=
   let rejected := (morphisms.filter (fun gm =>
     let r := checkGraphMorphism (bindTargetTypeConverter targetSpec gm)
-    !(r.valid || r.canSpecialize))).map (·.name)
+    !r.schedulable)).map (·.name)
   let initWF    := diagnoseCompositeWF host
   if !initWF.wellFormed || !host.passesConstraints types then
     let initPair := targetForHost targetSpec host

@@ -1,3 +1,4 @@
+import Essence.Morphism.Renaming
 import Essence.Morphism.Exit
 
 /-! Specialize explicit property links before SSA renaming. The original

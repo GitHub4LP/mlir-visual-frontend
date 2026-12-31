@@ -23,6 +23,10 @@ Use `verdict` for decisions. In a connection query, `accept` certifies at least 
 
 For refinement, `constraintVerdict` reports boundary implication separately from structural checks. A checked source model with no matching target disproves implication. An incomplete proof can prevent generic scheduling while leaving the verdict `unknown`. Single-site and greedy rewrites check the actual host after substitution. An accepted path preserves boundary acceptance under the same external assignment and oracle. Signature requirements follow symbols across reordering and deletion. A pending lookup with a `scope` belongs to its original table.
 
+Set `environment.owners` from nearest to outermost. Set `ownersComplete` when the chain ends there. A boundary's `enclosingOp` comes before this chain. Set `bindsOwner` only when the definition retains that owner. Otherwise the caller must satisfy its placement requirements again. [Examples](bridge/test_scope.py) cover binding, relocation and joint checks.
+
+A failed generic rewrite can list `sitePremises`. Greedy rewriting and conversion may try the rule in a concrete host. Its path remains conditional.
+
 ## Symbolic observations
 
 Use `EssenceKernel.observe(declarations, graph, arguments, definitions=...)` or `essence_cli observe` to compare outputs after rewiring the inputs. Each declaration supplies a `schema` and an `actions` list. Listing a primitive assumes its observed results are total functions in the fixed environment. An empty list assumes no extra equations.

@@ -166,18 +166,28 @@ theorem environment_abstraction (c : CompositeDef) (rounds : Nat) (n : IRNode)
     (decl : n.schema = (deriveComposite c rounds).schema) (closed : n.regions = []) :
     n.environmentUses = c.environmentUses := by
   rw [IRNode.environmentUses, decl, closed]
-  simp [deriveComposite]
+  simp [OpSchema.requirements, PlacementMech.tests, deriveComposite]
 
 /-- The frame can contain arbitrary blocks and siblings. No check on the
     resulting host or assumption about its registrations is needed. -/
-theorem BlockContext.environment_mono (ctx : BlockContext) (lhs rhs : List IRNode)
+theorem BlockContext.body_requirements_mono (ctx : BlockContext) (lhs rhs : List IRNode)
     (localUses : rhs.flatMap IRNode.environmentUses ⊆ lhs.flatMap IRNode.environmentUses) :
-    (ctx.plug rhs).environmentUses ⊆ (ctx.plug lhs).environmentUses := by
-  simp only [CompositeDef.environmentUses, BlockContext.plug, List.flatMap_append,
+    (ctx.plug rhs).body.environmentUses ⊆ (ctx.plug lhs).body.environmentUses := by
+  simp only [IRRegion.environmentUses, BlockContext.plug, List.flatMap_append,
     List.flatMap_cons, List.flatMap_nil, List.append_nil]
   intro u hu
   simp only [List.mem_append] at hu ⊢
   grind
+
+theorem BlockContext.environment_mono (ctx : BlockContext) (lhs rhs : List IRNode)
+    (localUses : rhs.flatMap IRNode.environmentUses ⊆ lhs.flatMap IRNode.environmentUses) :
+    (ctx.plug rhs).environmentUses ⊆ (ctx.plug lhs).environmentUses := by
+  have h := ctx.body_requirements_mono lhs rhs localUses
+  change ctx.host.boundary.requirements _ ⊆ ctx.host.boundary.requirements _
+  unfold CompositeBoundary.requirements
+  split
+  · exact List.filterMap_subset _ h
+  · exact h
 
 /-- An accepted schema comparison suffices at every closed use site. -/
 theorem BlockContext.environment_refines (ctx : BlockContext) (p q : IRNode)
@@ -290,8 +300,9 @@ theorem dependencies (c : CompositeDef) :
     (redirectResults c σ).symbolRequirements = c.symbolRequirements := by
   have st : (redirectResults c σ).boundary.isSymbolTable = c.boundary.isSymbolTable := by cases σ <;> rfl
   constructor
-  · simp only [CompositeDef.environmentUses, body, substValsRegion, blocks, block, nodes,
+  · simp only [CompositeDef.environmentUses, IRRegion.environmentUses, body, substValsRegion, blocks, block, nodes,
       List.flatMap_map, nodeEnvironment]
+    cases σ <;> rfl
   · simp only [CompositeDef.symbolRequirements, st, body, symbols]
 
 end SSA

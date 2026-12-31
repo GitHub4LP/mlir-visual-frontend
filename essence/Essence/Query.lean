@@ -1840,8 +1840,8 @@ def checkSchemaRefinement (user derived : OpSchema) : RefinementReport :=
       "placement" "user claims IsolatedFromAbove but composite has free SSA captures" ++
     (checkCond (!missingSyms.isEmpty)
       "symbol" s!"user omits {missingSyms.length} unresolved symbol use(s)" ++
-     checkCond (!(derived.dependencies.all user.dependencies.contains))
-      "environment" "replacement introduces an interface or layout requirement") ++
+     checkCond (!(derived.requirements.all user.requirements.contains))
+      "environment" "replacement introduces a use-site requirement") ++
     checkCond (!effectSetSubsumes derived.mechanisms.effect.effects user.mechanisms.effect.effects)
       "effect" "user claims narrower memory effects than derived body" ++
     (checkCond (!specLe user.mechanisms.effect.speculatability derived.mechanisms.effect.speculatability)
@@ -1934,7 +1934,7 @@ theorem checkSchemaRefinement_symbols (user derived : OpSchema)
 
 theorem checkSchemaRefinement_dependencies (user derived : OpSchema)
     (h : (checkSchemaRefinement user derived).refines = true) :
-    derived.dependencies ⊆ user.dependencies := by
+    derived.requirements ⊆ user.requirements := by
   simp only [checkSchemaRefinement, List.isEmpty_iff, List.append_eq_nil_iff,
     checkCond_eq_nil_iff, Bool.not_eq_false'] at h
   have sub := h.1.1.1.1.1.1.1.1.1.2.2
@@ -2200,7 +2200,7 @@ def Connection.check (p : Connection) (rounds : Nat) (env : UseEnvironment)
 def checkPortConnectable (src : OpSchema) (i : Nat) (dst : OpSchema) (j : Nat)
     (rounds : Nat := 8) (env : UseEnvironment := {}) : ConnectabilityReport :=
   match connection? src i dst j with
-  | some p => p.check rounds env (src.dependencies ++ dst.dependencies)
+  | some p => p.check rounds env (src.requirements ++ dst.requirements)
       (!src.mechanisms.symbol.symbolUses.isEmpty || !dst.mechanisms.symbol.symbolUses.isEmpty)
   | none => { connectable := false, verdict := .reject, mergedDomain := .any, hasOpaques := false }
 
@@ -2240,27 +2240,27 @@ theorem checkPortConnectable_accept_model (src dst : OpSchema) (i j rounds : Nat
 /-- Every requirement on either side was discharged by the same environment. -/
 theorem checkPortConnectable_environment (src dst : OpSchema) (i j rounds : Nat) (env : UseEnvironment)
     (h : (checkPortConnectable src i dst j rounds env).verdict = .accept) :
-    ∀ q ∈ src.dependencies ++ dst.dependencies, q.resolve env = .accept := by
+    ∀ q ∈ src.requirements ++ dst.requirements, q.resolve env = .accept := by
   unfold checkPortConnectable at h
   split at h <;> try contradiction
-  simp only [Connection.check, Verdict.and_accept_iff, UseEnvironment.check, Verdict.all_accept_iff] at h
-  exact fun q hq => h.2.1 _ (List.mem_map_of_mem hq)
+  simp only [Connection.check, Verdict.and_accept_iff, UseEnvironment.check_accept_iff] at h
+  exact h.2.1
 
-/-- Soundness of `checkPortConnectable` (0 false rejections, single↔single):
-    Whenever `checkPortConnectable` reports `connectable = false` for valid single-slot
-    ports, NO environment `ρ` can satisfy both schemas with equal port types! -/
+/-- Once the site is consistent, rejection of single ports rules out a type witness. -/
 theorem checkPortConnectable_unsat_sound (srcSchema dstSchema : OpSchema)
     (srcIdx dstIdx : Nat) (sSlot dSlot : PortSlot) (sv dv : VarId) (rounds : Nat)
     (hs : srcSchema.results[srcIdx]? = some sSlot)
     (hd : dstSchema.operands[dstIdx]? = some dSlot)
     (hsv : sSlot.elemVar? = some sv)
     (hdv : dSlot.elemVar? = some dv)
-    (hno : (checkPortConnectable srcSchema srcIdx dstSchema dstIdx rounds).connectable = false)
+    (env : UseEnvironment)
+    (site : env.check (srcSchema.requirements ++ dstSchema.requirements) ≠ .reject)
+    (hno : (checkPortConnectable srcSchema srcIdx dstSchema dstIdx rounds env).connectable = false)
     (ρ : Env) :
     ¬ (satCore ρ (srcSchema.formula.prefixVars "src").core ∧
        satCore ρ (dstSchema.formula.prefixVars "dst").core ∧
        ρ.tVal (nsVar "src" sv) = ρ.tVal (nsVar "dst" dv)) := by
-  simp [checkPortConnectable, connection?, Connection.check, hs, hd, hsv, hdv] at hno
+  simp [checkPortConnectable, connection?, Connection.check, hs, hd, hsv, hdv, site] at hno
   intro ⟨h1, h2, heq⟩
   let sVar := nsVar "src" sv
   let dVar := nsVar "dst" dv
@@ -2279,21 +2279,21 @@ theorem checkPortConnectable_unsat_sound (srcSchema dstSchema : OpSchema)
   exact canonicalize_unsat_orig_no_accept ext combined rounds hno (fun _ _ _ _ => some true) ρ
     ⟨hsat, hop⟩
 
-/-- Soundness of `checkPortConnectable` (0 false rejections, single→variadic/optional):
-    Whenever `checkPortConnectable` rejects wiring a single result into a variadic/optional
-    operand slot, NO model `ρ` can satisfy both schemas with `ρ.rVal dR[0] = ρ.tVal sVar`! -/
+/-- Once the site is consistent, rejection of a single result and an operand range rules out a type witness. -/
 theorem checkPortConnectable_single_to_range_unsat_sound (srcSchema dstSchema : OpSchema)
     (srcIdx dstIdx : Nat) (sSlot dSlot : PortSlot) (sv : VarId) (rounds : Nat)
     (hs : srcSchema.results[srcIdx]? = some sSlot)
     (hd : dstSchema.operands[dstIdx]? = some dSlot)
     (hsv : sSlot.elemVar? = some sv)
     (hdv : dSlot.elemVar? = none)
-    (hno : (checkPortConnectable srcSchema srcIdx dstSchema dstIdx rounds).connectable = false)
+    (env : UseEnvironment)
+    (site : env.check (srcSchema.requirements ++ dstSchema.requirements) ≠ .reject)
+    (hno : (checkPortConnectable srcSchema srcIdx dstSchema dstIdx rounds env).connectable = false)
     (ρ : Env) :
     ¬ (satCore ρ (srcSchema.formula.prefixVars "src").core ∧
        satCore ρ (dstSchema.formula.prefixVars "dst").core ∧
        (ρ.rVal (nsVar "dst" dSlot.rangeVar))[0]? = some (ρ.tVal (nsVar "src" sv))) := by
-  simp [checkPortConnectable, connection?, Connection.check, hs, hd, hsv, hdv] at hno
+  simp [checkPortConnectable, connection?, Connection.check, hs, hd, hsv, hdv, site] at hno
   intro ⟨h1, h2, hidx⟩
   let sVar := nsVar "src" sv
   let dR := nsVar "dst" dSlot.rangeVar

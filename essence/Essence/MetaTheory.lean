@@ -1,5 +1,6 @@
 import Essence.Term
 import Essence.IR
+import Essence.Environment.Completion
 import Essence.Unify
 
 /-!
@@ -707,8 +708,7 @@ theorem diagnoseCompositeWF_verdict_unknown_iff (c : CompositeDef) :
     (diagnoseCompositeWF c).wellFormed = true ∧
       ((checkBoundaryOutputs c).unresolved = true ∨ regionHasOpaques c.body = true ∨ c.hasPendingSymbols = true ∨
         c.environmentVerdict ≠ .accept ∨ c.delegation.formula.opaques.isEmpty = false) := by
-  simp only [diagnoseCompositeWF, diagnoseDefinitionWF, List.map_map, Function.comp_def,
-    CompositeDef.environmentVerdict, UseEnvironment.check]
+  simp only [diagnoseCompositeWF, diagnoseDefinitionWF, CompositeDef.environmentVerdict, UseEnvironment.check]
   cases h : checkCompositeWF c <;> simp <;> grind
 
 theorem diagnoseCompositeWF_verdict_accept_iff (c : CompositeDef) :
@@ -716,14 +716,26 @@ theorem diagnoseCompositeWF_verdict_accept_iff (c : CompositeDef) :
     checkCompositeWF c = true ∧ (diagnoseCompositeWF c).diagnostics = [] ∧
       (checkBoundaryOutputs c).unresolved = false ∧ regionHasOpaques c.body = false ∧ c.hasPendingSymbols = false ∧
       c.environmentVerdict = .accept ∧ c.delegation.formula.opaques.isEmpty = true := by
-  simp only [diagnoseCompositeWF, diagnoseDefinitionWF, List.map_map, Function.comp_def,
-    CompositeDef.environmentVerdict, UseEnvironment.check, ← List.isEmpty_iff]
+  simp only [diagnoseCompositeWF, diagnoseDefinitionWF, CompositeDef.environmentVerdict, UseEnvironment.check, ← List.isEmpty_iff]
   cases h : checkCompositeWF c <;> simp <;> grind
 
+/-- Retaining the owner or checking the body directly gives the same answer
+    at the original site. Only the retained owner binds demands at export. -/
+theorem CompositeDef.environment_at_site (c : CompositeDef) :
+    c.environmentVerdict =
+      (c.boundary.environment.enter { owners := c.boundary.enclosingOp?.toList }).check
+        c.body.environmentUses := by
+  simp only [environmentVerdict, environmentUses, CompositeBoundary.site, CompositeBoundary.requirements]
+  split
+  · exact UseEnvironment.check_bind _ _ _
+  · rfl
+
+#print axioms CompositeDef.environment_at_site
+
 theorem diagnoseCompositeWF_environment (c : CompositeDef) (h : (diagnoseCompositeWF c).verdict = .accept) :
-    ∀ q ∈ c.environmentUses, q.resolve c.boundary.environment = .accept := by
+    ∀ q ∈ c.environmentUses, q.resolve c.boundary.site = .accept := by
   obtain ⟨_, _, _, _, _, env, _⟩ := (diagnoseCompositeWF_verdict_accept_iff c).mp h
-  exact fun _ hq => (Verdict.all_accept_iff _).mp env _ (List.mem_map_of_mem hq)
+  exact (UseEnvironment.check_accept_iff _ _).mp env
 
 /-- A table cannot discharge a lookup already owned by a child. If all
     structural checks pass, this pending dependency forces an unknown verdict. -/

@@ -736,6 +736,17 @@ class _IRLowerer:
         }
 
 
+def _owning_context(op: ir.Operation) -> dict:
+    """Bind the retained region owner. Its surroundings belong to this use only."""
+    outer = []
+    parent = op.parent
+    while parent is not None:
+        outer.append(parent.name)
+        parent = parent.parent
+    return dict(enclosingOp=op.name, bindsOwner=True,
+                environment=dict(owners=outer, ownersComplete=True))
+
+
 def _mlir_func_to_composite_with_status(
     func_op: Any,
     schemas: Dict[str, Dict[str, Any]],
@@ -846,6 +857,7 @@ def _mlir_func_to_composite_with_status(
             "operands": bound_ops,
             "results": bound_res,
             "isSymbolTable": False,
+            **_owning_context(op),
             "regionKind": "ssaCFG",
         },
         "body": body_reg,
@@ -896,6 +908,7 @@ def mlir_module_to_composite(
             "operands": [],
             "results": [],
             "isSymbolTable": True,
+            **_owning_context(op),
             "regionKind": "graphRegion",
         },
         "body": body_reg,
@@ -974,6 +987,7 @@ def parse_mlir_with_status(
                     "operands": [],
                     "results": [],
                     "isSymbolTable": True,
+                    **_owning_context(op),
                     "regionKind": "graphRegion",
                 },
                 "body": body_reg,

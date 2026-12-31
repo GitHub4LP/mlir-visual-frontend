@@ -1,3 +1,4 @@
+import Essence.Morphism.Template
 import Essence.Morphism.SSA
 import Essence.Term
 import Essence.IR
@@ -337,6 +338,7 @@ structure GraphRewriteReport where
   lhsUnsat    : Bool
   rhsUnsat    : Bool
   refinement  : RefinementReport
+  sitePremises : List EnvironmentUse := []
   deriving Repr
 
 /-- Reuse both complete WF reports. Definite failure overrides either unknown. -/
@@ -378,7 +380,13 @@ def checkDerivedRewrite (dL dR : DerivedComposite) : GraphRewriteReport :=
     port domains, and cross-port relational equalities.
     Acceptance requires definite WF on both sides and a definite refinement. -/
 def checkGraphRewrite (rw : GraphRewrite) : GraphRewriteReport :=
-  checkDerivedRewrite (deriveComposite rw.lhs rw.rounds) (deriveComposite rw.rhs rw.rounds)
+  let a := deriveComposite rw.lhs rw.rounds
+  let b := deriveComposite rw.rhs rw.rounds
+  let rep := checkDerivedRewrite a b
+  { rep with sitePremises := if rep.valid then [] else
+      match rw.lhs.template? a, rw.rhs.template? b with
+      | some x, some y => sitePremises x y
+      | _, _ => [] }
 
 theorem checkGraphRewrite_verdict_reject_iff (rw : GraphRewrite) :
     let r := checkGraphRewrite rw
@@ -1041,6 +1049,7 @@ structure GraphMorphismReport where
   lhsUnsat    : Bool
   rhsUnsat    : Bool
   violations  : List RefinementViolation
+  sitePremises : List EnvironmentUse := []
   deriving Repr
 
 /-- An inconclusive core implication can be checked on a concrete match.
@@ -1048,6 +1057,10 @@ structure GraphMorphismReport where
 def GraphMorphismReport.canSpecialize (r : GraphMorphismReport) : Bool :=
   !r.isIdentity && !r.valid && r.lhsWF && r.rhsWF && !r.lhsUnsat && !r.rhsUnsat &&
     r.violations.isEmpty && r.constraintVerdict == .unknown
+
+/-- Scheduling never changes the generic certificate. -/
+def GraphMorphismReport.schedulable (r : GraphMorphismReport) : Bool :=
+  r.valid || r.canSpecialize || !r.sitePremises.isEmpty
 
 /-- Effect subsumption allowing explicitly licensed `EffectKind`s (e.g., `[.alloc]` or `[.read]`
     for bufferization morphisms). When `allowed = []`, reduces identically to `effectSetSubsumes`. -/
@@ -1174,7 +1187,8 @@ def checkGraphMorphism (gm : GraphMorphism) : GraphMorphismReport :=
       rhsWF      := rep.rhsWF
       lhsUnsat   := rep.lhsUnsat
       rhsUnsat   := rep.rhsUnsat
-      violations := rep.refinement.violations }
+      violations := rep.refinement.violations
+      sitePremises := rep.sitePremises }
   else
     let opLenOk  := effB.operandArities.length == dL.schema.operands.length
     let opSumOk  := effB.operandArities.sum + effB.createdOperands.length == dR.schema.operands.length
@@ -1210,7 +1224,7 @@ def checkGraphMorphism (gm : GraphMorphism) : GraphMorphismReport :=
       opDomViols ++ resDomViols ++ failures
     let coreOK := constraintVerdict == .accept || src.coversCore tgt
     let ok := dL.wellFormed && dR.wellFormed && !dL.unsat && !dR.unsat && coreOK && viols.isEmpty
-    let covered := dR.schema.dependencies.all dL.schema.dependencies.contains &&
+    let covered := dR.schema.requirements.all dL.schema.requirements.contains &&
       dR.schema.mechanisms.symbol.symbolUses.all dL.schema.mechanisms.symbol.symbolUses.contains
     -- A source-free input still needs a materialization at the match site.
     let checks := refinementVerdict viols.isEmpty (covered && effB.createdOperands.isEmpty &&
@@ -1866,12 +1880,6 @@ theorem frame_eq (ctx : BlockContext) (xs ys : List IRNode)
   have bound (ns) : (ctx.plug ns).boundary = ctx.host.boundary := rfl
   simp only [frame, IRRegion.forwardingFormula, successorEdges, ctx.forwarding_eq xs ys edges,
     CompositeDef.bindingFormula, bound, rows, defs, links]
-
-theorem nodes_append (xs ys : List IRNode) (scope : List String) :
-    nodesFormula (xs ++ ys) scope = (nodesFormula xs scope).append (nodesFormula ys scope) := by
-  induction xs with
-  | nil => simp [nodesFormula, Formula.empty, Formula.append]
-  | cons n ns ih => simp only [List.cons_append, nodesFormula, ih, Formula.append, List.append_assoc]
 
 theorem blocks_append (xs ys : List IRBlock) (scope : List String) :
     blocksFormula (xs ++ ys) scope = (blocksFormula xs scope).append (blocksFormula ys scope) := by

@@ -74,16 +74,14 @@ private theorem dependencies (c : RegionContext) {xs ys : List IRNode}
     [c.plug ys].flatMap IRNode.environmentUses ⊆ [c.plug xs].flatMap IRNode.environmentUses := by
   let req := fun r : IRRegion => r.blocks.flatMap fun b => b.nodes.flatMap IRNode.environmentUses
   have child : (c.plug ys).regions.flatMap req ⊆ (c.plug xs).regions.flatMap req := by
-    have sub : req (c.block.plug ys).body ⊆ req (c.block.plug xs).body := c.block.environment_mono _ _ h
+    have sub : req (c.block.plug ys).body ⊆ req (c.block.plug xs).body := c.block.body_requirements_mono _ _ h
     intro u hu
     simp only [plug, List.flatMap_append, List.flatMap_cons, List.mem_append] at hu ⊢
     exact hu.imp id (Or.imp (fun hv => sub hv) id)
   simp only [List.flatMap_cons, List.flatMap_nil, List.append_nil]
   rw [IRNode.environmentUses.eq_1 (c.plug ys), IRNode.environmentUses.eq_1 (c.plug xs)]
-  by_cases loc : (c.owner.schema.mechanisms.interfaces.isDataLayout || c.owner.layoutScope?.isSome) = true <;>
-    simp only [plug, loc, ↓reduceIte]
-  · exact fun _ hm => List.mem_append.mpr ((List.mem_append.mp hm).imp id (fun hv => List.map_subset _ child hv))
-  · exact fun _ hm => List.mem_append.mpr ((List.mem_append.mp hm).imp id (fun hv => child hv))
+  exact fun _ hm => List.mem_append.mpr ((List.mem_append.mp hm).imp id
+    (fun hv => List.filterMap_subset _ child hv))
 
 /-- All enclosing constraints other than the selected node sequence. -/
 def frame (c : RegionContext) (s : List String) (ns : List IRNode) : Formula :=

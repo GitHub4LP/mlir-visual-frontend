@@ -1,3 +1,4 @@
+import Essence.Morphism.Renaming
 import Essence.Morphism.Exit
 
 /-! A multi-block splice keeps the old edges and routes every return to the

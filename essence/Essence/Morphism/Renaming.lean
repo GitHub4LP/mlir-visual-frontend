@@ -198,10 +198,6 @@ structure Fresh (m : SSAMap) (p : String) (f : Formula) (e : ExtVars) : Prop whe
   privateSSA (x) : m.lookup x = none → valTVar (mapHygienicVal m p x) ∉ f.support.tVars ++ e.tVars
   bound (x y) : m.lookup x = none → m.lookup y ≠ some (mapHygienicVal m p x)
 
-theorem agree {e : ExtVars} {a b c : Env} (ab : Env.agreeOnExt e a b) (bc : Env.agreeOnExt e b c) :
-    Env.agreeOnExt e a c := ⟨fun v h => (ab.1 v h).trans (bc.1 v h),
-      fun v h => (ab.2.1 v h).trans (bc.2.1 v h), fun v h => (ab.2.2 v h).trans (bc.2.2 v h)⟩
-
 theorem Fresh.push {f e} (fresh : Fresh m p f e)
     (types : ∀ x y, m.lookup x = some y → η.tVal (valTVar x) = ρ.tVal (valTVar y))
     (ns : List IRNode) : ∃ δ, Renaming m p ns δ η ∧ Env.agreeOnExt f.support ρ δ ∧ Env.agreeOnExt e ρ δ := by

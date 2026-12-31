@@ -1,3 +1,4 @@
+import Essence.Morphism.Renaming
 import Essence.Morphism.Exit
 
 /-! Reuse a boundary equivalence at a named occurrence. The surrounding

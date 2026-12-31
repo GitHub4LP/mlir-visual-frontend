@@ -117,23 +117,6 @@ structure ApplyRewriteReport where
 -- 6. Automatic Subgraph Pattern Matcher & Certified Greedy Rewrite Driver
 -- ============================================================================
 
-/-- Effective recursive purity of an `IRNode` (including `RecursiveMemoryEffects` and
-    `RecursivelySpeculatable` ops such as `scf.if` / `scf.for`). -/
-def isNodeEffectivelyPure (n : IRNode) : Bool :=
-  (effectiveEffectsNode n).isEmpty && effectiveSpecNode n == .always
-
-theorem isNodeEffectivelyPure_iff (n : IRNode) :
-    isNodeEffectivelyPure n = true ↔
-      effectiveEffectsNode n = .known [] ∧ effectiveSpecNode n = .always := by
-  unfold isNodeEffectivelyPure
-  simp only [Bool.and_eq_true, _root_.beq_iff_eq]
-  cases he : effectiveEffectsNode n with
-  | unknown => simp [EffectSet.isEmpty]
-  | known es =>
-      cases es with
-      | nil => simp [EffectSet.isEmpty]
-      | cons _ _ => simp [EffectSet.isEmpty]
-
 /-- Monotone extension relation on SSA pattern-binding environments. -/
 def envExtends (env env' : SSAMap) : Prop :=
   ∀ k v, env.lookup k = some v → env'.lookup k = some v
@@ -564,7 +547,7 @@ def matchPatternAt (lhs : CompositeDef) (blkNodes : List IRNode) (startIdx : Nat
     Option (List ValueId × List ValueId × List Nat) :=
   match lhs.body.blocks with
   | [lhsBlk] =>
-      let rawPNodes := lhsBlk.nodes.filter (fun n => !n.schema.mechanisms.placement.returnLike)
+      let rawPNodes := lhsBlk.patternNodes
       let pNodes := wildcardTransformedProps rawPNodes propTransforms
       if pNodes.isEmpty || startIdx ≥ blkNodes.length then none
       else
@@ -603,7 +586,7 @@ private def spliceMatchedRHS (rhs : CompositeDef) (pfx : String)
       if rhsOpFlat.length != hOps.length || rhsResFlat.length != hRes.length then none
       else
         let vmap := rhsOpFlat.zip hOps ++ rhsResFlat.zip hRes
-        let bodyNodes := rhsBlk.nodes.filter (fun nd => !nd.schema.mechanisms.placement.returnLike)
+        let bodyNodes := rhsBlk.patternNodes
         let spliced := remapNodesHygienic vmap pfx bodyNodes
         let matchedNodes := matchedIdxs.filterMap (fun i => blkNodes[i]?)
         match applyPropTransforms matchedNodes propTransforms spliced with
@@ -755,13 +738,16 @@ private def checkedRewrites (rules : List GraphRewrite) (types : List (ValueId �
   (rules.filterMap fun rw =>
     let report := checkGraphRewrite rw
     if report.valid then some { rule := rw, verdict := report.verdict, types : ScheduledRewrite }
+    -- The concrete host must bind the new demands or already require them.
+    -- The candidate still passes both formation and contextFrame.
+    else if !report.sitePremises.isEmpty then some { rule := rw, verdict := .unknown, types }
     else if rw.needsInstance report types then some { rule := rw, verdict := .unknown, types, requireModel := true }
     else none).mergeSort (fun a b => a.rule.benefit >= b.rule.benefit)
 
 private def rejectedRewrites (rules : List GraphRewrite) (types : List (ValueId × Term)) : List String :=
   (rules.filter fun rw =>
     let report := checkGraphRewrite rw
-    !report.valid && !rw.needsInstance report types).map (·.name)
+    !report.valid && (report.sitePremises.isEmpty && !rw.needsInstance report types)).map (·.name)
 
 /-- Specialization is local to the concrete types on the matched operands. -/
 private def pinsMatch (rw : GraphRewrite) (ins : List ValueId)

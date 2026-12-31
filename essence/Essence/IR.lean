@@ -405,6 +405,14 @@ structure OpSchema where
 def OpSchema.fullName (s : OpSchema) : String :=
   if s.dialect.isEmpty then s.name else s.dialect ++ "." ++ s.name
 
+def PlacementMech.tests (p : PlacementMech) : List (PathTest String) :=
+  (p.hasParent.toList.map (PathTest.mk true)) ++ (p.hasAncestor.toList.map (PathTest.mk false))
+
+/-- The same context requirements feed formation, connection and replacement.
+    A composite inherits them through its dependencies, with local scopes bound. -/
+def OpSchema.requirements (s : OpSchema) : List EnvironmentUse :=
+  s.dependencies ++ s.mechanisms.placement.tests.map fun q => .owner s.fullName q []
+
 /-- Register only explicitly selected declarations, never synthesized flags. -/
 def UseEnvironment.registerSchema (env : UseEnvironment) (s : OpSchema) : UseEnvironment :=
   let reg := s.mechanisms.interfaces.models.foldl
@@ -489,6 +497,8 @@ structure CompositeBoundary where
   symbolDef?    : Option (Visibility × String)     := none
   regionKind    : RegionKind                       := .ssaCFG
   enclosingOp?  : Option OpName                    := none
+  /-- A retained owner binds the body. A placement supplied by a client stays free. -/
+  bindsOwner    : Bool                             := false
   deriving Repr
 
 structure CompositeDef where
@@ -775,16 +785,11 @@ end
 
 -- ---- Placement: Recursive `hasParent` & `hasAncestor` Structural Nesting ----
 
+/-- The structural pass knows a prefix. Only a complete use site can refute
+    a missing outer match. The full judgment is in the context requirements. -/
 def checkNodePlacement (parent? : Option OpName) (ancestors : List OpName) (n : IRNode) : Bool :=
-  let parentOk :=
-    match n.schema.mechanisms.placement.hasParent, parent? with
-    | some allowed, some p => allowed.contains p
-    | _, _ => true
-  let ancOk :=
-    match n.schema.mechanisms.placement.hasAncestor, ancestors with
-    | some allowed, _ :: _ => ancestors.any fun a => allowed.contains a
-    | _, _ => true
-  parentOk && ancOk
+  n.schema.mechanisms.placement.tests.all fun q =>
+    q.check (if q.first then parent?.toList else ancestors) false != .reject
 
 mutual
 /-- Deep recursive Placement (`HasParent` / `HasAncestor`) check across all nested regions. -/
@@ -2529,14 +2534,17 @@ decreasing_by
   have := n.sizeOf_regions_lt
   grind [→ List.sizeOf_lt_of_mem]
 
-/-- Keep a node's own obligations at its use site. Only its regions enter
-    the layout scope it defines. Unidentified scopes still hide outer entries. -/
+def IRNode.childScope (n : IRNode) : UseScope :=
+  { owners := [n.schema.fullName]
+    layouts := if n.schema.mechanisms.interfaces.isDataLayout || n.layoutScope?.isSome then
+      [n.layoutScope?] else [] }
+
+/-- The owner's requirements stay outside its scope. Only requirements in
+    attached regions cross that boundary. -/
 def IRNode.environmentUses (n : IRNode) : List EnvironmentUse :=
   let children := n.regions.flatMap fun r => r.blocks.flatMap fun b =>
     b.nodes.flatMap fun child => child.environmentUses
-  n.schema.dependencies ++
-    (if n.schema.mechanisms.interfaces.isDataLayout || n.layoutScope?.isSome then
-      children.map (EnvironmentUse.under n.layoutScope?) else children)
+  n.schema.requirements ++ children.filterMap (EnvironmentUse.bind n.childScope)
 termination_by sizeOf n
 decreasing_by
   have := n.sizeOf_regions_lt
@@ -2544,11 +2552,22 @@ decreasing_by
   have := b.sizeOf_nodes_lt
   grind [→ List.sizeOf_lt_of_mem]
 
+def IRRegion.environmentUses (r : IRRegion) :=
+  r.blocks.flatMap fun b => b.nodes.flatMap IRNode.environmentUses
+
+def CompositeBoundary.requirements (b : CompositeBoundary) (uses : List EnvironmentUse) :=
+  if b.bindsOwner then uses.filterMap (EnvironmentUse.bind { owners := b.enclosingOp?.toList })
+  else uses
+
 def CompositeDef.environmentUses (c : CompositeDef) :=
-  c.body.blocks.flatMap fun b => b.nodes.flatMap IRNode.environmentUses
+  c.boundary.requirements c.body.environmentUses
+
+def CompositeBoundary.site (b : CompositeBoundary) : UseEnvironment :=
+  if b.bindsOwner then b.environment
+  else b.environment.enter { owners := b.enclosingOp?.toList }
 
 def CompositeDef.environmentVerdict (c : CompositeDef) :=
-  c.boundary.environment.check c.environmentUses
+  c.boundary.site.check c.environmentUses
 
 structure BoundaryOutputReport where
   diagnostics : List WFDiagnostic := []
@@ -2597,16 +2616,18 @@ private def diagSSA (c : CompositeDef) : List WFDiagnostic :=
 
 /-- Check a definition before substitution. Its caller supplies the scoped
     checks only after the graph has been placed in the host. -/
-def diagnoseDefinitionWF (c : CompositeDef) (checks : List (EnvironmentUse × Verdict) := []) : WFReport :=
+def diagnoseDefinitionWF (c : CompositeDef) (atSite := false) : WFReport :=
   let boundInputs := c.boundary.operands.flatMap Prod.snd
   let initAnc := match c.boundary.enclosingOp? with | some p => [p] | none => []
   let boundary := checkBoundaryOutputs c
   let links := c.delegation
-  let evidence := Verdict.all (checks.map Prod.snd)
+  let checks := if atSite then c.environmentUses.map fun q => (q, q.resolve c.boundary.site) else []
+  let evidence := if atSite then c.environmentVerdict else Verdict.accept
   let structural := checkCompositeWF c
   let diags :=
     wfGuard (evidence != .reject) "Environment" none none
-      "incompatible use-site environment" ++
+      (if c.boundary.site.consistent c.environmentUses then "incompatible use-site environment"
+       else "the required roles have no common immediate owner") ++
     (if structural then [] else diagSSA c) ++
     diagRegionL1 boundInputs c.body ++ boundary.diagnostics ++
     (links.errors.map fun msg => { law := "Boundary", message := msg }) ++
@@ -2621,7 +2642,7 @@ def diagnoseDefinitionWF (c : CompositeDef) (checks : List (EnvironmentUse × Ve
   { wellFormed := wf, verdict, diagnostics := diags, environmentChecks := checks }
 
 def diagnoseCompositeWF (c : CompositeDef) : WFReport :=
-  diagnoseDefinitionWF c (c.environmentUses.map fun q => (q, q.resolve c.boundary.environment))
+  diagnoseDefinitionWF c true
 
 def checkCompositeWFVerdict (c : CompositeDef) : Verdict :=
   (diagnoseCompositeWF c).verdict

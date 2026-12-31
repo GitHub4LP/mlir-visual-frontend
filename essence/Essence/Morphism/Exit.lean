@@ -1,4 +1,4 @@
-import Essence.Morphism.Renaming
+import Essence.Morphism.Nodes
 import Essence.Contract.Projection
 import Essence.Composition.Delegation
 
@@ -28,7 +28,7 @@ variable {t : IRNode} {f : Formula} {e : ExtVars} {ρ : Env} {o : ExtOracle}
 
 theorem checkTransfer_sound (h : checkTransfer t = .ok ()) :
     effectiveEffectsNode t = .known [] ∧ effectiveSpecNode t = .always ∧
-    t.regions = [] ∧ t.schema.mechanisms.symbol = {} ∧ t.environmentUses = [] ∧ t.discardableAttrs = [] := by
+    t.regions = [] ∧ t.schema.mechanisms.symbol = {} ∧ t.schema.dependencies = [] ∧ t.discardableAttrs = [] := by
   simp only [checkTransfer] at h
   split at h <;> try contradiction
   split at h
@@ -40,7 +40,7 @@ theorem checkTransfer_sound (h : checkTransfer t = .ok ()) :
     Bool.not_eq_false, List.isEmpty_iff] at localNode pureNode
   obtain ⟨eff, spec⟩ := (isNodeEffectivelyPure_iff t).mp pureNode
   obtain ⟨⟨⟨⟨regs, sym⟩, deps⟩, _⟩, attrs⟩ := localNode
-  exact ⟨eff, spec, regs, sym, by rw [IRNode.environmentUses, regs, deps]; simp, attrs⟩
+  exact ⟨eff, spec, regs, sym, deps, attrs⟩
 
 /-- Use the same witness argument for acceptance and non-rejection. -/
 def Holds (strict : Bool) (o : ExtOracle) (ρ : Env) (f : Formula) :=
@@ -209,6 +209,10 @@ theorem Holds.partition (bs : List IRBlock) :
     simp only [partitionExits, retainedNodes, List.flatMap_cons, BlockContext.nodes_append,
       blocksFormula, Holds.append] at ih ⊢
     exact (and_congr (one ns) ih).trans and_and_and_comm
+
+theorem agree {e : ExtVars} {a b c : Env} (ab : Env.agreeOnExt e a b) (bc : Env.agreeOnExt e b c) :
+    Env.agreeOnExt e a c := ⟨fun v h => (ab.1 v h).trans (bc.1 v h),
+      fun v h => (ab.2.1 v h).trans (bc.2.1 v h), fun v h => (ab.2.2 v h).trans (bc.2.2 v h)⟩
 
 /-- A joint witness can recover transfers removed from a definition or
     introduced in a caller. The frame must account for every other constraint. -/
