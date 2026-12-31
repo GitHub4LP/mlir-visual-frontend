@@ -1144,6 +1144,7 @@ instance : ToJson RefinementReport where
   toJson r := mkObj
     [ ("refines", toJson r.refines)
     , ("constraintVerdict", toJson r.constraintVerdict)
+    , ("unmatchedCalls", toJson r.unmatchedCalls)
     , ("verdict", toJson r.verdict)
     , ("violations", toJson r.violations) ]
 
@@ -1201,6 +1202,7 @@ instance : ToJson GraphMorphismReport where
     [ ("valid", toJson r.valid)
     , ("verdict", toJson r.verdict)
     , ("constraintVerdict", toJson r.constraintVerdict)
+    , ("unmatchedCalls", toJson r.unmatchedCalls)
     , ("canSpecialize", toJson r.canSpecialize)
     , ("isIdentity", toJson r.isIdentity)
     , ("lhsWF", toJson r.lhsWF)

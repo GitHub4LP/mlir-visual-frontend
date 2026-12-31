@@ -51,7 +51,9 @@ Assume one flat block, a matching declaration and port groups, distinct results,
 
 For a separated insertion, require unambiguous inputs and keep private names disjoint from actual inputs, results, caller ports, returns and frame edges. Entry arguments have no incoming edges. Each internal step starts at a definition with a unique private name, even when several inputs share one caller value. Collapsing these paths proves no new visible escape. If each exported value occurs at its own index on some exit, every original path also has an expanded path. Visible escape membership and both caller alias lists then agree. This structural result allows child regions. Nested formula transport, exact forwarding and effect projection still need separate proofs.
 
-**Reuse check.** Export each property by key and wrap a unary declaration twice. In the installed ODS sample, `index.casts` transfers its formula while WF stays open. For `math.absf` the slot comparison succeeds but the formula remains open. For `complex.abs` the input domain implication also remains open. All retain opaque obligations.
+**[Reuse check](../bridge/test_calls.py).** Export properties by key and wrap a unary declaration twice. Literal predicate matching and the first type constraint missed equivalent wrappers. Joint domains and equality of actual requests recover refinement in the installed `complex`, `math` and `index` samples. Their WF checks remain open.
+
+When a witness transfers the core, `unmatchedCalls` lists the remaining requests in that witness's coordinates. Adding them to the source suffices for formula transfer. A different witness may need fewer premises. An empty list alone gives no verdict.
 
 **Substitution boundary.** Apply an accepted schema comparison at the two node IDs. Check actual SSA groups, properties and defaults, scoped signatures, branch constraints, pending hooks and child formulas with the shared terms and ranges fixed. The binding check excludes the schema formula. Failure to separate witnesses leaves the joint problem open. Opaque arguments count as reads. Prefixing alone cannot prevent a parent and child from sharing a private name.
 

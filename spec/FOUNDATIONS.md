@@ -128,6 +128,12 @@ U = V  ⇔  ∀ k, Fₖ(U) ⊆ U
 
 A [signature](../essence/Essence/Constraints/Signature.lean) is an ordered product of slots. Keep each role, its options and the grouping of term and range observations. With this layout fixed, equal flat assignments recover equal values in every slot. Internal names may change. Property keys participate in lookup. A [port map][tau] changes the SSA correspondence and [preserves the other slots](../essence/Essence/Morphism/Signature.lean).
 
+For assignments `ρ,σ`, let `Q(F,ρ)` contain the [external calls](../essence/Essence/Constraints/Calls.lean) made by `F`, keyed by verifier and ordered argument values. Acceptance transfers forward and rejection backward for **every** oracle exactly when
+
+`core(F,ρ) ⇒ core(G,σ) ∧ Q(G,σ) ⊆ Q(F,ρ)`.
+
+An oracle accepting exactly the source requests witnesses necessity. [Proved equalities](../essence/Essence/Contract/Evidence.lean) allow reuse across different names. An unmatched request remains an explicit premise.
+
 For a [positional map](../essence/Essence/Observation/Rewire.lean) `(σ,ρ)` selecting source inputs and outputs for a target, require a common target assignment at those positions and prove `target(x ∘ σ) = source(x) ∘ ρ` under the declared premises. The assignment must transfer acceptance forward and rejection backward across opaque interpretations. The two obligations compose under the same maps. They cover the chosen types and observations only.
 
 Preserving every outcome guarantee under independent choice means

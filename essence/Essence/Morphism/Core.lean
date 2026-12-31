@@ -1027,6 +1027,7 @@ structure GraphMorphismReport where
   valid       : Bool
   verdict     : Verdict := .accept
   constraintVerdict : Verdict
+  unmatchedCalls : List OpaquePred
   isIdentity  : Bool
   lhsWF       : Bool
   rhsWF       : Bool
@@ -1160,6 +1161,7 @@ def checkGraphMorphism (gm : GraphMorphism) : GraphMorphismReport :=
     { valid      := rep.valid
       verdict    := rep.verdict
       constraintVerdict := rep.refinement.constraintVerdict
+      unmatchedCalls := rep.refinement.unmatchedCalls
       isIdentity := true
       lhsWF      := rep.lhsWF
       rhsWF      := rep.rhsWF
@@ -1183,7 +1185,8 @@ def checkGraphMorphism (gm : GraphMorphism) : GraphMorphismReport :=
     let tcChecks := gm.typeConverter?.toList.flatMap (·.boundaryChecks dL.schema dR.schema τ)
     let tcViols := tcChecks.filterMap fun (v, issue) => if v == .reject then some issue else none
     let (src, tgt) := effB.contracts τ dL.schema dR.schema
-    let constraintVerdict := src.check tgt
+    let comparison := src.compare tgt
+    let constraintVerdict := comparison.verdict
     let failures := if constraintVerdict == .reject then
         { dimension := "constraints", message := "no target model for a retained boundary assignment" } :: tcViols
       else tcViols
@@ -1208,6 +1211,7 @@ def checkGraphMorphism (gm : GraphMorphism) : GraphMorphismReport :=
     { valid      := ok
       verdict    := Verdict.and (graphPairVerdict dL dR) checks
       constraintVerdict
+      unmatchedCalls := comparison.unmatchedCalls
       isIdentity := false
       lhsWF      := dL.wellFormed
       rhsWF      := dR.wellFormed

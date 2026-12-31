@@ -1,3 +1,4 @@
+import Essence.Contract.Evidence
 import Essence.Term
 import Essence.IR
 import Essence.Unify
@@ -1371,31 +1372,6 @@ theorem jointPortCheck_sound (uCore dCore : List Constraint) (ext : List VarId)
 -- 2. Sound Cross-Port Equality Closure & 6-Family Schema Refinement (`checkSchemaRefinement`)
 -- ============================================================================
 
-/-- Check whether `core` forces `v₁ = v₂` either via `.termEq` closure or by pinning both
-    variables to the exact same concrete constant `Term`. -/
-def coreForcesEq (core : List Constraint) (v₁ v₂ : VarId) : Bool :=
-  if coreImpliesTermEq core v₁ v₂ then true
-  else
-    match lookupPortDomain core v₁, lookupPortDomain core v₂ with
-    | .eqConst t₁, .eqConst t₂ => t₁ == t₂
-    | _, _ => false
-
-theorem coreForcesEq_sound (ρ : Env) (core : List Constraint) (v₁ v₂ : VarId)
-    (h : coreForcesEq core v₁ v₂ = true) (hsat : satCore ρ core) :
-    ρ.tVal v₁ = ρ.tVal v₂ := by
-  unfold coreForcesEq at h
-  split at h
-  · rename_i himp; exact coreImpliesTermEq_sound ρ core v₁ v₂ himp hsat
-  · have hd1 := lookupPortDomain_sound ρ core v₁ hsat
-    have hd2 := lookupPortDomain_sound ρ core v₂ hsat
-    cases h1 : lookupPortDomain core v₁ <;> rw [h1] at h hd1
-    all_goals try cases h
-    cases h2 : lookupPortDomain core v₂ <;> rw [h2] at h hd2
-    all_goals try cases h
-    have heq := _root_.beq_iff_eq.mp h
-    simp only [satTermC] at hd1 hd2
-    rw [hd1, hd2, heq]
-
 /-- Effect subsumption: `actual` is permitted by `claimed`. -/
 def effectSetSubsumes (actual claimed : EffectSet) : Bool :=
   match actual, claimed with
@@ -1443,6 +1419,7 @@ structure RefinementReport where
   /-- A concrete SSA redirect may check escape in the actual host. -/
   structureExceptAliases : Bool
   constraintVerdict : Verdict
+  unmatchedCalls : List OpaquePred
   verdict    : Verdict := .accept
   violations : List RefinementViolation
   deriving DecidableEq, Repr
@@ -1607,112 +1584,17 @@ theorem Formula.refines3_of_core_and_opaques (fL fR : Formula)
     (hopq  : ∀ o ∈ fL.opaques, o ∈ fR.opaques) :
     Verdict.Refines3 (fun p : ExtOracle × Env => fL.verdict p.1 p.2)
                      (fun p : ExtOracle × Env => fR.verdict p.1 p.2) := by
-  have heval_true : ∀ (𝒪 : ExtOracle) (ρ : Env) (ls rs : List OpaquePred),
-      (∀ o ∈ ls, o ∈ rs) → evalOpaques 𝒪 ρ rs = some true → evalOpaques 𝒪 ρ ls = some true := by
-    intro 𝒪 ρ ls rs hsub hrt
-    have hmem_true : ∀ o ∈ rs, o.eval 𝒪 ρ = some true := by
-      clear hsub ls
-      induction rs with
-      | nil => intro _ h; cases h
-      | cons x xs ih =>
-          intro o ho
-          simp only [evalOpaques] at hrt
-          cases hx : x.eval 𝒪 ρ with
-          | none =>
-              cases hxs : evalOpaques 𝒪 ρ xs with
-              | none => simp [hx, hxs] at hrt
-              | some b => cases b <;> simp [hx, hxs] at hrt
-          | some b =>
-              cases b with
-              | false => simp [hx] at hrt
-              | true =>
-                  simp only [hx] at hrt
-                  rcases List.mem_cons.mp ho with rfl | hmem
-                  · exact hx
-                  · exact ih hrt o hmem
-    induction ls with
-    | nil => rfl
-    | cons x xs ih =>
-        have hx := hmem_true x (hsub x (by simp))
-        simp [evalOpaques, hx, ih (fun o ho => hsub o (by simp [ho]))]
-  have heval_false : ∀ (𝒪 : ExtOracle) (ρ : Env) (ls rs : List OpaquePred),
-      (∀ o ∈ ls, o ∈ rs) → evalOpaques 𝒪 ρ ls = some false → evalOpaques 𝒪 ρ rs = some false := by
-    intro 𝒪 ρ ls rs hsub hlf
-    have hex_false : ∃ o ∈ ls, o.eval 𝒪 ρ = some false := by
-      clear hsub rs
-      induction ls with
-      | nil => simp [evalOpaques] at hlf
-      | cons x xs ih =>
-          simp only [evalOpaques] at hlf
-          cases hx : x.eval 𝒪 ρ with
-          | none =>
-              cases hxs : evalOpaques 𝒪 ρ xs with
-              | none => simp [hx, hxs] at hlf
-              | some b =>
-                  cases b with
-                  | true => simp [hx, hxs] at hlf
-                  | false =>
-                      obtain ⟨o, ho, hof⟩ := ih hxs
-                      exact ⟨o, by simp [ho], hof⟩
-          | some b =>
-              cases b with
-              | false => exact ⟨x, by simp, hx⟩
-              | true =>
-                  simp only [hx] at hlf
-                  obtain ⟨o, ho, hof⟩ := ih hlf
-                  exact ⟨o, by simp [ho], hof⟩
-    obtain ⟨o, ho, hof⟩ := hex_false
-    have hor : o ∈ rs := hsub o ho
-    clear hsub ls hlf ho
-    induction rs with
-    | nil => cases hor
-    | cons x xs ih =>
-        rcases List.mem_cons.mp hor with rfl | htl
-        · simp [evalOpaques, hof]
-        · have hxs := ih htl
-          simp only [evalOpaques]
-          cases hx : x.eval 𝒪 ρ with
-          | none => simp [hxs]
-          | some b => cases b <;> simp [hxs]
+  have step (ρ : Env) := (Formula.transfer_iff_calls fR fL ρ ρ).mpr fun h =>
+    ⟨hcore ρ h, List.map_subset _ hopq⟩
   constructor
-  · rintro ⟨𝒪, ρ⟩ hacc
-    rw [Formula.verdict_accept_iff] at hacc ⊢
-    exact ⟨hcore ρ hacc.1, heval_true 𝒪 ρ fL.opaques fR.opaques hopq hacc.2⟩
-  · rintro ⟨𝒪, ρ⟩ hrej
-    rw [Formula.verdict_reject_iff] at hrej ⊢
-    rcases hrej with hnc | hof
-    · exact Or.inl (fun hcr => hnc (hcore ρ hcr))
-    · exact Or.inr (heval_false 𝒪 ρ fL.opaques fR.opaques hopq hof)
+  · rintro ⟨o, ρ⟩ h
+    rw [Formula.verdict_accept_iff] at h ⊢
+    exact (step ρ o).1 h
+  · rintro ⟨o, ρ⟩ h
+    rw [Formula.verdict_reject_iff] at h ⊢
+    exact (step ρ o).2 h
 
 namespace BoundaryContract
-
-/-- A contradiction after adjoining the complement certifies the original
-    integer relation. The same difference closure handles transitive bounds. -/
-private def complement (a b : IntExpr) : IntCmp → Constraint
-  | .eq => .intRel .ne a b
-  | .ne => .intRel .eq a b
-  | .le => .intRel .lt b a
-  | .lt => .intRel .le b a
-
-private def forcesInt (core : List Constraint) (cmp : IntCmp) (a b : IntExpr) : Bool :=
-  let cs := complement a b cmp :: core
-  checkCoreContradiction cs (closeDiffEdges (extractDiffEdges cs))
-
-private theorem forcesInt_sound (core : List Constraint) (ρ : Env) (hs : satCore ρ core)
-    (cmp : IntCmp) (a b : IntExpr) (h : forcesInt core cmp a b) :
-    satConstraint ρ (.intRel cmp a b) := by
-  apply Classical.byContradiction
-  intro hn
-  have hc : satConstraint ρ (complement a b cmp) := by
-    cases cmp <;> simp [satConstraint, IntCmp.eval, complement] at hn ⊢ <;> omega
-  have hall : satCore ρ (complement a b cmp :: core) := by
-    intro c hmem
-    rcases List.mem_cons.mp hmem with rfl | hp
-    · exact hc
-    · exact hs c hp
-  unfold forcesInt at h
-  rw [checkCoreContradiction_sound _ _ hall] at h
-  contradiction
 
 /-- An obligation is covered by membership, by domain containment at the
     same binding, or by a proved equality in the source. No residual is skipped. -/
@@ -1720,6 +1602,7 @@ private def covered (core : List Constraint) (c : Constraint) : Bool :=
   core.contains c || match c with
     | .termSat v d => termCSubsumes (lookupPortDomain core v) d
     | .termEq v w => coreForcesEq core v w
+    | .rangeEq r s => sameRange core r s
     | .rangeAt r i v => core.any fun c => match c with
       | .rangeAt s j w => r == s && i == j && coreForcesEq core v w
       | _ => false
@@ -1734,6 +1617,7 @@ private theorem covered_sound (core : List Constraint) (ρ : Env) (h : satCore �
   cases c with
   | termSat v d => exact termCSubsumes_sound ρ _ _ _ hc (lookupPortDomain_sound _ _ _ h)
   | termEq v w => exact coreForcesEq_sound ρ core v w hc h
+  | rangeEq r s => exact sameRange_sound h r s hc
   | rangeAt r i v =>
     obtain ⟨c, hc, h⟩ := List.any_eq_true.mp hc
     cases c <;> try contradiction
@@ -1767,7 +1651,7 @@ private theorem alignedTarget_entails (a b : BoundaryContract) : (alignedTarget 
 /-- Keep successful witnesses. A new private group need not already exist in the source. -/
 def targetFor (a b : BoundaryContract) : BoundaryContract :=
   let t := a.alignedTarget b
-  if t.formula.core.all (covered a.formula.core) then t else t.fillGroups
+  if t.formula.core.all (covered a.assumptions) then t else t.fillGroups
 
 theorem targetFor_entails (a b : BoundaryContract) : (targetFor a b).Entails b := by
   unfold targetFor
@@ -1780,7 +1664,7 @@ private def coreOnly (b : BoundaryContract) : BoundaryContract :=
   { b with formula := ⟨b.formula.core, []⟩ }
 
 private def checkedCore (a t : BoundaryContract) : Bool :=
-  let known := covered a.formula.core
+  let known := covered a.assumptions
   let coupled := t.coupled known
   a.terms == t.terms && a.ranges == t.ranges && t.localWitness (fun c => known c && !coupled c)
 
@@ -1792,7 +1676,7 @@ def coversCore (a b : BoundaryContract) : Bool :=
 
 private theorem coreWitness (a b : BoundaryContract) (h : a.coversCore b) :
     ∃ t : BoundaryContract, t.Entails b.coreOnly ∧ a.terms = t.terms ∧ a.ranges = t.ranges ∧
-      t.localWitness (fun c => covered a.formula.core c && !(t.coupled (covered a.formula.core)) c) := by
+      t.localWitness (fun c => covered a.assumptions c && !(t.coupled (covered a.assumptions)) c) := by
   simp only [coversCore, checkedCore, Bool.or_eq_true, Bool.and_eq_true, _root_.beq_iff_eq] at h
   rcases h with h | h
   · exact ⟨_, targetFor_entails a b.coreOnly, h.1.1, h.1.2, h.2⟩
@@ -1802,7 +1686,7 @@ theorem coversCore_sound (a b : BoundaryContract) (h : a.coversCore b) : a.CoreE
   intro ρ hr
   obtain ⟨t, transfer, ht, hrange, hw⟩ := coreWitness a b h
   obtain ⟨τ, he, hs⟩ := localWitness_sound _ _ hw ρ
-    (fun _ hc => covered_sound _ _ hr _ (Bool.and_eq_true_iff.mp (List.mem_filter.mp hc).2).1)
+    (fun _ hc => covered_sound _ _ ((assumptions_iff a ρ).mpr hr) _ (Bool.and_eq_true_iff.mp (List.mem_filter.mp hc).2).1)
   obtain ⟨σ, he', hs'⟩ := transfer.core τ hs
   refine ⟨σ, ?_, hs'⟩
   exact (show a.observe ρ = t.observe ρ by simp only [observe, ht, hrange]).trans (he.trans he')
@@ -1820,40 +1704,64 @@ private theorem noOpaqueTarget (a b : BoundaryContract) (h : a.coversCore b)
     have eq : a.observe ρ = t.observe ρ := by simp only [observe, ht, hr]
     exact ⟨σ, eq.trans he, fun _ => ⟨fun ha => False.elim (hs ha.1), fun _ => Or.inl hs⟩⟩
 
-/-- A failed search in either direction carries no truth value. -/
-def check (a b : BoundaryContract) : Verdict :=
-  let target := a.targetFor b
-  if b.formula.opaques.isEmpty && a.coversCore b then .accept
-  else if a.terms == target.terms && a.ranges == target.ranges &&
-      target.formula.core.all (covered a.formula.core) then
-    if target.formula.opaques.all a.formula.opaques.contains then .accept else .unknown
-  else if a.refuted b then .reject
-  else .unknown
+structure Comparison where
+  verdict : Verdict
+  unmatchedCalls : List OpaquePred := []
 
-theorem check_accept (a b : BoundaryContract) (h : a.check b = .accept) : a.Entails b := by
-  unfold check at h
-  dsimp only at h
-  split at h
+/-- Return open requests only for a witness that already transfers the core. -/
+def compare (a b : BoundaryContract) : Comparison :=
+  let target := a.targetFor b
+  if b.formula.opaques.isEmpty && a.coversCore b then ⟨.accept, []⟩
+  else if a.terms == target.terms && a.ranges == target.ranges &&
+      target.formula.core.all (covered a.assumptions) then
+    let pending := a.unmatched target
+    ⟨if pending.isEmpty then .accept else .unknown, pending⟩
+  else if a.refuted b then ⟨.reject, []⟩
+  else ⟨.unknown, []⟩
+
+def check (a b : BoundaryContract) : Verdict := (a.compare b).verdict
+
+private theorem transfer_with_calls (a b : BoundaryContract)
+    (h : (a.compare b).verdict = .accept ∨ (a.compare b).unmatchedCalls ≠ []) :
+    (a.requiring (a.compare b).unmatchedCalls).Entails b := by
+  unfold compare at h ⊢
+  dsimp only at h ⊢
+  split
   · rename_i hcore
     simp only [Bool.and_eq_true] at hcore
+    rw [requiring_empty]
     exact noOpaqueTarget a b hcore.2 hcore.1
-  apply Entails.trans _ (targetFor_entails a b)
-  split at h
-  · rename_i hc
-    split at h <;> try contradiction
-    rename_i ho
-    simp only [Bool.and_eq_true, _root_.beq_iff_eq, List.all_eq_true] at hc
-    have rel := Formula.refines3_of_core_and_opaques (a.targetFor b).formula a.formula
-      (fun ρ hs c hm => covered_sound _ _ hs _ (hc.2 c hm))
-      (fun o hm => List.contains_iff_mem.mp (List.all_eq_true.mp ho _ hm))
-    intro ρ
-    refine ⟨ρ, by simp only [observe, hc.1.1, hc.1.2], fun o => ⟨?_, ?_⟩⟩
-    · simpa only [Formula.verdict_accept_iff] using rel.1 (o, ρ)
-    · simpa only [Formula.verdict_reject_iff] using rel.2 (o, ρ)
-  · split at h <;> contradiction
+  · split
+    · rename_i hc
+      simp only [Bool.and_eq_true, beq_iff_eq, List.all_eq_true] at hc
+      apply Entails.trans _ (targetFor_entails a b)
+      exact requiring_entails hc.1.1 hc.1.2 (fun ρ hs c hm =>
+        covered_sound _ _ ((assumptions_iff a ρ).mpr hs) _ (hc.2 c hm))
+    · split <;> simp_all
+
+theorem check_accept (a b : BoundaryContract) (h : a.check b = .accept) : a.Entails b := by
+  have law := transfer_with_calls a b (.inl h)
+  have empty : (a.compare b).unmatchedCalls = [] := by
+    unfold check compare at h
+    unfold compare
+    dsimp only at h ⊢
+    split
+    · rfl
+    · split
+      · rename_i hn hm
+        simp only [ite_eq_right hn, ite_eq_left hm] at h
+        split at h
+        · exact List.isEmpty_iff.mp ‹_›
+        · contradiction
+      · split <;> rfl
+  rwa [empty, requiring_empty] at law
+
+theorem compare_open (a b : BoundaryContract) (h : (a.compare b).unmatchedCalls ≠ []) :
+    (a.requiring (a.compare b).unmatchedCalls).Entails b :=
+  transfer_with_calls a b (.inr h)
 
 theorem check_reject (a b : BoundaryContract) (h : a.check b = .reject) : ¬ a.Entails b := by
-  unfold check at h
+  unfold check compare at h
   dsimp only at h
   split at h
   · contradiction
@@ -1904,7 +1812,8 @@ def checkSchemaRefinement (user derived : OpSchema) : RefinementReport :=
         some (lookupPortDomain user.formula.core uv, lookupPortDomain derived.formula.core dv)
     | _, _ => none
   let source := user.contractOn derived.mechanisms.symbol.symbolUses
-  let constraintVerdict := source.check derived.contract
+  let comparison := source.compare derived.contract
+  let constraintVerdict := comparison.verdict
   let coreOK := source.coversCore derived.contract
   let checkPort := jointPortCheck user.formula.core derived.formula.core dExtVars domPairs
   let portViols := allPairs.filterMap fun (us, ds) =>
@@ -1957,6 +1866,7 @@ def checkSchemaRefinement (user derived : OpSchema) : RefinementReport :=
     structureRefines := structureOK
     structureExceptAliases := structureViols.isEmpty
     constraintVerdict
+    unmatchedCalls := comparison.unmatchedCalls
     verdict := schemaVerdict structureOK allViols.isEmpty constraintVerdict
     violations := allViols }
 
@@ -2421,6 +2331,7 @@ theorem checkPortConnectable_single_to_range_unsat_sound (srcSchema dstSchema : 
 #print axioms Formula.refines3_of_core_and_opaques
 #print axioms BoundaryContract.coreEntails_on
 #print axioms BoundaryContract.fillGroups_entails
+#print axioms BoundaryContract.compare_open
 #print axioms BoundaryContract.check_accept
 #print axioms BoundaryContract.check_reject
 #print axioms checkSchemaRefinement_core_sound

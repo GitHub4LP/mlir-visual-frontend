@@ -81,7 +81,7 @@ The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind t
 | 21 | `portDomainRefines_sound` | Core Metatheorem | Witness-producing `portDomainRefines` implies semantic domain containment under all models of `core`. |
 | 22 | `portDomainRefines_termWitness_sound` | Core Metatheorem | Term-variable witness substitution in `portDomainRefines` preserves `satTermC` for all models. |
 | 22a | `jointPortCheck_sound` | Core Metatheorem | One environment satisfies every successful port check simultaneously and respects the certified integer bounds. |
-| 23 | `coreImpliesTermEq_sound` | Core Metatheorem | Syntactic `coreImpliesTermEq = true` implies semantic equality `ρ.tVal v₁ = ρ.tVal v₂` in every model. |
+| 23 | `Equations.linked_iff` / `coreImpliesTermEq_sound` | Core Metatheorem | The executable closure computes Mathlib's `Relation.EqvGen` on explicit equations. Linked terms agree in every model. |
 | 24 | `checkSchemaRefinement_pure_sound` | Core Metatheorem | Schema refinement `s₂ ⊑ s₁` preserves or strengthens `Pure`. |
 | 25 | `checkSchemaRefinement_effects_sound` | Core Metatheorem | The claimed effect set covers the implementation's effects. |
 | 25a | `checkSchemaRefinement_aliases` / `checkSchemaRefinement_escape` / `checkSchemaRefinement_bindings` / `checkSchemaRefinement_forwarding` | Core Metatheorem | Refinement retains promised forwarding and cannot add possible aliases. At equal SSA bindings, replacement cannot expand escape through arbitrary surrounding edges. |
@@ -92,6 +92,8 @@ The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind t
 | 28 | `checkPortConnectable_unsat_sound` | Core Metatheorem | When the default connection query rejects two single ports, no model can connect them. |
 | 29 | `checkPortConnectable_single_to_range_unsat_sound` | Core Metatheorem | When the default query rejects a single-to-variadic connection, no model can connect them. |
 | 30 | `Formula.verdict_accept_iff` / `Formula.verdict_reject_iff` / `Formula.verdict_append` / `Formula.refines3_of_core_and_opaques` | Core Metatheorem | Exact three-valued `Formula.verdict` characterization and compositional `Verdict.Refines3` refinement from core entailment + opaque containment. |
+| 30a | `Formula.transfer_iff_calls` / `BoundaryContract.entails_iff_calls` | Core Metatheorem | Universal oracle transfer is equivalent to core implication and inclusion of actual requests under the same witness. |
+| 30b | `rangeTuples_sound` / `BoundaryContract.assumptions_iff` / `sameCall_sound` / `compare_open` | Core Metatheorem | Joint assumptions preserve assignments. Reconstructed ranges and proved equal arguments preserve calls. Adding unmatched requests as premises suffices for the proposed transfer. |
 | 31 | `checkSchemaRefinement_verdict_accept_sound` / `checkSchemaRefinement_verdict_reject_iff` | Core Metatheorem | Acceptance implies refinement and boundary entailment. Rejection requires a structural violation or a refuted contract. |
 | 31a | `BoundaryContract.check_accept` / `BoundaryContract.check_reject` | Core Metatheorem | At equal boundary observations, acceptance transfers forward and rejection backward for every opaque oracle. A negative check refutes this implication. |
 | 31b | `checkSchemaRefinement_core_sound` / `BoundaryContract.coreEntails_on` | Core Metatheorem | Core models transfer at identical ports, ranges and retained named signatures. The shared signature observation permits projection, repetition and permutation. |

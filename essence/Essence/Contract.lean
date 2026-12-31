@@ -1,3 +1,4 @@
+import Essence.Constraints.Tuples
 import Essence.Constraints.Transfer
 import Essence.Contract.Builder
 import Essence.Unify
@@ -52,11 +53,10 @@ private def alignNames (mk : VarId → VarId → Binding) (pairs : List (VarId �
   steps.map Prod.fst ++ steps.map Prod.snd
 
 private def plan (a b : BoundaryContract) : List Binding :=
-  let ts := fun (c : BoundaryContract) =>
-    (c.terms ++ c.formula.core.flatMap Constraint.tVars ++ c.formula.opaques.flatMap (·.termDeps)).eraseDups
-  let ints := fun (c : BoundaryContract) =>
-    (c.formula.core.flatMap Constraint.iVars ++ c.formula.opaques.flatMap OpaquePred.iVars).eraseDups
-  let first := alignNames .term ((ts b).zip (ts a)) ++ alignNames (fun x y => .int x (.var y)) ((ints b).zip (ints a))
+  let src := a.formula.support
+  let dst := b.formula.support
+  let first := alignNames .term ((b.terms ++ dst.tVars).eraseDups.zip (a.terms ++ src.tVars).eraseDups) ++
+    alignNames (fun x y => .int x (.var y)) (dst.iVars.eraseDups.zip src.iVars.eraseDups)
   let cs := (first.foldl bind b).formula.core
   let available := (a.formula.core.flatMap Constraint.rVars).eraseDups
   -- Wrapping a graph adds internal groups for the same values. Reuse a group
@@ -66,7 +66,13 @@ private def plan (a b : BoundaryContract) : List Binding :=
     let uses := cs.filter fun c => c.rVars.contains r
     let s ← available.find? fun s => uses.all fun c => a.formula.core.contains (c.substR r s)
     return (r, s)
-  first ++ alignNames .range (b.ranges.zip a.ranges ++ extra)
+  -- A verifier can be the only reader of a private group. Align remaining
+  -- names by first occurrence, then check the entire substituted formula.
+  let paired := b.ranges.zip a.ranges ++ extra
+  let loose := fun (rs seen : List VarId) => rs.eraseDups.filter fun r => !seen.contains r
+  let rest := (loose dst.rVars (b.ranges ++ extra.map Prod.fst)).zip
+    (loose src.rVars (a.ranges ++ extra.map Prod.snd))
+  first ++ alignNames .range (paired ++ rest)
 
 def align (a b : BoundaryContract) : BoundaryContract :=
   (plan a b).foldl bind b
@@ -262,18 +268,8 @@ private theorem fillGroup_entails (b : BoundaryContract) (r : VarId) (vs : List 
     exact ⟨fun ha => let h := eq.1.mp ha; ⟨core h.1, h.2⟩,
       fun hr => eq.2.mpr (Or.imp (mt core) id hr)⟩
 
-/-- Bound the search by the input size, even for untrusted length literals. -/
 private def groupPlan (b : BoundaryContract) : List (VarId × List VarId) :=
-  let cs := b.formula.core
-  let lengths := cs.filterMap fun c => match c with
-    | .rangeLenEq r (.const n) => some (r, n.toNat)
-    | _ => none
-  lengths.eraseDups.filterMap fun (r, n) => do
-    guard (!b.ranges.contains r && n ≤ cs.length)
-    let vs ← (List.range n).mapM fun i => cs.findSome? fun c => match c with
-      | .rangeAt s (.const j) v => if r == s && j == i then some v else none
-      | _ => none
-    return (r, vs)
+  (rangeTuples b.formula.core).filter fun (r, _) => !b.ranges.contains r
 
 def fillGroups (b : BoundaryContract) : BoundaryContract :=
   (groupPlan b).foldl (fun c p => fillGroup c p.1 p.2) b

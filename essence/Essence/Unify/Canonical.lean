@@ -1,3 +1,4 @@
+import Essence.Constraints.Equality
 import Essence.Unify.DiffLogic
 import Essence.Unify.Conjunction
 
@@ -761,55 +762,6 @@ def extractIntBounds (edges : List DiffEdge) : List IntBoundProjection :=
         | some cur => some (min cur w)
       else best) none
     ⟨v, lo?, hi?⟩
-
-/-- One pass through explicit term equalities, in either direction. -/
-private def termEqStep (core : List Constraint) (reach : List VarId) : List VarId :=
-  core.foldl (fun acc c => match c with
-    | .termEq u v =>
-      if acc.contains u then (if acc.contains v then acc else v :: acc)
-      else if acc.contains v then u :: acc else acc
-    | _ => acc) reach
-
-private theorem termEqStep_sound (ρ : Env) (core : List Constraint) (src : VarId)
-    (hsat : satCore ρ core) (reach : List VarId) (hr : ∀ w ∈ reach, ρ.tVal w = ρ.tVal src) :
-    ∀ w ∈ termEqStep core reach, ρ.tVal w = ρ.tVal src := by
-  induction core generalizing reach with
-  | nil => exact hr
-  | cons c cs ih =>
-    have hc := hsat c (by simp)
-    rw [termEqStep, List.foldl_cons]
-    apply ih (fun _ h => hsat _ (List.mem_cons_of_mem _ h))
-    cases c <;> try exact hr
-    simp only [satConstraint] at hc
-    simp only [List.contains_iff_mem]
-    split <;> split <;> grind
-
-/-- Equality evidence shared by schema derivation, refinement and concrete builders. -/
-def coreImpliesTermEq (core : List Constraint) (src target : VarId) : Bool :=
-  let rec go : Nat → List VarId → Bool
-    | 0, reach => reach.contains target
-    | k + 1, reach =>
-      if reach.contains target then true else
-      let next := termEqStep core reach
-      if next == reach then false else go k next
-  go core.length [src]
-
-theorem coreImpliesTermEq_sound (ρ : Env) (core : List Constraint) (a b : VarId)
-    (h : coreImpliesTermEq core a b = true) (hsat : satCore ρ core) :
-    ρ.tVal a = ρ.tVal b := by
-  have sound (n reach) (hr : ∀ w ∈ reach, ρ.tVal w = ρ.tVal a)
-      (ok : coreImpliesTermEq.go core b n reach = true) : ρ.tVal b = ρ.tVal a := by
-    induction n generalizing reach with
-    | zero => exact hr b (List.contains_iff_mem.mp ok)
-    | succ k ih =>
-      rw [coreImpliesTermEq.go] at ok
-      split at ok
-      · exact hr b (List.contains_iff_mem.mp ‹_›)
-      · dsimp only at ok
-        split at ok
-        · contradiction
-        · exact ih _ (termEqStep_sound ρ core a hsat reach hr) ok
-  exact (sound core.length [a] (by simp) h).symm
 
 /-- A builder can determine a result from a fixed type or a provably equal
     operand. An interface flag alone supplies no executable type evidence. -/
