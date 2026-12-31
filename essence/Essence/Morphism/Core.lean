@@ -388,6 +388,19 @@ def checkGraphRewrite (rw : GraphRewrite) : GraphRewriteReport :=
       | some x, some y => sitePremises x y
       | _, _ => [] }
 
+/-- A placement premise cannot rescue a contradiction on either side. -/
+theorem checkGraphRewrite_site_viable (rw : GraphRewrite)
+    (h : (checkGraphRewrite rw).sitePremises ≠ []) :
+    let r := checkGraphRewrite rw
+    (r.lhsWF ∧ r.lhsUnsat = false) ∧ (r.rhsWF ∧ r.rhsUnsat = false) := by
+  simp only [checkGraphRewrite] at h
+  split at h <;> try contradiction
+  split at h <;> try contradiction
+  rename_i _ _ left right
+  exact ⟨CompositeDef.template?_viable left, CompositeDef.template?_viable right⟩
+
+#print axioms checkGraphRewrite_site_viable
+
 theorem checkGraphRewrite_verdict_reject_iff (rw : GraphRewrite) :
     let r := checkGraphRewrite rw
     r.verdict = .reject ↔

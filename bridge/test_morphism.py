@@ -2194,151 +2194,44 @@ class TestGraphMorphism(unittest.TestCase):
             self.assertNotIn("complex", str(mod))
             self.assertNotIn("unrealized_conversion_cast", str(mod))
 
-    def test_22_wf_backtracking_and_honest_converged_flag(self) -> None:
-        """WF failure MUST backtrack to remaining candidates and MUST NEVER report
-        a false-positive `converged = True`:
-        1. `runGreedyRewrites`: when candidate #1 matches an op inside a host whose
-           resulting splice fails global WF (e.g. `HasParent` violation), the loop
-           backtracks and applies candidate #2 instead of halting early!
-        2. `runGreedyRewrites`: when ONLY a WF-failing candidate matches, `converged`
-           MUST be `False` (never a false-positive fixed point!).
-        3. `runDialectConversion`: when morphism #1 produces a WF-violating splice,
-           the conversion loop backtracks and applies morphism #2 cleanly!"""
-        # Build a custom parent-restricted op schema (`custom.only_in_foo`) whose
-        # `HasParent = ["custom.foo"]` makes it WF-invalid inside a top-level function,
-        # while having identical type signature & effects to `arith.addi`.
-        import copy
+    def test_impossible_owner_rejected_before_matching(self):
+        """The returned value and the real return must admit a common parent."""
+        from test_boundary import cfg, declaration, node
 
-        addi_schema = self.schemas["arith.addi"]
-        bad_parent_schema = copy.deepcopy(addi_schema)
-        bad_parent_schema["dialect"] = "custom"
-        bad_parent_schema["name"] = "only_in_foo"
-        bad_parent_schema["mechanisms"]["placement"]["hasParent"] = ["custom.foo"]
-        # Strip `ods.trait:arith.addi:Elementwise` so LHS->RHS refinement passes cleanly
-        bad_parent_schema["formula"]["opaques"] = []
-        good_alt_schema = copy.deepcopy(bad_parent_schema)
-        good_alt_schema["name"] = "good_add"
-        good_alt_schema["mechanisms"]["placement"]["hasParent"] = None
+        def fragment(schema):
+            end = dict(id="exit", schema=self.schemas["func.return"], operandVals=[["x"]])
+            return cfg(schema["name"], [node("op", schema, "a", "x"), end], ["a"], ["x"])
 
-        src_schema = copy.deepcopy(good_alt_schema)
-        src_schema["name"] = "src_add"
+        src, dst = declaration("src"), declaration("dst")
+        conflict = declaration("restricted")
+        conflict["mechanisms"]["placement"] = dict(hasParent=["custom.foo"])
+        lhs, rhs = fragment(src), fragment(conflict)
+        host = fragment(src)
+        host["boundary"].update(enclosingOp="func.func", bindsOwner=True)
+        target = dict(mode="full", illegalOps=["decl.src"],
+                      legalOps=["decl.dst", "decl.restricted", "func.return"])
+        cast = self.schemas["builtin.unrealized_conversion_cast"]
+        for before, after in [(lhs, rhs), (rhs, lhs)]:
+            report = self.kernel.check_rewrite(before, after)
+            self.assertEqual(report["sitePremises"], [])
+            self.assertFalse(report["valid"])
+            self.assertNotEqual(report["lhsWF"], report["rhsWF"])
 
-        def mk_single_op_comp(
-            op_schema: Dict[str, Any], name: str, enclosing_op: Optional[str] = None
-        ) -> Dict[str, Any]:
-            boundary: Dict[str, Any] = {
-                "operands": [
-                    {"slot": {"name": "a", "variadicity": "single", "rangeVar": "r_a", "elemVar": "e_a"}, "vals": ["%a"]},
-                    {"slot": {"name": "b", "variadicity": "single", "rangeVar": "r_b", "elemVar": "e_b"}, "vals": ["%b"]},
-                ],
-                "results": [
-                    {"slot": {"name": "c", "variadicity": "single", "rangeVar": "r_c", "elemVar": "e_c"}, "vals": ["%c"]},
-                ],
-                "isSymbolTable": False,
-                "regionKind": "ssaCFG",
-            }
-            if enclosing_op is not None:
-                boundary["enclosingOp"] = enclosing_op
-            return {
-                "dialect": "user",
-                "name": name,
-                "boundary": boundary,
-                "body": {
-                    "id": "r0",
-                    "kind": "ssaCFG",
-                    "blocks": [
-                        {
-                            "id": "bb0",
-                            "args": ["%a", "%b"],
-                            "nodes": [
-                                {
-                                    "id": "n0",
-                                    "schema": op_schema,
-                                    "operandVals": [["%a"], ["%b"]],
-                                    "resultVals": [["%c"]],
-                                    "propTerms": [],
-                                    "regions": [],
-                                    "successors": [],
-                                    "discardableAttrs": [],
-                                },
-                                {
-                                    "id": "n_ret",
-                                    "schema": self.schemas["func.return"],
-                                    "operandVals": [["%c"]],
-                                    "resultVals": [],
-                                    "propTerms": [],
-                                    "regions": [],
-                                    "successors": [],
-                                    "discardableAttrs": [],
-                                },
-                            ],
-                        }
-                    ],
-                },
-            }
-
-        host = mk_single_op_comp(src_schema, "host_fn", enclosing_op="func.func")
-        lhs_src = mk_single_op_comp(src_schema, "lhs_src")
-        rhs_bad_parent = mk_single_op_comp(bad_parent_schema, "rhs_bad_parent")
-        rhs_good_alt = mk_single_op_comp(good_alt_schema, "rhs_good_alt")
-
-        # (1) Only WF-failing rule matches -> MUST NOT claim `converged = True`!
-        rep_stuck = self.kernel.greedy_rewrite(
-            host,
-            rules=[{"name": "bad_parent_rule", "lhs": lhs_src, "rhs": rhs_bad_parent}],
-            enable_dce=False,
-            max_steps=4,
-        )
-        self.assertEqual(rep_stuck["rejectedRules"], [], rep_stuck)
-        self.assertEqual(rep_stuck["stepsApplied"], 0, rep_stuck)
-        self.assertFalse(
-            rep_stuck["converged"],
-            f"Must NOT report converged=True when a match failed global WF: {rep_stuck}",
-        )
-        self.assertTrue(rep_stuck["wfReport"]["wellFormed"])
-
-        # (2) WF-failing rule FIRST + valid rule SECOND -> MUST backtrack to rule #2 and converge!
-        rep_bt = self.kernel.greedy_rewrite(
-            host,
-            rules=[
-                {"name": "bad_parent_rule", "lhs": lhs_src, "rhs": rhs_bad_parent},
-                {"name": "good_alt_rule", "lhs": lhs_src, "rhs": rhs_good_alt},
-            ],
-            enable_dce=False,
-            max_steps=4,
-        )
-        self.assertEqual(rep_bt["rejectedRules"], [], rep_bt)
-        self.assertEqual(rep_bt["appliedRules"], ["good_alt_rule"], rep_bt)
-        self.assertTrue(rep_bt["converged"], rep_bt)
-        self.assertTrue(rep_bt["wfReport"]["wellFormed"], rep_bt)
-
-        # (3) `runDialectConversion`: WF-failing morphism FIRST + valid morphism SECOND -> backtracks!
-        target = {
-            "mode": "partial",
-            "illegalOps": ["custom.src_add"],
-            "legalOps": ["custom.good_add", "func.return"],
-        }
-        morphs = [
-            {
-                "name": "morph_bad_parent",
-                "lhs": lhs_src,
-                "rhs": rhs_bad_parent,
-                "boundary": {"operandArities": [1, 1], "resultArities": [1]},
-            },
-            {
-                "name": "morph_good_alt",
-                "lhs": lhs_src,
-                "rhs": rhs_good_alt,
-                "boundary": {"operandArities": [1, 1], "resultArities": [1]},
-            },
-        ]
-        cast_schema = self.schemas["builtin.unrealized_conversion_cast"]
-        rep_conv = self.kernel.dialect_convert(host, target, morphs, cast_schema, max_steps=4)
-        self.assertEqual(rep_conv["rejectedMorphisms"], [], rep_conv)
-        self.assertTrue(rep_conv["converted"], rep_conv)
-        self.assertTrue(rep_conv["fullyLegal"], rep_conv)
-        self.assertEqual(rep_conv["appliedMorphisms"], ["morph_good_alt"], rep_conv)
-        self.assertTrue(rep_conv["wfReport"]["wellFormed"], rep_conv)
+        bad = dict(name="bad_parent_rule", lhs=lhs, rhs=rhs)
+        good = dict(name="good_alt_rule", lhs=lhs, rhs=fragment(dst))
+        for rules in ([bad], [bad, good]):
+            rewrite = self.kernel.greedy_rewrite(host, rules, enable_dce=False)
+            morphs = [dict(r, boundary=dict(operandArities=[1], resultArities=[1]),
+                           name="morph_" + r["name"].removesuffix("_rule")) for r in rules]
+            conv = self.kernel.dialect_convert(host, target, morphs, cast)
+            self.assertEqual(rewrite["rejectedRules"], ["bad_parent_rule"])
+            self.assertEqual(conv["rejectedMorphisms"], ["morph_bad_parent"])
+            self.assertEqual(rewrite["appliedRules"], [r["name"] for r in rules[1:]])
+            self.assertEqual(conv["appliedMorphisms"], [m["name"] for m in morphs[1:]])
+            self.assertEqual(rewrite["status"], "converged" if good in rules else "skipped")
+            self.assertEqual(rewrite["converged"], good in rules)
+            self.assertEqual(conv["fullyLegal"], good in rules)
+            self.assertTrue(rewrite["wfReport"]["wellFormed"] and conv["wfReport"]["wellFormed"])
 
     def test_cross_block_cast_redirects_and_fanout(self):
         for fanout in (False, True):

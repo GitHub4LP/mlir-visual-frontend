@@ -66,24 +66,44 @@ class ScopeTest(unittest.TestCase):
                                  "accept" if key == "hasAncestor" else "reject")
             self.assertEqual(self.kernel.connectable(pair["schema"], 0, ops[2], 0)["verdict"], expected)
 
+    def run_candidates(self, owner, *replacements):
+        src = declaration("plain")
+        left = chain("before", src)
+        host = chain("host", src, enclosingOp=owner, bindsOwner=True)
+        rules = [dict(name=s["name"], lhs=left, rhs=chain("after", s)) for s in replacements]
+        target = dict(mode="full", illegalOps=["decl.plain"],
+                      legalOps=["decl." + s["name"] for s in replacements])
+        morphs = [dict(r, boundary=dict(operandArities=[1], resultArities=[1])) for r in rules]
+        rewrite = self.kernel.greedy_rewrite(host, rules, enable_dce=False)
+        conv = self.kernel.dialect_convert(host, target, morphs, declaration("cast"))
+        self.assertEqual(rewrite["rejectedRules"], [])
+        self.assertEqual(conv["rejectedMorphisms"], [])
+        return rewrite, conv
+
     def test_conditional_replacement(self):
-        src, dst = declaration("plain"), scoped("placed", hasParent=["here"])
-        left, right = chain("before", src), chain("after", dst)
-        report = self.kernel.check_rewrite(left, right)
+        dst = scoped("placed", hasParent=["here"])
+        right = chain("after", dst)
+        report = self.kernel.check_rewrite(chain("before", declaration("plain")), right)
         self.assertFalse(report["valid"])
         self.assertEqual(report["sitePremises"], self.kernel.derive(right)["schema"]["dependencies"])
-        rule = dict(name="insert", lhs=left, rhs=right)
-        target = dict(mode="full", legalOps=["decl.placed"], illegalOps=["decl.plain"])
-        morphism = dict(rule, boundary=dict(operandArities=[1], resultArities=[1]))
-        for owner, expected in [("here", ["insert"]), ("other", [])]:
-            host = chain("host", src, enclosingOp=owner, bindsOwner=True)
-            rewrite = self.kernel.greedy_rewrite(host, [rule], enable_dce=False, max_steps=3)
-            conversion = self.kernel.dialect_convert(host, target, [morphism], declaration("cast"))
-            self.assertEqual(rewrite["appliedRules"], expected)
-            self.assertEqual(conversion["appliedMorphisms"], expected)
-            if expected:
-                for result in (rewrite, conversion):
-                    self.assertEqual(result["pathVerdict"], "unknown")
+        rewrite, conv = self.run_candidates("here", dst)
+        self.assertEqual(rewrite["appliedRules"], ["placed"])
+        self.assertEqual(conv["appliedMorphisms"], ["placed"])
+        for result in (rewrite, conv):
+            self.assertEqual(result["pathVerdict"], "unknown")
+
+    def test_site_backtracking(self):
+        dst = scoped("placed", hasParent=["here"])
+        rewrite, conv = self.run_candidates("other", dst)
+        self.assertEqual(rewrite["status"], "blocked")
+        self.assertEqual(rewrite["stepsApplied"], 0)
+        self.assertFalse(rewrite["converged"])
+        self.assertEqual(conv["appliedMorphisms"], [])
+        self.assertFalse(conv["fullyLegal"])
+        rewrite, conv = self.run_candidates("other", dst, declaration("alternative"))
+        self.assertEqual(rewrite["appliedRules"], ["alternative"])
+        self.assertEqual(conv["appliedMorphisms"], ["alternative"])
+        self.assertTrue(rewrite["converged"] and conv["fullyLegal"])
 
     def test_template_requires_a_justified_exit(self):
         def fragment(s, end):
@@ -91,16 +111,13 @@ class ScopeTest(unittest.TestCase):
                        dict(id="returned", schema=end, operandVals=[["x"]])], ["a"], ["x"])
 
         end = transfer("end")
-        end["mechanisms"]["placement"]["hasParent"] = ["boundary"]
         source = fragment(declaration("before"), end)
         target = scoped("after", hasParent=["kept"])
         check = self.kernel.check_rewrite(source, fragment(target, end))
-        # The complete graph has no common owner. Only the retained piece can move.
-        self.assertFalse(check["rhsWF"])
+        self.assertTrue(check["rhsWF"])
         self.assertEqual([p["allowed"] for p in check["sitePremises"]], [["kept"]])
         guarded = dict(end, formula=dict(core=[], opaques=[dict(id="external", termDeps=["i"])]))
         uncertain = transfer("uncertain")
-        uncertain["mechanisms"]["placement"]["hasParent"] = ["boundary"]
         uncertain["mechanisms"]["effect"]["effects"] = dict(kind="unknown")
         for bad in (guarded, uncertain):
             rep = self.kernel.check_rewrite(source, fragment(target, bad))

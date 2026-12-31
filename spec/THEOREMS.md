@@ -42,6 +42,8 @@ The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind t
 
 [Region transfers](../essence/Essence/Flow/Routing.lean) preserve arity and commute with separate maps on uses and definitions. [`expand_read` and `expand_sound`](../essence/Essence/Flow/Expansion.lean) transport selections through ordered splits with equal widths per pair. [`routed_types` and `routed_domains`](../essence/Essence/Morphism/Routing.lean) relate precise edges to type equations and domain inclusion. Native route discovery remains a separate assumption.
 
+[`checkGraphRewrite_site_viable`](../essence/Essence/Morphism/Core.lean) requires both complete graphs to pass formation without a detected contradiction before a rule can carry placement premises. [`sitePremises_sound`](../essence/Essence/Morphism/Template.lean) checks refinement under those premises.
+
 ## Proof-Depth Legend
 
 | Tag | Meaning |

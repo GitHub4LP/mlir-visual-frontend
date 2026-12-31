@@ -8,16 +8,23 @@ namespace Essence
 def IRBlock.patternNodes (b : IRBlock) :=
   b.nodes.filter fun n => !n.schema.mechanisms.placement.returnLike
 
-/-- The whole graph still has its own verdict. A template uses the free
-    requirements of the exact sequence that will enter the host. -/
+/-- Only a viable definition may supply a template. Compute the requirements
+    of the exact sequence that will enter the host after checking its exit. -/
 def CompositeDef.template? (c : CompositeDef) (d : DerivedComposite) : Option OpSchema := do
-  guard (!d.unsat && (diagnoseDefinitionWF c).wellFormed)
+  guard (!d.unsat && d.wellFormed)
   let [b] := c.body.blocks | none
   let .ok kept := Inline.trim c b.nodes | none
   guard (kept.all fun n => !n.schema.mechanisms.placement.returnLike)
   let uses := b.patternNodes.flatMap IRNode.environmentUses
   guard (({} : UseEnvironment).check uses != .reject)
   return { d.schema with dependencies := uses }
+
+theorem CompositeDef.template?_viable {c : CompositeDef} {d : DerivedComposite} {s : OpSchema}
+    (h : c.template? d = some s) : d.wellFormed ∧ d.unsat = false := by
+  cases u : d.unsat <;> cases w : d.wellFormed <;>
+    simp [template?, u, w, guard] at h ⊢ <;> cases h
+
+#print axioms CompositeDef.template?_viable
 
 theorem IRBlock.patternNodes_trim {b : IRBlock} {c : CompositeDef} {ns : List IRNode}
     (ok : Inline.trim c b.nodes = .ok ns)

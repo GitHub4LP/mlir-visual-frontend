@@ -25,7 +25,7 @@ For refinement, `constraintVerdict` reports boundary implication separately from
 
 Set `environment.owners` from nearest to outermost. Set `ownersComplete` when the chain ends there. A boundary's `enclosingOp` comes before this chain. Set `bindsOwner` only when the definition retains that owner. Otherwise the caller must satisfy its placement requirements again. [Examples](bridge/test_scope.py) cover binding, relocation and joint checks.
 
-A failed generic rewrite can list `sitePremises`. Greedy rewriting and conversion may try the rule in a concrete host. Its path remains conditional.
+Rewriting and conversion reject rules with conflicting requirements on either complete graph before matching. A viable rule may have extra `sitePremises`. If its placement fails in the actual host, both drivers try the remaining candidates. Success under these premises stays conditional.
 
 For `kind="relate"`, use `select` for one flat comparison or `columns` for an ordered list of selections. Each column concatenates its groups. Apply the same `scope` and `aspects` to each aligned row. See [grouped examples](bridge/test_relations.py).
 
