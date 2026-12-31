@@ -476,7 +476,7 @@ theorem satCore_refineCoreWithDoms (ρ : Env) (cs : List Constraint) :
         | some tc' =>
             simp only [hr, satConstraint] at hsat ⊢
             exact refineTermCWithDoms_imp (lookupCoreDom cs) ρ tc tc' hr (ρ.tVal v) hsat
-    | termEq _ _ | compatShp _ _ | rangeSat _ _ | rangeEq _ _
+    | termEq _ _ | relate _ _ | rangeSat _ _ | rangeEq _ _
     | rangeAt _ _ _ | rangeLenEq _ _ | intRel _ _ _ | dimSum _ _ _ =>
         simpa [refineConstraintWithDoms] using hsat
   · intro hsat c' hc'
@@ -493,7 +493,7 @@ theorem satCore_refineCoreWithDoms (ρ : Env) (cs : List Constraint) :
         cases hr : refineTermCWithDoms (lookupCoreDom cs) tc with
         | none => simp only [hr] at hcomp
         | some tc' => simp only [hr] at hcomp; exact hcomp
-    | termEq _ _ | compatShp _ _ | rangeSat _ _ | rangeEq _ _
+    | termEq _ _ | relate _ _ | rangeSat _ _ | rangeEq _ _
     | rangeAt _ _ _ | rangeLenEq _ _ | intRel _ _ _ | dimSum _ _ _ =>
         simpa [refineConstraintWithDoms] using hsc
 

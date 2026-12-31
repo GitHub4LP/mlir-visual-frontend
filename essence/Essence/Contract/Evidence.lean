@@ -86,7 +86,7 @@ theorem assumptions_iff (a : BoundaryContract) (ρ : Env) :
 #print axioms assumptions_iff
 
 /-- Compare each argument under the same valuation. Length and order matter. -/
-private theorem same_values {α β : Type} {test : α → α → Bool} {xs ys : List α} (read : α → β)
+theorem same_values {α β : Type} {test : α → α → Bool} {xs ys : List α} (read : α → β)
     (sound : ∀ x y, test x y = true → read x = read y) (h : xs.isEqv ys test) :
     xs.map read = ys.map read := by
   induction xs generalizing ys with

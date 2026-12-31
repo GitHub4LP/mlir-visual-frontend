@@ -283,7 +283,7 @@ instance : ToJson Constraint where
   toJson
     | .termSat v c       => mkObj [("kind", "termSat"), ("var", toJson v), ("constraint", toJson c)]
     | .termEq v₁ v₂      => mkObj [("kind", "termEq"), ("lhs", toJson v₁), ("rhs", toJson v₂)]
-    | .compatShp v₁ v₂   => mkObj [("kind", "compatShp"), ("lhs", toJson v₁), ("rhs", toJson v₂)]
+    | .relate p xs       => mkObj [("kind", "relation"), ("test", toJson p), ("refs", toJson xs)]
     | .rangeSat r c      => mkObj [("kind", "rangeSat"), ("var", toJson r), ("constraint", toJson c)]
     | .rangeEq r₁ r₂     => mkObj [("kind", "rangeEq"), ("lhs", toJson r₁), ("rhs", toJson r₂)]
     | .rangeAt r idx v   => mkObj [("kind", "rangeAt"), ("range", toJson r), ("index", toJson idx), ("var", toJson v)]
@@ -297,6 +297,7 @@ instance : FromJson Constraint where
     match k with
     | "termSat"    => return .termSat (← j.getObjValAs? String "var") (← j.getObjValAs? TermConstraint "constraint")
     | "termEq"     => return .termEq (← j.getObjValAs? String "lhs") (← j.getObjValAs? String "rhs")
+    | "relation"   => return .relate (← j.getObjValAs? GroupRelation "test") (← j.getObjValAs? (List BindingRef) "refs")
     | "compatShp"  => return .compatShp (← j.getObjValAs? String "lhs") (← j.getObjValAs? String "rhs")
     | "rangeSat"   => return .rangeSat (← j.getObjValAs? String "var") (← j.getObjValAs? RangeConstraint "constraint")
     | "rangeEq"    => return .rangeEq (← j.getObjValAs? String "lhs") (← j.getObjValAs? String "rhs")
@@ -725,7 +726,8 @@ instance : FromJson SegmentMech where
 
 instance : ToJson AlgebraicMech where
   toJson m := mkObj
-    [ ("sameOperandsAndResultType", toJson m.sameOperandsAndResultType)
+    [ ("declaredRelations", toJson m.declaredRelations)
+    , ("sameOperandsAndResultType", toJson m.sameOperandsAndResultType)
     , ("inferableResultSlots", toJson m.inferableResultSlots)
     , ("commutative", toJson m.commutative)
     , ("idempotent", toJson m.idempotent)
@@ -734,7 +736,8 @@ instance : ToJson AlgebraicMech where
 instance : FromJson AlgebraicMech where
   fromJson? j := do
     return
-      { sameOperandsAndResultType := ← getOpt j "sameOperandsAndResultType" false
+      { declaredRelations := ← getOpt j "declaredRelations" []
+        sameOperandsAndResultType := ← getOpt j "sameOperandsAndResultType" false
         inferableResultSlots      := ← getOpt j "inferableResultSlots" []
         commutative               := ← getOpt j "commutative" false
         idempotent                := ← getOpt j "idempotent" false

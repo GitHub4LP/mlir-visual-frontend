@@ -11,6 +11,7 @@ Tests real `.mlir` functions parsed into `CompositeDef`s and verified by the pur
 from __future__ import annotations
 
 import unittest
+from copy import deepcopy
 
 from mlir import ir
 
@@ -18,6 +19,15 @@ from composite_lib import CompositeError, CompositeLibrary
 from essence_session import tensor_to_memref_type
 from mlir_ir_bridge import composite_to_mlir_generic, mlir_type_to_term, parse_mlir_func, parse_mlir_module
 from ods_to_essence import EssenceKernel, load_upstream_dialects, tc_base, term_atom
+
+
+def require_equal_inputs(fragment):
+    """State the polymorphic premise on the leading application's inputs."""
+    node = fragment["body"]["blocks"][0]["nodes"][0]
+    schema = node["schema"] = deepcopy(node["schema"])
+    schema["formula"]["core"].append(dict(kind="share", select=[
+        dict(slot=["operand", i]) for i in range(len(schema["operands"]))
+    ]))
 
 
 class TestGraphMorphism(unittest.TestCase):
@@ -47,6 +57,13 @@ class TestGraphMorphism(unittest.TestCase):
         lhs, _ = parse_mlir_func(lhs_mlir, self.schemas)
         rhs, _ = parse_mlir_func(rhs_mlir, self.schemas)
 
+        # Swapping compatible shapes can change the generated result type.
+        unresolved = self.kernel.check_rewrite(lhs, rhs)
+        self.assertFalse(unresolved["valid"])
+        self.assertEqual(unresolved["verdict"], "unknown")
+        self.assertIn("relations", {v["dimension"] for v in unresolved["refinement"]["violations"]})
+        require_equal_inputs(lhs)
+        require_equal_inputs(rhs)
         fwd = self.kernel.check_rewrite(lhs, rhs, name="commute_fma_fwd")
         bwd = self.kernel.check_rewrite(rhs, lhs, name="commute_fma_bwd")
         self.assertTrue(fwd["valid"], f"Expected valid forward rewrite: {fwd}")
@@ -121,7 +138,7 @@ class TestGraphMorphism(unittest.TestCase):
         eff_dims = {v["dimension"] for v in rep_eff["refinement"]["violations"]}
         self.assertIn("effect", eff_dims)
 
-        # (c) LHS allows independent (%a, %b) types; RHS forces %a == %b via arith.addi: MUST FAIL!
+        # (c) LHS allows independent (%a, %b) types; the RHS explicitly requires equal types.
         indep_lhs_mlir = """
         func.func @indep(%a: i32, %b: i64) -> i32 {
           %r = arith.addi %a, %a : i32
@@ -137,6 +154,7 @@ class TestGraphMorphism(unittest.TestCase):
         indep_lhs, _ = parse_mlir_func(indep_lhs_mlir, self.schemas)
         coupled_rhs, _ = parse_mlir_func(coupled_rhs_mlir, self.schemas)
 
+        require_equal_inputs(coupled_rhs)
         rep_rel = self.kernel.check_rewrite(indep_lhs, coupled_rhs, name="bad_extra_eq")
         self.assertFalse(rep_rel["valid"])
         rel_dims = {v["dimension"] for v in rep_rel["refinement"]["violations"]}
@@ -189,6 +207,8 @@ class TestGraphMorphism(unittest.TestCase):
           return %s, %v : i32, i32
         }}""", self.schemas)
         boundary = dict(operandArities=[1, 1], resultArities=[1], createdOperands=[1], createdResults=[0])
+        # The new consumer needs exact type agreement between the two inputs.
+        require_equal_inputs(lhs)
         rule = dict(name="grow", lhs=lhs, rhs=rhs, boundary=boundary)
         target = dict(mode="partial", legalDialects=["arith", "func"], illegalOps=["arith.muli"])
         cast = self.schemas["builtin.unrealized_conversion_cast"]
@@ -359,7 +379,12 @@ class TestGraphMorphism(unittest.TestCase):
 
         mid_comp, _ = parse_mlir_func(mid_mlir, self.schemas)
         fin_comp, _ = parse_mlir_func(final_mlir, self.schemas)
-        # Lean 4 certifies canceling the inverse cast pair as a valid Graph₁ ⟹ Graph₂ rewrite!
+        # An unrealized cast alone promises no link between the two signatures.
+        unresolved = self.kernel.check_rewrite(mid_comp, fin_comp)
+        self.assertFalse(unresolved["valid"])
+        self.assertEqual(unresolved["refinement"]["constraintVerdict"], "unknown")
+        mid_comp, _ = parse_mlir_func(mid_mlir, self.schemas, preserve_concrete_types=True)
+        fin_comp, _ = parse_mlir_func(final_mlir, self.schemas, preserve_concrete_types=True)
         rep = self.kernel.check_rewrite(mid_comp, fin_comp, name="cancel_cast_pair")
         self.assertTrue(rep["valid"], f"Cast cancellation rewrite should be valid: {rep}")
         self.assertNotIn("unrealized_conversion_cast", final_mlir)

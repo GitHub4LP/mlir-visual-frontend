@@ -111,7 +111,7 @@ private theorem rangeHolds_sound (ρ : Env) (ts : List Term) (c : RangeConstrain
 private def holds (ρ : Env) : Constraint → Bool
   | .termSat v c => @decide _ (term ρ (ρ.tVal v) c)
   | .termEq a b => ρ.tVal a == ρ.tVal b
-  | .compatShp a b => compatShapeTerm (ρ.tVal a) (ρ.tVal b)
+  | .relate p xs => p.check (xs.flatMap (BindingRef.values ρ.tVal ρ.rVal))
   | .intRel cmp a b => cmp.evalBool (a.eval ρ.iVal) (b.eval ρ.iVal)
   | .rangeLenEq r l => (ρ.rVal r).length == l.eval ρ.iVal
   | .rangeAt r i v => decide (0 ≤ i.eval ρ.iVal) && (ρ.rVal r)[(i.eval ρ.iVal).toNat]? == some (ρ.tVal v)

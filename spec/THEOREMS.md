@@ -14,6 +14,10 @@ The [symbolic observation audit](../essence/Essence/Observation.lean) covers sub
 
 [`TermProjection`](../essence/Essence/Constraints/Projection.lean) pairs each field selection with a proof of its inverse image. [`Selection.common_iff_pairwise`](../essence/Essence/Constraints/Selection.lean) relates sharing to equality for functional reads. [`Formula.accepts_sharing` and `rejects_sharing`](../essence/Essence/Constraints/Shared.lean) characterize hiding the witness for every oracle. [`Formula.anchor_exact`](../essence/Essence/Constraints/Quantify.lean) characterizes when comparisons against the first selection preserve both judgments.
 
+[`GroupRelation.joint_iff`](../essence/Essence/Constraints/Agreement.lean) constructs the common partial observation for symmetric pairwise checks. [`append_iff` and `conflictsWithGroups_sound`](../essence/Essence/Constraints/Groups.lean) cover concatenation and refutation with incomplete assignments. [`equalities_sound`](../essence/Essence/Constraints/Consequences.lean) derives exact equalities when the projections act as identity.
+
+[`determinesReplacement_sound` and `uniformOnSource_sound`](../essence/Essence/Contract/Determination.lean) transfer result facts to a deterministic replacement on the admitted source inputs. [`coversRelation_sound`](../essence/Essence/Contract/Relations.lean) reuses comparisons under proved argument equalities.
+
 [`fieldsOrSelf_iff`](../essence/Essence/Constraints/Fields.lean) specifies the open identity branch. [`atLeast_iff`](../essence/Essence/Constraints/Arity.lean) characterizes a minimum count after hiding the length variables.
 
 [`TermTest.compare_iff`](../essence/Essence/Term.lean) specifies a local measurement. [`satTermC_intersectAll`](../essence/Essence/Unify/Conjunction.lean) and [`normalize_iff`](../essence/Essence/Unify/Canonical.lean) preserve satisfaction inside a branch. A [builder](../essence/Essence/Contract/Builder.lean) reconstructs hidden terms under retained field requirements. [`pickDom_iff`](../essence/Essence/Morphism/Legality.lean) combines requirements on one value.
@@ -57,7 +61,7 @@ The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind t
 | 8c | `forwardingOrigin_path` / `closeForwarding_sound` / `CompositeDef.forwarding_subset` / `.escaping_origin` / `synth_forwarding` / `synth_element_forwarding` | Core Metatheorem | A newly resolved block argument has a common reachable provider across incoming edges. Exact slot and element bindings trace escape paths and agree across all returns. |
 | 9 | `synth_effects_all_local_noMemEffect` | Core Metatheorem | If all body effects target non-escaping local allocations, net effects simplify to `.known []`. |
 | 10 | `synth_pure_iff` | Core Metatheorem | Synthesized `Pure = true` iff net effects are empty and effective speculatability is `.always`. |
-| 11 | `synth_sameOperandsAndResultType_sound` | Core Metatheorem | Synthesized `SameOperandsAndResultType` implies all single operand/result ports are equal in every model. |
+| 11 | `synth_sameOperandsAndResultType_sound` | Core Metatheorem | The derived `sameOperandsAndResultType` flag implies exact equality of all single operand and result types in every model. |
 | 12 | `synth_inferableResultSlot_at` / `synth_inferableResultSlots_functional` | Core Metatheorem | Each reported index selects an actual result whose type agrees across models with the same operand types. |
 | 13 | `wellformedness_implies_L1_L3_L4_L5` / `checkCompositeWF_uniqueSSA` | Core Metatheorem | Structural WF implies unique SSA definitions across nested regions, unambiguous input bindings, dominance, isolation, placement, L3 segments, L4 terminators and L5 symbols. |
 | 14 | `diagnoseCompositeWF_sound` | Core Metatheorem | A true `wellFormed` implies `checkCompositeWF` and empty diagnostics. |

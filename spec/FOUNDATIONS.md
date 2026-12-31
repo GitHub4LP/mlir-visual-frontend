@@ -56,7 +56,7 @@ Same(B)      ⇔ ∃ u. ∀ (π,t) ∈ B, π(t,u)
 
 The [importer](../bridge/type_predicates.py) follows [predicate combiners](https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/IR/Constraints.td) and record references. Trust a parameterized reading only when the instantiated fields match the declaration. In `load_dialect_schemas`, `type_bindings` supplies local predicate meanings and `projections` supplies [field layouts](../bridge/element_layout.py) for container templates. Unrecognized checks retain their binding dependencies.
 
-[Lean](../essence/Essence/Json/Selection.lean) lowers `each`, `share` and `atLeast` to reusable formulas. Width and length tests read the current value. A condition such as `∀ x ∈ B, width(x) > 0` permits different widths. A single shared variable would require equality. [`getElementTypeOrSelf`][compatibility] reads a field for declared shaped constructors and uses [identity elsewhere](../essence/Essence/Constraints/Fields.lean). Declare every shaped constructor in the input universe.
+[Lean](../essence/Essence/Json/Selection.lean) lowers `each`, `share`, `atLeast` and `relate` to reusable formulas. [Ordered relations](../essence/Essence/Term/Relation.lean) flatten the selected groups before comparing projected fields across `pairs` or against the `first` actual value. Width and length tests read the current value. A condition such as `∀ x ∈ B, width(x) > 0` permits different widths. A single shared variable would require equality. [`getElementTypeOrSelf`][compatibility] reads a field for declared shaped constructors and uses [identity elsewhere](../essence/Essence/Constraints/Fields.lean). Declare every shaped constructor in the input universe.
 
 This covers structural checks. [`ConstantLike`][traits] also promises folding. [Structural checks][verification] alone cannot establish [elementwise behavior][traits].
 
@@ -158,14 +158,9 @@ Composed steps require a [common intermediate witness][transfer], uniform across
 
 A check `r` is redundant in `K ∧ r` iff `D(K) ⊆ D(r)` for `D ∈ {A,P}` on the same assignments. Comparing every pair `i < j` under `R` reduces to comparing from the first element on arbitrary lists iff each `D ∈ {A(R), P(R)}` satisfies `(a,b) ∈ D ∧ (a,c) ∈ D ⇒ (b,c) ∈ D`. Triples establish necessity and cover each omitted pair.
 
-[Shape compatibility][compatibility] fails this law. For unencoded rank-one `f32` tensors with operand lengths `?,4,8` and result length `?`, the dynamic marker is known. Compare the isolated checks.
+[Shape compatibility][compatibility] fails this law. With operand lengths `?,4,8` and result length `?`, the [all-pairs shape check][verification] rejects the conflict between 4 and 8. The [type check][verification] compares each value with the first result and can accept. It also compares elements and requires the first result's encoding when present. [Generated inference][gen] and [interface verification][inference] can impose additional equalities.
 
-| Trait | Native check | Bridge predicate for single-value slots |
-|---|---|---|
-| [`SameOperandsAndResultShape`][verification] | [Rejects][compatibility] conflicting sizes 4 and 8 | [Accepts][first] both against the first operand |
-| [`SameOperandsAndResultType`][verification] | Accepts both against the first result | [Rejects][eq] unequal types |
-
-The [documented implication][traits] from type to shape needs stronger premises. [Generated inference][gen] and [interface verification][inference] can add obligations.
+For symmetric projections, [pairwise compatibility](../essence/Essence/Constraints/Agreement.lean) holds exactly when one partial tuple extends every reading. Keep the first known value at each coordinate, including the length. This construction leaves missing coordinates open. A directional requirement such as supplying an encoding has its own test.
 
 For [`AllTypesMatch`][same] with result `i8`, [MLIR and Lean](../bridge/test_property.py) distinguish `7 : i8` from `7 : i16`. A payload alone loses this distinction. [A typed property](../essence/Essence/Property.lean) exposes `termVar` and `typeVar` separately through delegation. Select the latter only when the getter preserves the typed attribute. Missing type evidence for a supplied payload leaves a pending check. [Expansion][expand] uses the same links in reverse. Check supplied values against existing assignments. Keep caller-visible fields in both sides of the contract comparison, even when fixed. [Compose their bindings](../essence/Essence/Composition/Delegation.lean) through the renamed owners before hiding private fields.
 
@@ -199,16 +194,14 @@ A new observation can be derived from existing information if it agrees on all c
 [inspect]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/DefiningDialects/Operations.md#custom-verifier-code
 [families]: ../essence/Essence/IR.lean#L373-L382
 [types]: https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/IR/CommonTypeConstraints.td
-[facts]: ../essence/Essence/IR.lean#L331-L371
+[facts]: ../essence/Essence/IR.lean
 [lookup]: ../essence/Essence/Environment.lean#L74-L103
 [compatibility]: https://github.com/llvm/llvm-project/blob/main/mlir/lib/IR/TypeUtilities.cpp
 [gen]: https://github.com/llvm/llvm-project/blob/main/mlir/lib/TableGen/Operator.cpp
-[first]: ../bridge/ods_to_essence.py#L1002-L1007
-[eq]: ../bridge/ods_to_essence.py#L1051-L1058
 [principal]: ../essence/Essence/MetaTheory.lean#L44-L68
 [determined]: ../essence/Essence/MetaTheory.lean#L628-L638
 [typed]: https://github.com/llvm/llvm-project/blob/main/mlir/tools/mlir-tblgen/OpDefinitionsGen.cpp
-[choice]: ../essence/Essence/Unify/Canonical.lean#L813-L826
+[choice]: ../essence/Essence/Unify/Canonical.lean
 [same]: https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/IR/OpBase.td
 [expand]: ../essence/Essence/Morphism/Properties.lean
 [ir]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/LangRef.md#high-level-structure

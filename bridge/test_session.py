@@ -37,7 +37,7 @@ class TestEssenceSession(unittest.TestCase):
     def test_01_derive_synthesizes_family7_interfaces(self) -> None:
         """Lean 4 `deriveComposite` synthesizes `isBufferizable`, `isDestinationStyle`,
         and `isInferShapedType` with machine-checked soundness theorems."""
-        # (a) Pure arith FMA: bufferizable, DPS (tail operand matches result type), inferShapedType
+        # The first input determines the result. The tail may have a more precise shape.
         rep_fma = self.session.derive(
             """
             module {
@@ -53,7 +53,8 @@ class TestEssenceSession(unittest.TestCase):
         self.assertFalse(rep_fma["unsat"], rep_fma)
         ifaces_fma = rep_fma["schema"]["mechanisms"]["interfaces"]
         self.assertTrue(ifaces_fma["isBufferizable"], ifaces_fma)
-        self.assertTrue(ifaces_fma["isDestinationStyle"], ifaces_fma)
+        self.assertFalse(ifaces_fma["isDestinationStyle"])
+        self.assertFalse(ifaces_fma["derivedFacts"]["trailingTypesEqual"])
         self.assertTrue(ifaces_fma["isInferShapedType"], ifaces_fma)
 
         # (b) Local non-escaping buffer alloc+store+load: netEffects == [] -> isBufferizable=True!

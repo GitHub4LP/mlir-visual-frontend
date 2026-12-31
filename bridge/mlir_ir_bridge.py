@@ -204,7 +204,10 @@ def mlir_type_to_term(ty: ir.Type) -> Dict[str, Any]:
         return term_ctor("builtin", "complex", [mlir_type_to_term(ty.element_type)])
     if isinstance(ty, ir.RankedTensorType):
         shape = term_ctor("builtin", "shape", [{"kind": "list", "elems": [_dim_to_term(d) for d in ty.shape]}])
-        enc = mlir_attr_to_term(ty.encoding) if ty.encoding is not None else term_atom("unit")
+        # An explicit UnitAttr and absence must remain distinguishable. Preserve
+        # the full attribute spelling including types on numeric encodings.
+        enc = (term_ctor("attr", "encoding", [term_atom("str", value=str(ty.encoding))])
+               if ty.encoding is not None else term_atom("unit"))
         return term_ctor("builtin", "tensor", [shape, mlir_type_to_term(ty.element_type), enc])
     if isinstance(ty, ir.UnrankedTensorType):
         shape = term_ctor("builtin", "unranked", [])

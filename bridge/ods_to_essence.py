@@ -24,6 +24,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 import eudsl_tblgen as et
 
 if __package__:
+    from .native_relations import inferred_copies, native_relations
     from .element_layout import BUILTINS, ElementLayout, extend_layouts
     from .type_predicates import TypePredicates, attribute_type, def_list as _get_def_list
     from .term_json import (
@@ -34,6 +35,7 @@ if __package__:
         tc_container_like,
     )
 else:
+    from native_relations import inferred_copies, native_relations
     from element_layout import BUILTINS, ElementLayout, extend_layouts
     from type_predicates import TypePredicates, attribute_type, def_list as _get_def_list
     from term_json import (
@@ -300,6 +302,23 @@ _MODELED_IFACE_VERIFIERS: Set[str] = {
 }
 
 
+def _default_inference_check(rec, traits):
+    """Generated operand copies constrain verification only with the default comparison."""
+    interface = rec.get_records().get_def("InferTypeOpInterface")
+    if not interface or _get_str(interface, "cppNamespace").strip(":") != "mlir":
+        return False
+    hooks = {"refineReturnTypes", "isCompatibleReturnTypes"}
+    if any(h in _get_str(rec, "extraClassDeclaration") for h in hooks):
+        return False
+    if any(hooks.intersection(_get_str_list(t, "alwaysOverriddenMethods")) for t in traits):
+        return False
+    methods = {_get_str(m, "name"): _get_str(m, "defaultBody") for m in _get_def_list(interface, "methods")}
+    compare = re.sub(r"//[^\n]*", "", methods.get("isCompatibleReturnTypes", ""))
+    return ("verifyInferredResultTypes" in _get_str(interface, "verify")
+            and "ConcreteOp::isCompatibleReturnTypes" in methods.get("refineReturnTypes", "")
+            and "".join(compare.split()) == "returnlhs==rhs;")
+
+
 def _normalize_trait_name(tname: str) -> str:
     for pfx in ("::mlir::OpTrait::", "mlir::OpTrait::", "::mlir::", "mlir::"):
         if tname.startswith(pfx):
@@ -394,7 +413,7 @@ def _source_slots(rec: et.Record) -> Dict[str, list]:
 def _selection_keys(core: list) -> list[str]:
     """Record structural declarations independently of the mutable JSON objects."""
     return [sha256(json.dumps(c, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-            for c in core if c.get("kind") in {"each", "share", "atLeast"}]
+            for c in core if c.get("kind") in {"each", "share", "atLeast", "relate", "termEq"}]
 
 
 def _opaque_key(pred: Dict[str, Any]) -> str:
@@ -585,6 +604,7 @@ def operator_to_essence_schema(
         "sameVariadicResultSize": False,
     }
     algebraic = {
+        "declaredRelations": [],
         "sameOperandsAndResultType": False,
         "inferableResultSlots": [],
         "commutative": False,
@@ -654,12 +674,28 @@ def operator_to_essence_schema(
         for ev in evars:
             core.append({"kind": "termSat", "var": ev, "constraint": rk_tc})
 
-    # Pre-scan whether SameOperandsAndResultShape is present (used to certify exactness of TensorType::getShape() preds)
-    has_same_shape_trait = any(
-        _normalize_trait_name(_get_str(tr, "trait") or tr.get_name()) == "SameOperandsAndResultShape"
-        for raw_tr in _get_def_list(rec, "traits")
-        for tr in _flatten_traits(raw_tr)
-    )
+    relations = native_relations(operand_slots, result_slots, layouts)
+
+    def standard(tr):
+        return tr.is_sub_class_of("NativeOpTrait") and _get_str(tr, "cppNamespace").strip(":") == "mlir::OpTrait"
+
+    def record_interface(tr):
+        if tr.is_sub_class_of("OpInterfaceTrait"):
+            cls = _get_str(tr, "cppInterfaceName")
+            trait = _get_str(tr, "trait")
+            if not cls and trait.endswith("::Trait"):
+                cls = trait.removesuffix("::Trait")
+            if cls:
+                ns = _get_str(tr, "cppNamespace").strip(":")
+                identity = cls.lstrip(":") if cls.startswith("::") or not ns else f"{ns}::{cls}"
+                methods = [name for m in _get_def_list(tr, "methods") if (name := _get_str(m, "name"))]
+                model = dict(id=identity, methods=methods)
+                if model not in interfaces["models"]:
+                    interfaces["models"].append(model)
+
+    declared = [tr for raw in _get_def_list(rec, "traits") for tr in _flatten_traits(raw)]
+    has_same_shape_trait = any(standard(tr) and _get_str(tr, "trait") == "SameOperandsAndResultShape"
+                               for tr in declared)
     seen_iface_verifiers: Set[str] = set()
     seen_unmodeled_traits: Set[str] = set()
 
@@ -667,18 +703,7 @@ def operator_to_essence_schema(
         for tr in _flatten_traits(raw_tr):
             src_traits_total += 1
             tname = _normalize_trait_name(_get_str(tr, "trait") or tr.get_name())
-            if tr.is_sub_class_of("OpInterfaceTrait"):
-                cls = _get_str(tr, "cppInterfaceName")
-                trait = _get_str(tr, "trait")
-                if not cls and trait.endswith("::Trait"):
-                    cls = trait.removesuffix("::Trait")
-                if cls:
-                    ns = _get_str(tr, "cppNamespace").strip(":")
-                    identity = cls.lstrip(":") if cls.startswith("::") or not ns else f"{ns}::{cls}"
-                    methods = [name for m in _get_def_list(tr, "methods") if (name := _get_str(m, "name"))]
-                    model = dict(id=identity, methods=methods)
-                    if model not in interfaces["models"]:
-                        interfaces["models"].append(model)
+            record_interface(tr)
 
             # MemoryEffects trait (includes NoMemoryEffect with empty effects list)
             if tr.is_sub_class_of("MemoryEffects"):
@@ -997,14 +1022,9 @@ def operator_to_essence_schema(
                 segment["sameVariadicOperandSize"] = True
             elif tname == "SameVariadicResultSize":
                 segment["sameVariadicResultSize"] = True
-            elif tname == "SameOperandsAndResultType":
-                algebraic["sameOperandsAndResultType"] = True
-            elif tname == "SameOperandsAndResultShape":
-                evars = [o["elemVar"] for o in operands if o["elemVar"]] + [
-                    r["elemVar"] for r in results if r["elemVar"]
-                ]
-                for other in evars[1:]:
-                    core.append({"kind": "compatShp", "lhs": evars[0], "rhs": other})
+            elif tname in relations and standard(tr):
+                core.extend(relations[tname])
+                algebraic["declaredRelations"].append("mlir::OpTrait::" + tname)
             elif tname == "SameTypeOperands":
                 share(operand_slots)
             elif tname in ("SameOperandsAndResultElementType", "SameOperandsElementType"):
@@ -1033,7 +1053,7 @@ def operator_to_essence_schema(
                 continue
             else:
                 # Exhaustive fallback: NEVER silently drop an unmodeled ODS trait or
-                # verifying interface (e.g. Elementwise, SameOperandsAndResultRank,
+                # verifying interface (e.g. Elementwise,
                 # ResultsBroadcastableShape, NoRegionArguments, SymbolUserOpInterface,
                 # CastOpInterface, or arbitrary custom dialect NativeOpTraits).
                 traits_opaque += 1
@@ -1048,18 +1068,22 @@ def operator_to_essence_schema(
                 continue
             traits_modeled += 1
 
-    # Emit SameOperandsAndResultType equalities into the declarative formula
-    if algebraic["sameOperandsAndResultType"]:
-        evars = [o["elemVar"] for o in operands if o["elemVar"]] + [
-            r["elemVar"] for r in results if r["elemVar"]
-        ]
-        if len(evars) >= 2:
-            for other in evars[1:]:
-                core.append({"kind": "termEq", "lhs": evars[0], "rhs": other})
-
-    if has_infer_type_iface or algebraic["sameOperandsAndResultType"]:
-        if op.all_result_types_known() or algebraic["sameOperandsAndResultType"]:
-            algebraic["inferableResultSlots"] = list(range(len(results)))
+    # Construction and verification are distinct interface judgments.
+    generated = op.all_result_types_known()
+    if generated:
+        record_interface(rec.get_records().get_def("InferTypeOpInterface"))
+    if generated and _default_inference_check(rec, declared):
+        for i, eq in inferred_copies(op, operands, results):
+            algebraic["inferableResultSlots"].append(i)
+            if eq not in core:
+                core.append(eq)
+    if (generated or has_infer_type_iface) and (
+            not generated or len(algebraic["inferableResultSlots"]) != len(results)):
+        # A flat index after a variable segment is not an ODS slot index.
+        # Keep the complete verification request for unrepresented mappings.
+        src_verifiers_total += 1
+        opaques.append(dict(id=f"ods.interface_verifier:{full_name}:InferTypeOpInterface",
+                            termDeps=list(all_term_vars), rangeDeps=list(all_range_vars), intDeps=[]))
 
     # Generic LoopLikeOpInterface contract: variadic loop init args match variadic loop results
     if interfaces["isLoopLike"] and len(results) == 1 and results[0]["variadicity"] == "variadic":
@@ -1235,6 +1259,7 @@ def operator_to_essence_schema(
         # of the source counts. It does not prove the predicate translation.
         "opaqueBindings": [_opaque_key(pred) for pred in opaques],
         "selectionBindings": _selection_keys(core),
+        "declaredRelations": list(algebraic["declaredRelations"]),
         "sourceInexactTypeConstraints": src_inexact_type_constraints,
         "emittedTypeOpaques": emitted_type_opaques,
         "sourceInexactAttrConstraints": src_inexact_attr_constraints,
@@ -1419,6 +1444,10 @@ def _extract_schema_audit_inputs(
                 if want is None or got is None or any(got.get(k) != v for k, v in want.items()):
                     events.append({"kind": "inventory.slot", "detail": f"{source}.{group}[{i}] {want} -> {got}"})
                     silent_drops += 1
+        relations = schema.get("mechanisms", {}).get("algebraic", {}).get("declaredRelations", [])
+        if relations != inv.get("declaredRelations", []):
+            events.append({"kind": "inventory.binding", "detail": f"{source} relation declarations changed"})
+            silent_drops += 1
         declared = Counter(inv.get("selectionBindings", []))
         selected = Counter(_selection_keys(schema.get("formula", {}).get("core", [])))
         if declared != selected:

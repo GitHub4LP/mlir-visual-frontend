@@ -97,7 +97,8 @@ theorem Formula.prefixVars_spec (p : String) (ρ : Env) (o : ExtOracle) (f : For
     ((f.prefixVars p).Accepts o ρ ↔ f.Accepts o (ρ.under p)) ∧
     ((f.prefixVars p).Rejects o ρ ↔ f.Rejects o (ρ.under p)) := by
   have core (c : Constraint) : satConstraint ρ (c.prefixVars p) ↔ satConstraint (ρ.under p) c := by
-    cases c <;> simp only [Constraint.prefixVars, satConstraint, term_prefix, range_prefix, int_prefix] <;> rfl
+    cases c <;> simp only [Constraint.prefixVars, satConstraint, term_prefix, range_prefix,
+      int_prefix, BindingRef.rename_values] <;> rfl
   simp only [Formula.Accepts, Formula.Rejects, Formula.prefixVars, satCore, List.forall_mem_map,
     core, evalOpaques_prefix, iff_self, and_self]
 

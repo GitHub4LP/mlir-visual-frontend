@@ -22,9 +22,16 @@ def port (s : PortSlot) (q : TermProjection := .self) : Selection :=
   | .single, some v => .term v q
   | _, _ => .range s.rangeVar q
 
+def ref : Selection → BindingRef
+  | .term v _ => .term v
+  | .range r _ => .range r
+
 def values (ρ : Env) : Selection → List Term
   | .term v _ => [ρ.tVal v]
   | .range r _ => ρ.rVal r
+
+theorem ref_values (ρ : Env) (s : Selection) :
+    s.ref.values ρ.tVal ρ.rVal = s.values ρ := by cases s <;> rfl
 
 def view : Selection → TermProjection
   | .term _ q | .range _ q => q

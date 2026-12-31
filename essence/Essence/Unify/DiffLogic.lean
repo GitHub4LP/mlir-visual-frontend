@@ -1,4 +1,5 @@
 import Essence.Unify.Propagate
+import Essence.Constraints.Groups
 
 /-!
 # MLIR Essence — Difference-Logic Closure & Exact Elimination (`Unify/DiffLogic.lean`)
@@ -317,7 +318,8 @@ def checkCoreContradiction (cs : List Constraint) (closedDiff : List DiffEdge) :
           | .rangeAt r2 (.const i2) _  => r1 == r2 && (decide (i2 < 0) || decide (i2 ≥ k1))
           | _ => false
     | _ => false
-  cs.any incompatibleResidues || (emptyAny || badInt || badRangeLen || hasNegCycle closedDiff)
+  cs.any (conflictsWithGroups cs) || cs.any incompatibleResidues ||
+    (emptyAny || badInt || badRangeLen || hasNegCycle closedDiff)
 
 theorem checkCoreContradiction_sound (ρ : Env) (cs : List Constraint)
     (hsat : satCore ρ cs) :
@@ -327,7 +329,10 @@ theorem checkCoreContradiction_sound (ρ : Env) (cs : List Constraint)
   | true =>
       exfalso
       simp only [checkCoreContradiction, Bool.or_eq_true] at h
-      rcases h with h | (((h1 | h2) | h3) | h4)
+      rcases h with (hg | h) | (((h1 | h2) | h3) | h4)
+      · obtain ⟨c, hc, bad⟩ := List.any_eq_true.mp hg
+        rw [conflictsWithGroups_sound ρ cs hsat c hc] at bad
+        contradiction
       · obtain ⟨c, hc, hbad⟩ := List.any_eq_true.mp h
         rw [incompatibleResidues_sound ρ c (hsat _ hc)] at hbad
         contradiction

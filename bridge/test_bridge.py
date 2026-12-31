@@ -61,7 +61,9 @@ class TestOdsToEssenceBridge(unittest.TestCase):
         addi = self.schemas["arith.addi"]
         self.assertEqual(addi["mechanisms"]["effect"]["effects"], {"kind": "known", "effects": []})
         self.assertEqual(addi["mechanisms"]["effect"]["speculatability"], "always")
-        self.assertTrue(addi["mechanisms"]["algebraic"]["sameOperandsAndResultType"])
+        alg = addi["mechanisms"]["algebraic"]
+        self.assertIn("mlir::OpTrait::SameOperandsAndResultType", alg["declaredRelations"])
+        self.assertFalse(alg["sameOperandsAndResultType"])
         self.assertTrue(addi["mechanisms"]["algebraic"]["commutative"])
 
         divsi = self.schemas["arith.divsi"]
@@ -96,7 +98,7 @@ class TestOdsToEssenceBridge(unittest.TestCase):
         self.assertTrue(any(u["propVar"] == "callee" for u in call["mechanisms"]["symbol"]["symbolUses"]))
 
     def test_02_real_ods_arith_polymorphic_composition(self) -> None:
-        """Lean 4 derives polymorphic signature & Pure/SameType/InferType from real ODS arith ops."""
+        """Lean 4 derives polymorphic signature, purity and an inferred result from real ODS arith ops."""
         comp = {
             "dialect": "user",
             "name": "add_mul_ods",
@@ -143,13 +145,13 @@ class TestOdsToEssenceBridge(unittest.TestCase):
         self.assertFalse(res["unsat"])
         self.assertTrue(res["wellFormed"])
         eqs = res["interPortEqs"]
-        self.assertTrue(_has_eq(eqs, "ext:a", "ext:b"))
-        self.assertTrue(_has_eq(eqs, "ext:a", "ext:c"))
+        self.assertFalse(_has_eq(eqs, "ext:a", "ext:b"))
+        self.assertFalse(_has_eq(eqs, "ext:a", "ext:c"))
         self.assertTrue(_has_eq(eqs, "ext:a", "ext:z"))
         mech = res["schema"]["mechanisms"]
         self.assertTrue(mech["placement"]["isolatedFromAbove"])
         self.assertTrue(mech["effect"]["isPure"])
-        self.assertTrue(mech["algebraic"]["sameOperandsAndResultType"])
+        self.assertFalse(mech["algebraic"]["sameOperandsAndResultType"])
         self.assertEqual(mech["algebraic"]["inferableResultSlots"], [0])
 
     def test_03_real_ods_memref_local_alloc_vs_subview_escape(self) -> None:
@@ -472,7 +474,9 @@ class TestOdsToEssenceBridge(unittest.TestCase):
         summary = self.kernel.inspect_schemas(list(schemas25.values()))
         self.assertEqual(summary["totalSchemas"], len(schemas25))
         self.assertGreaterEqual(summary["pure"], 300)
-        self.assertGreaterEqual(summary["sameOperandsAndResultType"], 80)
+        native = [s["mechanisms"]["algebraic"] for s in schemas25.values()]
+        self.assertEqual(summary["sameOperandsAndResultType"], sum(m["sameOperandsAndResultType"] for m in native))
+        self.assertTrue(any(m["declaredRelations"] for m in native))
         self.assertGreaterEqual(summary["symbolTables"], 3)
 
         # Spot-check newly ingested high-level dialects

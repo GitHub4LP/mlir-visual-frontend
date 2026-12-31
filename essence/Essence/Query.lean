@@ -1,4 +1,5 @@
-import Essence.Contract.Evidence
+import Essence.Contract.Relations
+import Essence.Contract.Determination
 import Essence.Term
 import Essence.IR
 import Essence.Unify
@@ -443,7 +444,7 @@ private def checkSimpleBoundStep (v : VarId) (b : Option Int × Option Int) (c :
     Option (Option Int × Option Int) :=
   let (lo?, hi?) := b
   match c with
-  | .termSat _ _ | .termEq _ _ | .compatShp _ _ | .rangeSat _ _ | .rangeEq _ _ =>
+  | .termSat _ _ | .termEq _ _ | .relate _ _ | .rangeSat _ _ | .rangeEq _ _ =>
       some (lo?, hi?)
   | .rangeAt _ idx _ => if idx.vars.contains v then none else some (lo?, hi?)
   | .rangeLenEq _ le => if le.vars.contains v then none else some (lo?, hi?)
@@ -511,7 +512,7 @@ private theorem checkSimpleBoundStep_sound (v : VarId) (b b' : Option Int × Opt
     intRelMentionsSat ρ' v c := by
   rcases b with ⟨lo?, hi?⟩
   cases c with
-  | termSat _ _ | termEq _ _ | compatShp _ _ | rangeSat _ _ | rangeEq _ _ =>
+  | termSat _ _ | termEq _ _ | relate _ _ | rangeSat _ _ | rangeEq _ _ =>
       simp only [checkSimpleBoundStep, Option.some.injEq] at hstep
       subst hstep; exact ⟨hlo, hhi, trivial⟩
   | rangeAt _ idx _ =>
@@ -1170,7 +1171,7 @@ end
 private def constraintUsesTopTermVar (v : VarId) : Constraint → Bool
   | .termSat u _ => u == v
   | .termEq u w => u == v || w == v
-  | .compatShp u w => u == v || w == v
+  | .relate _ xs => (xs.filterMap BindingRef.term?).contains v
   | .rangeAt _ _ u => u == v
   | .dimSum u _ _ => u == v
   | _ => false
@@ -1323,7 +1324,7 @@ theorem portDomainRefines_termWitness_sound (uCore dCore : List Constraint)
   have h1 := hbounds vd hvd c hc
   cases c with
   | intRel cmp a b => exact h1
-  | termSat _ _ | termEq _ _ | compatShp _ _ | rangeSat _ _ | rangeEq _ _ | rangeAt _ _ _ | rangeLenEq _ _ | dimSum _ _ _ =>
+  | termSat _ _ | termEq _ _ | relate _ _ | rangeSat _ _ | rangeEq _ _ | rangeAt _ _ _ | rangeLenEq _ _ | dimSum _ _ _ =>
       exact h1
 
 /-- Integer witnesses, like term binders, must be chosen once across all ports.
@@ -1603,6 +1604,7 @@ private def covered (core : List Constraint) (c : Constraint) : Bool :=
     | .termSat v d => termCSubsumes (lookupPortDomain core v) d
     | .termEq v w => coreForcesEq core v w
     | .rangeEq r s => sameRange core r s
+    | .relate p xs => coversRelation core p xs
     | .rangeAt r i v => core.any fun c => match c with
       | .rangeAt s j w => r == s && i == j && coreForcesEq core v w
       | _ => false
@@ -1618,6 +1620,7 @@ private theorem covered_sound (core : List Constraint) (ρ : Env) (h : satCore �
   | termSat v d => exact termCSubsumes_sound ρ _ _ _ hc (lookupPortDomain_sound _ _ _ h)
   | termEq v w => exact coreForcesEq_sound ρ core v w hc h
   | rangeEq r s => exact sameRange_sound h r s hc
+  | relate p xs => exact coversRelation_sound h hc
   | rangeAt r i v =>
     obtain ⟨c, hc, h⟩ := List.any_eq_true.mp hc
     cases c <;> try contradiction
@@ -1849,8 +1852,9 @@ def checkSchemaRefinement (user derived : OpSchema) : RefinementReport :=
       "segment" "user omits required AttrSizedOperandSegments" ++
     checkCond (derived.mechanisms.segment.attrSizedResultSegments && !user.mechanisms.segment.attrSizedResultSegments)
       "segment" "user omits required AttrSizedResultSegments" ++
-    checkCond (user.mechanisms.algebraic.sameOperandsAndResultType && !derived.mechanisms.algebraic.sameOperandsAndResultType)
-      "algebraic" "user claims SameOperandsAndResultType but derived ports are not unified" ++
+    checkCond (user.mechanisms.algebraic.sameOperandsAndResultType &&
+        !derived.mechanisms.algebraic.sameOperandsAndResultType && !(coreOK && user.uniformOnSource derived))
+      "algebraic" "uniform types not guaranteed for the admitted inputs" ++
     checkCond (!badInfer.isEmpty)
       "algebraic" "user claims non-inferable result slot(s)" ++
     checkCond (!user.validElements || !derived.validElements)

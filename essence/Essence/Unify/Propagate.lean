@@ -1,4 +1,5 @@
 import Essence.Unify.Meet
+import Essence.Constraints.Consequences
 
 /-!
 # MLIR Essence — Implication Extraction & Constraint Propagation (`Unify/Propagate.lean`)
@@ -358,7 +359,7 @@ theorem satCore_unpackOne (ρ : Env) (c : Constraint) :
       simp only [unpackOne, satCore, List.mem_singleton, forall_eq, satConstraint, IntExpr.eval_simplify]
   | dimSum r ax out =>
       simp only [unpackOne, satCore, List.mem_singleton, forall_eq, satConstraint, IntExpr.eval_simplify]
-  | compatShp _ _ | rangeSat _ _ =>
+  | relate _ _ | rangeSat _ _ =>
       simp [unpackOne, satCore]
 
 theorem satCore_append (ρ : Env) (a b : List Constraint) :
@@ -484,7 +485,7 @@ theorem mergeTermSatsLoop_spec (ρ : Env) (cs : List Constraint)
               refine Iff.trans ?_ h2
               exact ⟨fun ⟨⟨hv, hr⟩, ⟨htm, ho⟩⟩ => ⟨hr, hins.mp ⟨hv, htm⟩, ho⟩,
                      fun ⟨hr, htm', ho⟩ => let ⟨hv, htm⟩ := hins.mpr htm'; ⟨⟨hv, hr⟩, ⟨htm, ho⟩⟩⟩
-      | termEq _ _ | compatShp _ _ | rangeSat _ _ | rangeEq _ _
+      | termEq _ _ | relate _ _ | rangeSat _ _ | rangeEq _ _
       | rangeAt _ _ _ | rangeLenEq _ _ | intRel _ _ _ | dimSum _ _ _ =>
           simp only [mergeTermSatsLoop]
           simp only [satCore, List.mem_cons, forall_eq_or_imp] at hother ⊢
@@ -578,7 +579,8 @@ def propagateDerived (cs : List Constraint) : List Constraint :=
   let fromRangeAtEq := cs.foldr (fun c acc => propRangeAtEqOne cs c ++ acc) []
   let fromRangeSat := cs.foldr (fun c acc => propRangeSatOne cs c ++ acc) []
   let fromTermEq := cs.foldr (fun c acc => propTermEqOne cs c ++ acc) []
-  dedupAdd cs (fromTermSat ++ fromRangeAtEq ++ fromRangeSat ++ fromTermEq)
+  dedupAdd cs (cs.flatMap (GroupRelation.equalities cs) ++
+    (fromTermSat ++ fromRangeAtEq ++ fromRangeSat ++ fromTermEq))
 
 theorem foldr_append_mem {α β : Type} (f : α → List β) (xs : List α) (y : β) :
     y ∈ xs.foldr (fun a acc => f a ++ acc) [] ↔ ∃ a ∈ xs, y ∈ f a := by
@@ -598,7 +600,9 @@ theorem propagateDerived_sound (ρ : Env) (cs : List Constraint) (hsat : satCore
     ∀ c ∈ propagateDerived cs, satConstraint ρ c := by
   intro c hc
   simp only [propagateDerived, dedupAdd, List.mem_filter, List.mem_append] at hc
-  rcases hc with ⟨(((h1 | h2) | h3) | h4), _⟩
+  rcases hc with ⟨hrel | (((h1 | h2) | h3) | h4), _⟩
+  · obtain ⟨d, hd, mem⟩ := List.mem_flatMap.mp hrel
+    exact GroupRelation.equalities_sound hsat d hd c mem
   · obtain ⟨c0, hc0, hmem⟩ := (foldr_append_mem propTermSatOne cs c).mp h1
     cases c0 with
     | termSat v tc =>

@@ -1,385 +1,12 @@
 module
 
+public import Essence.Term.Relation
+
 public section
 
-/-!
-# MLIR Essence Metamodel — Unified Compile-Time Terms & 3-Sort Dependent Constraints (`Essence.Term`)
-
-Single-core Lean 4 formalization of `spec/mlir-essence-v1.md` §1–§2.
-Zero external dependencies, 0 `sorry`, 0 warnings.
-
-Key design pillars:
-1. **Type/Attribute Unification (`Term`)**: Every builtin or dialect Type, Attribute, Property,
-   AffineMap, or IntegerSet is an open compile-time parameterized term `Term.ctor d n params`.
-2. **3-Sort Dependent Constraint Calculus**: `TermVar`, `IntVar`, `RangeVar` with structural
-   `Param` matching, `AllOf`/`AnyOf` lattice, affine/nonlinear `IntExpr`, `compatShp`, and `dimSum`.
-3. **Explicit 3-Valued Opaque Boundary (`OpaquePred`)**: Unrecognized C++ dialect verifiers enter
-   explicitly with dependency sets and locality axiom (`LocalOracle`), guaranteeing 0 false accepts
-   and 0 false rejects across the entire calculus.
--/
+/-! Three-sorted constraints, external verification, substitution and locality. -/
 
 namespace Essence
-
-abbrev DialectName := String
-abbrev CtorName    := String
-abbrev VarId       := String
-
--- ============================================================================
--- 1. Atoms, Integer Expressions, Affine Maps, and Unified Compile-Time Terms
--- ============================================================================
-
-inductive Atom where
-  | unit
-  | bool   (b : Bool)
-  | int    (v : Int)
-  | str    (s : String)
-  | symRef (path : List String)
-  | dynDim
-  deriving DecidableEq, Repr
-
-inductive IntExpr where
-  | const    (k : Int)
-  | var      (v : VarId)
-  | add      (a b : IntExpr)
-  | sub      (a b : IntExpr)
-  | mul      (a b : IntExpr)
-  | floorDiv (a : IntExpr) (d : Nat)
-  | ceilDiv  (a : IntExpr) (d : Nat)
-  | mod      (a : IntExpr) (d : Nat)
-  deriving DecidableEq, Repr
-
-namespace IntExpr
-
-def eval (ρI : VarId → Int) : IntExpr → Int
-  | .const k      => k
-  | .var v        => ρI v
-  | .add a b      => a.eval ρI + b.eval ρI
-  | .sub a b      => a.eval ρI - b.eval ρI
-  | .mul a b      => a.eval ρI * b.eval ρI
-  | .floorDiv a d => if d == 0 then 0 else a.eval ρI / (d : Int)
-  | .ceilDiv a d  => if d == 0 then 0 else (a.eval ρI + (d : Int) - 1) / (d : Int)
-  | .mod a d      => if d == 0 then 0 else a.eval ρI % (d : Int)
-
-def vars : IntExpr → List VarId
-  | .const _      => []
-  | .var v        => [v]
-  | .add a b      => a.vars ++ b.vars
-  | .sub a b      => a.vars ++ b.vars
-  | .mul a b      => a.vars ++ b.vars
-  | .floorDiv a _ => a.vars
-  | .ceilDiv a _  => a.vars
-  | .mod a _      => a.vars
-
-def substVar : IntExpr → VarId → IntExpr → IntExpr
-  | .const k,      _,   _    => .const k
-  | .var v,        src, repl => if v == src then repl else .var v
-  | .add a b,      src, repl => .add (a.substVar src repl) (b.substVar src repl)
-  | .sub a b,      src, repl => .sub (a.substVar src repl) (b.substVar src repl)
-  | .mul a b,      src, repl => .mul (a.substVar src repl) (b.substVar src repl)
-  | .floorDiv a d, src, repl => .floorDiv (a.substVar src repl) d
-  | .ceilDiv a d,  src, repl => .ceilDiv (a.substVar src repl) d
-  | .mod a d,      src, repl => .mod (a.substVar src repl) d
-
-/-- Fold purely constant subexpressions. -/
-def simplify : IntExpr → IntExpr
-  | .const k => .const k
-  | .var v   => .var v
-  | .add a b =>
-      match a.simplify, b.simplify with
-      | .const x, .const y => .const (x + y)
-      | .const x, y => if x == 0 then y else .add (.const x) y
-      | x, .const y => if y == 0 then x else .add x (.const y)
-      | x, y => .add x y
-  | .sub a b =>
-      match a.simplify, b.simplify with
-      | .const x, .const y => .const (x - y)
-      | x, .const y => if y == 0 then x else .sub x (.const y)
-      | x, y => .sub x y
-  | .mul a b =>
-      match a.simplify, b.simplify with
-      | .const x, .const y => .const (x * y)
-      | .const x, y =>
-          if x == 0 then .const 0 else if x == 1 then y else .mul (.const x) y
-      | x, .const y =>
-          if y == 0 then .const 0 else if y == 1 then x else .mul x (.const y)
-      | x, y => .mul x y
-  | .floorDiv a d =>
-      match a.simplify with
-      | .const x => .const (if d == 0 then 0 else x / (d : Int))
-      | x => .floorDiv x d
-  | .ceilDiv a d =>
-      match a.simplify with
-      | .const x => .const (if d == 0 then 0 else (x + (d : Int) - 1) / (d : Int))
-      | x => .ceilDiv x d
-  | .mod a d =>
-      match a.simplify with
-      | .const x => .const (if d == 0 then 0 else x % (d : Int))
-      | x => .mod x d
-
-theorem eval_congr {ρ₁ ρ₂ : VarId → Int} :
-    ∀ (e : IntExpr), (∀ v ∈ e.vars, ρ₁ v = ρ₂ v) → e.eval ρ₁ = e.eval ρ₂
-  | .const _, _ => rfl
-  | .var v, h => h v (by simp [vars])
-  | .add a b, h => by
-      simp only [eval]
-      rw [eval_congr a (fun v hv => h v (by simp [vars, hv])),
-          eval_congr b (fun v hv => h v (by simp [vars, hv]))]
-  | .sub a b, h => by
-      simp only [eval]
-      rw [eval_congr a (fun v hv => h v (by simp [vars, hv])),
-          eval_congr b (fun v hv => h v (by simp [vars, hv]))]
-  | .mul a b, h => by
-      simp only [eval]
-      rw [eval_congr a (fun v hv => h v (by simp [vars, hv])),
-          eval_congr b (fun v hv => h v (by simp [vars, hv]))]
-  | .floorDiv a d, h => by
-      simp only [eval]
-      rw [eval_congr a (fun v hv => h v (by simp [vars, hv]))]
-  | .ceilDiv a d, h => by
-      simp only [eval]
-      rw [eval_congr a (fun v hv => h v (by simp [vars, hv]))]
-  | .mod a d, h => by
-      simp only [eval]
-      rw [eval_congr a (fun v hv => h v (by simp [vars, hv]))]
-
-theorem eval_substVar (src : VarId) (repl : IntExpr) (ρI : VarId → Int) :
-    ∀ (e : IntExpr),
-      (e.substVar src repl).eval ρI =
-      e.eval (fun v => if v == src then repl.eval ρI else ρI v)
-  | .const _ => rfl
-  | .var v => by
-      simp only [substVar, eval]
-      split <;> rfl
-  | .add a b => by simp only [substVar, eval, eval_substVar]
-  | .sub a b => by simp only [substVar, eval, eval_substVar]
-  | .mul a b => by simp only [substVar, eval, eval_substVar]
-  | .floorDiv a d => by simp only [substVar, eval, eval_substVar]
-  | .ceilDiv a d => by simp only [substVar, eval, eval_substVar]
-  | .mod a d => by simp only [substVar, eval, eval_substVar]
-
-theorem eval_simplify (ρI : VarId → Int) :
-    ∀ (e : IntExpr), e.simplify.eval ρI = e.eval ρI
-  | .const _ => rfl
-  | .var _   => rfl
-  | .add a b => by
-      simp only [simplify, eval]
-      have ha := eval_simplify ρI a
-      have hb := eval_simplify ρI b
-      cases hsa : a.simplify <;> cases hsb : b.simplify <;>
-        simp_all [eval] <;>
-        (try split <;> simp_all [eval] <;> omega)
-  | .sub a b => by
-      simp only [simplify, eval]
-      have ha := eval_simplify ρI a
-      have hb := eval_simplify ρI b
-      cases hsa : a.simplify <;> cases hsb : b.simplify <;>
-        simp_all [eval] <;>
-        (try split <;> simp_all [eval] <;> omega)
-  | .mul a b => by
-      simp only [simplify, eval]
-      have ha := eval_simplify ρI a
-      have hb := eval_simplify ρI b
-      cases hsa : a.simplify <;> cases hsb : b.simplify <;>
-        simp_all only [eval] <;>
-        (try split <;> simp_all [eval]) <;>
-        (try split <;> simp_all [eval, Int.one_mul, Int.mul_one])
-  | .floorDiv a d => by
-      simp only [simplify, eval]
-      have ha := eval_simplify ρI a
-      cases hsa : a.simplify <;> simp_all [eval]
-  | .ceilDiv a d => by
-      simp only [simplify, eval]
-      have ha := eval_simplify ρI a
-      cases hsa : a.simplify <;> simp_all [eval]
-  | .mod a d => by
-      simp only [simplify, eval]
-      have ha := eval_simplify ρI a
-      cases hsa : a.simplify <;> simp_all [eval]
-
-theorem not_mem_vars_substVar (src : VarId) (repl : IntExpr) (hnot : src ∉ repl.vars) :
-    ∀ (e : IntExpr), src ∉ (e.substVar src repl).vars
-  | .const _ => by simp [substVar, vars]
-  | .var v => by
-      simp only [substVar]
-      by_cases h : v == src
-      · simp [h, hnot]
-      · simp only [h, Bool.false_eq_true, ↓reduceIte, vars, List.mem_singleton]
-        intro heq; subst heq; simp at h
-  | .add a b => by
-      simp only [substVar, vars, List.mem_append, not_or]
-      exact ⟨not_mem_vars_substVar src repl hnot a, not_mem_vars_substVar src repl hnot b⟩
-  | .sub a b => by
-      simp only [substVar, vars, List.mem_append, not_or]
-      exact ⟨not_mem_vars_substVar src repl hnot a, not_mem_vars_substVar src repl hnot b⟩
-  | .mul a b => by
-      simp only [substVar, vars, List.mem_append, not_or]
-      exact ⟨not_mem_vars_substVar src repl hnot a, not_mem_vars_substVar src repl hnot b⟩
-  | .floorDiv a _ => not_mem_vars_substVar src repl hnot a
-  | .ceilDiv a _  => not_mem_vars_substVar src repl hnot a
-  | .mod a _      => not_mem_vars_substVar src repl hnot a
-
-end IntExpr
-
-structure AffineMapTerm where
-  numDims : Nat
-  numSyms : Nat
-  results : List IntExpr
-  deriving DecidableEq, Repr
-
-structure IntegerSetTerm where
-  numDims : Nat
-  numSyms : Nat
-  conds   : List (Bool × IntExpr)
-  deriving DecidableEq, Repr
-
-/-- Unified compile-time parameterized term: subsumes MLIR Types, Attributes,
-    Properties, AffineMaps, IntegerSets, and arbitrary Dialect Type/Attr defs. -/
-inductive Term where
-  | atom   (a : Atom)
-  | ctor   (dialect : DialectName) (name : CtorName) (params : List Term)
-  | list   (elems : List Term)
-  | dict   (entries : List (String × Term))
-  | affine (m : AffineMapTerm)
-  | intSet (s : IntegerSetTerm)
-  deriving Repr
-
-mutual
-def Term.beq : Term → Term → Bool
-  | .atom a₁, .atom a₂ => a₁ == a₂
-  | .ctor d₁ n₁ ps₁, .ctor d₂ n₂ ps₂ => d₁ == d₂ && n₁ == n₂ && Term.beqList ps₁ ps₂
-  | .list es₁, .list es₂ => Term.beqList es₁ es₂
-  | .dict kv₁, .dict kv₂ => Term.beqDict kv₁ kv₂
-  | .affine m₁, .affine m₂ => m₁ == m₂
-  | .intSet s₁, .intSet s₂ => s₁ == s₂
-  | _, _ => false
-
-def Term.beqList : List Term → List Term → Bool
-  | [], [] => true
-  | x :: xs, y :: ys => Term.beq x y && Term.beqList xs ys
-  | _, _ => false
-
-def Term.beqDict : List (String × Term) → List (String × Term) → Bool
-  | [], [] => true
-  | (k₁, v₁) :: xs, (k₂, v₂) :: ys => k₁ == k₂ && Term.beq v₁ v₂ && Term.beqDict xs ys
-  | _, _ => false
-end
-
-instance : BEq Term where beq := Term.beq
-
-mutual
-theorem Term.beq_iff_eq : ∀ (t₁ t₂ : Term), Term.beq t₁ t₂ = true ↔ t₁ = t₂
-  | .atom a₁, .atom a₂ => by simp [Term.beq]
-  | .ctor d₁ n₁ ps₁, .ctor d₂ n₂ ps₂ => by
-      simp only [Term.beq, Bool.and_eq_true, _root_.beq_iff_eq, Term.beqList_iff_eq, Term.ctor.injEq, and_assoc]
-  | .list es₁, .list es₂ => by
-      simp only [Term.beq, Term.beqList_iff_eq, Term.list.injEq]
-  | .dict kv₁, .dict kv₂ => by
-      simp only [Term.beq, Term.beqDict_iff_eq, Term.dict.injEq]
-  | .affine m₁, .affine m₂ => by simp [Term.beq]
-  | .intSet s₁, .intSet s₂ => by simp [Term.beq]
-  | .atom _, .ctor _ _ _ | .atom _, .list _ | .atom _, .dict _ | .atom _, .affine _ | .atom _, .intSet _
-  | .ctor _ _ _, .atom _ | .ctor _ _ _, .list _ | .ctor _ _ _, .dict _ | .ctor _ _ _, .affine _ | .ctor _ _ _, .intSet _
-  | .list _, .atom _ | .list _, .ctor _ _ _ | .list _, .dict _ | .list _, .affine _ | .list _, .intSet _
-  | .dict _, .atom _ | .dict _, .ctor _ _ _ | .dict _, .list _ | .dict _, .affine _ | .dict _, .intSet _
-  | .affine _, .atom _ | .affine _, .ctor _ _ _ | .affine _, .list _ | .affine _, .dict _ | .affine _, .intSet _
-  | .intSet _, .atom _ | .intSet _, .ctor _ _ _ | .intSet _, .list _ | .intSet _, .dict _ | .intSet _, .affine _ => by
-      simp [Term.beq]
-
-theorem Term.beqList_iff_eq : ∀ (l₁ l₂ : List Term), Term.beqList l₁ l₂ = true ↔ l₁ = l₂
-  | [], [] => by simp [Term.beqList]
-  | x :: xs, y :: ys => by
-      simp only [Term.beqList, Bool.and_eq_true, Term.beq_iff_eq, Term.beqList_iff_eq, List.cons.injEq]
-  | [], _ :: _ | _ :: _, [] => by simp [Term.beqList]
-
-theorem Term.beqDict_iff_eq :
-    ∀ (l₁ l₂ : List (String × Term)), Term.beqDict l₁ l₂ = true ↔ l₁ = l₂
-  | [], [] => by simp [Term.beqDict]
-  | (k₁, v₁) :: xs, (k₂, v₂) :: ys => by
-      simp only [Term.beqDict, Bool.and_eq_true, _root_.beq_iff_eq, Term.beq_iff_eq, Term.beqDict_iff_eq,
-        List.cons.injEq, Prod.mk.injEq, and_assoc]
-  | [], _ :: _ | _ :: _, [] => by simp [Term.beqDict]
-end
-
-instance : LawfulBEq Term where
-  eq_of_beq h := (Term.beq_iff_eq _ _).mp h
-  rfl := (Term.beq_iff_eq _ _).mpr rfl
-
-instance : DecidableEq Term := fun a b =>
-  if h : Term.beq a b = true then isTrue ((Term.beq_iff_eq a b).mp h)
-  else isFalse (fun heq => h ((Term.beq_iff_eq a b).mpr heq))
-
--- Standard Builtin Term Constructors (Ordinary Term.ctor, Zero Special-Casing)
-namespace Term
-
-def unitAttr : Term := .atom .unit
-def intAtom (n : Int) : Term := .atom (.int n)
-def strAtom (s : String) : Term := .atom (.str s)
-def dynDimAtom : Term := .atom .dynDim
-def symRefAtom (path : List String) : Term := .atom (.symRef path)
-
-def intTy (w : Int) (sign : String := "signless") : Term :=
-  .ctor "builtin" "int" [.atom (.int w), .atom (.str sign)]
-
-def floatTy (kind : String) (w : Int) : Term :=
-  .ctor "builtin" "float" [.atom (.str kind), .atom (.int w)]
-
-def indexTy : Term := .ctor "builtin" "index" []
-def noneTy  : Term := .ctor "builtin" "none" []
-def complexTy (elem : Term) : Term := .ctor "builtin" "complex" [elem]
-
-def unrankedShape : Term := .ctor "builtin" "unranked" []
-def rankedShape (dims : List Term) : Term := .ctor "builtin" "shape" [.list dims]
-
-def tensorTy (shape elem : Term) (enc : Term := unitAttr) : Term :=
-  .ctor "builtin" "tensor" [shape, elem, enc]
-
-def memrefTy (shape elem : Term) (layout : Term := unitAttr) (space : Term := intAtom 0) : Term :=
-  .ctor "builtin" "memref" [shape, elem, layout, space]
-
-def vectorTy (fixed scalable : List Term) (elem : Term) : Term :=
-  .ctor "builtin" "vector" [.list fixed, .list scalable, elem]
-
-def fnTy (inputs outputs : List Term) : Term :=
-  .ctor "builtin" "fn" [.list inputs, .list outputs]
-
-def tupleTy (elems : List Term) : Term :=
-  .ctor "builtin" "tuple" [.list elems]
-
-end Term
-
--- ============================================================================
--- 2. MLIR Shape Compatibility & Axis Dimension Extraction
--- ============================================================================
-
-def compatDimTerm : Term → Term → Bool
-  | .atom .dynDim, _ => true
-  | _, .atom .dynDim => true
-  | t₁, t₂ => t₁ == t₂
-
-def compatDimList : List Term → List Term → Bool
-  | [], [] => true
-  | d₁ :: ds₁, d₂ :: ds₂ => compatDimTerm d₁ d₂ && compatDimList ds₁ ds₂
-  | _, _ => false
-
-/-- Known builtin scalar types all have compatible shape, regardless of element type. -/
-private def isBuiltinScalar : Term → Bool
-  | .ctor "builtin" name _ => ["int", "index", "float", "complex", "none", "fn", "tuple"].contains name
-  | _ => false
-
-def compatShapeTerm : Term → Term → Bool
-  | .ctor "builtin" "unranked" [], .ctor "builtin" "unranked" [] => true
-  | .ctor "builtin" "unranked" [], .ctor "builtin" "shape" [_]   => true
-  | .ctor "builtin" "shape" [_],   .ctor "builtin" "unranked" [] => true
-  | .ctor "builtin" "shape" [.list ds₁], .ctor "builtin" "shape" [.list ds₂] =>
-      compatDimList ds₁ ds₂
-  | .ctor "builtin" "tensor" [s₁, _, _], .ctor "builtin" "tensor" [s₂, _, _] =>
-      compatShapeTerm s₁ s₂
-  | .ctor "builtin" "memref" [s₁, _, _, _], .ctor "builtin" "memref" [s₂, _, _, _] =>
-      compatShapeTerm s₁ s₂
-  | .ctor "builtin" "vector" [.list f₁, .list sc₁, _],
-    .ctor "builtin" "vector" [.list f₂, .list sc₂, _] =>
-      compatDimList f₁ f₂ && compatDimList sc₁ sc₂
-  | t₁, t₂ => (isBuiltinScalar t₁ && isBuiltinScalar t₂) || t₁ == t₂
 
 /-- Extract the integer dimension along `axis` for a ranked tensor/memref/shape term. -/
 def extractAxisDim (t : Term) (axis : Int) : Option Int :=
@@ -562,7 +189,7 @@ inductive RangeConstraint where
 inductive Constraint where
   | termSat    (v : VarId) (c : TermConstraint)
   | termEq     (v₁ v₂ : VarId)
-  | compatShp  (v₁ v₂ : VarId)
+  | relate     (test : GroupRelation) (refs : List BindingRef)
   | rangeSat   (r : VarId) (c : RangeConstraint)
   | rangeEq    (r₁ r₂ : VarId)
   | rangeAt    (r : VarId) (idx : IntExpr) (v : VarId)
@@ -570,6 +197,9 @@ inductive Constraint where
   | intRel     (cmp : IntCmp) (lhs rhs : IntExpr)
   | dimSum     (r : VarId) (axis : IntExpr) (out : IntExpr)
   deriving Repr
+
+def Constraint.compatShp (x y : VarId) : Constraint :=
+  .relate { scope := .first, aspects := [.shaped, .dimensions] } [.term x, .term y]
 
 /-- Explicit 3-valued boundary for opaque C++ dialect verifiers.
     Dependencies are explicit arguments passed to the external oracle, making
@@ -658,7 +288,7 @@ end
 def satConstraint (ρ : Env) : Constraint → Prop
   | .termSat v c       => satTermC ρ (ρ.tVal v) c
   | .termEq v₁ v₂      => ρ.tVal v₁ = ρ.tVal v₂
-  | .compatShp v₁ v₂   => compatShapeTerm (ρ.tVal v₁) (ρ.tVal v₂) = true
+  | .relate test refs  => test.check (refs.flatMap (BindingRef.values ρ.tVal ρ.rVal)) = true
   | .rangeSat r c      => satRangeC ρ (ρ.rVal r) c
   | .rangeEq r₁ r₂     => ρ.rVal r₁ = ρ.rVal r₂
   | .rangeAt r idx v   =>
@@ -869,7 +499,7 @@ end
 def Constraint.tVars : Constraint → List VarId
   | .termSat v c     => v :: c.tVars
   | .termEq v₁ v₂    => [v₁, v₂]
-  | .compatShp v₁ v₂ => [v₁, v₂]
+  | .relate _ refs   => refs.filterMap BindingRef.term?
   | .rangeSat _ c    => c.tVars
   | .rangeAt _ _ v   => [v]
   | _                => []
@@ -886,6 +516,7 @@ def Constraint.iVars : Constraint → List VarId
 def Constraint.rVars : Constraint → List VarId
   | .rangeSat r c    => r :: c.rVars
   | .rangeEq r₁ r₂   => [r₁, r₂]
+  | .relate _ refs   => refs.filterMap BindingRef.range?
   | .rangeAt r _ _   => [r]
   | .rangeLenEq r _  => [r]
   | .dimSum r _ _    => [r]
@@ -973,7 +604,7 @@ end
 def Constraint.substT (src dst : VarId) : Constraint → Constraint
   | .termSat v c     => .termSat (if v == src then dst else v) (c.substT src dst)
   | .termEq v₁ v₂    => .termEq (if v₁ == src then dst else v₁) (if v₂ == src then dst else v₂)
-  | .compatShp v₁ v₂ => .compatShp (if v₁ == src then dst else v₁) (if v₂ == src then dst else v₂)
+  | .relate p xs     => .relate p (xs.map (BindingRef.rename (fun v => if v == src then dst else v) id))
   | .rangeSat r c    => .rangeSat r (c.substT src dst)
   | .rangeEq r₁ r₂   => .rangeEq r₁ r₂
   | .rangeAt r idx v => .rangeAt r idx (if v == src then dst else v)
@@ -984,7 +615,7 @@ def Constraint.substT (src dst : VarId) : Constraint → Constraint
 def Constraint.substI (src : VarId) (repl : IntExpr) : Constraint → Constraint
   | .termSat v c     => .termSat v (c.substI src repl)
   | .termEq v₁ v₂    => .termEq v₁ v₂
-  | .compatShp v₁ v₂ => .compatShp v₁ v₂
+  | .relate p xs     => .relate p xs
   | .rangeSat r c    => .rangeSat r (c.substI src repl)
   | .rangeEq r₁ r₂   => .rangeEq r₁ r₂
   | .rangeAt r idx v => .rangeAt r (idx.substVar src repl) v
@@ -995,7 +626,7 @@ def Constraint.substI (src : VarId) (repl : IntExpr) : Constraint → Constraint
 def Constraint.substR (src dst : VarId) : Constraint → Constraint
   | .termSat v c     => .termSat v c
   | .termEq v₁ v₂    => .termEq v₁ v₂
-  | .compatShp v₁ v₂ => .compatShp v₁ v₂
+  | .relate p xs     => .relate p (xs.map (BindingRef.rename id (fun v => if v == src then dst else v)))
   | .rangeSat r c    => .rangeSat (if r == src then dst else r) (c.substR src dst)
   | .rangeEq r₁ r₂   => .rangeEq (if r₁ == src then dst else r₁) (if r₂ == src then dst else r₂)
   | .rangeAt r idx v => .rangeAt (if r == src then dst else r) idx v
@@ -1168,9 +799,8 @@ theorem satConstraint_congr {ρ₁ ρ₂ : Env} (c : Constraint)
   | termEq v₁ v₂ =>
       simp only [satConstraint]
       rw [ht v₁ (by simp [Constraint.tVars]), ht v₂ (by simp [Constraint.tVars])]
-  | compatShp v₁ v₂ =>
-      simp only [satConstraint]
-      rw [ht v₁ (by simp [Constraint.tVars]), ht v₂ (by simp [Constraint.tVars])]
+  | relate p xs =>
+      simp only [satConstraint, BindingRef.values_congr xs ht hr]
   | rangeSat r rc =>
       simp only [satConstraint]
       have hrv := hr r (by simp [Constraint.rVars])
@@ -1311,9 +941,8 @@ theorem satConstraint_substT (src dst : VarId) (ρ : Env) (c : Constraint) :
   | termEq v₁ v₂ =>
       simp only [Constraint.substT, satConstraint, Env.setT]
       by_cases h1 : v₁ == src <;> by_cases h2 : v₂ == src <;> simp [h1, h2]
-  | compatShp v₁ v₂ =>
-      simp only [Constraint.substT, satConstraint, Env.setT]
-      by_cases h1 : v₁ == src <;> by_cases h2 : v₂ == src <;> simp [h1, h2]
+  | relate p xs =>
+      simp [Constraint.substT, satConstraint, BindingRef.rename_values, Function.comp_def, Env.setT, apply_ite]
   | rangeSat r rc =>
       simp only [Constraint.substT, satConstraint, Env.setT]
       exact satRangeC_substT src dst ρ rc (ρ.rVal r)
@@ -1439,7 +1068,7 @@ theorem satConstraint_substI (src : VarId) (repl : IntExpr) (ρ : Env) (c : Cons
       simp only [Constraint.substI, satConstraint, Env.setI]
       exact satTermC_substI src repl ρ tc (ρ.tVal v)
   | termEq _ _ => simp [Constraint.substI, satConstraint, Env.setI]
-  | compatShp _ _ => simp [Constraint.substI, satConstraint, Env.setI]
+  | relate _ _ => simp [Constraint.substI, satConstraint, Env.setI]
   | rangeSat r rc =>
       simp only [Constraint.substI, satConstraint, Env.setI]
       exact satRangeC_substI src repl ρ rc (ρ.rVal r)
@@ -1495,7 +1124,8 @@ theorem satConstraint_substR (src dst : VarId) (ρ : Env) (c : Constraint) :
       simp only [Constraint.substR, satConstraint]
       exact satTermC_congr tc (ρ.tVal v) (fun _ _ => rfl) (fun _ _ => rfl)
   | termEq _ _ => simp [Constraint.substR, satConstraint, Env.setR]
-  | compatShp _ _ => simp [Constraint.substR, satConstraint, Env.setR]
+  | relate _ _ =>
+      simp [Constraint.substR, satConstraint, BindingRef.rename_values, Function.comp_def, Env.setR, apply_ite]
   | rangeSat r rc =>
       simp only [Constraint.substR, satConstraint, Env.setR]
       by_cases h : r == src
@@ -1787,7 +1417,7 @@ instance : LawfulBEq RangeConstraint where
 def Constraint.beq : Constraint → Constraint → Bool
   | .termSat v₁ c₁, .termSat v₂ c₂ => v₁ == v₂ && c₁ == c₂
   | .termEq a₁ b₁, .termEq a₂ b₂ => a₁ == a₂ && b₁ == b₂
-  | .compatShp a₁ b₁, .compatShp a₂ b₂ => a₁ == a₂ && b₁ == b₂
+  | .relate a₁ b₁, .relate a₂ b₂ => decide (a₁ = a₂ ∧ b₁ = b₂)
   | .rangeSat r₁ c₁, .rangeSat r₂ c₂ => r₁ == r₂ && c₁ == c₂
   | .rangeEq a₁ b₁, .rangeEq a₂ b₂ => a₁ == a₂ && b₁ == b₂
   | .rangeAt r₁ i₁ v₁, .rangeAt r₂ i₂ v₂ => r₁ == r₂ && i₁ == i₂ && v₁ == v₂

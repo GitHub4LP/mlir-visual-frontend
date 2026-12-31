@@ -88,7 +88,7 @@ class TestMlirIrBridge(unittest.TestCase):
         self.assertTrue(any(e["kind"] == "inventory.slot" for e in changed["events"]))
 
     def test_01_real_mlir_arith_polymorphic_and_roundtrip(self) -> None:
-        """Real .mlir function -> polymorphic principal signature + Pure/SameType + MLIR roundtrip."""
+        """Real .mlir function -> polymorphic principal signature and purity + MLIR roundtrip."""
         src = """
 module {
   func.func @saxpy_int(%a: i32, %b: i32, %c: i32) -> i32 {
@@ -103,13 +103,13 @@ module {
         self.assertFalse(res["unsat"])
         self.assertTrue(res["wellFormed"])
         eqs = res["interPortEqs"]
-        self.assertTrue(_has_eq(eqs, "ext:arg0", "ext:arg1"))
-        self.assertTrue(_has_eq(eqs, "ext:arg0", "ext:arg2"))
+        self.assertFalse(_has_eq(eqs, "ext:arg0", "ext:arg1"))
+        self.assertFalse(_has_eq(eqs, "ext:arg0", "ext:arg2"))
         self.assertTrue(_has_eq(eqs, "ext:arg0", "ext:res0"))
         mech = res["schema"]["mechanisms"]
         self.assertTrue(mech["effect"]["isPure"])
         self.assertTrue(mech["placement"]["isolatedFromAbove"])
-        self.assertTrue(mech["algebraic"]["sameOperandsAndResultType"])
+        self.assertFalse(mech["algebraic"]["sameOperandsAndResultType"])
         self.assertEqual(mech["algebraic"]["inferableResultSlots"], [0])
 
         # Round-trip back to MLIR generic assembly and re-parse with mlir.ir

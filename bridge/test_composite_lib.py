@@ -47,7 +47,8 @@ class TestCompositeLibrary(unittest.TestCase):
         )
         self.assertEqual(fma_od.schema["mechanisms"]["effect"]["speculatability"], "always")
         self.assertEqual(fma_od.schema["mechanisms"]["effect"]["effects"], {"kind": "known", "effects": []})
-        self.assertTrue(fma_od.schema["mechanisms"]["algebraic"]["sameOperandsAndResultType"])
+        self.assertFalse(fma_od.schema["mechanisms"]["algebraic"]["sameOperandsAndResultType"])
+        self.assertEqual(fma_od.schema["mechanisms"]["algebraic"]["inferableResultSlots"], [0])
 
         # Level 2: custom.horner2(x, a, b, c) = fma_int(fma_int(a, x, b), x, c)
         # Uses `custom.fma_int` as a first-class IRNode!
@@ -108,7 +109,8 @@ class TestCompositeLibrary(unittest.TestCase):
             },
         }
         horner_od = lib.define_composite(horner_comp)
-        self.assertTrue(horner_od.schema["mechanisms"]["algebraic"]["sameOperandsAndResultType"])
+        self.assertFalse(horner_od.schema["mechanisms"]["algebraic"]["sameOperandsAndResultType"])
+        self.assertEqual(horner_od.schema["mechanisms"]["algebraic"]["inferableResultSlots"], [0])
         self.assertEqual(horner_od.schema["mechanisms"]["effect"]["speculatability"], "always")
         self.assertEqual(horner_od.schema["mechanisms"]["effect"]["effects"], {"kind": "known", "effects": []})
 

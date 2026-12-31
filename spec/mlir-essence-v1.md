@@ -108,7 +108,7 @@ inductive RangeConstraint where
 inductive Constraint where
   | termSat   (v : VarId) (c : TermConstraint)          -- ρ_T(v) ⊨ c
   | termEq    (v₁ v₂ : VarId)                           -- ρ_T(v₁) = ρ_T(v₂)
-  | compatShp (v₁ v₂ : VarId)                           -- MLIR verifyCompatibleShapes (static dims match or dyn, or unranked)
+  | relate    (test : GroupRelation) (refs : List BindingRef)  -- ordered term and range reads
   | rangeSat  (r : VarId) (c : RangeConstraint)         -- ρ_R(r) ⊨ c
   | rangeEq   (r₁ r₂ : VarId)                           -- ρ_R(r₁) = ρ_R(r₂)
   | rangeAt   (r : VarId) (idx : IntExpr) (v : VarId)   -- ρ_R(r)[idx] = ρ_T(v)
@@ -122,7 +122,7 @@ inductive Constraint where
 
 Let an assignment be `ρ = (ρ_T : VarId → Term, ρ_I : VarId → Int, ρ_R : VarId → List Term)`, and an external oracle for opaque C++ predicates be `𝒪 : String → Env → Option Bool` (`some true` = accept, `some false` = reject, `none` = unknown/undecidable).
 
-- Every core constraint `c ≠ opaque` has an **exact Boolean/Prop denotation** `satCore ρ c : Prop` (recursive structural matching for `TermConstraint`/`RangeConstraint`, exact integer arithmetic for `IntExpr`/`IntRel`, MLIR shape compatibility for `compatShp`).
+- Every core constraint `c ≠ opaque` has an **exact Boolean/Prop denotation** `satCore ρ c : Prop` (recursive structural matching for `TermConstraint`/`RangeConstraint`, exact integer arithmetic for `IntExpr`/`IntRel`, ordered projections for `relate`, including the legacy binary `compatShp` input).
 - A formula `Φ = (core : List Constraint, opaques : List OpaquePred)` has **3-valued semantics**:
   - `Accepts 𝒪 ρ Φ  :↔  (∀ c ∈ core, satCore ρ c) ∧ (∀ o ∈ opaques, 𝒪 o.id (restrict ρ o.deps) = some true)`
   - `Rejects 𝒪 ρ Φ  :↔  (∃ c ∈ core, ¬ satCore ρ c) ∨ (∃ o ∈ opaques, 𝒪 o.id (restrict ρ o.deps) = some false)`
@@ -202,8 +202,8 @@ Stripping C++ CRTP/vtable distinctions, every modeled MLIR Trait and OpInterface
    - `sameVariadicSize : {operands, results, regions, successors : Bool}`
    - Directly encoded as `IntRel` / `rangeLenEq` constraints linking `operandSegmentSizes` properties to slot `RangeVar` lengths!
 6. **Algebraic & Type-Inference (`AlgebraicMech`)**:
-   - `sameOperandsAndResultType : Bool` (`compatShp` + same element + same encoding across all operands & results)
-   - `inferableResults : List (ResultSlot × TermExpr)` (directional derivation graph over `TermVar`/`IntVar`/`RangeVar`)
+   - `declaredRelations` records native identities. The [ordered formula](FOUNDATIONS.md#evidence-and-open-boundaries) carries the actual requirements.
+   - `sameOperandsAndResultType` claims exact type equality. `inferableResultSlots` identifies results determined by operand types.
    - `commutative : Bool`, `idempotent : Bool`, `constantLike : Bool`
 7. **High-Level Interfaces (`InterfaceMech`)**:
    - `isViewLike`, `isDestinationStyle`, `isBufferizable`, `isOffsetSizeStride`, `isLoopLike`, `isBranchOp`, `isInferShapedType`, `isValueBounds`, `isDataLayout`.
@@ -286,7 +286,7 @@ From `(G, Φ_derived)`, automatically synthesize `C.mechanisms` by universal com
    - Compute `spec := meet_{u ∈ G} effectiveSpec(u)` (respecting `Always > Cond > Never`);
    - Synthesize **`Pure ↔ (E_final = known [] ∧ spec = Always)`**!
 5. **Segments**: Synthesize `attrSizedSegments` whenever ≥ 2 variadic/optional slots exist on a side.
-6. **Algebraic**: Synthesize `sameOperandsAndResultType` if `Φ_derived` entails `compatShp + sameElem + sameEnc` across all external operands & results; synthesize `inferableResults` from Phase C.5.
+6. **Algebraic.** Derive exact equality from proved links among single ports. Derive result sources separately. A composite inherits constraints without acquiring native declarations.
 
 ---
 

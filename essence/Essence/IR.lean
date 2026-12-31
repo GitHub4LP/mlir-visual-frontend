@@ -321,6 +321,8 @@ structure SegmentMech where
 
 -- Family 6: Algebraic & Inference Properties
 structure AlgebraicMech where
+  /-- Native relation identities, independent of the exact type equality below. -/
+  declaredRelations : List String := []
   sameOperandsAndResultType : Bool := false
   inferableResultSlots      : List Nat := []
   commutative               : Bool := false
@@ -1674,7 +1676,7 @@ end
 def Constraint.prefixVars (pfx : String) : Constraint → Constraint
   | .termSat v c     => .termSat (nsVar pfx v) (c.prefixVars pfx)
   | .termEq v₁ v₂    => .termEq (nsVar pfx v₁) (nsVar pfx v₂)
-  | .compatShp v₁ v₂ => .compatShp (nsVar pfx v₁) (nsVar pfx v₂)
+  | .relate p xs => .relate p (xs.map (BindingRef.rename (nsVar pfx) (nsVar pfx)))
   | .rangeSat r c    => .rangeSat (nsVar pfx r) (c.prefixVars pfx)
   | .rangeEq r₁ r₂   => .rangeEq (nsVar pfx r₁) (nsVar pfx r₂)
   | .rangeAt r idx v => .rangeAt (nsVar pfx r) (idx.prefixVars pfx) (nsVar pfx v)

@@ -1,6 +1,7 @@
 import Essence.Term
 import Essence.Constraints.Fields
 import Essence.Constraints.Arity
+import Essence.Constraints.Agreement
 import Essence.Constraints.Closure
 import Essence.IR
 import Essence.Verdict

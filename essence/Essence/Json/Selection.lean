@@ -9,7 +9,9 @@ import Essence.Unify.Canonical
 
 namespace Essence.JsonCodec
 
-open Lean (Json)
+open Lean (Json FromJson ToJson)
+
+deriving instance ToJson, FromJson for ShapedLayout, Aspect, ComparisonScope, GroupRelation, BindingRef
 
 private def fieldFromJson (decode : Json → Except String TermConstraint) (j : Json) :
     Except String TermProjection.Field := do
@@ -59,6 +61,21 @@ private def selectSlot (decode : Json → Except String TermConstraint) (s : OpS
     return .term v view
   | _ => throw s!"Unknown selection source: {side}"
 
+private def readRelation (s : OpSchema) (item : Json)
+    (decode : Json → Except String TermConstraint) : Except String Constraint := do
+  let scope ← item.getObjValAs? ComparisonScope "scope"
+  let aspects ← item.getObjValAs? (List Aspect) "aspects"
+  let extra ← match item.getObjVal? "layouts" with
+    | .ok j => Lean.fromJson? (α := List ShapedLayout) j
+    | .error _ => pure []
+  let layouts := builtinLayouts ++ extra
+  unless (layouts.map fun l => (l.dialect, l.name)).Nodup do throw "Repeated shaped constructor"
+  let selected ← item.getObjValAs? (List Json) "select"
+  if (item.getObjVal? "view").isOk || selected.any (·.getObjVal? "view" |>.isOk) then
+    throw "Use aspects to specify relation projections"
+  let refs ← selected.mapM fun j => return (← selectSlot decode s .self j).ref
+  return .relate ⟨scope, aspects, layouts⟩ refs
+
 def readSchemaCore (decode : Json → Except String TermConstraint)
     (atom : Json → Except String Constraint) (s : OpSchema) (items : List Json) :
     Except String OpSchema := do
@@ -68,6 +85,7 @@ def readSchemaCore (decode : Json → Except String TermConstraint)
   for j in items do
     let kind ← j.getObjValAs? String "kind"
     match kind with
+    | "relate" => atoms := atoms.push (← readRelation s j decode)
     | "each" | "share" | "atLeast" =>
       let view ← readView decode j
       let xs ← (← j.getObjValAs? (List Json) "select").mapM (selectSlot decode s view)
