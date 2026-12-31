@@ -7,7 +7,7 @@ from mlir import ir
 
 from mlir_ir_bridge import composite_to_mlir_generic, parse_mlir_func
 from ods_to_essence import EssenceKernel, load_upstream_dialects, term_int, term_float, tc_eq_const
-from test_boundary import declaration, graph, node, port
+from test_boundary import cfg, declaration, graph, node, port, transfer, two_exits
 
 
 def wrapper(schema, name="wrapper", field="value"):
@@ -149,6 +149,33 @@ class PropertyTest(unittest.TestCase):
         for key in ("portDomains", "interPortEqs"):
             self.assertEqual(before[key], after[key])
         self.assertEqual(before["schema"]["formula"]["opaques"], after["schema"]["formula"]["opaques"])
+
+    def test_owner_must_survive_control_transfer(self):
+        field = dict(name="key", termVar="k", typeVar="kt")
+        end = dict(transfer("exit"), properties=[field])
+        jump = dict(transfer("next", 1), properties=[field])
+        d = two_exits(end, transfer("ret"))
+        d["body"]["blocks"][0]["nodes"][0]["schema"]["properties"] = [field]
+        public = dict(name="out", termVar="v", typeVar="vt")
+        for owner in ("start", "left"):
+            d["boundary"]["properties"] = [dict(slot=public, binding=dict(nodeId=owner, propName="key"))]
+            call = node("call", self.kernel.derive(d)["schema"], "%a", "%b")
+            tail = dict(id="tail", schema=transfer("ret"), operandVals=[["%b"]])
+            host = cfg("host", [call, tail], ["%a"], ["%b"])
+            host["boundary"]["properties"] = [dict(slot=dict(name="export", termVar="z", typeVar="zt"),
+                                                    binding=dict(nodeId="call", propName="out"))]
+            result = self.kernel.inline(host, [(d, [])], jump)
+            if owner == "left":
+                # Reusing the removed return's name must not transfer its field to the jump.
+                self.assertEqual(result["pathVerdict"], "unknown")
+                self.assertNotIn("host", result)
+            else:
+                self.assertEqual(result["pathVerdict"], "accept", result.get("error"))
+                out = result["host"]
+                binding = out["boundary"]["properties"][0]["binding"]
+                retained = next(n for b in out["body"]["blocks"] for n in b["nodes"]
+                                if n["schema"]["name"] == "fork")
+                self.assertEqual(binding, dict(nodeId=retained["id"], propName="key"))
 
     def test_shared_destination(self):
         s = declaration("P")

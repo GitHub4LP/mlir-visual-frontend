@@ -1,5 +1,6 @@
 import Essence.Morphism.Renaming
 import Essence.Contract.Projection
+import Essence.Composition.Delegation
 
 /-! A return forwards values. Dropping it also requires a witness for its
     instantiated constraints and independent evidence about its effects. -/
@@ -97,7 +98,11 @@ theorem checkExits_restore {ts : List IRNode} (ok : checkExits ts f e = .accept)
   exact ⟨σ, ⟨ext.1, by simp [ints], ext.2.2⟩, keep, (Holds.congr (g.congr_support o take)).mp holds⟩
 
 /-- Check all exits together. No removed exit may justify another. -/
-def dischargeExits (ts : List IRNode) (f : Formula) (e : ExtVars) : Except Failure Unit :=
+def dischargeExits (ts : List IRNode) (f : Formula) (e : ExtVars)
+    (exports : PropertyLinks) : Except Failure Unit := do
+  -- An inserted transfer may reuse the old identifier, never its ownership.
+  if exports.any (fun link => link.2.any fun t => ts.any (·.id == t.1)) then
+    throw (.unknown, "an exposed property belongs to a removed exit")
   match checkExits ts f e with
   | .accept => .ok ()
   | v =>
@@ -106,10 +111,19 @@ def dischargeExits (ts : List IRNode) (f : Formula) (e : ExtVars) : Except Failu
       s!"{t.schema.fullName} at {t.id}{hook}"
     .error (v, "exit constraints on " ++ String.intercalate ", " details)
 
-private theorem dischargeExits_ok {ts : List IRNode} (ok : dischargeExits ts f e = .ok ()) :
-    checkExits ts f e = .accept := by
-  unfold dischargeExits at ok
-  split at ok <;> first | assumption | contradiction
+theorem dischargeExits_ok {ts : List IRNode} {exports}
+    (ok : dischargeExits ts f e exports = .ok ()) :
+    checkExits ts f e = .accept ∧
+    ∀ a id key, (a, some (id, key)) ∈ exports → ∀ n ∈ ts, n.id ≠ id := by
+  simp only [dischargeExits, bind, Except.bind] at ok
+  split at ok <;> try contradiction
+  rename_i safe
+  constructor
+  · split at ok <;> first | assumption | contradiction
+  · intro a id key h n hn eq
+    exact safe (List.any_eq_true.mpr ⟨_, h, by simp [List.any_eq_true]; exact ⟨n, hn, eq⟩⟩)
+
+#print axioms dischargeExits_ok
 
 def exitFrame (d : CompositeDef) (ns : List IRNode) := (nodesFormula ns).append d.bindingFormula
 
@@ -124,7 +138,7 @@ def trim (d : CompositeDef) (xs : List IRNode) : Except Failure (List IRNode) :=
       .error (.reject, s!"return binding mismatch at {t.id}")
     else match checkTransfer t with
       | .error err => .error err
-      | .ok () => match dischargeExits [t] (exitFrame d xs.dropLast) d.extVars with
+      | .ok () => match dischargeExits [t] (exitFrame d xs.dropLast) d.extVars d.boundary.properties with
         | .error err => .error err
         | .ok () => .ok xs.dropLast
 
@@ -146,7 +160,7 @@ theorem trim_sound {d : CompositeDef} {xs ns : List IRNode} (ok : trim d xs = .o
   rename_i hg
   cases ok
   obtain ⟨ys, rfl⟩ := List.getLast?_eq_some_iff.mp last
-  exact .inr ⟨t, by simp, shape.1.1, good, dischargeExits_ok hg⟩
+  exact .inr ⟨t, by simp, shape.1.1, good, (dischargeExits_ok hg).1⟩
 
 /-- Partition on the actual terminator, including empty returns. -/
 def partitionBlock (ns : List IRNode) : List IRNode × List IRNode :=
@@ -170,7 +184,7 @@ def exitVars (d : CompositeDef) (ts : List IRNode) : ExtVars :=
 
 def dischargeCFGExits (d : CompositeDef) : Except Failure Unit :=
   let (retained, ts) := partitionExits d.body.blocks
-  dischargeExits ts (cfgFrame d retained) (exitVars d ts)
+  dischargeExits ts (cfgFrame d retained) (exitVars d ts) d.boundary.properties
 
 theorem Holds.partition (bs : List IRBlock) :
     Holds strict o ρ (blocksFormula bs) ↔ Holds strict o ρ (partitionExits bs).1 ∧
@@ -224,7 +238,7 @@ theorem cfgExits_equiv (d : CompositeDef) (ok : dischargeCFGExits d = .ok ()) :
     Formula.ExtEquiv (exitVars d ts) (compositeInlinedFormula d) (cfgFrame d retained) := by
   let ts := (partitionExits d.body.blocks).2
   let frame := cfgFrame d (partitionExits d.body.blocks).1
-  have checked : checkExits ts frame (exitVars d ts) = .accept := dischargeExits_ok ok
+  have checked : checkExits ts frame (exitVars d ts) = .accept := (dischargeExits_ok ok).1
   apply checkExits_equiv checked rfl
   intro strict o ρ
   simp only [compositeInlinedFormula, regionFormula, frame, cfgFrame, Holds.append, Holds.partition, ts]

@@ -1,5 +1,4 @@
 import Essence.Morphism.Exit
-import Essence.Composition.Delegation
 
 /-! Specialize explicit property links before SSA renaming. The original
     definition remains reusable at other call sites. -/

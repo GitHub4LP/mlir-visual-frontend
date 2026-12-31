@@ -1,4 +1,4 @@
-import Essence.Morphism.Specialization
+import Essence.Morphism.CFGEquiv
 
 /-! Check the computed local premises against real boundary formulas. -/
 
@@ -21,9 +21,10 @@ private def definition : CompositeDef :=
     boundary := { regionKind := .graphRegion
                   properties := [(field "param", some ("owner", "a"))] } }
 
+private def fields : PropertyLinks := [(field "x", some ("use", "param")), (field "y", some ("use", "param_payload"))]
+
 private def linked (changeTarget : Bool) : Option Bool := do
   let n : IRNode := { id := "use", schema := (deriveComposite definition).schema }
-  let fields := [(field "x", some ("use", "param")), (field "y", some ("use", "param_payload"))]
   let ctx : BlockContext := ⟨{ definition with name := "host", boundary.properties := fields },
     [], "entry", [], [], [], []⟩
   let .ok d := specializeProperties n definition fields | none
@@ -38,5 +39,40 @@ private def linked (changeTarget : Bool) : Option Bool := do
 
 #guard linked false == some true
 #guard linked true == some false
+
+/-- Reuse the same property owner and the same exposed aliases inside a CFG. -/
+private def linkedCFG (wrong : Bool) : Option Bool := do
+  let br : OpSchema := {
+    dialect := "trial", name := "jump"
+    operands := [{ name := "vs", rangeVar := "vs", variadicity := .variadic }]
+    successors := [{ name := "to", argRange := "args" }]
+    mechanisms.placement.isTerminator := true
+    mechanisms.effect := { effects := .known [], speculatability := .always } }
+  let ret : IRNode := { id := "ret", operandVals := [[]], schema := {
+    br with name := "ret", successors := [], mechanisms.placement.returnLike := true } }
+  let jump : IRNode := { id := "goto", schema := br, operandVals := [[]], successors := [("last", {})] }
+  let source := { definition with
+    body.kind := .ssaCFG, boundary.regionKind := .ssaCFG
+    body.blocks := [{id := "first", nodes := [jump]}, {id := "last", nodes := [owner, ret]}] }
+  let n : IRNode := { id := "use", schema := (deriveComposite source).schema }
+  let ctx : BlockContext := ⟨{ source with name := "host", boundary.properties := fields },
+    [], "entry", [], [], [{ret with id := "tail"}], []⟩
+  let .ok d := specializeProperties n source fields | none
+  let .ok () := dischargeCFGExits d | none
+  let ps ← Binding.transport (PropertyLinks.through d.boundary.properties n.id "copy_body") fields
+  let targets := if wrong then ps.map (fun (s, _) => (s, some ("copy_body_owner", "b"))) else ps
+  let dst := {ctx with host.boundary.properties := targets}
+  let renamed := remapRegionHygienic [] "copy_body" d.body
+  let .ok piece := splitCFG br "copy" renamed [] | none
+  let .ok host := insertAt dst piece | none
+  let frame := callerFrame ctx n host
+  let r := Relay.fromBindings (ctx.plug [n]) n.id d
+  guard (checkCompositeWF source && checkCompositeWF (ctx.plug [n]) && checkCompositeWF host)
+  guard (checkExits (insertedBranches br "copy" renamed)
+    (branchFrame ctx n d [] "copy" piece frame) (ctx.plug [n]).extVars == .accept)
+  return decide (r.Across ctx n d "copy_body" (retainedNodes d.body.blocks) (r.remainder ctx n) frame)
+
+#guard linkedCFG false == some true
+#guard linkedCFG true == some false
 
 end Essence.Inline.Trial

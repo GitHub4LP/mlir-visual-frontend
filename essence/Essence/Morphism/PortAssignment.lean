@@ -90,35 +90,15 @@ private theorem site {gs : List Group} {vs : List (List ValueId)} (names : ρ.un
             exact (congrArg (fun e => e.tVal v) names).trans ((fits.1.2 v a ev h).trans eq.symm)
         · simp [satCore]
 
-/-- A value-only interface. The private body may still contain arbitrary
-    properties, opaque verifiers and control flow. -/
-structure ValueBoundary (d : CompositeDef) : Prop where
-  generic : d.boundary.inputTypes = []
-  properties : d.boundary.properties = []
-  regions : d.boundary.regions = []
-  successors : d.boundary.successors = []
-  table : d.boundary.isSymbolTable = false
-  noUses : collectUnresolvedSymUsesRegion d.boundary.isSymbolTable d.body = []
-
-theorem ValueBoundary.bindings (h : ValueBoundary d)
+/-- Recover a definition's boundary from its three sources of evidence. -/
+theorem Ports.bindings (generic : d.boundary.inputTypes = []) (table : d.boundary.isSymbolTable = false)
     (fits : ∀ s ∈ d.boundary.operands ++ d.boundary.results, Fits η s)
     (returns : satCore η (returnBindings (d.boundary.results.flatMap Prod.snd) d.body.returnRows))
-    (o : ExtOracle) : d.bindingFormula.Accepts o η := by
-  simp only [CompositeDef.bindingFormula, h.table, bindSymbolTableDefs,
-    d.delegation_empty h.properties h.regions h.successors, Formula.empty]
-  exact ⟨(satCore_append ..).mpr ⟨(satCore_append ..).mpr ⟨Ports.boundary h.generic fits, by simp [satCore]⟩,
-    (satCore_append ..).mpr ⟨returns, by simp [satCore]⟩⟩, rfl⟩
-
-private theorem ValueBoundary.call {k} (h : ValueBoundary d)
-    (decl : n.schema = (deriveComposite d k).schema) (reg : n.regions = []) (succ : n.successors = []) :
-    Leaf n ∧ n.schema.properties = [] := by
-  refine ⟨⟨reg, succ, ?_, ?_, ?_, ?_⟩, ?_⟩ <;> rw [decl]
-  · change d.boundary.regions.map _ = []; rw [h.regions]; rfl
-  · exact h.successors
-  · change d.delegation.branches = []
-    rw [d.delegation_empty h.properties h.regions h.successors]
-  · exact h.noUses
-  · change d.boundary.properties.map _ = []; rw [h.properties]; rfl
+    (o : ExtOracle) (delegated : d.delegation.formula.Accepts o η) :
+    d.bindingFormula.Accepts o η := by
+  simp only [CompositeDef.bindingFormula, table, bindSymbolTableDefs]
+  exact ⟨(satCore_append ..).mpr ⟨(satCore_append ..).mpr ⟨Ports.boundary generic fits, by simp [satCore]⟩,
+    (satCore_append ..).mpr ⟨returns, delegated.1⟩⟩, delegated.2⟩
 
 theorem Leaf.attach {k} (leaf : Leaf n) (free : propertyPins n = .empty)
     (decl : n.schema = (deriveComposite d k).schema)
@@ -139,14 +119,5 @@ theorem Leaf.attach {k} (leaf : Leaf n) (free : propertyPins n = .empty)
   · have empty := congrArg Formula.opaques free
     simp [propertyPins, Formula.empty] at empty
     simp [empty, evalOpaques]
-
-theorem ValueBoundary.attach {k} (h : ValueBoundary d)
-    (decl : n.schema = (deriveComposite d k).schema) (reg : n.regions = []) (succ : n.successors = [])
-    (names : ρ.under n.id = η) (bound : n.BoundTo d ρ η)
-    (fits : ∀ s ∈ d.boundary.operands ++ d.boundary.results, Fits η s) (o : ExtOracle) :
-    (n.attachment []).Accepts o ρ := by
-  obtain ⟨leaf, props⟩ := h.call decl reg succ
-  exact leaf.attach (by simp [propertyPins, props, Formula.empty, PropertySlot.pins,
-    PropertySlot.pending]) decl names bound fits o
 
 end Essence.Inline

@@ -147,19 +147,17 @@ theorem CFGSplice.escape_edges (s : CFGSplice ctx n piece host) (e : ValueId × 
     BlockContext.escapeNodes_append, List.mem_append, collectEscapeEdgesNodes]
   grind
 
-/-- At one assignment, expansion factors into the original frame and the
-    complete split fragment. This keeps every inserted branch constraint. -/
-theorem CFGSplice.formula (s : CFGSplice ctx n piece host)
-    (defs : bindSymbolTableDefs ctx.host.boundary.isSymbolTable host.body =
-      bindSymbolTableDefs ctx.host.boundary.isSymbolTable (ctx.plug [n]).body)
-    (links : host.delegation.formula = (ctx.plug [n]).delegation.formula)
+/-- The surviving frame takes its delegates from the actual output. The
+    inserted owners are absent until the piece has replaced the call. -/
+def callerFrame (ctx : BlockContext) (n : IRNode) (host : CompositeDef) : Formula :=
+  ((blocksFormula (ctx.plug []).body.blocks).append (ctx.plug [n]).body.forwardingFormula).append
+    host.bindingFormula
+
+theorem CFGSplice.factor (s : CFGSplice ctx n piece host)
     (strict : Bool) (o : ExtOracle) (ρ : Env) :
     Holds strict o ρ (compositeInlinedFormula host) ↔
-      Holds strict o ρ (ctx.frame [n]) ∧ Holds strict o ρ (regionFormula piece) := by
+      Holds strict o ρ (callerFrame ctx n host) ∧ Holds strict o ρ (regionFormula piece) := by
   obtain ⟨tag, enter, mid, blocks, _, _, _, out⟩ := s.layout
-  have same : host.bindingFormula = (ctx.plug [n]).bindingFormula := by
-    have source : (ctx.plug [n]).boundary = ctx.host.boundary := rfl
-    simp only [CompositeDef.bindingFormula, s.returns, s.boundary, source, defs, links]
   have forward : Holds strict o ρ host.body.forwardingFormula ↔
       Holds strict o ρ (ctx.plug [n]).body.forwardingFormula ∧ Holds strict o ρ piece.forwardingFormula := by
     simp only [holdsForwarding]
@@ -172,8 +170,24 @@ theorem CFGSplice.formula (s : CFGSplice ctx n piece host)
     simp only [BlockContext.plug, List.append_nil, BlockContext.blocks_append, blocksFormula,
       BlockContext.nodes_append, nodesFormula, Holds.append]
     grind
-  simp only [compositeInlinedFormula, regionFormula, BlockContext.frame, same, Holds.append, forward, ns]
+  simp only [compositeInlinedFormula, regionFormula, callerFrame, Holds.append, forward, ns]
   grind
+
+#print axioms CFGSplice.factor
+
+/-- At one assignment, expansion factors into the original frame and the
+    complete split fragment. This keeps every inserted branch constraint. -/
+theorem CFGSplice.formula (s : CFGSplice ctx n piece host)
+    (defs : bindSymbolTableDefs ctx.host.boundary.isSymbolTable host.body =
+      bindSymbolTableDefs ctx.host.boundary.isSymbolTable (ctx.plug [n]).body)
+    (links : host.delegation.formula = (ctx.plug [n]).delegation.formula)
+    (strict : Bool) (o : ExtOracle) (ρ : Env) :
+    Holds strict o ρ (compositeInlinedFormula host) ↔
+      Holds strict o ρ (ctx.frame [n]) ∧ Holds strict o ρ (regionFormula piece) := by
+  have same : host.bindingFormula = (ctx.plug [n]).bindingFormula := by
+    have source : (ctx.plug [n]).boundary = ctx.host.boundary := rfl
+    simp only [CompositeDef.bindingFormula, s.returns, s.boundary, source, defs, links]
+  simpa only [callerFrame, same, BlockContext.frame] using s.factor strict o ρ
 
 /-- Project paths onto the frame for any visible seeds, including a single
     result slot. A path may cross the fragment boundary repeatedly. -/

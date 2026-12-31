@@ -188,7 +188,7 @@ structure CFGUse (n : IRNode) (d : CompositeDef) (k : Nat) (m : SSAMap) (br : Op
   bound : ∀ a b, m.lookup a = none → m.lookup b ≠ some (mapHygienicVal m (tag ++ "_body") a)
 
 theorem CFGExpansion.use (s : CFGExpansion ctx n d k m br tag piece host) : CFGUse n d k m br tag piece := by
-  refine ⟨s.decl, s.shape, s.regions, s.inputs, s.outputs, s.bind, s.kind, s.many, s.entry,
+  refine ⟨s.decl, s.shape, s.leaf.regions, s.inputs, s.outputs, s.bind, s.kind, s.many, s.entry,
     s.split, ?_, s.fresh.bound⟩
   intro v hv a free eq
   apply s.fresh.privateSSA _ free

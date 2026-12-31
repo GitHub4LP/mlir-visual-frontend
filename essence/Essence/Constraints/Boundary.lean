@@ -60,6 +60,15 @@ def Formula.support (f : Formula) : ExtVars :=
    f.core.flatMap Constraint.iVars ++ f.opaques.flatMap (·.iVars),
    f.core.flatMap Constraint.rVars ++ f.opaques.flatMap (·.rangeDeps)⟩
 
+theorem Formula.agreeOn_append {f g : Formula} {ρ σ : Env} :
+    Env.agreeOnExt (f.append g).support ρ σ ↔
+      Env.agreeOnExt f.support ρ σ ∧ Env.agreeOnExt g.support ρ σ := by
+  simp only [Env.agreeOnExt, Env.agreeOn, support, append, List.flatMap_append,
+    List.mem_append, or_imp, forall_and]
+  grind
+
+#print axioms Formula.agreeOn_append
+
 theorem Formula.congr_support (f : Formula) (o : ExtOracle) {ρ σ : Env}
     (h : Env.agreeOnExt f.support ρ σ) :
     (f.Accepts o ρ ↔ f.Accepts o σ) ∧ (f.Rejects o ρ ↔ f.Rejects o σ) := by

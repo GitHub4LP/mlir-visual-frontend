@@ -48,9 +48,7 @@ private theorem FlatBlock.bindings (h : FlatBlock d ns keptNodes) (ok : trim d n
     exact ret.symm.trans matchRet.1
   have returns := (returnBindings_iff η _ d.body.returnRows).mpr
     (fun row hr => congrArg (List.map (η.tVal ∘ valTVar)) (direct row hr))
-  simp only [CompositeDef.bindingFormula, h.table, bindSymbolTableDefs]
-  exact ⟨(satCore_append ..).mpr ⟨(satCore_append ..).mpr ⟨Ports.boundary h.generic fits, by simp [satCore]⟩,
-    (satCore_append ..).mpr ⟨returns, delegated.1⟩⟩, delegated.2⟩
+  exact Ports.bindings h.generic h.table fits returns o delegated
 
 private theorem FlatBlock.body (h : FlatBlock d ns keptNodes) :
     compositeInlinedFormula d = (nodesFormula ns).append d.bindingFormula := by
@@ -170,11 +168,10 @@ private theorem Splice.split (s : Splice ctx n d k m τ p ns xs dst r base)
     (eq : satCore ρ (SSA.equalities τ)) :
     Holds strict o ρ (compositeInlinedFormula (expanded dst m τ p ns)) ↔
     Holds strict o ρ (nodesFormula (remapNodesHygienic m p ns)) ∧
-      Holds strict o ρ base ∧ satCore ρ (r.after p) := by
+      Holds strict o ρ (dst.frame (remapNodesHygienic m p ns)) := by
   have redir := SSA.formula eq (dst.plug (remapNodesHygienic m p ns)) s.links o
   have parts := dst.split_formula (remapNodesHygienic m p ns) o ρ
-  exact (Holds.congr redir).trans ((Holds.congr parts).trans
-    (Holds.append.trans (and_congr Iff.rfl s.wiring.2.2.split)))
+  exact (Holds.congr redir).trans ((Holds.congr parts).trans Holds.append)
 
 /-- Forget the exit in the forward direction. In reverse, reconstitute its
     private witness with the same oracle, boundary and retained constraints. -/
@@ -208,24 +205,22 @@ private theorem Splice.witnesses (s : Splice ctx n d k m τ p ns xs dst r base) 
   constructor
   · rintro ⟨δ, η, ext, b, ⟨_, frame⟩, full⟩
     have body := forget η full
-    obtain ⟨rest, publicEq⟩ := before.split.mp frame
-    have fieldEq : satCore η r.equations := by
-      have links := (Holds.append.mp full).2.core
-      rw [CompositeDef.bindingFormula, relay.links] at links
-      exact ((satCore_append ..).mp ((satCore_append ..).mp links).2).2
+    have rest := (before.split.mp frame).1
+    have fieldEq := relay.boundary (Holds.append.mp full).2.core
     have real := s.plan.realize b
     obtain ⟨γ, maps, hf, he⟩ := real.push s.fresh ns
     have kδ : Holds strict o δ (kept base τ) :=
       Holds.append.mpr ⟨rest, Holds.of_accepts ⟨real.equations, rfl⟩⟩
     have kγ := (Holds.congr ((kept base τ).congr_support o hf)).mp kδ
-    obtain ⟨keep, eq⟩ := Holds.append.mp kγ
-    have routed := (relay.route b fieldEq he (relay.renamed maps)).mp publicEq
+    have eq := (Holds.append.mp kγ).2
+    have stable := (Formula.agreeOn_append.mp hf).1
+    have routed := (s.wiring.holds b fieldEq he stable (relay.renamed maps)).mp frame
     exact ⟨γ, agree ext he, (s.split eq.core).mpr
-      ⟨(Holds.congr (maps.formula flat o)).mpr body, keep, routed⟩⟩
+      ⟨(Holds.congr (maps.formula flat o)).mpr body, routed⟩⟩
   · rintro ⟨γ, ext, out⟩
     obtain ⟨σ, eq, same, he⟩ := s.hidden.restore s.plan γ
     obtain ⟨ψ, maps⟩ := pull m p σ s.block.separate
-    obtain ⟨nodes, rest, routed⟩ := (s.split eq).mp
+    obtain ⟨nodes, routed⟩ := (s.split eq).mp
       ((Holds.congr (Formula.congr_support _ o same)).mp out)
     have body := (Holds.congr (maps.formula flat o)).mp nodes
     obtain ⟨η, fixed, ssa, fits, fieldEq, targets⟩ := relay.bind s.block.ports maps
@@ -236,8 +231,7 @@ private theorem Splice.witnesses (s : Splice ctx n d k m τ p ns xs dst r base) 
     have b := s.plan.bound (p := p) eq names vals (fun x => (maps.values x).trans (ssa x).symm)
     have site := s.leaf.attach s.free s.decl names b fits o
     have sameExt : Env.agreeOnExt (ctx.plug [n]).extVars δ σ := Env.agreeOn_symm hd
-    have publicEq := (relay.route b fieldEq sameExt targets).mpr routed
-    have frame := before.split.mpr ⟨(Holds.congr (base.congr_support o hf)).mp rest, publicEq⟩
+    have frame := (s.wiring.holds b fieldEq sameExt (Env.agreeOn_symm hf) targets).mpr routed
     have retained : Holds strict o η (exitFrame d ns) := by
       rw [exitFrame, Holds.append]
       exact ⟨(Holds.congr (Formula.congr_support _ o fixed)).mp body,

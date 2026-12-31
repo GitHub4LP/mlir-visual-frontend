@@ -57,10 +57,7 @@ theorem Relay.Valid.bind {r : Relay} {e : ExtVars} (h : r.Valid d ns e)
   obtain ⟨θ, stable, ssa, fits⟩ := ports.fill ψ
   have both : Env.agreeOnExt (nodesFormula ns).support ψ θ ∧
       Env.agreeOnExt d.delegation.formula.support ψ θ := by
-    simp only [Env.agreeOnExt, Env.agreeOn, Formula.support, Formula.append, List.flatMap_append,
-      List.mem_append, or_imp, forall_and] at stable ⊢
-    rcases stable with ⟨⟨⟨ta, tb⟩, ta', tb'⟩, ⟨⟨ia, ib⟩, ia', ib'⟩, ⟨ra, rb⟩, ra', rb'⟩
-    exact ⟨⟨⟨ta, ta'⟩, ⟨ia, ia'⟩, ra, ra'⟩, ⟨⟨tb, tb'⟩, ⟨ib, ib'⟩, rb, rb'⟩⟩
+    exact Formula.agreeOn_append.mp stable
   obtain ⟨η, body, vals, eqs, fields, elem, ranges⟩ := h.fill θ
   refine ⟨η, agree both.1 body, fun x => (vals x).trans (ssa x), ?_, eqs, ?_⟩
   · intro s hs
@@ -87,16 +84,22 @@ def Relay.remainder (r : Relay) (ctx : BlockContext) (n : IRNode) : Formula :=
   let f := ctx.frame [n]
   { f with core := (r.before n.id).foldl List.erase f.core }
 
-def Relay.Matches (r : Relay) (ctx dst : BlockContext) (n : IRNode) (d : CompositeDef)
-    (m : SSAMap) (p : String) (ns : List IRNode) (base : Formula) : Prop :=
+/-- Both insertion forms keep the same independent constraints and
+    change only the owner of each exposed coordinate. -/
+def Relay.Across (r : Relay) (ctx : BlockContext) (n : IRNode) (d : CompositeDef)
+    (p : String) (ns : List IRNode) (base target : Formula) : Prop :=
   r.Valid d ns (ctx.plug [n]).extVars ∧
   FramePart (ctx.frame [n]) base (r.before n.id) ∧
-  FramePart (dst.frame (remapNodesHygienic m p ns)) base (r.after p)
+  FramePart target base (r.after p)
 
-instance (r : Relay) (ctx dst n d m p ns base) :
-    Decidable (r.Matches ctx dst n d m p ns base) := by
-  unfold Relay.Matches
+instance (r : Relay) (ctx n d p ns base target) :
+    Decidable (r.Across ctx n d p ns base target) := by
+  unfold Relay.Across
   infer_instance
+
+abbrev Relay.Matches (r : Relay) (ctx dst : BlockContext) (n : IRNode) (d : CompositeDef)
+    (m : SSAMap) (p : String) (ns : List IRNode) (base : Formula) : Prop :=
+  r.Across ctx n d p ns base (dst.frame (remapNodesHygienic m p ns))
 
 theorem FramePart.split {whole rest eqs} (part : FramePart whole rest eqs)
     {strict : Bool} {o : ExtOracle} :
@@ -105,6 +108,24 @@ theorem FramePart.split {whole rest eqs} (part : FramePart whole rest eqs)
     rw [← satCore_append]
     simp only [satCore, part.core.mem_iff]
   cases strict <;> simp only [Holds, Formula.Accepts, Formula.Rejects, core, part.hooks] <;> grind
+
+theorem Relay.Across.holds {r : Relay} {ctx : BlockContext} {n : IRNode} {base target : Formula}
+    {δ γ η : Env} {strict : Bool} {o : ExtOracle} (h : r.Across ctx n d p ns base target)
+    (bound : n.BoundTo d δ η) (links : satCore η r.equations)
+    (same : Env.agreeOnExt (ctx.plug [n]).extVars δ γ)
+    (keep : Env.agreeOnExt base.support δ γ)
+    (values : ∀ u w, (u, w) ∈ r.fields → γ.tVal (privateName p w) = η.tVal w) :
+    Holds strict o δ (ctx.frame [n]) ↔ Holds strict o γ target := by
+  rw [h.2.1.split, h.2.2.split, h.1.route bound links same values,
+    Holds.congr (base.congr_support o keep)]
+
+theorem Relay.Valid.boundary {r : Relay} {e : ExtVars} (h : r.Valid d ns e)
+    (ok : satCore ρ d.bindingFormula.core) : satCore ρ r.equations := by
+  rw [CompositeDef.bindingFormula, h.links] at ok
+  exact ((satCore_append ..).mp ((satCore_append ..).mp ok).2).2
+
+#print axioms Relay.Across.holds
+#print axioms Relay.Valid.boundary
 
 #print axioms Relay.Valid.bind
 #print axioms FramePart.split
