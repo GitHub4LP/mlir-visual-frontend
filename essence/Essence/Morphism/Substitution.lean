@@ -103,11 +103,15 @@ private theorem Refines.exported {a b : CompositeDef} {σ : SSAMap} (same : a.bo
     obtain ⟨origin, published⟩ := (ports _ old).2 z hm moved
     refine List.mem_map.mpr ⟨x, List.mem_filter.mpr ⟨old, ?_⟩, published.symm⟩
     rw [origin] at vis
-    cases target : effectOrigin a.effectProjection.edges x with
+    cases target : effectOrigin a.effectProjection.edges es x with
     | val v =>
       rw [target] at vis
       simp only [Bool.not_eq_true', ← Bool.not_eq_true, Bool.and_eq_true, List.contains_iff_mem] at vis ⊢
       exact fun ⟨hv, hn⟩ => vis ⟨localAlloc _ hv, fun h => hn (escape h)⟩
+    | through vs _ =>
+      rw [target] at vis
+      obtain ⟨v, hv, h⟩ := List.any_eq_true.mp vis
+      exact List.any_eq_true.mpr ⟨v, hv, List.contains_iff_mem.mpr (escape (List.contains_iff_mem.mp h))⟩
     | _ => rfl
 
 end EffectSet

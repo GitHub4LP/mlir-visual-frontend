@@ -44,6 +44,8 @@ The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind t
 
 [`checkGraphRewrite_site_viable`](../essence/Essence/Morphism/Core.lean) requires both complete graphs to pass formation without a detected contradiction before a rule can carry placement premises. [`sitePremises_sound`](../essence/Essence/Morphism/Template.lean) checks refinement under those premises.
 
+[`Exposure.compose`](../essence/Essence/Effects/Exposure.lean) composes finite reachability relations. [`CompositeDef.reuse_visibility`](../essence/Essence/Effects/Visibility.lean) equates a query on exported positions with reaching the local target from those positions. Ownership needs separate agreement across exits.
+
 ## Proof-Depth Legend
 
 | Tag | Meaning |

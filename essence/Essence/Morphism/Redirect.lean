@@ -183,7 +183,7 @@ def Ports (a b : CompositeDef) : Prop :=
   | .known es, .known fs => ∀ e ∈ es,
       (e.kind = .alloc → retarget σ e = e) ∧
       ∀ t ∈ fs, t = e ∨ t = retarget σ e →
-        effectOrigin out.effectProjection.edges t = effectOrigin a.effectProjection.edges e ∧
+        effectOrigin out.effectProjection.edges fs t = effectOrigin a.effectProjection.edges es e ∧
         out.effectProjection.publish t = a.effectProjection.publish e
   | _, _ => True
 

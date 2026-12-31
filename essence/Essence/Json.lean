@@ -617,10 +617,14 @@ instance : FromJson EffectKind where
     | "free"  => return .free
     | other   => throw s!"Unknown EffectKind: {other}"
 
+deriving instance ToJson, FromJson for Exposure
+
 instance : ToJson EffectTarget where
   toJson
     | .operandSlot idx => mkObj [("kind", "operandSlot"), ("index", toJson idx)]
     | .resultSlot idx  => mkObj [("kind", "resultSlot"), ("index", toJson idx)]
+    | .supported e     => mkObj [("kind", toJson "supported"), ("exposure", toJson e)]
+    | .through vs own  => mkObj [("kind", toJson "through"), ("values", toJson vs), ("owners", toJson own)]
     | .val v           => mkObj [("kind", "val"), ("value", toJson v)]
     | .symRef path     => mkObj [("kind", "symRef"), ("path", toJson path)]
     | .global          => mkObj [("kind", "global")]
@@ -648,17 +652,46 @@ instance : FromJson EffectInstance where
         resource := ← getOpt j "resource" "DefaultResource"
         target   := ← getOpt j "target" EffectTarget.global }
 
+/-- Older clients see the same conservative targets. The support vector
+    preserves conditional visibility through another round trip. -/
+private def coarse (e : EffectInstance) : EffectInstance :=
+  match e.target with
+  | .supported x =>
+    let first := x.owners.head?.map (slotOf x.widths)
+    let t := if e.kind == .alloc then .global else
+      (first.map EffectTarget.resultSlot).getD .global
+    { e with target := t }
+  | _ => e
+
+private def exposure? (e : EffectInstance) : Option Exposure :=
+  match e.target with
+  | .supported x => some x
+  | _ => none
+
 instance : ToJson EffectSet where
   toJson
-    | .known es => mkObj [("kind", "known"), ("effects", toJson es)]
-    | .unknown  => mkObj [("kind", "unknown")]
+    | .known es =>
+      let base := [("kind", toJson "known"), ("effects", toJson (es.map coarse))]
+      if es.any (exposure? · |>.isSome) then mkObj (base ++ [("supports", toJson (es.map exposure?))])
+      else mkObj base
+    | .unknown => mkObj [("kind", toJson "unknown")]
 
 instance : FromJson EffectSet where
   fromJson? j := do
     match ← j.getObjValAs? String "kind" with
-    | "known"   => return .known (← getOpt j "effects" [])
+    | "known" =>
+      let es ← getOpt j "effects" ([] : List EffectInstance)
+      let .ok supports := j.getObjVal? "supports" | return .known es
+      let guards ← fromJson? (α := List (Option Exposure)) supports
+      unless guards.length == es.length do throw "Effect support count mismatch"
+      let events ← (es.zip guards).mapM fun (e, guard) => do
+        let some x := guard | return e
+        let event := { e with target := .supported x }
+        unless x.valid && coarse event == e do throw "Invalid effect support"
+        return event
+      return .known events
     | "unknown" => return .unknown
-    | other     => throw s!"Unknown EffectSet: {other}"
+    | other => throw s!"Unknown EffectSet: {other}"
 
 instance : ToJson Speculatability where
   toJson

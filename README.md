@@ -33,6 +33,8 @@ For `kind="relate"`, use `select` for one flat comparison or `columns` for an or
 
 For [region routing](bridge/test_routing.py), `observed` carries a method premise. `declared` supplies the same plan as a local assumption. `pending` makes no claim about destinations. Expanding a plan requires equal split widths at both ends of every pair. The transformed method answer remains a premise.
 
+Keep the optional `supports` vector alongside `effects` when saving a schema. Each entry identifies which result positions can expose a local effect and which always carry its target. Changing the result partition loses this evidence. See [reuse examples](bridge/test_exposure.py).
+
 ## Symbolic observations
 
 Use `EssenceKernel.observe(declarations, graph, arguments, definitions=...)` or `essence_cli observe` to compare outputs after rewiring the inputs. Each declaration supplies a `schema` and an `actions` list. Listing a primitive assumes its observed results are total functions in the fixed environment. An empty list assumes no extra equations.

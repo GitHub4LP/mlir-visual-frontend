@@ -1,6 +1,7 @@
 import Essence.Term
 import Essence.IR
 import Essence.Environment.Completion
+import Essence.Effects.Visibility
 import Essence.Unify
 
 /-!
@@ -560,9 +561,10 @@ theorem synth_effects_escaping_preserved (c : CompositeDef) (rounds : Nat := 8)
     (hraw : effectiveEffectsRegion c.body = .known rawEs)
     (hnet : (deriveComposite c rounds).schema.mechanisms.effect.effects = .known netEs)
     (e : EffectInstance) (he : e ∈ rawEs)
-    (hkeep : match effectOrigin c.effectProjection.edges e with
+    (hkeep : match effectOrigin c.effectProjection.edges rawEs e with
              | .val v => !(deriveComposite c rounds).localAllocs.contains v ∨
                           (deriveComposite c rounds).escapingVals.contains v
+             | .through vs _ => vs.any (deriveComposite c rounds).escapingVals.contains = true
              | _      => True) :
     c.effectProjection.publish e ∈ netEs := by
   let d := deriveComposite c rounds
@@ -580,7 +582,7 @@ theorem synth_effects_all_local_noMemEffect (c : CompositeDef) (rounds : Nat := 
     (rawEs : List EffectInstance)
     (hraw : effectiveEffectsRegion c.body = .known rawEs)
     (hall : ∀ e ∈ rawEs, ∃ v,
-      effectOrigin c.effectProjection.edges e = .val v ∧
+      effectOrigin c.effectProjection.edges rawEs e = .val v ∧
       (deriveComposite c rounds).localAllocs.contains v = true ∧
       (deriveComposite c rounds).escapingVals.contains v = false) :
     (deriveComposite c rounds).schema.mechanisms.effect.effects = .known [] := by
