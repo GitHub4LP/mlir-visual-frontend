@@ -121,34 +121,22 @@ private def expand (defs : Registry) (branch : Option OpSchema) (base : String)
     return some (← expandRegion (expand defs branch base (name :: active) k) body)
 termination_by depth
 
-private def constants (core : List Constraint) : List (VarId × Term) :=
-  core.filterMap fun c => match c with
-    | .termSat v (.eqConst t) => some (v, t)
-    | _ => none
-
-/-- Read witnesses before the meet decomposes concrete constructors into
-    parameter constraints. A known result can also determine its producer. -/
+/-- Reconstruct private types from the actual pinned equations of this use.
+    Extraction from a known result works in the same table as construction. -/
 def inferTypes (c : CompositeDef) (core : List Constraint) : Types :=
-  let known := constants core
-  (collectAllValsInHost c).eraseDups.filterMap fun v =>
-    (resultTypeSource? core (valTVar v) known).map fun src => (v, src.elim id id)
+  let tab := TypeSource.derive core []
+  (collectAllValsInHost c).eraseDups.filterMap fun v => do
+    let src ← tab.lookup (valTVar v)
+    return (v, ← src.eval (fun _ => none))
 
 theorem inferTypes_forced (c : CompositeDef) (core : List Constraint) (v : ValueId) (t : Term)
     (h : (v, t) ∈ inferTypes c core) (ρ : Env) (hs : satCore ρ core) :
     ρ.tVal (valTVar v) = t := by
   obtain ⟨u, _, h⟩ := List.mem_filterMap.mp h
-  obtain ⟨src, hsrc, heq⟩ := Option.map_eq_some_iff.mp h
-  cases heq
-  have hval := resultTypeSource_sound _ _ _ _ hsrc ρ hs
-  cases src with
-  | inl _ => exact hval
-  | inr t =>
-    obtain ⟨x, hx, he⟩ := hval
-    obtain ⟨c, hc, hxt⟩ := List.mem_filterMap.mp hx
-    split at hxt <;> simp at hxt
-    obtain ⟨rfl, rfl⟩ := hxt
-    rw [he]
-    simpa only [satConstraint, satTermC, Sum.elim, id_eq] using hs _ hc
+  simp only [bind, Option.bind_eq_some_iff, pure, Option.some.injEq, Prod.mk.injEq] at h
+  obtain ⟨src, found, _, value, rfl, rfl⟩ := h
+  have eq := TypeSource.forced (read := fun _ => none) found hs (by simp)
+  exact Option.some.inj (eq.symm.trans value)
 
 structure Report where
   host : CompositeDef

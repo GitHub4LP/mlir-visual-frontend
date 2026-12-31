@@ -645,15 +645,7 @@ theorem synth_inferableResultSlot_at (c : CompositeDef) (rounds : Nat := 8)
   obtain ⟨rv, elem, ⟨src, hs⟩, rfl⟩ := found
   refine ⟨pair, by rw [List.getElem?_eq_getElem lt, eq], rv, elem, ?_⟩
   intro ρ δ hρ hδ same
-  have a := resultTypeSource_sound _ _ _ _ hs ρ hρ
-  have b := resultTypeSource_sound _ _ _ _ hs δ hδ
-  cases src with
-  | inl t => exact Eq.trans a (Eq.symm b)
-  | inr v =>
-    simp only [List.mem_map, Prod.mk.injEq] at a b
-    obtain ⟨_, ⟨_, hx, rfl, rfl⟩, eq₁⟩ := a
-    obtain ⟨_, ⟨_, _, rfl, rfl⟩, eq₂⟩ := b
-    exact eq₁.trans ((same _ hx).trans eq₂.symm)
+  exact TypeSource.determined hs hρ hδ same
 
 theorem synth_inferableResultSlots_functional (c : CompositeDef) (rounds : Nat := 8)
     (idx : Nat)

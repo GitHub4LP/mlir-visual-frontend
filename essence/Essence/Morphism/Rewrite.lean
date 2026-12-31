@@ -619,7 +619,7 @@ def inferIntermediateTypes (types : List (ValueId × Term)) :
   | n :: ns => do
     let [v] := nodeAllResults n | none
     guard (!(types.map Prod.fst).contains v)
-    let t ← n.singleResultSource?.bind (Sum.elim some (fun operand => types.lookup operand))
+    let t ← n.inferSingleResult? types
     return (v, t) :: (← inferIntermediateTypes ((v, t) :: types) ns)
 
 /-- A successful traversal supplies exactly one type per generated definition,

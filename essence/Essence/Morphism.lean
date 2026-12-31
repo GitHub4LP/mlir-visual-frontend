@@ -51,7 +51,6 @@ theorem checkGraphMorphism_compose (a b : GraphMorphism)
   exact first.comp (checkGraphMorphism_transfers b hb) fun _ σ _ r s => ⟨σ, r, s⟩
 
 -- Axiom audit for Morphism.lean (all must depend ONLY on [propext, Classical.choice, Quot.sound])
-#print axioms resultTypeSource_sound
 #print axioms inferIntermediateTypes_fresh
 #print axioms mapHygienicVal_private
 #print axioms instantiateAliases_map

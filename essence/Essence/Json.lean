@@ -1120,6 +1120,25 @@ instance : ToJson WFReport where
     , ("diagnostics", toJson r.diagnostics)
     , ("environmentChecks", checksJson r.environmentChecks) ]
 
+private partial def sourceJson (s : TypeSource) : Json :=
+  match s with
+  | .literal t => mkObj [("term", toJson t)]
+  | .input v => mkObj [("var", toJson v)]
+  | .make d n args => mkObj [("ctor", mkObj [
+      ("dialect", toJson d), ("name", toJson n), ("params", toJson (args.map sourceJson))])]
+  | .field d n i base => mkObj [("field", mkObj [
+      ("dialect", toJson d), ("name", toJson n), ("index", toJson i), ("of", sourceJson base)])]
+
+private def resultSourcesJson (s : OpSchema) : Json :=
+  let tab := s.sources s.inputTerms
+  toJson (s.results.map fun slot =>
+    match slot.elemVar?.bind (tab.lookup ·) with
+    | none => Json.null
+    | some expr =>
+      match expr.eval (fun _ => none) with
+      | some t => mkObj [("term", toJson t)]
+      | none => sourceJson expr)
+
 instance : ToJson DerivedComposite where
   toJson d := mkObj
     [ ("schema", toJson d.schema)
@@ -1129,11 +1148,7 @@ instance : ToJson DerivedComposite where
     , ("wfDiagnostics", toJson d.wfDiagnostics)
     , ("environmentChecks", checksJson d.environmentChecks)
     , ("portDomains", toJson d.portDomains)
-    , ("resultTypeSources", toJson (d.schema.results.map fun slot =>
-        match d.schema.source? d.schema.inputTerms slot with
-        | some (.inl t) => mkObj [("term", toJson t)]
-        | some (.inr v) => mkObj [("var", toJson v)]
-        | none => Json.null))
+    , ("resultTypeSources", resultSourcesJson d.schema)
     , ("interPortEqs", toJson d.interPortEqs)
     , ("intBounds", toJson d.intBounds)
     , ("intOrders", toJson d.intOrders)

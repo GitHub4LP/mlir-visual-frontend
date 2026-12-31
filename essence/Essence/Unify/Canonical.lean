@@ -1,4 +1,5 @@
 import Essence.Constraints.Equality
+import Essence.Constraints.Derive
 import Essence.Unify.DiffLogic
 import Essence.Unify.Conjunction
 
@@ -763,29 +764,6 @@ def extractIntBounds (edges : List DiffEdge) : List IntBoundProjection :=
       else best) none
     ⟨v, lo?, hi?⟩
 
-/-- A builder can determine a result from a fixed type or a provably equal
-    operand. An interface flag alone supplies no executable type evidence. -/
-def resultTypeSource? {α : Type} (core : List Constraint) (result : VarId)
-    (inputs : List (VarId × α)) : Option (Term ⊕ α) :=
-  match lookupPortDomain core result with
-  | .eqConst t => some (.inl t)
-  | _ => (inputs.find? fun p => coreImpliesTermEq core result p.1).map (Sum.inr ∘ Prod.snd)
-
-theorem resultTypeSource_sound {α : Type} (core : List Constraint) (result : VarId)
-    (inputs : List (VarId × α)) (src : Term ⊕ α)
-    (h : resultTypeSource? core result inputs = some src) (ρ : Env) (hs : satCore ρ core) :
-    match src with
-    | .inl t => ρ.tVal result = t
-    | .inr v => ∃ x, (x, v) ∈ inputs ∧ ρ.tVal result = ρ.tVal x := by
-  unfold resultTypeSource? at h
-  split at h
-  · rename_i t ht
-    cases h
-    simpa only [ht, satTermC] using lookupPortDomain_sound ρ core result hs
-  · obtain ⟨⟨x, v⟩, hx, rfl⟩ := Option.map_eq_some_iff.mp h
-    have heq := List.find?_some hx
-    exact ⟨x, List.mem_of_find?_eq_some hx, coreImpliesTermEq_sound ρ core result x heq hs⟩
-
 def allVarsTermEq (vars : List VarId) (cs : List Constraint) : Bool :=
   match vars with
   | [] => false
@@ -830,9 +808,9 @@ theorem coreTermVarsEq_sound (ρ : Env) (cs : List Constraint) (u v : VarId)
   coreImpliesTermEq_sound ρ cs u v heq hsat
 
 def detectInferableResults (b : CompositeBoundary) (cs : List Constraint) : List Nat :=
-  let inputs := (b.operands.filterMap fun p => p.1.elemVar?).map fun x => (x, x)
+  let tab := TypeSource.derive cs (b.operands.filterMap fun p => p.1.elemVar?)
   b.results.zipIdx.filterMap fun ((slot, _), idx) => slot.elemVar?.bind fun rv =>
-    if (resultTypeSource? cs rv inputs).isSome then some idx else none
+    if (tab.lookup rv).isSome then some idx else none
 
 structure DerivedComposite where
   schema        : OpSchema

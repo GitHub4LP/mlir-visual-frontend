@@ -292,12 +292,19 @@ theorem applyPropTransform_composeAffine_sound (matchedNodes rhsNodes out : List
                       | atom _ | ctor _ _ _ | list _ | dict _ | intSet _ => simp [ho, hpo, hi, hpi] at h
           | atom _ | ctor _ _ _ | list _ | dict _ | intSet _ => simp [ho, hpo] at h
 
-def IRNode.singleResultSource? (n : IRNode) : Option (Term ⊕ ValueId) := do
+def IRNode.singleResultSource? (n : IRNode) : Option TypeSource := do
   let [slot] := n.schema.results | none
+  n.schema.source? n.schema.inputTerms slot
+
+/-- Attribute copies have already been applied. Missing values and type
+    observations cannot be read from the payload of a different binding. -/
+def IRNode.inferSingleResult? (n : IRNode) (types : List (ValueId × Term)) : Option Term := do
+  let src ← n.singleResultSource?
   let inputs := (n.schema.operands.zip n.operandVals).filterMap fun (s, vs) => do
     let [v] := vs | none
-    return (← s.elemVar?, v)
-  resultTypeSource? n.schema.formula.core (← slot.elemVar?) inputs
+    return (← s.elemVar?, ← types.lookup v)
+  let props := n.schema.properties.flatMap (·.bindings n.propTerms n.propTypes)
+  src.eval ((inputs ++ props).lookup ·)
 
 /-- A match predicate on bound SSA values or a property of a matched source node. -/
 inductive RewriteGuard where

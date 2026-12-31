@@ -104,7 +104,9 @@ The last identity follows since the union lies in `Q` iff each contributing set 
 
 For [attribute type][typed] `a` and result type `y`, hiding `t` gives `(∃ t. a = t ∧ Integer(t) ∧ t = y) ⇔ Integer(a) ∧ a = y`. Reading `a` determines `y` even when operand types alone leave both `i8` and `i16` possible.
 
-Construction needs a [computable choice][choice]. A [registered method][lookup] may [fail or return partial shapes][inference]. [Compatible inference][inference] may be less precise than [replacement][replace] requires.
+[Type expressions][choice] read public bindings, build constructors and project fields. A constructor needs every field. A known constructor also determines its bound fields. Iterate both directions through equations and conjunctions. A free parameter or an unseeded cycle supplies no value. The expression is valid in every model of the contract. Feasibility remains a separate question.
+
+Construction needs a computable choice. A [registered method][lookup] may [fail or return partial shapes][inference]. [Compatible inference][inference] may be less precise than [replacement][replace] requires.
 
 ## What survives hiding?
 
@@ -201,7 +203,7 @@ A new observation can be derived from existing information if it agrees on all c
 [principal]: ../essence/Essence/MetaTheory.lean#L44-L68
 [determined]: ../essence/Essence/MetaTheory.lean#L628-L638
 [typed]: https://github.com/llvm/llvm-project/blob/main/mlir/tools/mlir-tblgen/OpDefinitionsGen.cpp
-[choice]: ../essence/Essence/Unify/Canonical.lean
+[choice]: ../essence/Essence/Constraints/Derive.lean
 [same]: https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/IR/OpBase.td
 [expand]: ../essence/Essence/Morphism/Properties.lean
 [ir]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/LangRef.md#high-level-structure
