@@ -138,6 +138,9 @@ The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind t
 | 32 | `checkPortConnectable_verdict_reject_iff` / `checkPortConnectable_verdict_accept_no_opaques` | Core Metatheorem | Rejection rules out compatibility. Acceptance leaves no opaque predicates. |
 | 32a | `canonicalize_modelVerdict_accept` / `checkPortConnectable_accept_model` | Core Metatheorem | An accepted model check supplies a model of the original formula for every oracle. This includes both schemas and their wire for a connection. |
 | 32b | `incompatibleResidues_sound` | Core Metatheorem | Inconsistent integer residues rule out a model of the equality. |
+| 32b.1 | `Formula.extEquiv_iff_realizes` / `published_realizes` | Core Metatheorem | Conditional instances characterize formula observations and survive publication, including deferred reads. |
+| 32b.2 | `constructible_witness` / `checkPortConnectable_witness` / `OpSchema.instantiate_witness` | Core Metatheorem | A reported example extends to one common model under its stated requests. |
+| 32b.3 | `BoundaryContract.counterexample_sound` / `solve_reject` | Core Metatheorem | A checked source observation refutes refinement when no assignment of the target can realize all the same public values. |
 | 32c | `checkPortConnectable_environment` | Core Metatheorem | Both endpoints of an accepted connection satisfy their static requirements in one environment. |
 
 ---

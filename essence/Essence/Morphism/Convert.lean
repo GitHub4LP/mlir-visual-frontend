@@ -811,7 +811,7 @@ theorem runDialectConversion_contract (host : CompositeDef) (targetSpec : Conver
         simp only [Ne, Verdict.all, Verdict.and_reject_iff, reduceCtorEq, or_false, not_or] at ok
         refine ⟨?_, ok.2.2.1, ok.2.2.2.1⟩
         have hc := ok.2.1.1
-        unfold CanonicalResult.modelVerdict at hc
+        unfold CanonicalResult.modelVerdict Formula.feasibility at hc
         split at hc
         · contradiction
         · rename_i hn

@@ -847,7 +847,7 @@ instance : FromJson EnvironmentUse where
       return .owner (← j.getObjValAs? String "source") test (← getOpt j "inside" [])
     | k => throw s!"Unknown environment dependency: {k}"
 
-private def checksJson (cs : List (EnvironmentUse × Verdict)) :=
+def checksJson (cs : List (EnvironmentUse × Verdict)) :=
   toJson (cs.map fun (q, v) => mkObj [("use", toJson q), ("verdict", toJson v)])
 
 instance : ToJson CompositeFacts where
@@ -1249,14 +1249,31 @@ private def resultSourcesJson (s : OpSchema) : Json :=
       | some t => mkObj [("term", toJson t)]
       | none => sourceJson expr)
 
+/-- A boundary assignment is a single joint example. Each pending verifier
+    receives concrete arguments from that same example. -/
+private def requestsJson (w : BoundaryWitness) : Json :=
+  toJson (w.requests.map fun (id, ts, is, rs) => mkObj
+    [("id", toJson id), ("terms", toJson ts), ("integers", toJson is), ("ranges", toJson rs)])
+
+def boundaryWitnessJson (w : BoundaryWitness) :=
+  mkObj [("terms", toJson w.values.1), ("ranges", toJson w.values.2.2),
+         ("requests", requestsJson w)]
+
+private def wireJson (w : BoundaryWitness) :=
+  mkObj [("value", optJson w.values.1.head?), ("requests", requestsJson w)]
+
 instance : ToJson DerivedComposite where
   toJson d :=
     let names := d.names
     let f := VarId.exportName names
     let s := d.publicSchema.bindLocals names
+    let result := d.assess
     mkObj
     [ ("schema", toJson s)
     , ("unsat", toJson d.unsat)
+    , ("constraintVerdict", toJson result.constraints)
+    , ("constructibility", toJson result.verdict)
+    , ("witness", optJson (result.witness?.map boundaryWitnessJson))
     , ("wellFormed", toJson d.wellFormed)
     , ("wfVerdict", toJson d.wfVerdict)
     , ("wfDiagnostics", toJson d.wfDiagnostics)
@@ -1275,6 +1292,7 @@ instance : ToJson RefinementViolation where
 instance : ToJson RefinementReport where
   toJson r := mkObj
     [ ("refines", toJson r.refines)
+    , ("counterexample", optJson (r.counterexample?.map boundaryWitnessJson))
     , ("constraintVerdict", toJson r.constraintVerdict)
     , ("unmatchedCalls", toJson r.unmatchedCalls)
     , ("verdict", toJson r.verdict)
@@ -1285,6 +1303,7 @@ instance : ToJson ConnectabilityReport where
     [ ("connectable", toJson c.connectable)
     , ("verdict", toJson c.verdict)
     , ("mergedDomain", toJson c.mergedDomain)
+    , ("witness", optJson (c.witness?.map wireJson))
     , ("hasOpaques", toJson c.hasOpaques)
     , ("environmentChecks", checksJson c.environmentChecks) ]
 

@@ -5,7 +5,9 @@ import Essence.IR
 import Essence.Unify
 import Essence.Contract
 import Essence.Constraints.Signature
-import Essence.Constraints.Widths
+import Essence.Query.Connection
+import Essence.Query.Construction
+import Essence.Query.Assignment
 
 /-!
 # Schema refinement and port connectability
@@ -1414,6 +1416,7 @@ structure RefinementReport where
   structureExceptAliases : Bool
   constraintVerdict : Verdict
   unmatchedCalls : List OpaquePred
+  counterexample? : Option BoundaryWitness := none
   verdict    : Verdict := .accept
   violations : List RefinementViolation
   deriving DecidableEq, Repr
@@ -1703,17 +1706,19 @@ private theorem noOpaqueTarget (a b : BoundaryContract) (h : a.coversCore b)
 structure Comparison where
   verdict : Verdict
   unmatchedCalls : List OpaquePred := []
+  counterexample? : Option BoundaryWitness := none
 
 /-- Return open requests only for a witness that already transfers the core. -/
 def compare (a b : BoundaryContract) : Comparison :=
   let target := a.targetFor b
-  if b.formula.opaques.isEmpty && a.coversCore b then ⟨.accept, []⟩
+  if b.formula.opaques.isEmpty && a.coversCore b then ⟨.accept, [], none⟩
   else if a.terms == target.terms && a.ranges == target.ranges &&
       target.formula.core.all (covered a.assumptions) then
     let pending := a.unmatched target
-    ⟨if pending.isEmpty then .accept else .unknown, pending⟩
-  else if a.refuted b then ⟨.reject, []⟩
-  else ⟨.unknown, []⟩
+    ⟨if pending.isEmpty then .accept else .unknown, pending, none⟩
+  else match a.counterexample? b with
+    | some w => ⟨.reject, [], some w⟩
+    | none => ⟨.unknown, [], none⟩
 
 def check (a b : BoundaryContract) : Verdict := (a.compare b).verdict
 
@@ -1764,8 +1769,22 @@ theorem check_reject (a b : BoundaryContract) (h : a.check b = .reject) : ¬ a.E
   split at h
   · split at h <;> contradiction
   · split at h
-    · exact refuted_sound _ _ (by assumption)
+    · exact refuted_sound (by assumption)
     · contradiction
+
+theorem compare_counterexample {a b : BoundaryContract} {w}
+    (h : (a.compare b).counterexample? = some w) :
+    a.formula.Realizes a.visible w ∧ ∀ σ, b.visible.read σ = w.values → ¬satCore σ b.formula.core := by
+  apply counterexample_sound
+  unfold compare at h
+  dsimp only at h
+  split at h <;> try contradiction
+  split at h <;> try contradiction
+  split at h <;> try contradiction
+  cases h
+  assumption
+
+#print axioms compare_counterexample
 
 end BoundaryContract
 
@@ -1875,6 +1894,7 @@ def checkSchemaRefinement (user derived : OpSchema) : RefinementReport :=
     structureExceptAliases := structureViols.isEmpty
     constraintVerdict
     unmatchedCalls := comparison.unmatchedCalls
+    counterexample? := comparison.counterexample?
     verdict := schemaVerdict structureOK allViols.isEmpty constraintVerdict
     violations := allViols }
 
@@ -2135,196 +2155,6 @@ theorem checkSchemaRefinement_verdict_reject_iff (user derived : OpSchema) :
     r.verdict = .reject ↔ r.structureRefines = false ∨ r.constraintVerdict = .reject := by
   simp only [checkSchemaRefinement, schemaVerdict_reject_iff]
 
--- ============================================================================
--- 3. Design-Time Port Connectability Query (`checkPortConnectable`)
--- ============================================================================
-
-structure ConnectabilityReport where
-  connectable  : Bool
-  verdict      : Verdict := .accept
-  mergedDomain : TermConstraint
-  hasOpaques   : Bool
-  environmentChecks : List (EnvironmentUse × Verdict) := []
-  deriving Repr
-
-/-- Element-level wiring. The two declarations have separate variable scopes,
-    and the shared port (or the first element of a range) is explicit. -/
-structure Connection where
-  formula : Formula
-  ext : ExtVars
-  port : VarId
-
-def connection? (src : OpSchema) (i : Nat) (dst : OpSchema) (j : Nat) : Option Connection := do
-  let s ← src.results[i]?
-  let d ← dst.operands[j]?
-  let both := Formula.append (src.withWidths.formula.prefixVars "src") (dst.withWidths.formula.prefixVars "dst")
-  let problem (v : VarId) (ts rs : List VarId) (links : List Constraint) : Connection :=
-    ⟨Formula.append both ⟨links, []⟩, ⟨ts, [], rs⟩, v⟩
-  let sr := nsVar "src" s.rangeVar
-  let dr := nsVar "dst" d.rangeVar
-  return match s.elemVar?, d.elemVar? with
-  | some x, some y =>
-    let a := nsVar "src" x
-    let b := nsVar "dst" y
-    problem a [a, b] [] [.termEq a b]
-  | some x, none =>
-    let a := nsVar "src" x
-    problem a [a] [dr] [.rangeAt dr (.const 0) a]
-  | none, some y =>
-    let b := nsVar "dst" y
-    problem b [b] [sr] [.rangeAt sr (.const 0) b]
-  | none, none =>
-    problem "$conn" ["$conn"] [sr, dr] [.rangeAt sr (.const 0) "$conn", .rangeAt dr (.const 0) "$conn"]
-
-/-- A positive satisfiability verdict needs a model of the full formula. -/
-def CanonicalResult.modelVerdict (c : CanonicalResult) : Verdict :=
-  if c.unsat then .reject
-  else if c.formula.opaques.isEmpty && Concrete.hasModel [] c.formula.core then .accept
-  else .unknown
-
-theorem canonicalize_modelVerdict_accept (ext : ExtVars) (φ : Formula) (rounds : Nat)
-    (h : (canonicalize ext φ rounds).modelVerdict = .accept) :
-    ∀ 𝒪, ∃ ρ, φ.Accepts 𝒪 ρ := by
-  intro 𝒪
-  unfold CanonicalResult.modelVerdict at h
-  split at h <;> try contradiction
-  split at h <;> try contradiction
-  rename_i ok
-  simp only [Bool.and_eq_true] at ok
-  obtain ⟨empty, model⟩ := ok
-  obtain ⟨ρ, _, hs⟩ := Concrete.hasModel_sound _ _ model
-  have hp : (canonicalize ext φ rounds).formula.ExistsAccepts ext 𝒪 ρ :=
-    ⟨ρ, Env.agreeOnExt_refl _ _, hs, by rw [List.isEmpty_iff.mp empty]; rfl⟩
-  obtain ⟨ρ', _, ha⟩ := ((canonicalize_extEquiv ext φ rounds).1 𝒪 ρ).mpr hp
-  exact ⟨ρ', ha⟩
-
-/-- The compatibility bit rules out proved conflicts. -/
-def Connection.check (p : Connection) (rounds : Nat) (env : UseEnvironment)
-    (uses : List EnvironmentUse) (symbolsPending : Bool) : ConnectabilityReport :=
-  let c := canonicalize p.ext p.formula rounds
-  let evidence := env.check uses
-  let verdict := Verdict.and c.modelVerdict
-    (Verdict.and evidence (if symbolsPending then .unknown else .accept))
-  { connectable := !c.unsat && evidence != .reject, verdict,
-    mergedDomain := lookupPortDomain c.formula.core p.port, hasOpaques := !c.formula.opaques.isEmpty,
-    environmentChecks := uses.map fun q => (q, q.resolve env) }
-
-def checkPortConnectable (src : OpSchema) (i : Nat) (dst : OpSchema) (j : Nat)
-    (rounds : Nat := 8) (env : UseEnvironment := {}) : ConnectabilityReport :=
-  match connection? src i dst j with
-  | some p => p.check rounds env (src.requirements ++ dst.requirements)
-      (!src.mechanisms.symbol.symbolUses.isEmpty || !dst.mechanisms.symbol.symbolUses.isEmpty ||
-        src.mechanisms.symbol.invocation?.isSome || dst.mechanisms.symbol.invocation?.isSome)
-  | none => { connectable := false, verdict := .reject, mergedDomain := .any, hasOpaques := false }
-
-theorem checkPortConnectable_verdict_reject_iff (src dst : OpSchema) (i j rounds : Nat)
-    (env : UseEnvironment := {}) :
-    (checkPortConnectable src i dst j rounds env).verdict = .reject ↔
-    (checkPortConnectable src i dst j rounds env).connectable = false := by
-  unfold checkPortConnectable
-  split
-  · simp only [Connection.check, Verdict.and_reject_iff, CanonicalResult.modelVerdict]
-    grind
-  · simp
-
-theorem checkPortConnectable_verdict_accept_no_opaques (src dst : OpSchema) (i j rounds : Nat) (env : UseEnvironment := {})
-    (h : (checkPortConnectable src i dst j rounds env).verdict = .accept) :
-    (checkPortConnectable src i dst j rounds env).connectable = true ∧
-    (checkPortConnectable src i dst j rounds env).hasOpaques = false := by
-  unfold checkPortConnectable at *
-  split at * <;> try contradiction
-  simp only [Connection.check, Verdict.and_accept_iff, CanonicalResult.modelVerdict] at *
-  obtain ⟨model, evidence, _⟩ := h
-  split at model <;> try contradiction
-  split at model <;> simp_all
-
-/-- A positive answer supplies a common instance for the original two schemas
-    and the requested wire, independently of the choice of opaque oracle. -/
-theorem checkPortConnectable_accept_model (src dst : OpSchema) (i j rounds : Nat) (env : UseEnvironment := {})
-    (h : (checkPortConnectable src i dst j rounds env).verdict = .accept) :
-    ∃ p, connection? src i dst j = some p ∧ ∀ 𝒪, ∃ ρ, p.formula.Accepts 𝒪 ρ := by
-  unfold checkPortConnectable at h
-  cases hp : connection? src i dst j with
-  | none => simp [hp] at h
-  | some p =>
-    simp only [hp, Connection.check, Verdict.and_accept_iff] at h
-    exact ⟨p, rfl, canonicalize_modelVerdict_accept p.ext p.formula rounds h.1⟩
-
-/-- Every requirement on either side was discharged by the same environment. -/
-theorem checkPortConnectable_environment (src dst : OpSchema) (i j rounds : Nat) (env : UseEnvironment)
-    (h : (checkPortConnectable src i dst j rounds env).verdict = .accept) :
-    ∀ q ∈ src.requirements ++ dst.requirements, q.resolve env = .accept := by
-  unfold checkPortConnectable at h
-  split at h <;> try contradiction
-  simp only [Connection.check, Verdict.and_accept_iff, UseEnvironment.check_accept_iff] at h
-  exact h.2.1
-
-/-- Once the site is consistent, rejection of single ports rules out a type witness. -/
-theorem checkPortConnectable_unsat_sound (srcSchema dstSchema : OpSchema)
-    (srcIdx dstIdx : Nat) (sSlot dSlot : PortSlot) (sv dv : VarId) (rounds : Nat)
-    (hs : srcSchema.results[srcIdx]? = some sSlot)
-    (hd : dstSchema.operands[dstIdx]? = some dSlot)
-    (hsv : sSlot.elemVar? = some sv)
-    (hdv : dSlot.elemVar? = some dv)
-    (env : UseEnvironment)
-    (site : env.check (srcSchema.requirements ++ dstSchema.requirements) ≠ .reject)
-    (hno : (checkPortConnectable srcSchema srcIdx dstSchema dstIdx rounds env).connectable = false)
-    (ρ : Env) :
-    ¬ (satCore ρ (srcSchema.withWidths.formula.prefixVars "src").core ∧
-       satCore ρ (dstSchema.withWidths.formula.prefixVars "dst").core ∧
-       ρ.tVal (nsVar "src" sv) = ρ.tVal (nsVar "dst" dv)) := by
-  simp [checkPortConnectable, connection?, Connection.check, hs, hd, hsv, hdv, site] at hno
-  intro ⟨h1, h2, heq⟩
-  let sVar := nsVar "src" sv
-  let dVar := nsVar "dst" dv
-  let combined := Formula.append (Formula.append (srcSchema.withWidths.formula.prefixVars "src")
-                    (dstSchema.withWidths.formula.prefixVars "dst")) ⟨[.termEq sVar dVar], []⟩
-  let ext : ExtVars := { tVars := [sVar, dVar], iVars := [], rVars := [] }
-  have hsat : satCore ρ combined.core := by
-    simp only [combined, Formula.append, satCore_append]
-    refine ⟨⟨h1, h2⟩, ?_⟩
-    simp only [satCore, List.mem_singleton, forall_eq, satConstraint]
-    exact heq
-  have hop : evalOpaques (fun _ _ _ _ => some true) ρ combined.opaques = some true := by
-    induction combined.opaques with
-    | nil => rfl
-    | cons _ _ ih => simp [evalOpaques, OpaquePred.eval, ih]
-  exact canonicalize_unsat_orig_no_accept ext combined rounds hno (fun _ _ _ _ => some true) ρ
-    ⟨hsat, hop⟩
-
-/-- Once the site is consistent, rejection of a single result and an operand range rules out a type witness. -/
-theorem checkPortConnectable_single_to_range_unsat_sound (srcSchema dstSchema : OpSchema)
-    (srcIdx dstIdx : Nat) (sSlot dSlot : PortSlot) (sv : VarId) (rounds : Nat)
-    (hs : srcSchema.results[srcIdx]? = some sSlot)
-    (hd : dstSchema.operands[dstIdx]? = some dSlot)
-    (hsv : sSlot.elemVar? = some sv)
-    (hdv : dSlot.elemVar? = none)
-    (env : UseEnvironment)
-    (site : env.check (srcSchema.requirements ++ dstSchema.requirements) ≠ .reject)
-    (hno : (checkPortConnectable srcSchema srcIdx dstSchema dstIdx rounds env).connectable = false)
-    (ρ : Env) :
-    ¬ (satCore ρ (srcSchema.withWidths.formula.prefixVars "src").core ∧
-       satCore ρ (dstSchema.withWidths.formula.prefixVars "dst").core ∧
-       (ρ.rVal (nsVar "dst" dSlot.rangeVar))[0]? = some (ρ.tVal (nsVar "src" sv))) := by
-  simp [checkPortConnectable, connection?, Connection.check, hs, hd, hsv, hdv, site] at hno
-  intro ⟨h1, h2, hidx⟩
-  let sVar := nsVar "src" sv
-  let dR := nsVar "dst" dSlot.rangeVar
-  let combined := Formula.append (Formula.append (srcSchema.withWidths.formula.prefixVars "src")
-                    (dstSchema.withWidths.formula.prefixVars "dst")) ⟨[.rangeAt dR (.const 0) sVar], []⟩
-  let ext : ExtVars := { tVars := [sVar], iVars := [], rVars := [dR] }
-  have hsat : satCore ρ combined.core := by
-    simp only [combined, Formula.append, satCore_append]
-    refine ⟨⟨h1, h2⟩, ?_⟩
-    simp only [satCore, List.mem_singleton, forall_eq, satConstraint, IntExpr.eval]
-    exact ⟨by decide, hidx⟩
-  have hop : evalOpaques (fun _ _ _ _ => some true) ρ combined.opaques = some true := by
-    induction combined.opaques with
-    | nil => rfl
-    | cons _ _ ih => simp [evalOpaques, OpaquePred.eval, ih]
-  exact canonicalize_unsat_orig_no_accept ext combined rounds hno (fun _ _ _ _ => some true) ρ
-    ⟨hsat, hop⟩
-
 -- Axiom guards: 0 sorryAx, standard Lean axioms only!
 #print axioms termCSubsumes_sound
 #print axioms portDomainRefines_sound
@@ -2341,7 +2171,6 @@ theorem checkPortConnectable_single_to_range_unsat_sound (srcSchema dstSchema : 
 #print axioms checkSchemaRefinement_escape
 #print axioms checkSchemaRefinement_iso_sound
 #print axioms checkSchemaRefinement_crossPortEq_sound
-#print axioms checkPortConnectable_unsat_sound
 #print axioms Formula.verdict_accept_iff
 #print axioms Formula.verdict_reject_iff
 #print axioms Formula.verdict_append
@@ -2355,12 +2184,6 @@ theorem checkPortConnectable_single_to_range_unsat_sound (srcSchema dstSchema : 
 #print axioms checkSchemaRefinement_signature
 #print axioms checkSchemaRefinement_verdict_accept_sound
 #print axioms checkSchemaRefinement_verdict_reject_iff
-#print axioms checkPortConnectable_verdict_reject_iff
-#print axioms checkPortConnectable_verdict_accept_no_opaques
-#print axioms canonicalize_modelVerdict_accept
-#print axioms checkPortConnectable_accept_model
-#print axioms checkPortConnectable_environment
 #print axioms incompatibleResidues_sound
-#print axioms checkPortConnectable_single_to_range_unsat_sound
 
 end Essence

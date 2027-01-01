@@ -1653,6 +1653,15 @@ class EssenceKernel:
     def check_wf(self, composite: Dict[str, Any]) -> bool:
         return bool(self._call(["check-wf"], composite)["wellFormed"])
 
+    def instantiate(self, schema: dict, example: Optional[dict] = None, *,
+                    terms: Optional[dict] = None, ranges: Optional[dict] = None,
+                    environment: Optional[dict] = None) -> dict:
+        """Fix public variables or replay ordered readings under this declaration."""
+        return self._call(["instantiate"], {
+            "schema": schema, "environment": environment or {}, "example": example,
+            "bindings": {"terms": list((terms or {}).items()), "ranges": list((ranges or {}).items())},
+        })
+
     def formation(self, schema: dict, *, environment: Optional[dict] = None) -> dict:
         """Recheck a published definition's formation requirements at a new site."""
         return self._call(["formation"], {"schema": schema, "environment": environment or {}})

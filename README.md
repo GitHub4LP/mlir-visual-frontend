@@ -19,6 +19,10 @@ Lean proofs are relative to the supplied declarations and assumptions. `ImportSt
 
 ## Reading query results
 
+For a graph, `derive` reports `constructibility` from formation, joint constraints and outstanding symbols. `witness` gives one assignment in the declared term model. It imposes no new inference law. With pending `requests` the example is conditional on those verifier calls. Missing evidence or incomplete search can leave the decision `unknown`. Verify concrete MLIR separately.
+
+Use `kernel.instantiate(schema, terms={...}, ranges={...})` to fix any public variables by name. Replay a [witness or counterexample](bridge/test_construction.py) with `kernel.instantiate(schema, example)`. Replay uses declaration order across renamed slots and recomputes all requests. Term readings cover scalar ports, property fields and signature variables. Range readings cover port groups, region endpoints and successors.
+
 Use `verdict` for decisions. In a connection query, `accept` certifies at least one common instance. The compatibility bit `connectable` stays true until a conflict is proved. Opaque predicates or an inconclusive model search give `unknown`.
 
 For refinement, `constraintVerdict` reports boundary implication separately from structural checks. A checked source model with no matching target disproves implication. An incomplete proof can prevent generic scheduling while leaving the verdict `unknown`. Single-site and greedy rewrites check the actual host after substitution. An accepted path preserves boundary acceptance under the same external assignment and oracle. Signature requirements follow symbols across reordering and deletion. A pending lookup with a `scope` belongs to its original table.

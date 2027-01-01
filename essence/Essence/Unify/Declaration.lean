@@ -48,22 +48,27 @@ theorem SymbolUseSpec.expected_map {u : SymbolUseSpec} {q : TermConstraint}
 
 def DerivedComposite.exportName (d : DerivedComposite) := VarId.exportName d.names
 
-theorem derive_declaration (c : CompositeDef) (k : Nat) (wf : (diagnoseCompositeWF c).wellFormed) :
-    let d := deriveComposite c k
-    (compositeInlinedFormula c).Presents d.declaration.formula c.retainedVars d.exportName := by
-  intro d
+theorem retained_names (c : CompositeDef) (k : Nat) :
+    c.retainedVars.names ⊆ (deriveComposite c k).publicSchema.names := by
+  let d := deriveComposite c k
   have terms : d.publicSchema.contract.terms = c.extVars.tVars :=
     congrArg BoundaryContract.terms (c.derived_contractOn k c.symbolRequirements)
   have ranges : d.publicSchema.contract.ranges = c.extVars.rVars :=
     congrArg BoundaryContract.ranges (c.derived_contractOn k c.symbolRequirements)
   have uses : d.publicSchema.mechanisms.symbol.symbolUses = c.symbolRequirements := rfl
-  have visible : c.retainedVars.names ⊆ d.publicSchema.names := by
-    intro v hv
-    simp only [CompositeDef.retainedVars, ExtVars.names, ExtVars.append, List.mem_append,
-      show c.extVars.iVars = [] from rfl, show (SymbolUseSpec.support c.symbolRequirements).rVars = [] from rfl,
-      List.not_mem_nil] at hv
-    simp only [OpSchema.names, OpSchema.reservedTerms, List.mem_append, terms, ranges, uses]
-    grind
+  intro v hv
+  change v ∈ d.publicSchema.names
+  simp only [CompositeDef.retainedVars, ExtVars.names, ExtVars.append, List.mem_append,
+    show c.extVars.iVars = [] from rfl, show (SymbolUseSpec.support c.symbolRequirements).rVars = [] from rfl,
+    List.not_mem_nil] at hv
+  simp only [OpSchema.names, OpSchema.reservedTerms, List.mem_append, terms, ranges, uses]
+  grind
+
+theorem derive_declaration (c : CompositeDef) (k : Nat) (wf : (diagnoseCompositeWF c).wellFormed) :
+    let d := deriveComposite c k
+    (compositeInlinedFormula c).Presents d.declaration.formula c.retainedVars d.exportName := by
+  intro d
+  have visible := retained_names c k
   apply (derive_retained_formula c k wf).reindex (VarId.restore d.names)
   intro v hv
   apply VarId.restore_export

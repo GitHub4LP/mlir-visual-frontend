@@ -16,7 +16,15 @@ def OpaquePred.call (ρ : Env) (p : OpaquePred) : OracleCall :=
 
 def Formula.calls (f : Formula) (ρ : Env) := f.opaques.map (OpaquePred.call ρ)
 
-private def answer (o : ExtOracle) (q : OracleCall) := o q.1 q.2.1 q.2.2.1 q.2.2.2
+def OracleCall.answer (o : ExtOracle) (q : OracleCall) := o q.1 q.2.1 q.2.2.1 q.2.2.2
+
+open OracleCall
+
+def OracleCall.permit (qs : List OracleCall) : ExtOracle :=
+  fun k ts is rs => some (decide ((k, ts, is, rs) ∈ qs))
+
+@[simp] theorem OracleCall.approved (qs : List OracleCall) (q : OracleCall) :
+    answer (permit qs) q = some true ↔ q ∈ qs := by simp [permit, answer]
 
 private theorem all_true (o : ExtOracle) (ρ : Env) (ps : List OpaquePred) :
     evalOpaques o ρ ps = some true ↔ ∀ q ∈ ps.map (OpaquePred.call ρ), answer o q = some true := by
@@ -43,6 +51,14 @@ private theorem any_false (o : ExtOracle) (ρ : Env) (ps : List OpaquePred) :
     | none => simp
     | some b => cases b <;> simp
 
+theorem Formula.accepts_iff_calls (f : Formula) (o : ExtOracle) (ρ : Env) :
+    f.Accepts o ρ ↔ satCore ρ f.core ∧ ∀ q ∈ f.calls ρ, answer o q = some true :=
+  and_congr Iff.rfl (all_true ..)
+
+theorem Formula.permit_iff (f : Formula) (qs : List OracleCall) (ρ : Env) :
+    f.Accepts (permit qs) ρ ↔ satCore ρ f.core ∧ f.calls ρ ⊆ qs := by
+  simp [accepts_iff_calls, List.subset_def]
+
 /-- Necessity uses the oracle accepting exactly the source calls. It
     distinguishes any extra request, even with a repeated verifier ID. -/
 theorem Formula.transfer_iff_calls (a b : Formula) (ρ σ : Env) :
@@ -50,11 +66,8 @@ theorem Formula.transfer_iff_calls (a b : Formula) (ρ σ : Env) :
     (satCore ρ a.core → satCore σ b.core ∧ b.calls σ ⊆ a.calls ρ) := by
   constructor
   · intro h ha
-    let o : ExtOracle := fun k ts is rs => some (decide ((k, ts, is, rs) ∈ a.calls ρ))
-    have ok (q : OracleCall) : answer o q = some true ↔ q ∈ a.calls ρ := by
-      simp [o, answer]
-    have hb := (h o).1 ⟨ha, (all_true ..).mpr fun q hq => (ok q).mpr hq⟩
-    exact ⟨hb.1, fun q hq => (ok q).mp ((all_true ..).mp hb.2 q hq)⟩
+    exact (b.permit_iff ..).mp ((h (permit (a.calls ρ))).1
+      ((a.permit_iff ..).mpr ⟨ha, List.Subset.refl _⟩))
   · intro h o
     constructor
     · rintro ⟨ha, yes⟩

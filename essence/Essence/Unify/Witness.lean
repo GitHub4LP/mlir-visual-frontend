@@ -125,6 +125,7 @@ private theorem holds_sound (ρ : Env) (c : Constraint) (h : holds ρ c = true) 
 /-- Search may be incomplete. Every proposal is checked against the full
     conjunction, including relations across ports and repeated range uses. -/
 inductive Choice where
+  | seed (term : Term)
   | first
   | nextInt
   | nextBranch
@@ -132,7 +133,17 @@ inductive Choice where
   | descending
   deriving BEq
 
-def choices : List Choice := [.first, .nextInt, .nextBranch, .ascending, .descending]
+/-- A trial value is never an inferred type. Prefer a complete MLIR type
+    for unconstrained cells and keep the original term search available. -/
+def choices : List Choice := [.seed .indexTy, .first, .nextInt, .nextBranch, .ascending, .descending]
+
+private def Choice.defaultTerm : Choice → Term
+  | .seed t => t
+  | _ => .unitAttr
+
+/-- Bound speculative materialization independently of the number of
+    clauses. Already supplied elements do not consume this allowance. -/
+private def maxExtraCells : Nat := 256
 
 private def inhabit (pick : Choice) (iv : VarId → Int) : TermConstraint → Term
   | .eqConst t => t
@@ -142,7 +153,7 @@ private def inhabit (pick : Choice) (iv : VarId → Int) : TermConstraint → Te
   | .anyOf (c :: d :: _) => if pick == .nextBranch then inhabit pick iv d else inhabit pick iv c
   | .allOf (c :: _) | .anyOf [c] | .var _ c => inhabit pick iv c
   | .listOf _ _ => .list []
-  | _ => Term.unitAttr
+  | _ => pick.defaultTerm
 
 private def propose (pick : Choice) (pins core : List Constraint) : Env :=
   let known := pins ++ core.flatMap (propTermEqOne pins) ++ core
@@ -180,8 +191,8 @@ private def propose (pick : Choice) (pins core : List Constraint) : Env :=
       | _ => none
     -- Do not allocate from an unbounded numeric literal. The full check
     -- below rejects a truncated proposal and leaves the search inconclusive.
-    (List.range (min len core.length)).map fun (i : Nat) =>
-      ((entries.lookup (i : Int)).map tv).getD (fill.getD Term.unitAttr)
+    (List.range (min len (entries.length + maxExtraCells))).map fun (i : Nat) =>
+      ((entries.lookup (i : Int)).map tv).getD (fill.getD pick.defaultTerm)
   { tVal := tv, iVal := iv, rVal := rv }
 
 def model? (pick : Choice) (core : List Constraint) (pins : List Constraint := []) : Option Env :=
@@ -198,13 +209,21 @@ theorem model_sound (pick : Choice) (core pins : List Constraint) (ρ : Env) (h 
     exact (satCore_append _ _ _).mp fun c hc => holds_sound _ c (List.all_eq_true.mp ok c hc)
   · contradiction
 
-def hasModel (pins core : List Constraint) : Bool := choices.any fun pick => (model? pick core pins).isSome
+def findModel? (pins core : List Constraint) := choices.findSome? (fun pick => model? pick core pins)
+
+theorem findModel_sound {pins core : List Constraint} {ρ : Env}
+    (h : findModel? pins core = some ρ) : satCore ρ pins ∧ satCore ρ core := by
+  obtain ⟨pick, _, check⟩ := List.exists_of_findSome?_eq_some h
+  exact model_sound pick core pins ρ check
+
+def hasModel (pins core : List Constraint) : Bool := (findModel? pins core).isSome
 
 theorem hasModel_sound (pins core : List Constraint) (h : hasModel pins core = true) :
     ∃ ρ, satCore ρ pins ∧ satCore ρ core := by
-  obtain ⟨pick, _, hm⟩ := List.any_eq_true.mp h
-  obtain ⟨ρ, hρ⟩ := Option.isSome_iff_exists.mp hm
-  exact ⟨ρ, model_sound _ _ _ _ hρ⟩
+  obtain ⟨ρ, hρ⟩ := Option.isSome_iff_exists.mp h
+  exact ⟨ρ, findModel_sound hρ⟩
+
+#print axioms findModel_sound
 
 end Concrete
 end Essence

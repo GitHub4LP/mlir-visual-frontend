@@ -2,7 +2,8 @@ import Essence.Constraints.Tuples
 import Essence.Constraints.Transfer
 import Essence.Contract.Builder
 import Essence.Unify
-import Essence.Composition.Bindings
+import Essence.Composition.Realization
+import Essence.Contract.Assignment
 
 /-! Boundary observations and witnesses for implication between complete formulas.
     Search proposes a substitution. The caller must check the resulting obligations. -/
@@ -405,44 +406,57 @@ theorem Entails.core {a b : BoundaryContract} (h : a.Entails b) : a.CoreEntails 
   obtain ⟨σ, he, ho⟩ := h ρ
   exact ⟨σ, he, ((ho (fun _ _ _ _ => some true)).1 ⟨hs, allTrue ρ _⟩).1⟩
 
-private def pins (vars : List VarId) (values : List Term) : List Constraint :=
-  (vars.zip values).map fun (v, t) => .termSat v (.eqConst t)
+def visible (c : BoundaryContract) : ExtVars := ⟨c.terms, [], c.ranges⟩
 
-private theorem pins_hold (ρ : Env) (vars : List VarId) :
-    satCore ρ (pins vars (vars.map ρ.tVal)) := by
-  induction vars with
-  | nil => simp [pins, satCore]
-  | cons x xs ih =>
-    simp only [pins, List.map_cons, List.zip_cons_cons] at *
-    intro c hc
-    rcases List.mem_cons.mp hc with rfl | hc
-    · simp [satConstraint, satTermC]
-    · exact ih _ hc
+/-- Fix the target at all the public readings of one source assignment. -/
+def atValues (c : BoundaryContract) (vs : ExtVars.Values) : Assignment :=
+  ⟨c.terms.zip vs.1, c.ranges.zip vs.2.2⟩
 
-/-- A counterexample requires a checked source model and a proof that the
-    target admits no model with its observed term values. -/
-def refuted (a b : BoundaryContract) : Bool :=
-  Concrete.choices.any fun pick => (Concrete.model? pick a.formula.core).any fun ρ =>
-    let fixed := pins b.terms (a.observe ρ).1
-    (canonicalize ⟨[], [], []⟩ ⟨fixed ++ b.formula.core, []⟩).unsat
+theorem atValues_holds (c : BoundaryContract) (ρ : Env) :
+    (c.atValues (c.visible.read ρ)).Holds ρ := by
+  have pairs {α β : Type} (f : α → β) (xs : List α) :
+      ∀ p ∈ xs.zip (xs.map f), f p.1 = p.2 := by
+    induction xs with
+    | nil => simp
+    | cons x xs ih => exact List.forall_mem_cons.mpr ⟨rfl, ih⟩
+  exact ⟨pairs ρ.tVal c.terms, pairs ρ.rVal c.ranges⟩
 
-theorem refuted_sound (a b : BoundaryContract) (h : a.refuted b = true) : ¬ a.Entails b := by
-  unfold refuted at h
-  obtain ⟨pick, _, h⟩ := List.any_eq_true.mp h
-  generalize found : Concrete.model? pick a.formula.core = om at h
-  obtain _ | ρ := om
-  · contradiction
-  simp only [Option.any] at h
-  have hs := (Concrete.model_sound _ _ _ _ found).2
-  intro hImp
-  obtain ⟨σ, he, himp⟩ := hImp ρ
+def solve (b : BoundaryContract) (a : Assignment) (rounds : Nat := 8) :=
+  canonicalize (b.visible.mapVars Assignment.original) (a.restrict b.formula) rounds
+
+def counterexample? (a b : BoundaryContract) : Option BoundaryWitness :=
+  Concrete.choices.findSome? fun pick => (Concrete.model? pick a.formula.core).bind fun ρ =>
+    let w := a.formula.boundaryWitness a.visible ρ
+    if (b.solve (b.atValues w.values)).unsat then some w else none
+
+theorem counterexample_sound {a b : BoundaryContract} {w}
+    (h : a.counterexample? b = some w) :
+    a.formula.Realizes a.visible w ∧ ∀ σ, b.visible.read σ = w.values → ¬satCore σ b.formula.core := by
+  obtain ⟨pick, _, found⟩ := List.exists_of_findSome?_eq_some h
+  obtain ⟨ρ, model, fail⟩ := Option.bind_eq_some_iff.mp found
+  dsimp only at fail
+  split at fail <;> try contradiction
+  rename_i unsat
+  cases fail
+  refine ⟨Formula.realizes_witness _ (Concrete.model_sound _ _ _ _ model).2, ?_⟩
+  intro σ same valid
   let o : ExtOracle := fun _ _ _ _ => some true
-  have ht := ((himp o).1 ⟨hs, allTrue ρ _⟩).1
-  have hc := canonicalize_unsat_orig_no_accept _ _ _ h o σ
-  apply hc
-  refine ⟨(satCore_append ..).mpr ⟨?_, ht⟩, rfl⟩
-  rw [he]
-  exact pins_hold σ _
+  apply canonicalize_unsat_orig_no_accept _ _ _ unsat o (Assignment.extend σ)
+  rw [Assignment.restrict_accepts, Assignment.pull_extend]
+  exact ⟨⟨valid, allTrue σ _⟩, Assignment.extend_holds (same ▸ b.atValues_holds σ)⟩
+
+theorem refuted_sound {a b : BoundaryContract} {w}
+    (h : a.counterexample? b = some w) : ¬ a.Entails b := by
+  obtain ⟨⟨ρ, obs, core, _⟩, bad⟩ := counterexample_sound h
+  intro ent
+  obtain ⟨σ, same, ok⟩ := ent.core ρ core
+  have eq : a.visible.read ρ = b.visible.read σ := by
+    simp only [observe, Prod.mk.injEq] at same
+    simp [visible, ExtVars.read, same]
+  exact bad σ (eq.symm.trans obs) ok
+
+#print axioms counterexample_sound
+#print axioms refuted_sound
 
 end BoundaryContract
 end Essence
