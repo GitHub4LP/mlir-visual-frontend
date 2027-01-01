@@ -917,8 +917,10 @@ theorem runDialectConversion_covered (host : CompositeDef) (spec : ConversionTar
   · contradiction
   · rename_i valid
     simp only [Bool.or_eq_true, not_or] at valid
-    have empty := valid.2
-    simpa [ModuleSignature.pending, table, requested, active] using empty
+    have empty : ModuleSignature.pending spec host = [] := by simpa using valid.2
+    simp only [ModuleSignature.pending, table, requested, active, Bool.not_false,
+      Bool.and_self, ↓reduceIte, List.append_eq_nil_iff] at empty
+    exact empty.1
 
 #print axioms runDialectConversion_covered
 #print axioms runDialectConversion_module

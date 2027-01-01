@@ -50,6 +50,46 @@ def tableBody (n : IRNode) (env : UseEnvironment) (r : IRRegion) : CompositeDef 
 def retained (fallback : OpSchema) (g : CompositeDef) : IRNode :=
   g.boundary.owner?.getD { id := "boundary", schema := fallback }
 
+def bindFields (n : IRNode) (xs : List (String × Option Term)) : IRNode :=
+  { n with
+    propTerms := xs ++ n.propTerms.filter fun p => !(xs.map Prod.fst).contains p.1
+    propTypes := n.propTypes.filter fun p => !(xs.map Prod.fst).contains p.1 }
+
+theorem bindFields_other (n xs key) (free : key ∉ xs.map Prod.fst) :
+    (bindFields n xs).propTerms.lookup key = n.propTerms.lookup key ∧
+    (bindFields n xs).propTypes.lookup key = n.propTypes.lookup key := by
+  have keep {α : Type} (ps : List (String × α)) :
+      (ps.filter fun p => !(xs.map Prod.fst).contains p.1).lookup key = ps.lookup key := by
+    induction ps with
+    | nil => rfl
+    | cons p ps ih =>
+      rcases p with ⟨k, v⟩
+      by_cases same : key = k
+      · subst k
+        simp [free]
+      · cases h : (xs.map Prod.fst).contains k <;>
+          simp only [List.filter_cons, h, Bool.not_true, Bool.not_false, Bool.false_eq_true,
+            ↓reduceIte, List.lookup_cons, beq_eq_false_iff_ne.mpr same, ih]
+  have missing : xs.lookup key = none := List.lookup_eq_none_iff.mpr fun p hit => by
+    exact bne_iff_ne.mpr fun eq => free (eq ▸ List.mem_map_of_mem hit)
+  simp only [bindFields, missing, List.lookup_append, keep]
+  exact ⟨rfl, trivial⟩
+
+def callable (n : IRNode) (name : String) (sig : Option FunctionSig) : Build IRNode := do
+  let s := n.schema
+  container s .ssaCFG
+  let m := s.mechanisms.symbol
+  let some cal := m.callable? | throw (.reject, s!"{s.fullName} has no callable declaration")
+  unless m.symbolDef?.isSome && cal.regionIdx == 0 do
+    throw (.reject, s!"{s.fullName} does not define a symbol for this region")
+  let sym ← field s m.symbolNameVar
+  let ty ← field s cal.fnTypePropVar?
+  if sym == ty then throw (.reject, "name and signature must be distinct fields")
+  let schema := { s with mechanisms.symbol.callable? := some { cal with exactBody := true } }
+  return bindFields { n with schema } [(sym, some (.atom (.str name))), (ty, sig.map encodeFunctionSig)]
+
+#print axioms bindFields_other
+
 theorem tableBody_attach (n env r fallback id) :
     attach (retained fallback (tableBody n env r)) id r = attach n id r := rfl
 

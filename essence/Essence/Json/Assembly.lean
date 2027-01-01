@@ -16,7 +16,7 @@ deriving instance FromJson for Enclose.Convention, Enclose.Destination
 def specializeJson (j : Json) : Except String Json := do
   let host ← j.getObjValAs? CompositeDef "host"
   let types ← j.getObjValAs? Inline.Types "valueTypes"
-  match Enclose.specialize host types with
+  match Enclose.present host types with
   | .error (v, msg) => return Json.mkObj [("verdict", toJson v), ("error", toJson msg)]
   | .ok h => return Json.mkObj [("host", toJson h)]
 

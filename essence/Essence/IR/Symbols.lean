@@ -162,8 +162,10 @@ def checkRegionsSymbols_L5_deep (isSymTab : Bool) : List IRRegion → Bool
 termination_by rs => sizeOf rs
 end
 
-def SymbolEntry.domains? (e : SymbolEntry) : Option SignatureDomains :=
-  ((e.fnSig?.bind decodeFunctionSig?).map FunctionSig.domains).orElse fun _ => e.signatureDomains?
+def signatureDomains (t : Option Term) (decl : Option SignatureDomains) : Option SignatureDomains :=
+  ((t.bind decodeFunctionSig?).map FunctionSig.domains).orElse fun _ => decl
+
+def SymbolEntry.domains? (e : SymbolEntry) := signatureDomains e.fnSig? e.signatureDomains?
 
 def SymbolUseSpec.signature (u : SymbolUseSpec) : VarId :=
   u.sigVar?.getD (.signature [u.propVar] [])

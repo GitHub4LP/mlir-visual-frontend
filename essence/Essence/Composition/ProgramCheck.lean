@@ -21,6 +21,25 @@ def specialize (g : CompositeDef) (types : Inline.Types) : Build CompositeDef :=
   if host.instanceUnsat types then throw (.reject, "inconsistent program constraints")
   return host
 
+/-- Bind the exposed fields of a retained owner when printing a body.
+    The oracle also consumes intentionally malformed bodies, so this
+    projection does not certify the contents of the region. -/
+def present (g : CompositeDef) (types : Inline.Types) : Build CompositeDef := do
+  let pending := (g.body.symbolSites g.boundary.isSymbolTable).any (·.node.signatureDomains?.isSome)
+  let host ← if pending then specialize g types else pure g
+  let b := host.boundary
+  let some frame := b.owner? | return host
+  if frame.schema.mechanisms.symbol.callable?.isNone || host.body.blocks.isEmpty then return host
+  let some ins := b.entryValues.mapM (types.lookup ·)
+    | throw (.unknown, "missing concrete type for a function input")
+  let some outs := b.resultValues.mapM (types.lookup ·)
+    | throw (.unknown, "missing concrete type for a function result")
+  let outputs := if b.results.isEmpty && host.body.returnRows.isEmpty then
+      ((frame.fieldPayload frame.signatureKey).bind decodeFunctionSig?).map (·.outputs) |>.getD outs
+    else outs
+  let owner ← callable frame host.name (some ⟨ins, outputs⟩)
+  return { host with boundary.owner? := some owner }
+
 def Report.verdict (r : Report) :=
   r.path.and (r.wf.verdict.and (r.constraints.and
     (if r.host.symbolRequirements.isEmpty then .accept else .unknown)))

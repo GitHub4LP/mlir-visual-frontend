@@ -306,13 +306,23 @@ def mlir_attr_to_term(attr: ir.Attribute) -> Dict[str, Any]:
             [{"kind": "list", "elems": [term_atom("bool", value=bool(x)) for x in attr]}],
         )
     if isinstance(attr, ir.ArrayAttr):
-        return {"kind": "list", "elems": [mlir_attr_to_term(a) for a in attr]}
+        return {"kind": "list", "elems": [_embedded_attr(a) for a in attr]}
     if isinstance(attr, ir.DictAttr):
         return {
             "kind": "dict",
-            "entries": [{"key": k, "value": mlir_attr_to_term(v)} for k, v in _iter_attr_map(attr)],
+            "entries": [{"key": k, "value": _embedded_attr(v)} for k, v in _iter_attr_map(attr)],
         }
     return term_ctor("attr", type(attr).__name__, [term_atom("str", value=str(attr))])
+
+
+def _embedded_attr(attr):
+    """An embedded payload has no separate property slot for its storage type."""
+    value = mlir_attr_to_term(attr)
+    if value["kind"] == "atom" and value["atom"]["kind"] in ("int", "str"):
+        ty = _downcast_ir(attr.type)
+        if not isinstance(ty, ir.NoneType):
+            return term_ctor("attr", "typed", [value, mlir_type_to_term(ty)])
+    return value
 
 
 def term_to_mlir_type_str(term: Dict[str, Any]) -> str:
@@ -634,7 +644,7 @@ class _IRLowerer:
             if k in observed:
                 continue
             attr_names.append(k)
-            t = mlir_attr_to_term(raw_attr)
+            t = mlir_attr_to_term(raw_attr) if k in prop_names else _embedded_attr(raw_attr)
             if _contains_opaque_affine_attr(t):
                 self.import_events.append({
                     "kind": "opaque_affine_attr",
@@ -745,8 +755,7 @@ def _mlir_func_to_composite_with_status(
     op = func_op.operation
     sym_name = str(_downcast_ir(op.attributes["sym_name"]).value) if "sym_name" in op.attributes else "anon"
     lowerer = _IRLowerer(schemas)
-    lowerer._check_declaration(op.name, schemas.get(op.name, {}), "boundary")
-    body_reg = lowerer.lower_region(op.regions[0], kind="ssaCFG")
+    frame, body_reg = lowerer.lower_owner(op)
 
     entry_args = body_reg["blocks"][0]["args"] if body_reg["blocks"] else []
     # These IDs name the result positions. Lean binds every ReturnLike exit.
@@ -788,6 +797,7 @@ def _mlir_func_to_composite_with_status(
             "operands": bound_ops,
             "results": bound_res,
             "isSymbolTable": False,
+            "owner": frame,
             **_owning_context(op),
             "regionKind": "ssaCFG",
         },
@@ -955,7 +965,7 @@ def _fmt_int_expr(expr: Dict[str, Any]) -> str:
     raise ValueError(f"Unsupported Essence IntExpr kind: {k!r}")
 
 
-def _fmt_term_attr(term: Dict[str, Any]) -> str:
+def _fmt_term_attr(term: Dict[str, Any], storage: Optional[str] = None) -> str:
     k = term.get("kind")
     if k == "atom":
         a = term["atom"]
@@ -965,9 +975,11 @@ def _fmt_term_attr(term: Dict[str, Any]) -> str:
         if ak == "bool":
             return "true" if a["value"] else "false"
         if ak == "int":
-            return f"{a['value']} : i64"
+            return f"{a['value']} : {storage or 'i64'}"
         if ak == "str":
-            return f"\"{a['value']}\""
+            value = a["value"].encode("utf-8")
+            text = "".join(chr(c) if 32 <= c < 127 and c not in (34, 92) else f"\\{c:02X}" for c in value)
+            return f'"{text}"' + (f" : {storage}" if storage else "")
         if ak == "symRef":
             return "::".join(f"@{p}" for p in a["path"])
     if k == "list":
@@ -998,6 +1010,9 @@ def _fmt_term_attr(term: Dict[str, Any]) -> str:
             cs.append(f"{_fmt_int_expr(c['expr'])} {op_s} 0")
         return f"affine_set<({dims}){syms} : ({', '.join(cs)})>"
     if k == "ctor":
+        if term.get("dialect") == "attr" and term.get("name") == "typed":
+            payload, ty = term["params"]
+            return _fmt_term_attr(payload, term_to_mlir_type_str(ty))
         if term.get("dialect") == "builtin":
             cname = term.get("name", "")
             ps = term.get("params", [])
@@ -1031,7 +1046,8 @@ def composite_to_mlir_generic(
         return any(n.get("signatureDomains") is not None or any(map(pending, n.get("regions", ())))
                    for b in reg["blocks"] for n in b["nodes"])
 
-    if pending(comp["body"]):
+    boundary = comp["boundary"]
+    if pending(comp["body"]) or (boundary.get("owner") and not boundary.get("isSymbolTable")):
         report = EssenceKernel().specialize(comp, val_types)
         if "error" in report:
             raise ValueError(report["error"])
@@ -1118,7 +1134,10 @@ def composite_to_mlir_generic(
 
     if frame := comp["boundary"].get("owner"):
         root = dict(frame, regions=[comp["body"]])
-        return "\n".join(emit_region(dict(blocks=[dict(args=[], nodes=[root])]), "")) + "\n"
+        top = dict(blocks=[dict(args=[], nodes=[root])])
+        if comp["boundary"].get("isSymbolTable"):
+            return "\n".join(emit_region(top, "")) + "\n"
+        return "\n".join(["module {", *emit_region(top, "  "), "}"]) + "\n"
 
     if comp["boundary"].get("isSymbolTable"):
         body_lines = emit_region(comp["body"], "  ")

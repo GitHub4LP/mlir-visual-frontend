@@ -6,18 +6,10 @@ import Essence.Composition.ProgramCheck
 namespace Essence.Enclose
 
 def Convention.declare (p : Convention) (id : NodeId) (c : CompositeDef) : Build IRNode := do
-  let s := p.owner
-  container s .ssaCFG
-  let m := s.mechanisms.symbol
-  let some cal := m.callable? | throw (.reject, s!"{s.fullName} has no callable declaration")
-  unless m.symbolDef?.isSome && cal.regionIdx == 0 do
-    throw (.reject, s!"{s.fullName} does not define a symbol for this region")
-  let name ← field s m.symbolNameVar
-  let ty ← field s cal.fnTypePropVar?
-  if name == ty then throw (.reject, "name and signature must be distinct fields")
-  let schema := { s with mechanisms.symbol.callable? := some { cal with exactBody := true } }
-  return { id, schema, propTerms :=
-    [(name, some (.atom (.str c.name))), (ty, none)] }
+  let n := retained p.owner c
+  unless n.schema.fullName == p.owner.fullName && n.regions.isEmpty do
+    throw (.reject, "incompatible retained callable owner")
+  callable { n with id } c.name none
 
 /-- Every definition uses ordinary field bindings. Reading that definition
     back from the symbol table must recover exactly the advertised tuple. -/

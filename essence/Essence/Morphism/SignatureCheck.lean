@@ -12,6 +12,7 @@ structure Pending where
   user : NodeId
   field : String
   target : NodeId
+  reason : Option String := none
   deriving Repr
 
 /-- A bare reference observes no signature. An unresolved verifier may
@@ -33,7 +34,7 @@ def gaps (plans : List Change) (src : CompositeDef) :=
   (sites src).flatMap fun s =>
     s.node.schema.mechanisms.symbol.symbolUses.filterMap fun u =>
       if covered s.node u then none else
-        (action? plans s u).map fun x => Pending.mk s.node.id u.propVar x.owner
+        (action? plans s u).map fun x => Pending.mk s.node.id u.propVar x.owner none
 
 theorem gaps_empty_iff (plans src) :
     gaps plans src = [] ↔
@@ -44,11 +45,19 @@ theorem gaps_empty_iff (plans src) :
     forall_congr' fun _ => ?_
   cases action? plans s u <;> cases covered s.node u <;> simp
 
+def indexed (p : SignaturePlan) (n : IRNode) (target : NodeId) :=
+  (IndexedField.issues p.widths n).map fun e => Pending.mk n.id e.field target (some e.reason)
+
 def pending (spec : ConversionTargetSpec) (src : CompositeDef) :=
   if spec.convertSignature && src.boundary.isSymbolTable && !spec.typeConversions.isEmpty then
     let plans := changes src spec.typeConverter (inferHostValueDomains src) (freshPrefix src "mod" true)
-    gaps plans src
-  else []
+    gaps plans src ++
+      ((plans.flatMap fun x => indexed x.plan x.original x.owner) ++
+        (sites src).flatMap fun s => (lookup plans s).toList.flatMap fun x => indexed x.plan s.node x.owner)
+  else
+    match spec.signaturePlan? src, src.boundary.owner? with
+    | some p, some n => indexed p n n.id
+    | _, _ => []
 
 #print axioms nameOnly_stable
 #print axioms gaps_empty_iff
@@ -59,7 +68,7 @@ def Change.realized (x : Change) (tgt : CompositeDef) (steps : CastRedirects) : 
     s.member && s.parents == x.parents && n.id == x.owner &&
     (extractNodeSymbolDef? n).any (fun e => e.name == x.name && e.opName == x.opName && e.vis == x.vis) &&
     n.schema.mechanisms.symbol.callable?.map (·.regionIdx) == some x.region &&
-    domains? n == some x.target &&
+    domains? n == some x.target && IndexedField.preserved x.plan.widths x.original n &&
     (n.regions[x.region]?).any fun r =>
       decide (x.plan.realized x.tag x.source r steps)
 
@@ -74,6 +83,7 @@ def matched (base : String) (plan : SignaturePlan) (src tgt : IRNode) (steps : C
   | some (path, key, f) =>
     let lifted := plan.atCall f src
     src.id == tgt.id && f.arity == (plan.inputs.length, plan.outputs.length) &&
+    IndexedField.preserved plan.widths src tgt &&
     tgt.directCall? == some (path, key, plan.transport f) &&
     actualGroups lifted.inputs (name ++ "_arg") src.operandVals steps == tgt.operandVals &&
     actualGroups lifted.outputs (name ++ "_res") src.resultVals steps == tgt.resultVals

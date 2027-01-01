@@ -597,6 +597,8 @@ instance : FromJson CallableSpec where
         fnTypePropVar? := ← getOptOption j "fnTypePropVar"
         exactBody     := ← getOpt j "exactBody" false }
 
+deriving instance ToJson, FromJson for PortSide, IndexedField
+
 instance : ToJson SymbolMech where
   toJson m := mkObj <|
     [ ("isSymbolTable", toJson m.isSymbolTable)
@@ -604,6 +606,7 @@ instance : ToJson SymbolMech where
     , ("symbolNameVar", optJson m.symbolNameVar)
     , ("symbolUses", toJson m.symbolUses)
     , ("callable", optJson m.callable?) ] ++
+      (if m.indexedFields.isEmpty then [] else [("indexedFields", toJson m.indexedFields)]) ++
       (m.invocation?.toList.map fun role => ("invocation", toJson role)) ++
       (if m.sameCallTypes then [("sameCallTypes", toJson true)] else []) ++
       (if m.calleeTypeIsSignature then [("calleeTypeIsSignature", toJson true)] else [])
@@ -618,6 +621,7 @@ instance : FromJson SymbolMech where
         invocation?   := ← getOptOption j "invocation"
         sameCallTypes := ← getOpt j "sameCallTypes" false
         calleeTypeIsSignature := ← getOpt j "calleeTypeIsSignature" false
+        indexedFields := ← getOpt j "indexedFields" []
         callable?     := ← getOptOption j "callable" }
 
 instance : ToJson EffectKind where
@@ -1078,7 +1082,7 @@ instance : FromJson IRBlock where fromJson? := irBlockFromJson
 instance : ToJson IRRegion where toJson := irRegionToJson
 instance : FromJson IRRegion where fromJson? := irRegionFromJson
 
-deriving instance ToJson, FromJson for PortSide, PortRef
+deriving instance ToJson, FromJson for PortRef
 
 instance : ToJson CompositeBoundary where
   toJson b := mkObj
@@ -1575,7 +1579,9 @@ instance : ToJson CoConversionReport where
     , ("regionVerdict", toJson c.regionVerdict)
     , ("successorVerdict", toJson c.successorVerdict) ]
 
-deriving instance ToJson for ModuleSignature.Pending
+instance : ToJson ModuleSignature.Pending where
+  toJson p := mkObj <| [("user", toJson p.user), ("field", toJson p.field), ("target", toJson p.target)] ++
+    p.reason.toList.map fun s => ("reason", toJson s)
 
 instance : ToJson DialectConversionReport where
   toJson r :=

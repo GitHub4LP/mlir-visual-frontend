@@ -212,6 +212,8 @@ U = V  ⇔  ∀ k, Fₖ(U) ⊆ U
 
 A [signature](../essence/Essence/Constraints/Signature.lean) is an ordered product of slots. Keep each role, its options and the grouping of term and range observations. With this layout fixed, equal flat assignments recover equal values in every slot. Internal names may change. Property keys participate in lookup. A [port map][tau] changes the SSA correspondence and [preserves the other slots](../essence/Essence/Morphism/Signature.lean).
 
+[Indexed fields](../essence/Essence/Morphism/Indexed.lean) attach annotations to positions. For image widths `w`, source position `i` starts at `sum(w[:i])`. A singleton image keeps the annotation. Only the declared neutral value can be copied or dropped without an additional law. This preserves the ordered non-neutral annotations on definitions and forwarded [call positions][calls].
+
 For assignments `ρ,σ`, let `Q(F,ρ)` contain the [external calls](../essence/Essence/Constraints/Calls.lean) made by `F`, keyed by verifier and ordered argument values. Acceptance transfers forward and rejection backward for **every** oracle exactly when
 
 `core(F,ρ) ⇒ core(G,σ) ∧ Q(G,σ) ⊆ Q(F,ρ)`.

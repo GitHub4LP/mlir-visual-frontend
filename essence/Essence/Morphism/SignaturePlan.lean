@@ -1,4 +1,5 @@
 import Essence.Morphism.Materialize
+import Essence.Morphism.Indexed
 
 /-! One signature for all exits of a callable. A source position may
     supply several target values, independently of its SSA spelling. -/
@@ -14,6 +15,8 @@ namespace SignaturePlan
 def side (p : SignaturePlan) : PortSide â†’ TypePlan
   | .input => p.inputs
   | .output => p.outputs
+
+def widths (p : SignaturePlan) (s : PortSide) := (p.side s).widths
 
 /-- Follow the same ordered image as SSA values. At an unchanged position
     the source fact survives even if a neighboring position was split. -/
@@ -181,7 +184,8 @@ def convertCompositeBoundary (rules : List TypeConversionRule) (dom : ValueId â†
   let some (operands, results) := plan.groups? tag c | return (c, [])
   let (body, changes) := plan.rewrite dom cast tag c.body
   let typePins := plan.transportPins c.boundary
-  return ({ c with body, boundary := { c.boundary with operands, results, typePins } }, changes)
+  let owner? := c.boundary.owner?.map (IndexedField.update plan.widths)
+  return ({ c with body, boundary := { c.boundary with operands, results, typePins, owner? } }, changes)
 
 #print axioms IRRegion.exit_rows
 #print axioms jointDomain_iff

@@ -70,7 +70,7 @@ theorem pinImage_spec (p : SignaturePlan) (a : TypePin) {x : TypeImage}
 theorem matchesBoundary.transport {p : SignaturePlan} {a b gs steps}
     (ok : p.matchesBoundary a b gs steps) {pin : TypePin} :
     pin ∈ b.boundary.typePins ↔ ∃ orig ∈ p.sources a.boundary, pin ∈ p.imagePins a.boundary orig := by
-  rw [ok.2.2.2]
+  rw [ok.2.2.2.1]
   simp only [transportPins, List.mem_flatMap]
 
 theorem localize_fresh (p : SignaturePlan) (b : CompositeBoundary) (a v) :

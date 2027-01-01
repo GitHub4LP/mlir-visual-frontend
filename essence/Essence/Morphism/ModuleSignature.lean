@@ -28,6 +28,7 @@ structure Change where
   plan : SignaturePlan
   source : IRRegion
   target : SignatureDomains
+  original : IRNode
 
 def Change.apply (change : Change) (dom : ValueId → TermConstraint) (cast : OpSchema) (n : IRNode) :=
   let (body, changes) := change.plan.rewrite dom cast change.tag ((n.regions[change.region]?).getD change.source)
@@ -38,7 +39,7 @@ def Change.apply (change : Change) (dom : ValueId → TermConstraint) (cast : Op
       { node with
         signatureDomains? := some change.target
         propTerms := (n.signatureKey, none) :: n.propTerms.filter (·.1 != n.signatureKey) }
-  (out, changes)
+  (IndexedField.update change.plan.widths out, changes)
 
 def change? (tc : TypeConverterSpec) (dom : ValueId → TermConstraint) (base : String)
     (site : SymbolSite) : Option Change := do
@@ -54,7 +55,7 @@ def change? (tc : TypeConverterSpec) (dom : ValueId → TermConstraint) (base : 
   let expand (ds : List TermConstraint) (xs : TypePlan) :=
     (ds.zip xs).flatMap fun (d, x) => x.replacement.getD [d]
   let target := (expand ins plan.inputs, expand outs plan.outputs)
-  return ⟨sym.name, site.parents, sym.opName, sym.vis, n.id, cal.regionIdx, base ++ "_fn_" ++ n.id, plan, source, target⟩
+  return ⟨sym.name, site.parents, sym.opName, sym.vis, n.id, cal.regionIdx, base ++ "_fn_" ++ n.id, plan, source, target, n⟩
 
 def changes (c : CompositeDef) (tc : TypeConverterSpec) (dom : ValueId → TermConstraint) (base : String) :=
   (c.body.symbolSites c.boundary.isSymbolTable).filterMap (change? tc dom base)
@@ -87,7 +88,8 @@ def call (change : Option Change) (dom : ValueId → TermConstraint) (cast : OpS
     let (operandVals, before, inputs) := plan.inputs.materialize dom cast (name ++ "_arg") true n.operandVals
     let (resultVals, after, outputs) := plan.outputs.materialize dom cast (name ++ "_res") false n.resultVals
     let schema := { n.schema with mechanisms.symbol.invocation? := some (.direct key (a.plan.transport f)) }
-    (before ++ [{ n with schema, operandVals, resultVals }] ++ after, inputs ++ outputs)
+    let call := IndexedField.update a.plan.widths { n with schema, operandVals, resultVals }
+    (before ++ [call] ++ after, inputs ++ outputs)
   | _, _ => ([n], [])
 
 /-- A reference or SSA callee supplies no direct signature action. -/

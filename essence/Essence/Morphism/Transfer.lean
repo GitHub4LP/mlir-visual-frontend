@@ -47,7 +47,8 @@ def SignaturePlan.matchesBoundary (p : SignaturePlan) (src tgt : CompositeDef)
   p.realized tag src.body tgt.body steps ∧ groups.take changes.length = changes ∧
     (p.groups? tag src).map (Prod.map id (List.map (Prod.map id (List.map steps.resolve)))) =
       some (tgt.boundary.operands, tgt.boundary.results) ∧
-    tgt.boundary.typePins = p.transportPins src.boundary
+    tgt.boundary.typePins = p.transportPins src.boundary ∧
+    IndexedField.owners p.widths src.boundary.owner? tgt.boundary.owner?
 
 instance (p : SignaturePlan) (src tgt groups steps) :
     Decidable (p.matchesBoundary src tgt groups steps) := by

@@ -4,7 +4,7 @@ import unittest
 
 from mlir import ir
 from composite_lib import CompositeError, CompositeLibrary
-from mlir_ir_bridge import composite_to_mlir_generic, parse_mlir_module
+from mlir_ir_bridge import composite_to_mlir_generic, parse_mlir_func, parse_mlir_module
 from ods_to_essence import load_upstream_dialects, term_int
 from test_assembly import at
 from test_invocation import split
@@ -146,3 +146,23 @@ class TestLink(unittest.TestCase):
             self.assertEqual(str(module.operation.attributes["sym_name"]), '"shell"')
             self.assertEqual(str(inner.attributes["sym_name"]), '"kept"')
             self.assertEqual(str(inner.attributes["trial.mode"]), '"checked"')
+
+    def test_rebind_only_the_exposed_fields(self):
+        text = """module {
+          func.func private @step(%x: i32 {trial.tag = "a"}) -> i32
+              attributes {trial.mode = "checked", no_inline} { return %x : i32 }
+        }"""
+        graph, types = parse_mlir_func(text, self.schemas)
+        graph["name"] = "renamed"
+        new_types = {v: term_int(64) for v in types}
+        for out in (composite_to_mlir_generic(graph, new_types), self.lib.emit_native_mlir(graph, new_types)):
+            with ir.Context():
+                m = ir.Module.parse(out)
+                self.assertTrue(m.operation.verify())
+                fn, = m.body.operations
+                self.assertEqual(str(fn.type), "(i64) -> i64")
+                self.assertEqual(str(fn.attributes["sym_name"]), '"renamed"')
+                self.assertEqual(str(fn.attributes["sym_visibility"]), '"private"')
+                self.assertEqual(str(fn.attributes["trial.mode"]), '"checked"')
+                self.assertIn("no_inline", fn.attributes)
+                self.assertIn('trial.tag = "a"', str(fn.attributes["arg_attrs"]))

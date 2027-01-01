@@ -1435,7 +1435,7 @@ theorem refinementVerdict_reject_iff (v o : Bool) :
 def OpSchema.sameCallBinding (a b : OpSchema) :=
   let x := a.mechanisms.symbol
   let y := b.mechanisms.symbol
-  x.callable? == y.callable? && x.invocation? == y.invocation? && (x.invocation?.isNone ||
+  x.indexedFields == y.indexedFields && x.callable? == y.callable? && x.invocation? == y.invocation? && (x.invocation?.isNone ||
     (x.sameCallTypes == y.sameCallTypes && x.calleeTypeIsSignature == y.calleeTypeIsSignature &&
       x.direct? == y.direct? && a.callChecks == b.callChecks))
 

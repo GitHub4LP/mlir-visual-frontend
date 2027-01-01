@@ -171,6 +171,20 @@ structure SymbolUseSpec where
   scope?      : Option (List String) := none
   deriving DecidableEq, Repr
 
+/-- Side of a composite boundary: inputs (operands) vs outputs (results). -/
+inductive PortSide where
+  | input
+  | output
+  deriving DecidableEq, Repr
+
+/-- One field carries an ordered family of annotations on a signature.
+    The declaration specifies the value representing no annotation. -/
+structure IndexedField where
+  field   : VarId
+  side    : PortSide
+  neutral : Term
+  deriving DecidableEq, Repr
+
 structure CallableSpec where
   regionIdx      : Nat := 0
   fnTypePropVar? : Option VarId := none
@@ -189,6 +203,7 @@ structure SymbolMech where
   /-- An SSA callee may carry a function type or some other representation. -/
   calleeTypeIsSignature : Bool := false
   callable?     : Option CallableSpec := none
+  indexedFields : List IndexedField := []
   deriving DecidableEq, Repr
 
 -- Family 4: Resource-Scoped Effects, Aliasing & Speculatability
@@ -513,12 +528,6 @@ end
 
 @[simp] theorem IRNode.sizeOf_regions_lt (n : IRNode) : sizeOf n.regions < sizeOf n := by
   cases n; simp; omega
-
-/-- Side of a composite boundary: inputs (operands) vs outputs (results). -/
-inductive PortSide where
-  | input
-  | output
-  deriving DecidableEq, Repr
 
 /-- Boundary port reference identified by side and zero-based slot position. -/
 structure PortRef where
