@@ -32,7 +32,6 @@ structure Library (L : Language) where
 
 inductive Issue where
   | duplicate (name : String)
-  | unbound (node : NodeId) (name : String)
   | incompatible (node : NodeId) (name : String)
   | unsupported (name : String)
   deriving Repr, DecidableEq
@@ -54,18 +53,26 @@ def resolve (lib : Library L) : Resolver L := fun n => do
   let provider ← lib.entries.lookup? n.schema.dialect n.schema.name
   provider.atUse n
 
+/-- A static declaration alone leaves every computed result independent.
+    A conflicting registered contract remains an error. -/
+def observe (lib : Library L) : Resolver L := fun n =>
+  match lib.entries.lookup? n.schema.dialect n.schema.name with
+  | some p => p.atUse n
+  | none => some ⟨fun i => .pending [⟨n.schema.dialect, n.schema.name,
+      n.operandVals.map List.length, n.resultVals.map List.length, i.val⟩]⟩
+
 private def needs (lib : Library L) (n : IRNode) :=
   ((lib.entries.lookup? n.schema.dialect n.schema.name).map (·.requires)).getD []
 
 /-- The binding includes static dependencies even if no output is read. -/
-def binding (lib : Library L) (n : IRNode) := (lib.resolve n, lib.needs n)
+def binding (lib : Library L) (n : IRNode) := (lib.observe n, lib.needs n)
 
 def dependencies (lib : Library L) (c : CompositeDef) : List OpSchema :=
   ((c.body.blocks.flatMap IRBlock.nodes).flatMap lib.needs).eraseDups
 
 theorem binding_congr {a b : Library L} (c : CompositeDef) (k : Nat)
     (agree : ∀ n ∈ c.body.blocks.flatMap IRBlock.nodes, a.binding n = b.binding n) :
-    Summary.derive a.resolve c k = Summary.derive b.resolve c k ∧
+    Summary.derive a.observe c k = Summary.derive b.observe c k ∧
       a.dependencies c = b.dependencies c := by
   constructor
   · exact Summary.derive_congr c k fun n hn => congrArg Prod.fst (agree n hn)
@@ -93,9 +100,7 @@ def declare (lib : Library L) (s : OpSchema)
 def diagnose (lib : Library L) (c : CompositeDef) : Issue := Id.run do
   for b in c.body.blocks do
     for n in b.nodes do
-      if (lib.lookup n.schema.dialect n.schema.name).isNone then
-        return .unbound n.id n.schema.fullName
-      if (lib.resolve n).isNone then return .incompatible n.id n.schema.fullName
+      if (lib.observe n).isNone then return .incompatible n.id n.schema.fullName
   return .unsupported (c.dialect ++ "." ++ c.name)
 
 /-- Bind the public contract alone. External declarations are assumptions.
@@ -106,7 +111,7 @@ def provide (lib : Library L) (s : Summary L) (deps : List OpSchema) : Except Is
 /-- No body is retained by the resolver. -/
 def define (lib : Library L) (c : CompositeDef) (rounds : Nat := 8) :
     Except Issue (Library L × Summary L) := do
-  let some s := Summary.derive lib.resolve c rounds | throw (lib.diagnose c)
+  let some s := Summary.derive lib.observe c rounds | throw (lib.diagnose c)
   let next ← lib.provide s (lib.dependencies c)
   return (next, s)
 
@@ -136,7 +141,7 @@ theorem binding_provide {lib next : Library L} {s : Summary L} {deps}
   · contradiction
   · cases ok
     by_cases h : (s.schema.dialect == n.schema.dialect && s.schema.name == n.schema.name) = true <;>
-      simp [binding, needs, resolve, InterfaceRegistry.registerExtension, InterfaceRegistry.lookup?,
+      simp [binding, needs, observe, InterfaceRegistry.registerExtension, InterfaceRegistry.lookup?,
         Provider.schema, Provider.atUse, Provider.requires, h]
 
 theorem published_provide {lib next : Library L} {s : Summary L} {deps}
@@ -157,7 +162,7 @@ theorem declare_preserves {lib next : Library L} {s : OpSchema} {symbols}
 theorem provide_sound {lib next : Library L} {s : Summary L} {deps}
     (ok : lib.provide s deps = .ok next) :
     Preserves lib.resolve next.resolve ∧
-      ∀ n : IRNode, n.schema = s.schema → next.resolve n = s.instantiate n :=
+      ∀ n : IRNode, n.schema = s.schema → next.observe n = s.instantiate n :=
   ⟨insert_preserves ok, fun n eq => by
     have same := binding_provide ok n
     simp only [eq, beq_self_eq_true, Bool.and_self, ↓reduceIte] at same
@@ -165,7 +170,7 @@ theorem provide_sound {lib next : Library L} {s : Summary L} {deps}
 
 theorem define_provides {lib next : Library L} {c : CompositeDef} {rounds} {s}
     (ok : lib.define c rounds = .ok (next, s)) :
-    Summary.derive lib.resolve c rounds = some s ∧
+    Summary.derive lib.observe c rounds = some s ∧
     lib.provide s (lib.dependencies c) = .ok next := by
   unfold define at ok
   split at ok
@@ -180,8 +185,8 @@ theorem define_provides {lib next : Library L} {c : CompositeDef} {rounds} {s}
 
 theorem define_sound {lib next : Library L} {c : CompositeDef} {rounds} {s}
     (ok : lib.define c rounds = .ok (next, s)) :
-    Summary.derive lib.resolve c rounds = some s ∧ Preserves lib.resolve next.resolve ∧
-      ∀ n : IRNode, n.schema = s.schema → next.resolve n = s.instantiate n :=
+    Summary.derive lib.observe c rounds = some s ∧ Preserves lib.resolve next.resolve ∧
+      ∀ n : IRNode, n.schema = s.schema → next.observe n = s.instantiate n :=
   ⟨(define_provides ok).1, provide_sound (define_provides ok).2⟩
 
 end Library

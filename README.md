@@ -45,7 +45,7 @@ Use `EssenceKernel.observe(declarations, graph, arguments, definitions=...)` or 
 
 Pass definitions in dependency order. A node can use `"use": ["dialect", "name"]` in place of its schema. To reuse a result in a fresh process, pass `contracts=[result["contract"]]` and the same primitive schemas, including dependencies of hidden results. The caller supplies the laws again. [Examples](bridge/test_observation.py) cover repeated export and withdrawal of a premise.
 
-A contract carries the grouped schema and symbolic outputs for one dataflow block. Loading checks bindings and group sizes. Externally supplied contracts are trusted declarations. The round-trip guarantee covers unmodified kernel exports. Keep the body for inlining.
+A contract carries the grouped schema and outputs for one dataflow block, including functions with a matching return. Each output is a term or a list of `pending` providers. An unmodeled result can vary independently at every occurrence. A caller can still use other results. Loading checks bindings and group sizes. Externally supplied contracts are trusted declarations. The round-trip guarantee covers unmodified kernel exports. Keep the body for inlining.
 
 An action specifies operand and result group sizes in `inputs` and `outputs`. Given `arguments = σ` and `results = ρ`, it promises `F(x ∘ σ)[i] = F(x)[ρ[i]]`. Optional `conditions` pair predicate names with argument indices.
 

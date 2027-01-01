@@ -46,12 +46,13 @@ private def trial (reverse : Bool) : Option (List (Nat × Nat) × Bool × Bool �
     (graph ["z"] (pair ++ [last]))
   let nested ← Summary.derive (fun n => p.instantiate n <|> s.instantiate n)
     (graph ["z"] [use "pair" p ["x","y"] ["u","v"], last])
+  let pairOutputs ← p.observations.complete?
   let positions := List.finRange p.outputs.sum
   let moves := positions.flatMap fun i => positions.filterMap fun j =>
-    if p.observations.corresponds .empty 0 Fin.rev i j then some (i.val, j.val) else none
+    if pairOutputs.corresponds .empty 0 Fin.rev i j then some (i.val, j.val) else none
   let invariant := fun (g : Summary language) (laws : Laws language) =>
     if h : 0 < g.outputs.sum then
-      g.observations.corresponds laws 2 Fin.rev ⟨0, h⟩ ⟨0, h⟩
+      g.observations.complete?.any fun f => f.corresponds laws 2 Fin.rev ⟨0, h⟩ ⟨0, h⟩
     else false
   return (moves, invariant flat swapLaw, invariant nested swapLaw, invariant nested .empty)
 
@@ -100,10 +101,11 @@ private def guardedTrial (nested : Bool) : Option Bool := do
   let result ← Summary.derive (fun n => (if nested then p else f).instantiate n <|> s.instantiate n)
     (graph ["z"] (before ++ [use "last" s ["u","v"] ["z"]]))
   if h : 0 < result.outputs.sum then
-    let e := result.observations.explain conditional 1 Fin.rev ⟨0, h⟩ ⟨0, h⟩
+    let observed ← result.observations.complete?
+    let e := observed.explain conditional 1 Fin.rev ⟨0, h⟩ ⟨0, h⟩
     guard (!e.closed && (e.discharge (given 0)).closed && (e.discharge (given 1)).closed)
     if len : result.inputs.sum = 2 then
-      return checkReuse (cast (by rw [len]) result.observations) ⟨0, h⟩
+      return checkReuse (cast (by rw [len]) observed) ⟨0, h⟩
     else none
   else none
 

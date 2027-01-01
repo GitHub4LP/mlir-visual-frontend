@@ -22,11 +22,17 @@ def expr {X : Type} (var : X → Json) : signature.Term X → Json
       ("inputs", toJson k.inputs), ("outputs", toJson k.outputs),
       ("args", toJson (List.ofFn fun i => expr var (ts i)))]
 
+deriving instance Lean.ToJson, Lean.FromJson for Symbol
+
+private def encodeOutput {n} : Reading (signature.Term (Fin n)) → Json
+  | .known t => expr (fun i => toJson i.val) t
+  | .pending ds => Json.mkObj [("pending", toJson ds)]
+
 private def encode (p : Publication) : Json :=
   let s := p.entry
   Json.mkObj [("schema", toJson s.schema), ("inputs", toJson s.inputs),
     ("outputs", toJson s.outputs), ("requires", toJson p.requires),
-    ("terms", toJson (List.ofFn fun i => expr (fun j => toJson j.val) (s.observations.output i)))]
+    ("terms", toJson (List.ofFn fun i => encodeOutput (s.observations.output i)))]
 
 private def tuple {α : Type} (n : Nat) (xs : List α) : Except String (Fin n → α) :=
   if h : xs.length = n then .ok fun i => xs.get (Fin.cast h.symm i)
@@ -50,12 +56,20 @@ private partial def term (deps : List OpSchema) (n : Nat) (j : Json) :
     return .func (Symbol.ofSchema s ins outs ⟨pos, h⟩) (← tuple ins.sum args)
   throw s!"Invalid result for {s.fullName}"
 
+private def output (deps : List OpSchema) (n : Nat) (j : Json) :
+    Except String (Reading (signature.Term (Fin n))) := do
+  let .ok raw := j.getObjVal? "pending" | return .known (← term deps n j)
+  let ds ← (fromJson? raw : Except String (List Symbol))
+  unless !(j.getObjVal? "op").isOk && !ds.isEmpty && ds.all (fun d => d.position < d.outputs.sum) do
+    throw "Invalid pending output"
+  return .pending ds
+
 def decode (j : Json) : Except String Publication := do
   let s ← j.getObjValAs? OpSchema "schema"
   let ins ← j.getObjValAs? (List Nat) "inputs"
   let outs ← j.getObjValAs? (List Nat) "outputs"
   let deps ← j.getObjValAs? (List OpSchema) "requires"
-  let ts ← (← j.getObjValAs? (List Json) "terms").mapM (term deps ins.sum)
+  let ts ← (← j.getObjValAs? (List Json) "terms").mapM (output deps ins.sum)
   let entry : Summary signature := ⟨s, ins, outs, ⟨← tuple outs.sum ts⟩⟩
   unless checkNodeSegments_L3 entry.instanceNode do throw s!"Invalid groups for {s.fullName}"
   return ⟨entry, deps⟩
@@ -92,7 +106,7 @@ theorem reuse {lib full primitives base loaded : Library signature} {body rounds
     (other : ∀ n ∈ caller.body.blocks.flatMap IRBlock.nodes,
       (s.schema.dialect == n.schema.dialect && s.schema.name == n.schema.name) = false →
         lib.binding n = base.binding n) :
-    Summary.derive full.resolve caller k = Summary.derive loaded.resolve caller k ∧
+    Summary.derive full.observe caller k = Summary.derive loaded.observe caller k ∧
       full.dependencies caller = loaded.dependencies caller := by
   have bound : base.provide s (lib.dependencies body) = .ok loaded := by
     simp only [load, publish_sound sent] at received

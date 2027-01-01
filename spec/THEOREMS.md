@@ -50,6 +50,8 @@ The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind t
 
 [`derive_public_core`](../essence/Essence/Unify/Publication.lean) proves that publishing port laws preserves every core assignment for well-formed definitions. [`Summary.recover`](../essence/Essence/Observation/Summary.lean) recovers the original external formula semantics and site verdict from an observation entry.
 
+[`Wiring.known_output`](../essence/Essence/Observation/Completion.lean) fixes every known result under arbitrary assignments to unmodeled positions. [`Rewire.PreservesAt.agree`](../essence/Essence/Observation/Rewire.lean) equates actual selected results for independent completions on both sides.
+
 ## Proof-Depth Legend
 
 | Tag | Meaning |

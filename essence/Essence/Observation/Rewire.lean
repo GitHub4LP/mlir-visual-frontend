@@ -133,35 +133,59 @@ theorem Transfers.comp {u : Rewire a b} {v : Rewire b c}
 
 variable {M : Type} [L.Structure M]
 
-/-- Static transport is uniform. Symbolic agreement may rely on premises
-    about this input in the chosen interpretation. -/
+/-- Both selected observations must be determined. Even two identical
+    missing-provider traces say nothing about equality of the results. -/
 def PreservesAt (w : Rewire a b) (x : Fin a.inputs.sum → M) : Prop :=
-  w.Transfers ∧ b.observations.eval (x ∘ w.inputs) = a.observations.eval x ∘ w.outputs
+  w.Transfers ∧ ∀ i, ∃ v,
+    b.observations.eval (x ∘ w.inputs) i = .known v ∧
+    a.observations.eval x (w.outputs i) = .known v
 
 theorem PreservesAt.comp {u : Rewire a b} {v : Rewire b c} {x : Fin a.inputs.sum → M}
     (hu : u.PreservesAt x) (hv : v.PreservesAt (x ∘ u.inputs)) :
     (u.comp v).PreservesAt x := by
-  refine ⟨hu.1.comp hv.1, hv.2.trans ?_⟩
-  rw [hu.2]
-  rfl
+  refine ⟨hu.1.comp hv.1, fun i => ?_⟩
+  obtain ⟨y, by', ay⟩ := hu.2 (v.outputs i)
+  obtain ⟨z, cz, bz⟩ := hv.2 i
+  exact ⟨z, cz, ay.trans (by'.symm.trans bz)⟩
+
+theorem PreservesAt.agree {w : Rewire a b} {x : Fin a.inputs.sum → M}
+    {u v} (h : w.PreservesAt x) (left : a.observations.admits x u)
+    (right : b.observations.admits (x ∘ w.inputs) v) : v = u ∘ w.outputs := by
+  funext i
+  obtain ⟨z, r, l⟩ := h.2 i
+  have hl := left (w.outputs i)
+  have hr := right i
+  rw [l] at hl
+  rw [r] at hr
+  exact Eq.trans (show z = v i from hr).symm hl
+
+#print axioms PreservesAt.agree
 
 variable [∀ n, DecidableEq (L.Functions n)]
 
+def equation (w : Rewire a b) (laws : Laws L) (depth : Nat)
+    (j : Fin b.outputs.sum) (k : Fin a.outputs.sum) : Evidence (Premise L (Fin a.inputs.sum)) :=
+  match b.observations.output j, a.observations.output k with
+  | .known u, .known v => laws.explain depth (u.relabel w.inputs) v
+  | _, _ => .missing
+
 def explain (w : Rewire a b) (laws : Laws L) (depth : Nat) :
     Evidence (Premise L (Fin a.inputs.sum)) :=
-  Evidence.all (List.finRange b.outputs.sum) fun j =>
-    laws.explain depth ((b.observations.output j).relabel w.inputs)
-      (a.observations.output (w.outputs j))
+  Evidence.all (List.finRange b.outputs.sum) fun j => w.equation laws depth j (w.outputs j)
 
 theorem sound {w : Rewire a b} {laws : Laws L} {depth : Nat} {x : Fin a.inputs.sum → M}
     (valid : laws.Holds M) (types : w.check = .accept)
     (proof : (w.explain laws depth).Valid (fun p => p.claim.Realize x)) :
     w.PreservesAt x := by
-  refine ⟨check_accept types, ?_⟩
-  funext j
-  have eq := Laws.explain_sound valid x (Evidence.valid_all .. |>.mp proof j (List.mem_finRange j))
-  rw [Language.Term.realize_relabel] at eq
-  exact eq
+  refine ⟨check_accept types, fun j => ?_⟩
+  have ok := Evidence.valid_all .. |>.mp proof j (List.mem_finRange j)
+  unfold equation at ok
+  split at ok
+  · rename_i u v left right
+    have eq := Laws.explain_sound valid x ok
+    rw [Language.Term.realize_relabel] at eq
+    exact ⟨v.realize x, by simp [Outputs.eval, left, Reading.map, eq], by simp [Outputs.eval, right, Reading.map]⟩
+  · contradiction
 
 /-- The report covers the joint type formula and the requested equations only. -/
 def verdict (types : Verdict) {α : Type*} (e : Evidence α) : Verdict :=

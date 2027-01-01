@@ -25,6 +25,25 @@ class TestCompositeLibrary(unittest.TestCase):
         cls.schemas = load_upstream_dialects(("builtin", "arith", "memref", "scf", "func", "cf"))
         cls.kernel = EssenceKernel()
 
+    def test_function_publishes_only_supported_equations(self):
+        lib = CompositeLibrary(self.schemas, self.kernel)
+        swap = dict(inputs=[1, 1], outputs=[1], arguments=[1, 0], results=[0])
+        lib.declare_observation("arith.andi", [swap])
+        op = lib.define_from_mlir("""
+            module {
+              func.func @mixed(%a: i32, %b: i32) -> (i32, i32) {
+                %x = arith.andi %a, %b : i32
+                %y = arith.xori %a, %b : i32
+                return %x, %y : i32, i32
+              }
+            }
+        """)
+        result = lib.observe("custom.mixed", [1, 0])
+        self.assertEqual(result["correspondence"], [["proved", "unknown"], ["unknown", "unknown"]])
+        self.assertEqual(result["transport"]["verdict"], "unknown")
+        self.assertEqual(op.contract["terms"][1]["pending"][0]["name"], "xori")
+        self.assertEqual(op.impl["body"]["blocks"][0]["nodes"][-1]["schema"]["name"], "return")
+
     def test_01_multilevel_composite_inline_and_mlir_cpp_verify(self) -> None:
         """Define L1 `custom.fma_int` -> L2 `custom.horner2` (2x nested L1),
         check connectability, check Theorem 1 composite==inlined equivalence,

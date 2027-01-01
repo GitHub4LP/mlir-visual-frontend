@@ -1,4 +1,4 @@
-import Essence.Observation.Contract
+import Essence.Observation.Outputs
 import Essence.IR
 
 /-! Symbolic substitution along SSA definitions in dependency order. -/
@@ -12,7 +12,7 @@ variable {L : Language} {A B X M : Type}
 /-- A use-site assumption or a previously derived contract. Resolution sees
     the actual instance, including properties and group boundaries. -/
 abbrev Resolver (L : Language) := (n : IRNode) →
-  Option (Contract L (Fin n.operandVals.flatten.length) (Fin n.resultVals.flatten.length))
+  Option (Outputs L (Fin n.operandVals.flatten.length) (Fin n.resultVals.flatten.length))
 
 namespace Wiring
 
@@ -27,7 +27,7 @@ def read (env : Scope A) (names : List ValueId) : Option (Fin names.length → A
   else none
 
 abbrev Apply (L : Language) (A : Type) :=
-  ∀ {n m : Nat}, Contract L (Fin n) (Fin m) → (Fin n → A) → Fin m → A
+  ∀ {n m : Nat}, Outputs L (Fin n) (Fin m) → (Fin n → A) → Fin m → A
 
 /-- Reject missing providers and ambiguous definitions. Inputs may repeat. -/
 def run (resolve : Resolver L) (apply : Apply L A) (outs : List ValueId) :
@@ -41,13 +41,16 @@ def run (resolve : Resolver L) (apply : Apply L A) (outs : List ValueId) :
     run resolve apply outs ns (extend env ys (apply f xs))
 
 /-- The free interpretation keeps only public variables and declaration symbols. -/
-def symbolic (L : Language) (X : Type) : Apply L (L.Term X) :=
-  fun f xs i => (f.output i).subst xs
+def symbolic (L : Language) (X : Type) : Apply L (Reading (L.Term X)) :=
+  fun f => f.substitute
+
+def evaluate (L : Language) (M : Type) [L.Structure M] : Apply L (Reading M) :=
+  fun f => f.apply model
 
 def bind (resolve : Resolver L) (nodes : List IRNode) (ins outs : List ValueId) :
-    Option (Contract L (Fin ins.length) (Fin outs.length)) := do
+    Option (Outputs L (Fin ins.length) (Fin outs.length)) := do
   guard ins.Nodup
-  let start := extend (fun _ => none) ins (fun i => Language.Term.var (L := L) i)
+  let start := extend (fun _ => none) ins (fun i => Reading.known (Language.Term.var (L := L) i))
   return ⟨← run resolve (symbolic L _) outs nodes start⟩
 
 private theorem extend_map (g : A → B) (env : Scope A) (ns : List ValueId)
@@ -64,7 +67,7 @@ private theorem read_map (g : A → B) (env : Scope A) (ns : List ValueId) :
   split <;> simp [Function.comp_def]
 
 private theorem run_map (g : A → B) (resolve : Resolver L) (a : Apply L A) (b : Apply L B)
-    (natural : ∀ {n m} (f : Contract L (Fin n) (Fin m)) xs, g ∘ a f xs = b f (g ∘ xs))
+    (natural : ∀ {n m} (f : Outputs L (Fin n) (Fin m)) xs, g ∘ a f xs = b f (g ∘ xs))
     (outs : List ValueId) (ns : List IRNode) (env : Scope A) :
     run resolve b outs ns (fun v => (env v).map g) =
       (run resolve a outs ns env).map (g ∘ ·) := by
@@ -81,13 +84,13 @@ private theorem run_map (g : A → B) (resolve : Resolver L) (a : Apply L A) (b 
 /-- Interpreting a successful summary gives exactly the observations obtained
     by interpreting each occurrence separately under the same declarations. -/
 theorem bind_sound (resolve : Resolver L) (nodes : List IRNode) (ins outs : List ValueId)
-    {summary : Contract L (Fin ins.length) (Fin outs.length)}
+    {summary : Outputs L (Fin ins.length) (Fin outs.length)}
     (ok : bind resolve nodes ins outs = some summary) [L.Structure M] (x : Fin ins.length → M) :
-    run resolve (fun f => f.eval) outs nodes (extend (fun _ => none) ins x) =
+    run resolve (evaluate L M) outs nodes (extend (fun _ => none) ins (Reading.known ∘ x)) =
       some (summary.eval x) := by
-  let start := extend (fun _ => none) ins (fun i => Language.Term.var (L := L) i)
-  have h := run_map (fun t : L.Term (Fin ins.length) => t.realize x) resolve
-    (symbolic L _) (fun f => f.eval) (fun _ _ => funext fun _ => Language.Term.realize_subst)
+  let start := extend (fun _ => none) ins (fun i => Reading.known (Language.Term.var (L := L) i))
+  have h := run_map (Reading.map (fun t : L.Term (Fin ins.length) => t.realize x)) resolve
+    (symbolic L _) (evaluate L M) (fun f xs => f.substitute_eval xs x)
     outs nodes start
   unfold start at h
   rw [extend_map] at h

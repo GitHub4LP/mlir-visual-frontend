@@ -64,7 +64,6 @@ private def setup (j : Json) : Except String (Env × Laws signature) := do
   return (lib, laws)
 
 private def issue : Issue → Json
-  | .unbound n s => Json.mkObj [("kind", toJson "unbound"), ("node", toJson n), ("name", toJson s)]
   | .incompatible n s => Json.mkObj [("kind", toJson "incompatible"), ("node", toJson n), ("name", toJson s)]
   | .unsupported s => Json.mkObj [("kind", toJson "unsupported"), ("name", toJson s)]
   | .duplicate s => Json.mkObj [("kind", toJson "duplicate"), ("name", toJson s)]
@@ -75,7 +74,7 @@ def derive (rounds : Nat) (j : Json) : Except String Json := do
   let .ok data := j.getObjVal? "observations" | return toJson (deriveComposite (← fromJson? j) rounds)
   let (lib, _) ← setup data
   let c ← fromJson? (α := CompositeDef) j
-  let (d, result) := Summary.elaborate lib.resolve c rounds
+  let (d, result) := Summary.elaborate lib.observe c rounds
   let report := toJson d
   if !d.wellFormed || d.unsat then return report
   let some s := result | return report.setObjVal! "observationIssue" (issue (lib.diagnose c))
@@ -123,7 +122,7 @@ def run (j : Json) : Except String Json := do
   let depth ← j.getObjValAs? Nat "depth"
   let answers ← (List.finRange b.outputs.sum).mapM fun i =>
     (List.finRange a.outputs.sum).mapM fun k =>
-      evidence (laws.explain depth ((b.observations.output i).relabel σ) (a.observations.output k))
+      evidence (w.equation laws depth i k)
   let types := w.check
   let proofs := w.explain laws depth
   let report := Json.mkObj [("types", toJson types), ("equations", ← evidence proofs),

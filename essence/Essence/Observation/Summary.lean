@@ -1,4 +1,4 @@
-import Essence.Observation.Wiring
+import Essence.Observation.Completion
 import Essence.Constraints.Ports
 import Essence.Unify.Publication
 
@@ -16,7 +16,7 @@ structure Summary (L : Language) where
   schema : OpSchema
   inputs : List Nat
   outputs : List Nat
-  observations : Contract L (Fin inputs.sum) (Fin outputs.sum)
+  observations : Outputs L (Fin inputs.sum) (Fin outputs.sum)
 
 namespace Summary
 
@@ -27,7 +27,7 @@ instance [∀ n, DecidableEq (L.Functions n)] : DecidableEq (Summary L)
     · subst j
       by_cases k : o = p
       · subst p
-        simp only [Summary.mk.injEq, heq_eq_eq, Contract.mk.injEq]
+        simp only [Summary.mk.injEq, heq_eq_eq, Outputs.mk.injEq]
         infer_instance
       · exact isFalse fun e => k (congrArg Summary.outputs e)
     · exact isFalse fun e => h (congrArg Summary.inputs e)
@@ -36,7 +36,7 @@ instance [∀ n, DecidableEq (L.Functions n)] : DecidableEq (Summary L)
     argument tuple. Sharing a symbol across uses fixes its interpretation. -/
 def primitive (schema : OpSchema) (inputs outputs : List Nat)
     (symbols : Fin outputs.sum → L.Functions inputs.sum) : Summary L :=
-  ⟨schema, inputs, outputs, ⟨fun i => .func (symbols i) (fun j => .var j)⟩⟩
+  ⟨schema, inputs, outputs, Outputs.total ⟨fun i => .func (symbols i) (fun j => .var j)⟩⟩
 
 /-- Apply a summary supplied by the binding environment. Schema equality
     checks compatibility. It cannot identify the definition to bind. -/
@@ -48,16 +48,24 @@ def instantiate (s : Summary L) : Resolver L := fun n => do
     return cast (by rw [List.length_flatten, List.length_flatten, h.1, h.2]) s.observations
   else none
 
-/-- Interpret a single dataflow block in dependency order. All uses require an
-    explicit contract at this site. Guard evaluation, effects and environment
-    requirements remain obligations of the ordinary schema. -/
+/-- Keep the entire block, including any final transfer. Observation reads
+    the same ordered result tuple as the definition. Nothing is erased. -/
+def dataflow (b : IRBlock) (c : CompositeDef) : Bool :=
+  b.nodes.all (·.successors.isEmpty) &&
+  match blockTerminator? b with
+  | none => true
+  | some t =>
+    (!t.schema.mechanisms.placement.isTerminator && !t.schema.mechanisms.placement.returnLike) ||
+      (t.resultVals.flatten.isEmpty && b.returned? == some (c.boundary.results.flatMap Prod.snd))
+
+/-- Interpret a single dataflow block in dependency order. Guard evaluation,
+    effects and environment requirements remain in the ordinary schema. -/
 def attach (resolve : Resolver L) (c : CompositeDef) (d : DerivedComposite) :
     Option (Summary L) := do
   guard (d.wellFormed && !d.unsat)
-  guard (c.boundary.properties.isEmpty && c.boundary.regions.isEmpty &&
-    c.boundary.successors.isEmpty && c.boundary.inputTypes.isEmpty)
+  guard (c.boundary.properties.isEmpty && c.boundary.regions.isEmpty && c.boundary.successors.isEmpty)
   let [block] := c.body.blocks | none
-  guard (block.nodes.all fun n => n.successors.isEmpty && !n.schema.mechanisms.placement.isTerminator)
+  guard (dataflow block c)
   let ins := c.boundary.operands.map Prod.snd
   let outs := c.boundary.results.map Prod.snd
   let result ← Wiring.bind resolve block.nodes ins.flatten outs.flatten

@@ -6,14 +6,6 @@ import Essence.Observation.Export
 
 namespace Essence.Observation
 
-structure Symbol where
-  dialect : DialectName
-  name : OpName
-  inputs : List Nat
-  outputs : List Nat
-  position : Nat
-  deriving DecidableEq, Repr
-
 def signature : FirstOrder.Language where
   Functions _ := Symbol
   Relations _ := String
