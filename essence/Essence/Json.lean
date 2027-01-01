@@ -559,7 +559,7 @@ instance : FromJson Visibility where
     | "nested" => return .nested
     | other    => throw s!"Unknown Visibility: {other}"
 
-deriving instance ToJson, FromJson for Span, Forwarded, Invocation
+deriving instance ToJson, FromJson for Span, Forwarded, Invocation, FieldSource
 
 instance : ToJson SymbolUseSpec where
   toJson s := mkObj <|
@@ -568,6 +568,7 @@ instance : ToJson SymbolUseSpec where
     , ("sigVar", optJson s.sigVar?)
     , ("expectedOp", optJson s.expectedOp?)
     , ("expectedSig", optJson s.expectedSig) ] ++
+      (if s.source == .localKey then [] else [("source", toJson s.source)]) ++
       (s.expectedArity?.toList.map fun sizes => ("expectedArity", toJson sizes)) ++
       s.scope?.toList.map fun scope => ("scope", toJson scope)
 
@@ -575,6 +576,7 @@ instance : FromJson SymbolUseSpec where
   fromJson? j := do
     return
       { propVar     := ← j.getObjValAs? String "propVar"
+        source      := ← getOpt j "source" FieldSource.localKey
         symName?    := ← getOptOption j "symName"
         sigVar?     := ← getOptOption j "sigVar"
         expectedOp? := ← getOptOption j "expectedOp"

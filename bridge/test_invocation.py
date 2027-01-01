@@ -160,6 +160,34 @@ class TestInvocation(unittest.TestCase):
         self.assertFalse(self.kernel.derive(g)["wellFormed"])
         self.assertFalse(self.kernel.refine(n["schema"], bad)["refines"])
 
+    def test_late_read_follows_delegation_not_spelling(self):
+        inner = invocation()
+        inner.pop("propTerms")
+
+        def wrap_field(nodes, owner, key, public):
+            body = graph("partial", nodes, ["c", "x", "d"], ["a", "y", "b"])
+            body["boundary"]["properties"] = [dict(
+                slot=dict(name=public, termVar="site.field"),
+                binding=dict(nodeId=owner, propName=key))]
+            schema = self.kernel.derive(body)["schema"]
+            return dict(id="use", schema=schema, operandVals=[["c"], ["x"], ["d"]],
+                        resultVals=[["a"], ["y"], ["b"]])
+
+        first = wrap_field([inner], "site", "entry", "renamed")
+        second = wrap_field([first], "use", "renamed", "public")
+        value = term_atom("symRef", path=["f"])
+        second["propTerms"] = [dict(name="public", term=value)]
+        for arity, expected in [(1, "accept"), (2, "reject")]:
+            self.assertEqual(self.kernel.derive(host([definition(arity), second]))["wfVerdict"], expected)
+
+        unrelated = dict(id="other", schema=dict(dialect="trial", name="other",
+                         properties=[dict(name="entry", termVar="field")]))
+        hidden = wrap_field([inner, unrelated], "other", "entry", "entry")
+        hidden["propTerms"] = [dict(name="entry", term=value)]
+        d = self.kernel.derive(host([definition(2), hidden]))
+        self.assertEqual(d["wfVerdict"], "unknown")
+        self.assertTrue(d["schema"]["mechanisms"]["symbol"]["symbolUses"])
+
     def test_qualified_reference_and_visibility(self):
         slot = dict(name="body", kind="graphRegion", entryArgRange="params", yieldedRange="results")
         schema = dict(dialect="new", name="box", regions=[slot],

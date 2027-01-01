@@ -3,8 +3,7 @@ import Essence
 import Essence.Examples
 import Essence.Json
 import Essence.Json.Partition
-import Essence.Json.Assignment
-import Essence.Observation.Query
+import Essence.Json.Assembly
 
 open Essence
 open Essence.Examples
@@ -336,6 +335,7 @@ def main (args : List String) : IO UInt32 := do
   | ["refine"] => runRefine
   | ["connectable"] => runConnectable 8
   | ["wiring"] => runRequest "wiring" wiringJson
+  | ["assemble"] => runRequest "assemble" assembleJson
   | ["check-rewrite"] => runCheckRewrite 8
   | ["check-morphism"] => runCheckMorphism 8
   | ["apply-rewrite"] => runApplyRewrite 8
@@ -343,5 +343,5 @@ def main (args : List String) : IO UInt32 := do
   | ["dialect-convert"] => runDialectConvertCLI
   | ["audit-import"] => runAuditImport
   | _ =>
-      IO.eprintln "Usage: essence_cli [selftest | derive [--rounds N] | observe | inline | instantiate | formation | check-wf | partitions | inspect-schemas | refine | connectable | wiring | check-rewrite | check-morphism | apply-rewrite | greedy-rewrite | dialect-convert | audit-import]"
+      IO.eprintln "Usage: essence_cli [selftest | derive [--rounds N] | observe | inline | instantiate | formation | check-wf | partitions | inspect-schemas | refine | connectable | wiring | assemble | check-rewrite | check-morphism | apply-rewrite | greedy-rewrite | dialect-convert | audit-import]"
       return 2

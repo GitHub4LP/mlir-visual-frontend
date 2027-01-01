@@ -79,16 +79,18 @@ private def issue : Issue → Json
 
 /-- Optional observations decorate the ordinary derivation. Failure to
     supply a model never turns into a symbolic primitive by default. -/
-def derive (rounds : Nat) (j : Json) : Except String Json := do
-  let .ok data := j.getObjVal? "observations" | return toJson (deriveComposite (← fromJson? j) rounds)
+def deriveGraph (rounds : Nat) (c : CompositeDef) (data? : Option Json) : Except String Json := do
+  let some data := data? | return toJson (deriveComposite c rounds)
   let (lib, _) ← setup data
-  let c ← fromJson? (α := CompositeDef) j
   let (d, result) := Summary.elaborate lib.observe c rounds
   let report := toJson d
   if !d.wellFormed || d.unsat then return report
   let some s := result | return report.setObjVal! "observationIssue" (issue (lib.diagnose c))
   let p : Publication := ⟨s, lib.dependencies c⟩
   return report.setObjVal! "contract" (← p.publish)
+
+def derive (rounds : Nat) (j : Json) : Except String Json := do
+  deriveGraph rounds (← fromJson? j) (j.getObjVal? "observations").toOption
 
 private def select (lib : Env) (j : Json) :
     Except String (Env × Publication × Array (String × WFReport)) := do

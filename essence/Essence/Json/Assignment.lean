@@ -4,7 +4,7 @@ import Essence.Json
     Requests in an example confer no approval. Recompute them at the new site. -/
 
 namespace Essence.JsonCodec
-open Lean (Json toJson FromJson)
+open Lean (Json toJson FromJson ToJson)
 
 deriving instance FromJson for Assignment
 

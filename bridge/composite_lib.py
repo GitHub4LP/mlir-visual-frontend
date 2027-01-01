@@ -142,6 +142,9 @@ class CompositeLibrary:
                     n["schema"] = copy.deepcopy(source.schema)
                 names.append(_name(n["schema"]))
         derived = self.kernel.derive(comp, rounds=rounds, **self._bindings(names))
+        return self._register(comp, derived, value_types, claimed_schema)
+
+    def _register(self, comp, derived, value_types=None, claimed_schema=None) -> OpDef:
         if not derived["wellFormed"]:
             raise CompositeError(
                 f"Composite '{comp['dialect']}.{comp['name']}' failed Lean 4 well-formedness",
@@ -178,6 +181,15 @@ class CompositeLibrary:
         comp, types = parse_mlir_func(mlir_text, self.schema_map())
         comp["dialect"] = dialect
         return self.define_composite(comp, value_types=types, claimed_schema=claimed_schema, rounds=rounds)
+
+    def compose(self, name: str, instances: Dict[str, str], links, outputs, **options) -> OpDef:
+        """Assemble, check and publish a reusable graph from named occurrences."""
+        schemas = {key: self.get(op).schema for key, op in instances.items()}
+        assembly = self.kernel.assemble(name, schemas, links, outputs,
+                                        observations=self._bindings(instances.values()), **options)
+        if assembly["graph"] is None:
+            raise CompositeError(assembly["issue"], details=assembly)
+        return self._register(assembly["graph"], assembly["derived"])
 
     def wiring(self, instances: Dict[str, str], links, **options) -> dict:
         """Each key denotes one use of a native or published declaration."""

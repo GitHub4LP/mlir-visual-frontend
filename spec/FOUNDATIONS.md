@@ -50,7 +50,7 @@ Fix the questions and allowed contexts `C[·]`, including failed insertions. A p
 D(C[use(E(G))]) = D(C[G])     for D ∈ {accepted, not rejected} on exact assignments.
 ```
 
-Keep one witness per shared choice. Discharge only stable premises. Hiding the parent in `∃ parent. parent = P` would erase a check on the caller. A call that retains its own scope follows its declared contract. Moving the body requires a destination proof.
+Keep one witness per shared choice. A [deferred field read](../essence/Essence/IR/Symbols.lean) follows its bound variable through proved equalities. Once hidden, it cannot use the caller’s spelling as a fallback. Discharge only stable premises. Hiding the parent in `∃ parent. parent = P` would erase a check on the caller. A call that retains its own scope follows its declared contract. Moving the body requires a destination proof.
 
 A [conditional instance](../essence/Essence/Composition/Realization.lean) consists of ordered public values and a finite set of verifier calls. One private assignment must satisfy the core and need only calls from that set. Equality of these families characterizes both observations above for formulas. To recover a uniform witness, use the oracle that accepts exactly the listed calls. [Publication](../essence/Essence/Query/Construction.lean) preserves the family under renaming.
 
@@ -107,7 +107,7 @@ Let two selectors return ordered positions `A,B`. A correspondence is an index f
 * [Region branches][flow] select positions from the parent operands or a terminator. An edge can target entry arguments or parent results. [Transport](../essence/Essence/Flow/Expansion.lean) an edge through a type split by replacing each linked pair with equally many ordered pairs. Matching total widths is insufficient.
 * [Successor operands][succ] pair forwarded positions with arguments after the produced prefix. Those earlier arguments need a different origin.
 
-[Partial SSA wiring](../essence/Essence/Composition/Wiring.lean) reads one type per connected position. All reads of a declaration occurrence share its local assignment. One definition may feed several uses. Equal types cannot justify two definitions for the same use.
+[Partial SSA wiring](../essence/Essence/Composition/Wiring.lean) reads one type per connected position. All reads of a declaration occurrence share its local assignment. One definition may feed several uses. Equal types cannot justify two definitions for the same use. [Assembly](../essence/Essence/Composition/Assembly.lean) partitions unconnected uses into external inputs and selects outputs in order. A chosen width fixes the incidence structure. Derive the graph again with its type variables free.
 
 Compose `A ← J → B` and `B ← K → C` using pairs `(j,k)` with the same middle **position**. Preserve repeated occurrences. Join their constraints on the same middle assignments before hiding them. Replacing this join by a direct test needs a separate law. Compatibility can hold through a dynamic dimension between two incompatible sizes.
 

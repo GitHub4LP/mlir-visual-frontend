@@ -1589,6 +1589,15 @@ def _assignment(terms=None, ranges=None):
     return dict(terms=list((terms or {}).items()), ranges=list((ranges or {}).items()))
 
 
+def _endpoint(key):
+    node, slot, member = key
+    return dict(node=node, slot=slot, member=member)
+
+
+def _links(links):
+    return [[_endpoint(a), _endpoint(b)] for a, b in links]
+
+
 class EssenceKernel:
     """Thin JSON pipe to the compiled Lean 4 `essence_cli` binary."""
 
@@ -1683,14 +1692,29 @@ class EssenceKernel:
         if bindings.keys() - instances.keys():
             raise ValueError("Bindings refer to an unknown instance")
 
-        def endpoint(key):
-            node, slot, member = key
-            return dict(node=node, slot=slot, member=member)
-
         nodes = [dict(id=name, schema=schema, bindings=_assignment(**bindings.get(name, {})))
                  for name, schema in instances.items()]
-        edges = [[endpoint(a), endpoint(b)] for a, b in links]
-        return self._call(["wiring"], dict(nodes=nodes, links=edges, environment=environment or {}))
+        return self._call(["wiring"], dict(nodes=nodes, links=_links(links), environment=environment or {}))
+
+    def assemble(self, name: str, instances: Dict[str, dict], links: Sequence, outputs: Sequence, *,
+                 dialect: str = "custom", inputs=None, sizes=None, properties=None,
+                 property_types=None, environment=None, observations=None) -> dict:
+        """Build and check one graph topology, leaving the inferred contract polymorphic."""
+        sizes, properties, property_types = sizes or {}, properties or {}, property_types or {}
+        if (sizes.keys() | properties.keys() | property_types.keys()) - instances.keys():
+            raise ValueError("Sizes or properties refer to an unknown instance")
+        parts = []
+        for key, schema in instances.items():
+            supplied = properties.get(key, {})
+            node = dict(id=key, schema=schema, propTerms=[dict(name=k, term=v) for k, v in supplied.items()],
+                        propTypes=list(property_types.get(key, {}).items()))
+            parts.append(dict(node=node, sizes=sizes.get(key)))
+        request = dict(dialect=dialect, name=name, parts=parts, links=_links(links), environment=environment or {},
+                       inputs=None if inputs is None else [list(map(_endpoint, group)) for group in inputs],
+                       outputs=list(map(_endpoint, outputs)))
+        if observations is not None:
+            request["observations"] = observations
+        return self._call(["assemble"], request)
 
     def connectable(
         self,

@@ -48,17 +48,6 @@ def prepare (ns : List Occurrence) (ls : List Link) : Except String Connection :
   unless functional ls do throw "One operand position has different SSA sources"
   return ⟨ns, ← ls.mapM (resolve ns)⟩
 
-private theorem resolved {ns ls es} (h : List.mapM (resolve ns) ls = .ok es) :
-    List.Forall₂ (fun l e => resolve ns l = .ok e) ls es := by
-  induction ls generalizing es with
-  | nil => simp [List.mapM_nil, pure, Except.pure] at h; subst es; exact .nil
-  | cons l ls ih =>
-    rw [List.mapM_cons] at h
-    cases hl : resolve ns l <;> cases hs : ls.mapM (resolve ns) <;>
-      simp [hl, hs, bind, pure, Except.bind, Except.pure] at h
-    subst es
-    exact .cons hl (ih hs)
-
 theorem prepared {ns ls p} (ok : prepare ns ls = .ok p) :
     p.nodes = ns ∧ (ns.map (·.id)).Nodup ∧ functional ls ∧
       List.Forall₂ (fun l e => resolve ns l = .ok e) ls p.edges := by
@@ -72,7 +61,7 @@ theorem prepared {ns ls p} (ok : prepare ns ls = .ok p) :
   | ok es =>
     simp [h, Except.bind, Except.pure] at ok
     subst p
-    exact ⟨rfl, by assumption, by assumption, resolved h⟩
+    exact ⟨rfl, by assumption, by assumption, List.mapM_eq_ok_iff_forall₂.mp h⟩
 
 def formula (p : Connection) := Wiring.formula p.nodes p.edges
 def ext (p : Connection) := Wiring.ports p.edges

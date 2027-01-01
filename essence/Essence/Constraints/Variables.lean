@@ -40,7 +40,8 @@ def OpSchema.contract (s : OpSchema) := s.contractOn s.mechanisms.symbol.symbolU
 /-- Reads that can survive outside the formula when a declaration is reused. -/
 def SymbolUseSpec.support (uses : List SymbolUseSpec) : ExtVars :=
   let expected := uses.flatMap (·.expectedSig.toList)
-  ⟨expected.flatMap TermConstraint.tVars, expected.flatMap TermConstraint.iVars, []⟩
+  ⟨expected.flatMap TermConstraint.tVars ++ uses.flatMap (·.source.variables),
+    expected.flatMap TermConstraint.iVars, []⟩
 
 /-- Include dependencies that appear only when instantiating a symbol use. -/
 def OpSchema.reservedTerms (s : OpSchema) : List VarId :=

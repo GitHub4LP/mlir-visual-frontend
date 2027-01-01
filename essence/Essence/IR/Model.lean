@@ -141,9 +141,26 @@ inductive Visibility where
   | nested
   deriving DecidableEq, Repr
 
+/-- A property read starts at a field of the current occurrence. Once
+    hidden, it follows a bound term and cannot fall back to a caller key. -/
+inductive FieldSource where
+  | localKey
+  | term (slot : VarId)
+  | unavailable
+  deriving DecidableEq, Repr
+
+def FieldSource.map (f : VarId → VarId) : FieldSource → FieldSource
+  | .term v => .term (f v)
+  | other => other
+
+def FieldSource.variables : FieldSource → List VarId
+  | .term v => [v]
+  | _ => []
+
 structure SymbolUseSpec where
   /-- Property key used to resolve a reference on the actual node. -/
   propVar     : String
+  source      : FieldSource := .localKey
   symName?    : Option (List String) := none
   sigVar?     : Option VarId := none
   expectedOp? : Option OpName := none

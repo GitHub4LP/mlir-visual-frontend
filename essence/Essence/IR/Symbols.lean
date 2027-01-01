@@ -2,6 +2,8 @@ module
 
 public import Essence.IR.Names
 public import Essence.IR.Signature
+public import Essence.Constraints.Equality
+public import Essence.Constraints.Witness
 
 /-! Resolve references in the lexical table. Invocation is an additional
     relation on selected positions of the original operation. -/
@@ -205,15 +207,40 @@ def childScope (scope : List String) (table : Option NodeId) (r : IRRegion) :=
   | none => scope
   | some id => id :: r.id :: scope
 
+def FieldSource.capture (n : IRNode) (key : String) : FieldSource → FieldSource
+  | .localKey =>
+    match n.schema.properties.find? (·.name == key) with
+    | some p => .term (nsVar n.id p.termVar)
+    | none => .unavailable
+  | other => other.map (nsVar n.id)
+
+/-- Follow proved equalities, including delegation through arbitrarily
+    many wrappers. A private field never resolves by an unrelated spelling. -/
+def IRNode.readField? (n : IRNode) (key : String) : FieldSource → Option Term
+  | .unavailable => none
+  | .term v => readTerm? (n.schema.formula.core ++ n.propertyBindings.core) v
+  | .localKey =>
+    match n.schema.properties.find? (·.name == key) with
+    | some p => p.payload n.propTerms
+    | none => (n.propTerms.lookup key).join
+
+theorem IRNode.readField_sound {n : IRNode} {key v t ρ}
+    (schema : satCore ρ n.schema.formula.core) (actual : satCore ρ n.propertyBindings.core)
+    (read : n.readField? key (.term v) = some t) : ρ.tVal v = t :=
+  readTerm_sound (core := n.schema.formula.core ++ n.propertyBindings.core)
+    (List.forall_mem_append.mpr ⟨schema, actual⟩) read
+
+#print axioms IRNode.readField_sound
+
 /-- A use from a nested table belongs to that table even after abstraction. -/
 def resolveNodeSymUsePath? (n : IRNode) (u : SymbolUseSpec) : Option (List String) :=
   if u.scope?.isSome then none else
   match u.symName? with
   | some p => some p
   | none =>
-      match n.propTerms.find? (fun kv => kv.1 == u.propVar) with
-      | some (_, some (.atom (.symRef p))) => some p
-      | some (_, some (.atom (.str s)))    => some [s]
+      match n.readField? u.propVar u.source with
+      | some (.atom (.symRef p)) => some p
+      | some (.atom (.str s)) => some [s]
       | _ => none
 
 def SymbolUseSpec.atTable? (u : SymbolUseSpec) (r : IRRegion) (scope : List String) : Option SymbolUseSpec :=
@@ -282,6 +309,7 @@ def bindSymbolTableDefs (isSymTab : Bool) (r : IRRegion) (scope : List String :=
 def instantiateSymbolUse (n : IRNode) (scope : List String) (u : SymbolUseSpec) : SymbolUseSpec :=
   let u := n.schema.mechanisms.symbol.bindUse u
   let localUse := { u with sigVar? := u.sigVar?.map (nsVar n.id)
+                           source := u.source.capture n u.propVar
                            expectedSig := u.expectedSig.map (·.mapVars (nsVar n.id)) }
   if let some inner := u.scope? then
     { localUse with scope? := some (n.id :: inner ++ scope) }
@@ -292,7 +320,7 @@ def instantiateSymbolUse (n : IRNode) (scope : List String) (u : SymbolUseSpec) 
       -- An expected signature can mention internal variables even when the
       -- declaration has no explicit signature slot. Preserve that link on reuse.
       let sig := if u.sigVar?.isSome || u.expectedSig.isSome then some (symSigVar p scope) else none
-      { localUse with symName? := some p, sigVar? := sig }
+      { localUse with symName? := some p, sigVar? := sig, source := .localKey }
 
 -- Carry the same lexical scope through symbol lookup and constraint generation.
 mutual

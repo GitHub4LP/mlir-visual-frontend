@@ -70,6 +70,21 @@ Pass `replacement` to compare a candidate graph with the original. By default th
 
 ## Composite operations
 
+Use [`CompositeLibrary.compose`](bridge/test_assembly.py) to build and register a dataflow block from declarations. The following example uses `PYTHONPATH=bridge`.
+
+```python
+from composite_lib import CompositeLibrary
+from ods_to_essence import load_upstream_dialects
+
+lib = CompositeLibrary(load_upstream_dialects(["arith"]))
+ops = {"m": "arith.muli", "a": "arith.addi"}
+links = [(("m", 0, 0), ("a", 0, 0))]
+first = lib.compose("mixed", ops, links, [("a", 0, 0)])
+again = lib.compose("reuse", {"p": "custom.mixed"}, [], [("p", 0, 0)])
+```
+
+Free operand positions become inputs in declaration order. Pass `inputs` as a partition of those positions to reorder or share arguments. Outputs may repeat. The report's `assembly.chosenWidths` lists instances whose topology needed a witness. Supply `sizes={id: (operand_lengths, result_lengths)}` to select another layout. Search choices never pin types in the generated graph.
+
 `EssenceSession.define_op` registers a polymorphic schema and its graph. Lean binds every return by position, unions possible aliases and requires a common source for exact forwarding. Inlining joins CFG exits through a continuation. The [multi-block proof](spec/MODEL_AUDIT.md) separates the inserted branches’ constraints from the retained graph. It checks the actual host in both directions before returning it.
 
 `session.library.inline_report(graph, value_types)` exposes `forward`, `reverse`, and `pathVerdict`. Omitting types requests symbolic expansion. Concrete expansion reuses the defining SSA types only when the call's boundary types match. Other calls need evidence from constants or proven type equalities. Missing evidence blocks emission. A retained opaque check can leave a successful expansion `unknown`. An unresolved [return removal](spec/MODEL_AUDIT.md) blocks expansion and reports the source. `session.inline_to_mlir` verifies the emitted IR with upstream MLIR by default.

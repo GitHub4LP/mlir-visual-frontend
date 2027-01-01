@@ -8,7 +8,8 @@ import Essence.Formation
 namespace Essence
 
 def SymbolUseSpec.mapVars (f : VarId → VarId) (u : SymbolUseSpec) :=
-  { u with sigVar? := u.sigVar?.map f, expectedSig := u.expectedSig.map (TermConstraint.mapVars f) }
+  { u with sigVar? := u.sigVar?.map f, source := u.source.map f,
+           expectedSig := u.expectedSig.map (TermConstraint.mapVars f) }
 
 def OpSchema.names (s : OpSchema) : List VarId :=
   s.formula.support.names ++ s.reservedTerms ++ s.contract.ranges ++
@@ -33,6 +34,14 @@ def DerivedComposite.names (d : DerivedComposite) :=
     d.intBounds.map (·.varId) ++ d.intOrders.flatMap (fun p => [p.lhs, p.rhs])).eraseDups
 
 def DerivedComposite.declaration (d : DerivedComposite) := d.publicSchema.bindLocals d.names
+
+@[simp] theorem FieldSource.map_id (s : FieldSource) : s.map id = s := by cases s <;> rfl
+
+theorem SymbolUseSpec.map_read (u : SymbolUseSpec) (p : VarId → VarId) (ρ : Env) :
+    (u.mapVars p).source.variables.map ρ.tVal = u.source.variables.map (ρ.pull p).tVal := by
+  cases h : u.source <;> simp [mapVars, h, FieldSource.map, FieldSource.variables, Env.pull]
+
+#print axioms SymbolUseSpec.map_read
 
 @[simp] theorem SymbolUseSpec.map_id (u : SymbolUseSpec) : u.mapVars id = u := by
   have idMap : TermConstraint.mapVars id = id := funext TermConstraint.mapVars_id
