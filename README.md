@@ -98,7 +98,7 @@ The [driver](essence/Essence/Morphism/Legality.lean) splices single-block rules 
 
 `EssenceSession.convert` uses Lean's `generatedTypes` and ordered `convertedValues`. Each entry records the materialized `newVal` and its provider after cancellation (`finalVal`, null if eliminated without a surviving definition). Lean rechecks each `type_map` group before emission. Missing concrete types block emission.
 
-`signatureVerdict` checks the entry and first return against the requested port mapping for single-value function slots. Null means the check did not apply or run. Inspect `castRedirects` and `pathVerdict` separately for provisional cancellations.
+`signatureVerdict` checks ordered providers at the entry, every return and the grouped public boundary. For modules it checks changed declarations and their direct calls in the same table. Null means the check did not apply or run. Inspect `castRedirects` and `pathVerdict` separately for provisional cancellations.
 
 ## Quick Verification
 

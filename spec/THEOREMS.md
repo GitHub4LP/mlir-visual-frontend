@@ -212,7 +212,7 @@ The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind t
 | 69b | `runGreedyRewrites_context` | Driver Guard Theorem | An accepted greedy path preserves the original host’s alias bound and contextual refinement across all committed steps. |
 | 70 | `runDialectConversion_sound` | Driver Guard Theorem | Successful execution produces WF IR that passes the target policy. |
 | 70a | `runDialectConversion_contract` | Driver Guard Theorem | Execution success excludes detected contradictions and rejected legality or co-conversion. An accepted output contract also yields a model for every oracle and positive WF, legality and co-conversion judgments. |
-| 70b | `runDialectConversion_signature` | Driver Guard Theorem | For single-value function ports, success links the entry and first return to ordered transfers under the actual redirects. An accepted contract also gives an accepted τ. |
+| 70b | `runDialectConversion_signature` | Driver Guard Theorem | The driver checks the entry, every exit, ordered transfers and public groups after redirects. Acceptance also requires τ on flat positions. |
 | 70c | `runDialectConversion_redirects` | Driver Guard Theorem | An accepted path or cast sequence preserves SSA types in every model of the pre-cancellation instance. Rollback restores the host and clears transfers and generated types. |
 | 71 | `isNodeEffectivelyPure_iff` | Core Metatheorem | Recursive-purity predicate holds iff node + all nested regions are effect-free and `.always` speculatable. |
 | 72 | `matchSingleNode_extends` | Structural Helper | Single-node pattern matching monotonically extends the SSA binding environment. |
@@ -221,13 +221,13 @@ The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind t
 | 74 | `inferHostValueDomains_sound` | Core Metatheorem | Value-domain inference over a host graph is sound for every derived port domain. |
 | 75 | `evalDynamicPred_sound` | Core Metatheorem | `DynamicallyLegal` predicate evaluation is sound wrt inferred host value domains. |
 | 76 | `fullConv_closed_world_sound` | Core Metatheorem | Under `mode = full`, every op in the output is explicitly legal (`Legal` or satisfied `DynamicallyLegal`). |
-| 77 | `matchTypeConversion_sound` | Core Metatheorem | `TypeConversionRule` matching is sound wrt domain subsumption. |
+| 77 | `TypeConverterSpec.plan_sound` / `jointDomain_iff` | Core Metatheorem | Every replacement follows a declared rule covering the joint domain of that source position. |
 | 78 | `runDialectConversion_transactional_sound` | Driver Guard Theorem | Atomic conversion either succeeds under the target policy or returns the original host with rollback recorded. |
 | 79 | `runDialectConversion_wf_preserved` | Driver Guard Theorem | `runDialectConversion` unconditionally preserves global `checkCompositeWF` on success, partial conversion, or rollback. |
 | 80 | `applyPropTransforms_sound` | Core Metatheorem | `PropTransform` list application preserves node-list length and updates only targeted property keys. |
 | 81 | `applyPropTransform_composeAffine_sound` | Core Metatheorem | L7 `composeAffine` property transform produces an `AffineMap` semantically equal to `f ∘ g` on all integer inputs. |
-| 82 | `convertModuleCallables_sound` | Core Metatheorem | Module-level `1:1` Callable/Call co-conversion preserves module structure and rewrites matching callables/calls consistently. |
-| 83 | `convertModuleCallablesMany_sound` | Core Metatheorem | Module-level `1:N` Callable/Call co-conversion preserves module structure and unpacks signatures consistently. |
+| 82 | `runDialectConversion_module` / `ModuleSignature.check_iff` | Driver Guard Theorem | A committed module conversion tracks the changed declarations, their exits and the original calls resolved in their table. |
+| 83 | [`realized.read_exit` / `matchesBoundary.exports` / `select?_sound`](../essence/Essence/Morphism/SignatureEvidence.lean) | Core Metatheorem | Ordered selections survive expansion and redirection. Each public slice comes from the same source position in a representative row. |
 | 84 | `convertValGroupsManyByRules_groups_len` | Structural Helper | `1:N` value-group conversion preserves the number of operand/result groups. |
 | 85 | `convertOneCfgBlockInList_preserves_blocks_len` | Structural Helper | `1:N` CFG block/branch conversion preserves block count in the enclosing region. |
 | 86 | `context_plug_preserves_pure` | Core Metatheorem | **Algebraic outer-context composition**: plugging a purity-preserving `lhsNodes ↦ rhsNodes` into *any* `BlockContext` `C[·]` algebraically preserves `Pure` in `deriveComposite` without any runtime WF guard. |

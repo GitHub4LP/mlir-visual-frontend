@@ -1,132 +1,10 @@
-import Essence.Morphism.Transfer
+import Essence.Morphism.SignatureCheck
+import Essence.Morphism.SignatureEvidence
 import Essence.Flow.Expansion
 
-/-!
-# MLIR Essence — Executable Dialect & Signature Conversion Driver (`Morphism/Convert.lean`)
-
-Universal `1:1` and `1:N` type unpacking across function boundaries (`convertCompositeBoundary`),
-module-level `Callable`/`Call` co-conversion (`convertModuleCallables`), structured region ops
-(`scf.for`/`scf.if`/`scf.yield`), and multi-block CFG branches (`cf.br`/`cf.cond_br`), plus
-the transactional atomic `runDialectConversion` executable driver and its soundness theorems.
--/
+/-! Structural candidates and the transactional conversion driver. -/
 
 namespace Essence
-
-/-- Helper: expand a single boundary slot `(s, [v])` into `N` single slots when `v` is
-    unpacked `1:N` into `vsNew`, or keep `(s, [v])` unchanged if `N == 1`. -/
-private def expandBoundarySlot (s : PortSlot) (vsNew : List ValueId) : List (PortSlot × List ValueId) :=
-  match vsNew with
-  | [v1] => [(s, [v1])]
-  | _ =>
-      (vsNew.zipIdx).map fun (vn, k) =>
-        ({ s with
-           name := s!"{s.name}_{k}"
-           rangeVar := s!"{s.rangeVar}_{k}"
-           elemVar? := s.elemVar?.map (fun ev => s!"{ev}_{k}") }, [vn])
-
-/-- Consume each transfer once. Two occurrences of the same returned value
-    can have different materializations, even within a single slot. -/
-private def expandSlots (slots : List (PortSlot × List ValueId)) (groups : ValueTransfers) :=
-  Id.run do
-    let mut pending := groups
-    let mut out := []
-    for (s, vs) in slots do
-      let mut values := []
-      for v in vs do
-        match pending.lookup v with
-        | none => values := values ++ [v]
-        | some ws =>
-          pending := pending.erase (v, ws)
-          values := values ++ ws
-      out := out ++ (if vs.length == 1 then expandBoundarySlot s values else [(s, values)])
-    return out
-
-/-- Rewrite a grouped value list (`operandVals` or `resultVals`) supporting both `1:1` and `1:N`
-    type expansion via `matchTypeConversionMany` (e.g. `func.return` variadic operands). -/
-def convertValGroupsManyByRules (typeRules : List TypeConversionRule)
-    (valDom : ValueId → TermConstraint) (castSchema : OpSchema)
-    (pfx tag : String) (isInput : Bool) (groups : List (List ValueId)) :
-    List (List ValueId) × List IRNode × ValueTransfers :=
-  let rec go (idx : Nat) :
-      List (List ValueId) →
-      List (List ValueId) × List IRNode × ValueTransfers
-    | [] => ([], [], [])
-    | grp :: grps =>
-        let (newGrp, grpCasts, grpConv, nextIdx) :=
-          grp.foldl (fun (accVs, accCs, accCv, k) v =>
-            let vd := valDom v
-            match matchTypeConversionMany typeRules vd with
-            | some tgtDoms =>
-                let vsNew :=
-                  if tgtDoms.length == 1 then [s!"%{pfx}_{tag}_{k}"]
-                  else (List.range tgtDoms.length).map (fun j => s!"%{pfx}_{tag}_{k}_{j}")
-                let castNode :=
-                  materializeBoundaryCast castSchema s!"{pfx}_{tag}_cast_{k}" isInput v vsNew vd tgtDoms
-                (accVs ++ vsNew, accCs ++ [castNode], accCv ++ [(v, vsNew)], k + 1)
-            | none => (accVs ++ [v], accCs, accCv, k + 1)) ([], [], [], idx)
-        let (restGrps, restCs, restCv) := go nextIdx grps
-        (newGrp :: restGrps, grpCasts ++ restCs, grpConv ++ restCv)
-  go 0 groups
-
-/-- **Universal Function / Composite Boundary Signature Conversion** (`convertCompositeBoundary`):
-    Converts entry block arguments (`b0.args` + `boundary.operands`) and `ReturnLike` terminator
-    operands (`boundary.results`) matching `typeRules` — supporting both `1:1` (`tensor ↦ memref`)
-    and `1:N` (`complex<f32> ↦ (f32, f32)`) type unpacking — materializing domain-specialized
-    entry (`N:1`) and exit (`1:N`) casts so downstream `castCancelLoop` eliminates all casts
-    once body ops convert. -/
-def convertCompositeBoundary (typeRules : List TypeConversionRule)
-    (valDom : ValueId → TermConstraint) (castSchema : OpSchema) (c : CompositeDef) :
-    CompositeDef × ValueTransfers :=
-  if typeRules.isEmpty then (c, [])
-  else
-    match c.body.blocks with
-    | [] => (c, [])
-    | b0 :: restBlks =>
-        let pfx := freshPrefix c "sig" (preferBase := true)
-        -- 1. Convert entry block args & boundary.operands (supports 1:1 and 1:N)
-        let (newArgs, inCasts, argRepl) :=
-          (b0.args.zipIdx).foldl (fun (accA, accC, accR) (v, i) =>
-            let vd := valDom v
-            match matchTypeConversionMany typeRules vd with
-            | some tgtDoms =>
-                let vsNew :=
-                  if tgtDoms.length == 1 then [s!"%{pfx}_arg_{i}"]
-                  else (List.range tgtDoms.length).map (fun j => s!"%{pfx}_arg_{i}_{j}")
-                let cNode := materializeBoundaryCast castSchema s!"{pfx}_in_cast_{i}" false v vsNew vd tgtDoms
-                (accA ++ vsNew, accC ++ [cNode], accR ++ [(v, vsNew)])
-            | none => (accA ++ [v], accC, accR)) ([], [], [])
-        let newBoundOps := expandSlots c.boundary.operands argRepl
-        let b0' : IRBlock := { b0 with args := newArgs, nodes := inCasts ++ b0.nodes }
-        let blksAfterIn := b0' :: restBlks
-
-        -- 2. Convert ReturnLike terminators across top-level blocks & update boundary.results
-        let (blksAfterOut, outConv, firstRepl?) :=
-          (blksAfterIn.zipIdx).foldl (fun (accB, accCv, firstR) (blk, bi) =>
-            match blk.nodes.reverse with
-            | [] => (accB ++ [blk], accCv, firstR)
-            | last :: revInit =>
-                if blk.returned?.isSome then
-                  let tag := if bi == 0 then s!"{pfx}_res" else s!"{pfx}_res_{bi}"
-                  let (newOpVals, outCasts, rCv) :=
-                    convertValGroupsManyByRules typeRules valDom castSchema tag "v" true last.operandVals
-                  let newLast := { last with operandVals := newOpVals }
-                  let newBlk := { blk with nodes := revInit.reverse ++ outCasts ++ [newLast] }
-                  let nextFirst := match firstR with | some _ => firstR | none => some rCv
-                  (accB ++ [newBlk], accCv ++ rCv, nextFirst)
-                else
-                  (accB ++ [blk], accCv, firstR)) ([], [], none)
-
-        let newBoundRes := expandSlots c.boundary.results (firstRepl?.getD [])
-        let convAll := argRepl ++ outConv
-        if convAll.isEmpty then (c, [])
-        else
-          let newComp : CompositeDef :=
-            { c with
-              boundary := { c.boundary with
-                operands := newBoundOps, results := newBoundRes
-                inputTypes := c.boundary.inputTypes.filter fun (v, _) => !argRepl.any (·.1 == v) }
-              body     := { c.body with blocks := blksAfterOut } }
-          (newComp, convAll)
 
 /-- Transport the same incidence relation as the type and origin analyses.
     Each occurrence is split in order, including repeated source values. -/
@@ -155,19 +33,11 @@ def convertRegionOpSignature (typeRules : List TypeConversionRule)
       (n.regions.zipIdx).foldl (fun (accR, accCv) (reg, ri) =>
         let (newBlks, blksCv) :=
           (reg.blocks.zipIdx).foldl (fun (accB, accBCv) (blk, bi) =>
-            -- Block args (supports 1:1 and 1:N unpacking)
-            let (newArgs, baCasts, baCv) :=
-              (blk.args.zipIdx).foldl (fun (aA, aC, aCv) (a, ai) =>
-                let ad := valDom a
-                match matchTypeConversionMany typeRules ad with
-                | some tgtDoms =>
-                    let vsNew :=
-                      if tgtDoms.length == 1 then [s!"%{pfx}_rba_{ri}_{bi}_{ai}"]
-                      else (List.range tgtDoms.length).map (fun j => s!"%{pfx}_rba_{ri}_{bi}_{ai}_{j}")
-                    let cNode := materializeBoundaryCast castSchema s!"{pfx}_rba_cast_{ri}_{bi}_{ai}" false a vsNew ad tgtDoms
-                    (aA ++ vsNew, aC ++ [cNode], aCv ++ [(a, vsNew)])
-                | none => (aA ++ [a], aC, aCv)) ([], [], [])
-            -- RegionBranchTerminator (e.g. scf.yield; supports 1:1 and 1:N unpacking)
+            let args := TypeConverterSpec.plan ⟨typeRules⟩ (blk.args.map valDom)
+            let tag := s!"{pfx}_rba_{ri}_{bi}"
+            let newArgs := (args.images tag blk.args).flatten
+            let baCasts := args.casts tag blk.args valDom castSchema false
+            let baCv := args.changedAt tag blk.args
             let (bodyNodes, yCv) :=
               match blk.nodes.reverse with
               | [] => (baCasts, [])
@@ -240,10 +110,6 @@ private def collectRegionOpConversionsInRegions (tgt : ConversionTarget) (typeRu
       here ++ collectRegionOpConversionsInRegions tgt typeRules valDom castSchema stepTag rs (prev ++ [r])
 termination_by rs => sizeOf rs
 end
-
-/-- Helper: replace an element at index `idx` in a list. -/
-private def setAtIdx (xs : List α) (idx : Nat) (v : α) : List α :=
-  (xs.zipIdx).map (fun (x, i) => if i == idx then v else x)
 
 /-- An edit needs the physical operand positions on every predecessor.
     Repeated SSA values are fine, overlapping ranges are not independent.
@@ -683,419 +549,15 @@ private def certifyMorphisms (targetSpec : ConversionTargetSpec) (morphisms : Li
              rhsResDom   := flatSlotDomains dR.schema.formula.core dR.schema.results }
     else none
 
-/-- Compute `(slotIdx, srcDom, tgtDom)` entries for every position in `doms` matching `typeRules`. -/
-def computeConvertedSigMap (typeRules : List TypeConversionRule) (doms : List TermConstraint) :
-    List (Nat × TermConstraint × TermConstraint) :=
-  (doms.zipIdx).filterMap fun (d, i) =>
-    (matchTypeConversion typeRules d).map (fun tgt => (i, d, tgt))
-
-/-- Rewrite flat positions in grouped value lists (`operandVals` or `resultVals`) according to
-    an index map `(flatIdx, srcDom, tgtDom)`, preserving every slot group's exact arity while
-    materializing domain-specialized casts (`src -> tgt` if `isInput`, `tgt -> src` otherwise). -/
-def rewriteValGroupsByIndexMap (convMap : List (Nat × TermConstraint × TermConstraint))
-    (valDom : ValueId → TermConstraint) (castSchema : OpSchema)
-    (pfx tag : String) (isInput : Bool) (groups : List (List ValueId)) :
-    List (List ValueId) × List IRNode × List (ValueId × ValueId) :=
-  let rec go (idx : Nat) :
-      List (List ValueId) → List (List ValueId) × List IRNode × List (ValueId × ValueId)
-    | [] => ([], [], [])
-    | grp :: grps =>
-        let (newGrp, grpCasts, grpConv, nextIdx) :=
-          grp.foldl (fun (accVs, accCs, accCv, k) v =>
-            match convMap.find? (fun e => e.1 == k) with
-            | some (_, srcDom, tgtDom) =>
-                let vd := pickDom (valDom v) srcDom
-                let vNew := s!"%{pfx}_{tag}_{k}"
-                let cNode :=
-                  if isInput then
-                    mkCastNode castSchema s!"{pfx}_{tag}_cast_{k}" [v] [vNew] [vd] [tgtDom]
-                  else
-                    mkCastNode castSchema s!"{pfx}_{tag}_cast_{k}" [vNew] [v] [tgtDom] [vd]
-                (accVs ++ [vNew], accCs ++ [cNode], accCv ++ [(vNew, v)], k + 1)
-            | none => (accVs ++ [v], accCs, accCv, k + 1)) ([], [], [], idx)
-        let (restGrps, restCs, restCv) := go nextIdx grps
-        (newGrp :: restGrps, grpCasts ++ restCs, grpConv ++ restCv)
-  go 0 groups
-
-private theorem rewriteValGroup_foldl_len
-    (convMap : List (Nat × TermConstraint × TermConstraint))
-    (valDom : ValueId → TermConstraint) (castSchema : OpSchema)
-    (pfx tag : String) (isInput : Bool) :
-    ∀ (grp : List ValueId) (accVs : List ValueId) (accCs : List IRNode)
-      (accCv : List (ValueId × ValueId)) (idx : Nat),
-      (grp.foldl (fun (st : List ValueId × List IRNode × List (ValueId × ValueId) × Nat) v =>
-        let (aV, aC, aCv, k) := st
-        match convMap.find? (fun e => e.1 == k) with
-        | some (_, srcDom, tgtDom) =>
-            let vd := pickDom (valDom v) srcDom
-            let vNew := s!"%{pfx}_{tag}_{k}"
-            let cNode :=
-              if isInput then
-                mkCastNode castSchema s!"{pfx}_{tag}_cast_{k}" [v] [vNew] [vd] [tgtDom]
-              else
-                mkCastNode castSchema s!"{pfx}_{tag}_cast_{k}" [vNew] [v] [tgtDom] [vd]
-            (aV ++ [vNew], aC ++ [cNode], aCv ++ [(vNew, v)], k + 1)
-        | none => (aV ++ [v], aC, aCv, k + 1)) (accVs, accCs, accCv, idx)).1.length =
-      accVs.length + grp.length
-  | [], accVs, _, _, _ => by simp
-  | v :: vs, accVs, accCs, accCv, idx => by
-      simp only [List.foldl_cons]
-      cases hfind : convMap.find? (fun e => e.1 == idx) with
-      | none =>
-          dsimp only
-          rw [rewriteValGroup_foldl_len convMap valDom castSchema pfx tag isInput vs]
-          simp [List.length_append]
-          omega
-      | some e =>
-          rcases e with ⟨_, srcDom, tgtDom⟩
-          dsimp only
-          rw [rewriteValGroup_foldl_len convMap valDom castSchema pfx tag isInput vs]
-          simp [List.length_append]
-          omega
-
-/-- **Theorem 20 (`convertModuleCallables` Co-Conversion Soundness & Arity Preservation)**:
-    1. Every entry `(idx, srcDom, tgtDom) ∈ computeConvertedSigMap typeRules doms` satisfies
-       `idx < doms.length`, `doms[idx]? = some srcDom`, and `∃ r ∈ typeRules` with
-       `r.targetDomain = tgtDom` whose `sourceDomain` semantically subsumes `srcDom`;
-    2. `rewriteValGroupsByIndexMap` preserves EVERY operand/result segment group's exact arity
-       (`(res.1).map List.length = groups.map List.length`), ensuring L5 call-site arity coherence. -/
-theorem convertModuleCallables_sound (typeRules : List TypeConversionRule)
-    (doms : List TermConstraint) :
-    (∀ idx srcDom tgtDom,
-      (idx, srcDom, tgtDom) ∈ computeConvertedSigMap typeRules doms →
-      idx < doms.length ∧ doms[idx]? = some srcDom ∧
-      ∃ r ∈ typeRules, r.targetDomain = tgtDom ∧
-        ∀ ρ t, satTermC ρ t srcDom → satTermC ρ t r.sourceDomain) ∧
-    (∀ convMap valDom castSchema pfx tag isInput groups,
-      (rewriteValGroupsByIndexMap convMap valDom castSchema pfx tag isInput groups).1.map List.length =
-      groups.map List.length) := by
-  constructor
-  · intro idx srcDom tgtDom hmem
-    unfold computeConvertedSigMap at hmem
-    rw [List.mem_filterMap] at hmem
-    rcases hmem with ⟨⟨d, i⟩, hzip, hmap⟩
-    dsimp only at hmap
-    cases hm : matchTypeConversion typeRules d with
-    | none => rw [hm] at hmap; cases hmap
-    | some td =>
-        rw [hm] at hmap
-        simp only [Option.map_some, Option.some.injEq, Prod.mk.injEq] at hmap
-        rcases hmap with ⟨rfl, rfl, rfl⟩
-        have hlt : i < doms.length := by
-          have := List.mem_zipIdx hzip
-          omega
-        have hget : doms[i]? = some d := by
-          have hpair := List.mem_zipIdx hzip
-          rw [List.getElem?_eq_getElem hlt]
-          congr 1
-          simpa using hpair.2.2.symm
-        exact ⟨hlt, hget, matchTypeConversion_sound typeRules d td hm⟩
-  · intro convMap valDom castSchema pfx tag isInput groups
-    unfold rewriteValGroupsByIndexMap
-    suffices ∀ (idx : Nat) (gs : List (List ValueId)),
-        (rewriteValGroupsByIndexMap.go convMap valDom castSchema pfx tag isInput idx gs).1.map List.length =
-        gs.map List.length from this 0 groups
-    intro idx gs
-    induction gs generalizing idx with
-    | nil => rfl
-    | cons grp grps ih =>
-        simp only [rewriteValGroupsByIndexMap.go, List.map_cons, List.cons.injEq]
-        refine ⟨?_, ih _⟩
-        have hlen := rewriteValGroup_foldl_len convMap valDom castSchema pfx tag isInput grp [] [] [] idx
-        simpa using hlen
-
-/-- Compute `(slotIdx, srcDom, tgtDoms)` entries for every position in `doms` matching
-    `typeRules` (supporting both `1:1` and `1:N` type unpacking). -/
-def computeConvertedSigMapMany (typeRules : List TypeConversionRule) (doms : List TermConstraint) :
-    List (Nat × TermConstraint × List TermConstraint) :=
-  (doms.zipIdx).filterMap fun (d, i) =>
-    (matchTypeConversionMany typeRules d).map (fun tgts => (i, d, tgts))
-
-/-- Rewrite flat positions in grouped value lists (`operandVals` or `resultVals`) according to
-    a `1:N` index map `(flatIdx, srcDom, tgtDoms)`, preserving the exact number of slot groups
-    while expanding each matched `1:N` value into `N` fresh values via a single `1:N` (or `N:1`)
-    domain-specialized `builtin.unrealized_conversion_cast`. -/
-def rewriteValGroupsManyByIndexMap (convMap : List (Nat × TermConstraint × List TermConstraint))
-    (valDom : ValueId → TermConstraint) (castSchema : OpSchema)
-    (pfx tag : String) (isInput : Bool) (groups : List (List ValueId)) :
-    List (List ValueId) × List IRNode × ValueTransfers :=
-  let rec go (idx : Nat) :
-      List (List ValueId) → List (List ValueId) × List IRNode × ValueTransfers
-    | [] => ([], [], [])
-    | grp :: grps =>
-        let (newGrp, grpCasts, grpConv, nextIdx) :=
-          grp.foldl (fun (accVs, accCs, accCv, k) v =>
-            match convMap.find? (fun e => e.1 == k) with
-            | some (_, srcDom, tgtDoms) =>
-                let vd := pickDom (valDom v) srcDom
-                let vsNew :=
-                  if tgtDoms.length == 1 then [s!"%{pfx}_{tag}_{k}"]
-                  else (List.range tgtDoms.length).map (fun j => s!"%{pfx}_{tag}_{k}_{j}")
-                let cNode :=
-                  if isInput then
-                    mkCastNode castSchema s!"{pfx}_{tag}_cast_{k}" [v] vsNew [vd] tgtDoms
-                  else
-                    mkCastNode castSchema s!"{pfx}_{tag}_cast_{k}" vsNew [v] tgtDoms [vd]
-                (accVs ++ vsNew, accCs ++ [cNode], accCv ++ [(v, vsNew)], k + 1)
-            | none => (accVs ++ [v], accCs, accCv, k + 1)) ([], [], [], idx)
-        let (restGrps, restCs, restCv) := go nextIdx grps
-        (newGrp :: restGrps, grpCasts ++ restCs, grpConv ++ restCv)
-  go 0 groups
-
-/-- **Theorem 22 (`1:N` Module Callable & Call-Site Co-Conversion Soundness)**:
-    1. Every entry `(idx, srcDom, tgtDoms) ∈ computeConvertedSigMapMany typeRules doms`
-       has `idx < doms.length`, `doms[idx]? = some srcDom`, `tgtDoms ≠ []`, and `∃ r ∈ typeRules`
-       with `r.effectiveTargets = tgtDoms` whose `sourceDomain` semantically subsumes `srcDom`;
-    2. `rewriteValGroupsManyByIndexMap` preserves the exact number of operand/result slot groups
-       (`(res.1).length = groups.length`), ensuring L3 segment-count coherence under arbitrary `1:N`
-       type unpacking. -/
-theorem convertModuleCallablesMany_sound (typeRules : List TypeConversionRule)
-    (doms : List TermConstraint) :
-    (∀ idx srcDom tgtDoms,
-      (idx, srcDom, tgtDoms) ∈ computeConvertedSigMapMany typeRules doms →
-      idx < doms.length ∧ doms[idx]? = some srcDom ∧ tgtDoms ≠ [] ∧
-      ∃ r ∈ typeRules, r.effectiveTargets = tgtDoms ∧
-        ∀ ρ t, satTermC ρ t srcDom → satTermC ρ t r.sourceDomain) ∧
-    (∀ convMap valDom castSchema pfx tag isInput groups,
-      (rewriteValGroupsManyByIndexMap convMap valDom castSchema pfx tag isInput groups).1.length =
-      groups.length) := by
-  constructor
-  · intro idx srcDom tgtDoms hmem
-    unfold computeConvertedSigMapMany at hmem
-    rw [List.mem_filterMap] at hmem
-    rcases hmem with ⟨⟨d, i⟩, hzip, hmap⟩
-    dsimp only at hmap
-    cases hm : matchTypeConversionMany typeRules d with
-    | none => rw [hm] at hmap; cases hmap
-    | some tds =>
-        rw [hm] at hmap
-        simp only [Option.map_some, Option.some.injEq, Prod.mk.injEq] at hmap
-        rcases hmap with ⟨rfl, rfl, rfl⟩
-        have hlt : i < doms.length := by
-          have := List.mem_zipIdx hzip
-          omega
-        have hget : doms[i]? = some d := by
-          have hpair := List.mem_zipIdx hzip
-          rw [List.getElem?_eq_getElem hlt]
-          congr 1
-          simpa using hpair.2.2.symm
-        obtain ⟨hne, hrule⟩ := matchTypeConversionMany_sound typeRules d tds hm
-        exact ⟨hlt, hget, hne, hrule⟩
-  · intro convMap valDom castSchema pfx tag isInput groups
-    unfold rewriteValGroupsManyByIndexMap
-    suffices ∀ (idx : Nat) (gs : List (List ValueId)),
-        (rewriteValGroupsManyByIndexMap.go convMap valDom castSchema pfx tag isInput idx gs).1.length =
-        gs.length from this 0 groups
-    intro idx gs
-    induction gs generalizing idx with
-    | nil => rfl
-    | cons grp grps ih =>
-        simp only [rewriteValGroupsManyByIndexMap.go, List.length_cons]
-        rw [ih]
-
-private abbrev ModuleSigEntry :=
-  String × List (Nat × TermConstraint × List TermConstraint) × List (Nat × TermConstraint × List TermConstraint)
-
-private def expandSigDomains (convMap : List (Nat × TermConstraint × List TermConstraint))
-    (orig : List TermConstraint) : List TermConstraint :=
-  orig.zipIdx.flatMap fun (t, i) =>
-    match convMap.find? (fun e => e.1 == i) with
-    | some (_, _, targets) => targets
-    | none => [t]
-
-/-- Only exact targets can populate a concrete function type. Retain the
-    signature domains for later calls and subsequent conversion passes. -/
-private def updateCallableFnTypeProp (n : IRNode)
-    (fnSig? : Option SignatureDomains)
-    (inMap outMap : List (Nat × TermConstraint × List TermConstraint)) : IRNode :=
-  match fnSig? with
-  | none => n
-  | some (ins, outs) =>
-    let inputs := expandSigDomains inMap ins
-    let outputs := expandSigDomains outMap outs
-    let exactType : TermConstraint → Option Term
-      | .eqConst t => some t
-      | _ => none
-    match inputs.mapM exactType, outputs.mapM exactType with
-    | some xs, some ys =>
-      setNodeProp { n with signatureDomains? := none } "function_type" (encodeFunctionSig ⟨xs, ys⟩)
-    | _, _ =>
-      { n with signatureDomains? := some (inputs, outputs)
-               propTerms := ("function_type", none) :: n.propTerms.filter (·.1 != "function_type") }
-
-private def convertCallableNode (typeRules : List TypeConversionRule)
-    (valDom : ValueId → TermConstraint) (castSchema : OpSchema)
-    (fnIdx : Nat) (n : IRNode) :
-    IRNode × Option ModuleSigEntry × ValueTransfers :=
-  match n.schema.mechanisms.symbol.callable?, n.schema.mechanisms.symbol.symbolDef? with
-  | some cal, some _ =>
-      let symName? : Option String :=
-        match getNodeProp n "sym_name" with
-        | some (.atom (.str s)) => some s
-        | _ => none
-      let fnSig? :=
-        match (getNodeProp n "function_type").bind decodeFunctionSig? with
-        | some sig => some (sig.inputs.map .eqConst, sig.outputs.map .eqConst)
-        | none => n.signatureDomains?
-      match n.regions[cal.regionIdx]? with
-      | some r =>
-          match r.blocks with
-          | [] =>
-              -- External bodyless declaration (e.g. `func.func private @ext(...)`): record converted sig
-              match symName?, fnSig? with
-              | some sname, some sig =>
-                  let inMap  := computeConvertedSigMapMany typeRules sig.1
-                  let outMap := computeConvertedSigMapMany typeRules sig.2
-                  if inMap.isEmpty && outMap.isEmpty then (n, none, [])
-                  else (updateCallableFnTypeProp n fnSig? inMap outMap, some (sname, inMap, outMap), [])
-              | _, _ => (n, none, [])
-          | b0 :: restBlks =>
-              let inDoms := (b0.args.zipIdx).map fun (v, i) =>
-                pickDom (valDom v) ((fnSig?.bind fun s => s.1[i]?).getD .any)
-              let inMap := computeConvertedSigMapMany typeRules inDoms
-              let (newArgs, inCasts, inCv) :=
-                (b0.args.zipIdx).foldl (fun (aA, aC, aCv) (v, i) =>
-                  match inMap.find? (fun e => e.1 == i) with
-                  | some (_, srcDom, tgtDoms) =>
-                      let vsNew :=
-                        if tgtDoms.length == 1 then [s!"%mod_fn{fnIdx}_arg_{i}"]
-                        else (List.range tgtDoms.length).map (fun j => s!"%mod_fn{fnIdx}_arg_{i}_{j}")
-                      let cNode := mkCastNode castSchema s!"mod_fn{fnIdx}_incast_{i}" vsNew [v] tgtDoms [srcDom]
-                      (aA ++ vsNew, aC ++ [cNode], aCv ++ [(v, vsNew)])
-                  | none => (aA ++ [v], aC, aCv)) ([], [], [])
-              let b0' : IRBlock := { b0 with args := newArgs, nodes := inCasts ++ b0.nodes }
-              let blksAfterIn := b0' :: restBlks
-              let firstRetFlat : List ValueId :=
-                (blksAfterIn.findSome? fun blk =>
-                  match blk.nodes.reverse with
-                  | last :: _ =>
-                      if last.schema.mechanisms.placement.returnLike then
-                        some (last.operandVals.foldl (fun a g => a ++ g) [])
-                      else none
-                  | [] => none).getD []
-              let outDoms := (firstRetFlat.zipIdx).map fun (v, j) =>
-                pickDom (valDom v) ((fnSig?.bind fun s => s.2[j]?).getD .any)
-              let outMap := computeConvertedSigMapMany typeRules outDoms
-              if inMap.isEmpty && outMap.isEmpty then (n, none, [])
-              else
-                let (blksAfterOut, outCv) :=
-                  (blksAfterIn.zipIdx).foldl (fun (accB, accCv) (blk, bi) =>
-                    match blk.nodes.reverse with
-                    | [] => (accB ++ [blk], accCv)
-                    | last :: revInit =>
-                        if last.schema.mechanisms.placement.returnLike then
-                          let (newOps, outCasts, rCv) :=
-                            rewriteValGroupsManyByIndexMap outMap valDom castSchema
-                              s!"mod_fn{fnIdx}_r{bi}" "ret" true last.operandVals
-                          let newLast := { last with operandVals := newOps }
-                          (accB ++ [{ blk with nodes := revInit.reverse ++ outCasts ++ [newLast] }], accCv ++ rCv)
-                        else
-                          (accB ++ [blk], accCv)) ([], [])
-                let newReg : IRRegion := { r with blocks := blksAfterOut }
-                let newN0 : IRNode := { n with regions := setAtIdx n.regions cal.regionIdx newReg }
-                let newN : IRNode := updateCallableFnTypeProp newN0 fnSig? inMap outMap
-                let sigEntry := symName?.map fun sname => (sname, inMap, outMap)
-                (newN, sigEntry, inCv ++ outCv)
-      | none => (n, none, [])
-  | _, _ => (n, none, [])
-
-private def lookupNodeCalleeSig (sigMap : List ModuleSigEntry) (n : IRNode) : Option ModuleSigEntry :=
-  n.schema.mechanisms.symbol.symbolUses.findSome? fun u =>
-    -- Only an actual call property can identify the node whose ports must change.
-    match getNodeProp n u.propVar, resolveNodeSymUsePath? n u with
-    | some (.atom (.symRef [name])), some [callee] =>
-        if name == callee then sigMap.find? (fun e => e.1 == callee) else none
-    | _, _ => none
-
-mutual
-private def rewriteCallSitesInRegion (sigMap : List ModuleSigEntry)
-    (valDom : ValueId → TermConstraint) (castSchema : OpSchema) (pfx : String)
-    (r : IRRegion) : IRRegion × ValueTransfers :=
-  let (newBlks, cv) := rewriteCallSitesInBlocks sigMap valDom castSchema pfx 0 r.blocks
-  ({ r with blocks := newBlks }, cv)
-termination_by sizeOf r
-
-private def rewriteCallSitesInBlocks (sigMap : List ModuleSigEntry)
-    (valDom : ValueId → TermConstraint) (castSchema : OpSchema) (pfx : String) (bi : Nat) :
-    List IRBlock → List IRBlock × ValueTransfers
-  | [] => ([], [])
-  | b :: bs =>
-      have := b.sizeOf_nodes_lt
-      let (newNodes, cv1) := rewriteCallSitesInNodes sigMap valDom castSchema s!"{pfx}_b{bi}" 0 b.nodes
-      let (restBlks, cv2) := rewriteCallSitesInBlocks sigMap valDom castSchema pfx (bi + 1) bs
-      ({ b with nodes := newNodes } :: restBlks, cv1 ++ cv2)
-termination_by bs => sizeOf bs
-
-private def rewriteCallSitesInNodes (sigMap : List ModuleSigEntry)
-    (valDom : ValueId → TermConstraint) (castSchema : OpSchema) (pfx : String) (ni : Nat) :
-    List IRNode → List IRNode × ValueTransfers
-  | [] => ([], [])
-  | n :: ns =>
-      have := n.sizeOf_regions_lt
-      -- This map belongs to the enclosing table. Nested tables own their calls.
-      let (newRegs, rCv) := if n.schema.mechanisms.symbol.isSymbolTable then (n.regions, [])
-        else rewriteCallSitesInRegions sigMap valDom castSchema s!"{pfx}_n{ni}" 0 n.regions
-      let n1 : IRNode := { n with regions := newRegs }
-      let (emitted, callCv) :=
-        match lookupNodeCalleeSig sigMap n1 with
-        | some (_, inMap, outMap) =>
-            let cPfx := s!"{pfx}_c{ni}"
-            let (newOps, preCasts, opCv) :=
-              rewriteValGroupsManyByIndexMap inMap valDom castSchema cPfx "arg" true n1.operandVals
-            let (newRes, postCasts, resCv) :=
-              rewriteValGroupsManyByIndexMap outMap valDom castSchema cPfx "res" false n1.resultVals
-            let n2 : IRNode := { n1 with operandVals := newOps, resultVals := newRes }
-            (preCasts ++ [n2] ++ postCasts, opCv ++ resCv)
-        | none => ([n1], [])
-      let (restNodes, restCv) := rewriteCallSitesInNodes sigMap valDom castSchema pfx (ni + 1) ns
-      (emitted ++ restNodes, rCv ++ callCv ++ restCv)
-termination_by ns => sizeOf ns
-
-private def rewriteCallSitesInRegions (sigMap : List ModuleSigEntry)
-    (valDom : ValueId → TermConstraint) (castSchema : OpSchema) (pfx : String) (ri : Nat) :
-    List IRRegion → List IRRegion × ValueTransfers
-  | [] => ([], [])
-  | r :: rs =>
-      let (newR, cv1) := rewriteCallSitesInRegion sigMap valDom castSchema s!"{pfx}_r{ri}" r
-      let (restRs, cv2) := rewriteCallSitesInRegions sigMap valDom castSchema pfx (ri + 1) rs
-      (newR :: restRs, cv1 ++ cv2)
-termination_by rs => sizeOf rs
-end
-
-/-- **Module-Level Cross-Function Signature & Call-Site Co-Conversion** (`convertModuleCallables`):
-    For a `SymbolTable` module (`builtin.module`), converts all `Callable` definitions
-    (`func.func` entry args & `ReturnLike` returns) matching `typeRules` AND synchronously
-    rewrites every call site (`func.call` referencing any converted symbol in the module),
-    inserting matching domain-specialized casts so `castCancelLoop` eliminates all casts
-    across caller/callee boundaries! -/
-def convertModuleCallables (typeRules : List TypeConversionRule)
-    (valDom : ValueId → TermConstraint) (castSchema : OpSchema) (c : CompositeDef) :
-    CompositeDef × ValueTransfers :=
-  if typeRules.isEmpty || !c.boundary.isSymbolTable then (c, [])
-  else
-    let (blksAfterFns, sigMap, fnCv) :=
-      (c.body.blocks.zipIdx).foldl (fun (accB, accSigs, accCv) (blk, bi) =>
-        let (newNodes, bSigs, bCv) :=
-          (blk.nodes.zipIdx).foldl (fun (aN, aS, aC) (nd, ni) =>
-            let (nd', sig?, cv) := convertCallableNode typeRules valDom castSchema (bi * 1024 + ni) nd
-            let aS' := match sig? with | some s => aS ++ [s] | none => aS
-            (aN ++ [nd'], aS', aC ++ cv)) ([], [], [])
-        (accB ++ [{ blk with nodes := newNodes }], accSigs ++ bSigs, accCv ++ bCv)) ([], [], [])
-    if sigMap.isEmpty then (c, [])
-    else
-      let regAfterFns : IRRegion := { c.body with blocks := blksAfterFns }
-      let (finalBody, callCv) := rewriteCallSitesInRegion sigMap valDom castSchema "mod" regAfterFns
-      ({ c with body := finalBody }, fnCv ++ callCv)
-
 private def runBoundaryOrModuleSig (host : CompositeDef) (targetSpec : ConversionTargetSpec)
     (initValDom : ValueId → TermConstraint) (castSchema : OpSchema) :
     CompositeDef × ValueTransfers × String :=
   if host.boundary.isSymbolTable then
     let r := convertModuleCallables targetSpec.typeConversions initValDom castSchema host
-    (r.1, r.2, "structural:module_sig")
+    (r.1, r.2.1, if r.2.2 then "structural:module_sig" else "")
   else
     let r := convertCompositeBoundary targetSpec.typeConversions initValDom castSchema host
-    (r.1, r.2, "structural:func_sig")
+    (r.1, r.2, if r.2.isEmpty then "" else "structural:func_sig")
 
 private def initConversionState (host : CompositeDef) (targetSpec : ConversionTargetSpec)
     (castSchema : OpSchema) (initWF : WFReport) :
@@ -1103,7 +565,7 @@ private def initConversionState (host : CompositeDef) (targetSpec : ConversionTa
   if targetSpec.convertSignature && !targetSpec.typeConversions.isEmpty then
     let initValDom := (targetForHost targetSpec host).2
     let sigRes := runBoundaryOrModuleSig host targetSpec initValDom castSchema
-    if sigRes.2.1.isEmpty then (host, initWF, { verdict := initWF.verdict }, [])
+    if sigRes.2.2.isEmpty then (host, initWF, { verdict := initWF.verdict }, [])
     else
       let sigWF := diagnoseCompositeWF sigRes.1
       if sigWF.wellFormed && sigRes.1.passesConstraints [] then
@@ -1376,51 +838,62 @@ theorem runDialectConversion_redirects (host : CompositeDef) (spec : ConversionT
     · exact ⟨fun _ => ⟨rfl, rfl, rfl⟩, fun ok ρ hs => typed ρ hs ok⟩
     · exact ⟨by simp, fun ok ρ hs => typed ρ hs ok⟩
 
-/-- Successful conversion of a representative function row preserves every
-    linked position, including repeated values and unchanged ports. An accepted
-    contract also accounts for every source and target port. -/
-theorem runDialectConversion_signature (host : CompositeDef) (spec : ConversionTargetSpec)
-    (rules : List GraphMorphism) (cast : OpSchema) (fuel : Nat) (types : List (ValueId × Term))
-    (plan : BoundaryMorphism) (hp : spec.signaturePlan? host = some plan) :
+private theorem committed_signature (host : CompositeDef) (spec : ConversionTargetSpec)
+    (rules : List GraphMorphism) (cast : OpSchema) (fuel : Nat) (types : List (ValueId × Term)) :
     let r := runDialectConversion host spec rules cast fuel types
-    let b := r.host.boundary
-    let rows := plan.signatureRows host.boundary b
-    let changed := rows.filterMap fun (cast, v, vs) => if cast then some (v, vs) else none
-    r.converted = true →
-      r.host.body.blocks.head?.map IRBlock.args = some (b.operands.flatMap Prod.snd) ∧
-      r.host.body.returnRows.head? = some (b.results.flatMap Prod.snd) ∧
-      changed = (r.convertedValues.take changed.length).map
-        (fun (v, vs) => (v, vs.map r.castRedirects.resolve)) ∧
-      (∀ v vs, (false, v, vs) ∈ rows → vs = [r.castRedirects.resolve v]) ∧
-      (r.contractVerdict = .accept → (plan.toTau host.boundary b).Accepted) := by
-  intro r b rows changed h
-  have evidence :
-      let s := (signatureVerdict spec host r.host r.convertedValues r.castRedirects).getD .accept
-      s ≠ .reject ∧ (r.contractVerdict = .accept → s = .accept) := by
-    unfold r runDialectConversion at h ⊢
-    dsimp only at h ⊢
+    let s := (signatureVerdict spec host r.host r.convertedValues r.castRedirects).getD .accept
+    r.converted = true → s ≠ .reject ∧ (r.contractVerdict = .accept → s = .accept) := by
+  intro r s h
+  unfold s
+  unfold r runDialectConversion at h ⊢
+  dsimp only at h ⊢
+  split at h
+  · contradiction
+  · rename_i hi
+    rw [ite_eq_right hi]
     split at h
     · contradiction
-    · rename_i hi
-      rw [ite_eq_right hi]
-      split at h
-      · contradiction
-      · rename_i hk
-        rw [ite_eq_right hk]
-        simp only [Bool.and_eq_true, bne_iff_ne, Ne, Verdict.all, Verdict.and_reject_iff,
-          reduceCtorEq, or_false, not_or] at h
-        refine ⟨h.2.2.2.2.2, ?_⟩
-        simp only [Verdict.all, Verdict.and_accept_iff, and_true]
-        exact fun hc => hc.2.2.2.2
-  simp only [signatureVerdict, hp, Option.map_some, Option.getD_some] at evidence
+    · rename_i hk
+      rw [ite_eq_right hk]
+      simp only [Bool.and_eq_true, bne_iff_ne, Ne, Verdict.all, Verdict.and_reject_iff,
+        reduceCtorEq, or_false, not_or] at h
+      refine ⟨h.2.2.2.2.2, ?_⟩
+      simp only [Verdict.all, Verdict.and_accept_iff, and_true]
+      exact fun hc => hc.2.2.2.2
+
+/-- Every committed signature respects the plan at the entry, every
+    return, and the regrouped public boundary after cast redirects. -/
+theorem runDialectConversion_signature (host : CompositeDef) (spec : ConversionTargetSpec)
+    (rules : List GraphMorphism) (cast : OpSchema) (fuel : Nat) (types : List (ValueId × Term))
+    (plan : SignaturePlan) (hp : spec.signaturePlan? host = some plan) :
+    let r := runDialectConversion host spec rules cast fuel types
+    r.converted = true →
+      plan.matchesBoundary host r.host r.convertedValues r.castRedirects ∧
+      (r.contractVerdict = .accept → (plan.tau host.boundary r.host.boundary).Accepted) := by
+  intro r h
+  have evidence := committed_signature host spec rules cast fuel types h
+  simp only [signatureVerdict, hp] at evidence
   split at evidence
-  · rename_i he
-    simp only [Bool.and_eq_true, CompositeDef.hasSignatureRow, BoundaryMorphism.tracksSignature,
-      beq_iff_eq, List.all_eq_true] at he
-    refine ⟨he.1.1.2, he.1.2, he.2.1, ?_, fun hc => (Tau.verdict_accept_iff _).mp (evidence.2 hc)⟩
-    intro v vs mem
-    simpa using he.2.2 (false, v, vs) mem
+  · exact ⟨by assumption, fun hc => (Tau.verdict_accept_iff _).mp (evidence.2 hc)⟩
   · exact (evidence.1 rfl).elim
+
+theorem runDialectConversion_module (host : CompositeDef) (spec : ConversionTargetSpec)
+    (rules : List GraphMorphism) (cast : OpSchema) (fuel : Nat) (types : List (ValueId × Term))
+    (table : host.boundary.isSymbolTable) (requested : spec.convertSignature)
+    (active : spec.typeConversions.isEmpty = false) :
+    let r := runDialectConversion host spec rules cast fuel types
+    let base := freshPrefix host "mod" true
+    let plans := ModuleSignature.changes host spec.typeConverter (inferHostValueDomains host) base
+    r.converted = true → ModuleSignature.tracks base plans host r.host r.castRedirects := by
+  intro r base plans h
+  apply ModuleSignature.verdict_tracks spec
+  have ok := (committed_signature host spec rules cast fuel types h).1
+  have skip : spec.signaturePlan? host = none := by
+    simp [ConversionTargetSpec.signaturePlan?, table, guard]; rfl
+  simpa only [signatureVerdict, skip, requested, active, table, Bool.not_false, Bool.and_self,
+    ↓reduceIte, Option.getD_some] using ok
+
+#print axioms runDialectConversion_module
 
 /-- **Theorem 17 (`runDialectConversion` Transactional Atomicity Soundness)**:
     Whenever `targetSpec.atomic = true`, `runDialectConversion` is strictly all-or-nothing:
@@ -1500,26 +973,6 @@ private theorem foldl_cfg_step_len
       rw [foldl_cfg_step_len step xs]
       simp
       omega
-
-/-- **Theorem 23 (`convertValGroupsManyByRules` Segment-Group Preservation)**:
-    `1:1` and `1:N` type unpacking in `convertValGroupsManyByRules` (used by `convertCompositeBoundary`,
-    `convertRegionOpSignature` for `scf.for`/`scf.if`/`scf.yield`, and `func.return`) ALWAYS
-    preserves the exact number of operand/result segment groups (`groups.length`). -/
-theorem convertValGroupsManyByRules_groups_len (typeRules : List TypeConversionRule)
-    (valDom : ValueId → TermConstraint) (castSchema : OpSchema)
-    (pfx tag : String) (isInput : Bool) (groups : List (List ValueId)) :
-    (convertValGroupsManyByRules typeRules valDom castSchema pfx tag isInput groups).1.length =
-    groups.length := by
-  unfold convertValGroupsManyByRules
-  suffices ∀ (idx : Nat) (gs : List (List ValueId)),
-      (convertValGroupsManyByRules.go typeRules valDom castSchema pfx tag isInput idx gs).1.length =
-      gs.length from this 0 groups
-  intro idx gs
-  induction gs generalizing idx with
-  | nil => simp [convertValGroupsManyByRules.go]
-  | cons g grps ih =>
-      simp only [convertValGroupsManyByRules.go, List.length_cons]
-      exact congrArg Nat.succ (ih _)
 
 /-- **Theorem 24 (`convertOneCfgBlockInList` `1:1`/`1:N` CFG Block-Count Preservation)**:
     Whenever `convertOneCfgBlockInList` unpacks a non-entry CFG block's arguments (`1:1` or `1:N`)

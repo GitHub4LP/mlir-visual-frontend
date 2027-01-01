@@ -1,11 +1,9 @@
-import Essence.Morphism.Legality
+import Essence.Morphism.SignaturePlan
 
 /-! Ordered SSA correspondence for structural conversions. -/
 
 namespace Essence
 
-/-- One entry per structural conversion occurrence, in target order. -/
-abbrev ValueTransfers := List (ValueId × List ValueId)
 abbrev CastRedirects := List (SSAMap × Verdict)
 
 /-- Each step is simultaneous. Later steps can redirect an earlier provider. -/
@@ -16,51 +14,58 @@ theorem CastRedirects.resolve_append (a b : CastRedirects) (v : ValueId) :
     (a ++ b).resolve v = b.resolve (a.resolve v) := by
   simp [resolve]
 
-/-- In a function signature the entry and first return name the ports.
-    Other exits are linked positionally by returnBindings. -/
-def CompositeDef.hasSignatureRow (c : CompositeDef) : Bool :=
-  let b := c.boundary
-  ((b.operands ++ b.results).all (·.2.length == 1)) &&
-    (c.body.blocks.head?.map IRBlock.args == some (b.operands.flatMap Prod.snd)) &&
-    (c.body.returnRows.head? == some (b.results.flatMap Prod.snd))
+/-- Each exit keeps its block identity and ordered providers after all
+    simultaneous redirects. A permutation of equal-typed values is observable. -/
+def SignaturePlan.exitsAfter (p : SignaturePlan) (tag : String) (r : IRRegion) (steps : CastRedirects) :=
+  r.exits.map fun (i, id, vs) =>
+    (id, (p.outputs.images (resultTag tag i) vs).flatten.map steps.resolve)
 
-/-- Only first-class function signatures with one SSA value per port.
-    Module tables and grouped composite interfaces use different bindings. -/
+def IRRegion.returnBindingsByBlock (r : IRRegion) := r.exits.map Prod.snd
+
+def SignaturePlan.realized (p : SignaturePlan) (tag : String) (src tgt : IRRegion)
+    (steps : CastRedirects) : Prop :=
+  let entry := fun (r : IRRegion) => r.blocks.head?.map IRBlock.args
+  entry tgt = (entry src).map (fun vs => (p.inputs.images (tag ++ "_arg") vs).flatten) ∧
+  (∀ row ∈ src.returnRows, row.length = p.outputs.length) ∧
+  tgt.returnBindingsByBlock = p.exitsAfter tag src steps
+
+instance (p : SignaturePlan) (tag src tgt steps) : Decidable (p.realized tag src tgt steps) := by
+  unfold SignaturePlan.realized
+  dsimp only
+  infer_instance
+
 def ConversionTargetSpec.signaturePlan? (spec : ConversionTargetSpec) (c : CompositeDef) :
-    Option BoundaryMorphism := do
-  guard (spec.convertSignature && !spec.typeConversions.isEmpty &&
-    !c.boundary.isSymbolTable && c.hasSignatureRow)
-  let dom := inferHostValueDomains c
-  return spec.typeConverter.induceBoundary
-    ((c.boundary.operands.flatMap Prod.snd).map dom)
-    ((c.boundary.results.flatMap Prod.snd).map dom)
+    Option SignaturePlan := do
+  guard (spec.convertSignature && !spec.typeConversions.isEmpty && !c.boundary.isSymbolTable &&
+    !c.body.returnRows.isEmpty)
+  return SignaturePlan.ofComposite spec.typeConverter (inferHostValueDomains c) c
 
-/-- Read providers from the actual target slots linked to each source port. -/
-def BoundaryMorphism.signatureRows (plan : BoundaryMorphism) (a b : CompositeBoundary) :=
-  let τ := plan.toTau a b
-  let rows (side : PortSide) (mask : List Bool) (xs ys : List (PortSlot × List ValueId)) :
-      List (Bool × ValueId × List ValueId) :=
-    (xs.flatMap Prod.snd).zipIdx.map fun (v, i) =>
-      let values := (τ.targetIndices side i).flatMap fun j => (ys[j]?.map Prod.snd).getD []
-      (mask[i]?.getD false, v, values)
-  rows .input plan.operandCastMask a.operands b.operands ++
-  rows .output plan.resultCastMask a.results b.results
+def SignaturePlan.matchesBoundary (p : SignaturePlan) (src tgt : CompositeDef)
+    (groups : ValueTransfers) (steps : CastRedirects) : Prop :=
+  let tag := freshPrefix src "sig" true
+  let changes := p.transfers tag src.body
+  p.realized tag src.body tgt.body steps ∧ groups.take changes.length = changes ∧
+    (p.groups? tag src).map (Prod.map id (List.map (Prod.map id (List.map steps.resolve)))) =
+      some (tgt.boundary.operands, tgt.boundary.results)
 
-/-- Signature changes precede additional exits and internal transfers.
-    Unchanged positions must retain their original provider up to redirects. -/
-def BoundaryMorphism.tracksSignature (plan : BoundaryMorphism) (a b : CompositeBoundary)
-    (groups : ValueTransfers) (steps : CastRedirects) : Bool :=
-  let rows := plan.signatureRows a b
-  let changed := rows.filterMap fun (cast, v, vs) => if cast then some (v, vs) else none
-  let actual := (groups.take changed.length).map fun (v, vs) => (v, vs.map steps.resolve)
-  changed == actual && rows.all fun (cast, v, vs) => cast || vs == [steps.resolve v]
+instance (p : SignaturePlan) (src tgt groups steps) :
+    Decidable (p.matchesBoundary src tgt groups steps) := by
+  unfold SignaturePlan.matchesBoundary
+  dsimp only
+  infer_instance
 
-def signatureVerdict (spec : ConversionTargetSpec) (src tgt : CompositeDef)
-    (groups : ValueTransfers) (steps : CastRedirects) : Option Verdict :=
-  (spec.signaturePlan? src).map fun plan =>
-    if tgt.hasSignatureRow && plan.tracksSignature src.boundary tgt.boundary groups steps then
-      (plan.toTau src.boundary tgt.boundary).verdict
-    else .reject
+/-- Tau relates flat positions. The separate slot check also validates
+    every group boundary, including empty groups. -/
+def SignaturePlan.tau (p : SignaturePlan) (a b : CompositeBoundary) :=
+  p.boundary.toTau a.elements b.elements
+
+theorem SignaturePlan.realized.rows {p : SignaturePlan} {tag a b steps}
+    (h : p.realized tag a b steps) :
+    b.returnRows = (p.exitsAfter tag a steps).map Prod.snd := by
+  rw [← h.2.2, IRRegion.returnBindingsByBlock, List.map_map]
+  exact b.exit_rows.symm
+
+#print axioms SignaturePlan.realized.rows
 
 /-- A compatible domain is insufficient to certify type equality. Check
     every actual redirect before either cast and its constraints disappear. -/

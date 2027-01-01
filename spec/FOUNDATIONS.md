@@ -216,7 +216,7 @@ For general contexts `C`, fix preservation orders for observations `q`. Include 
 |---|---|
 | Abstraction and [inlining][inline] | Match observations both ways. Realize bindings hygienically. |
 | [Rewriting][rewrite] | Preserve host validity and promised facts about uses, symbols, captures, effects, and aliases. |
-| Conversion | Relate source and target contexts through [τ][tau]. Transport bindings, [adapt uses][adapt], and meet the [target policy][policy]. |
+| Conversion | Relate contexts through [τ][tau]. Each position has one ordered image shared by all exits. [Regroup](../essence/Essence/Morphism/SignatureEvidence.lean) by the declared roles, [adapt uses][adapt], and meet the [target policy][policy]. |
 
 Composed steps require a [common intermediate witness][transfer], uniform across interpretations hidden at commitment. [Port composition][assoc] and [formula transfer on observed bindings][morph] cover only part of these obligations. Separate [driver progress][driver] from certification. No runtime equivalence follows.
 

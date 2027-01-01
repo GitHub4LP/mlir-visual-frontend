@@ -237,13 +237,11 @@ theorem checkGraphMorphism_compose (a b : GraphMorphism)
 #print axioms successorCoConvVerdictBlock_accept_sound
 #print axioms checkCoConversionObligations_accept_iff
 #print axioms checkCoConversionObligations_reject_iff
-#print axioms matchTypeConversion_sound
+#print axioms matchTypeConversionMany_sound
 #print axioms runDialectConversion_transactional_sound
 #print axioms runDialectConversion_wf_preserved
 #print axioms applyPropTransforms_sound
 #print axioms applyPropTransform_composeAffine_sound
-#print axioms convertModuleCallables_sound
-#print axioms convertModuleCallablesMany_sound
 #print axioms convertValGroupsManyByRules_groups_len
 #print axioms convertOneCfgBlockInList_preserves_blocks_len
 #print axioms context_plug_preserves_pure
