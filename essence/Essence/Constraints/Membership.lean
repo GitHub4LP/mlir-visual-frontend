@@ -1,6 +1,6 @@
 module
 
-public import Essence.Constraints.Fixed
+public import Essence.Term
 import all Essence.Term
 
 /-! The same decision procedure checks ground queries and candidate models. -/
@@ -67,7 +67,7 @@ end Concrete
 
 namespace TermConstraint
 
-def closed (c : TermConstraint) := c.tVars.isEmpty && c.iVars.isEmpty
+@[expose] def closed (c : TermConstraint) := c.tVars.isEmpty && c.iVars.isEmpty
 
 /-- With no free reads, evaluation at any one environment is exact. -/
 def includes (c : TermConstraint) (t : Term) :=
@@ -82,29 +82,7 @@ theorem includes_iff (ρ : Env) (c : TermConstraint) (t : Term) :
   simp [closed] at h
   exact satTermC_congr c t (by simp [h.1]) (by simp [h.2])
 
-def byValue (a b : TermConstraint) := a.fixed?.any b.includes
-
-theorem byValue_sound (a b : TermConstraint) (ok : a.byValue b) (ρ : Env) (t : Term)
-    (h : satTermC ρ t a) : satTermC ρ t b := by
-  unfold byValue at ok
-  cases fixed : a.fixed? with
-  | none => simp [fixed] at ok
-  | some x =>
-    rw [fixed_sound ρ a t x h fixed]
-    exact ((includes_iff ρ b x).mp (by simpa [fixed] using ok)).2
-
-/-- The source may still constrain its parameters. One model rules out
-    vacuity and makes inclusion into a closed target decidable. -/
-theorem byValue_iff {a b : TermConstraint} {x : Term} (fixed : a.fixed? = some x)
-    (target : b.closed) (inhabited : ∃ ρ t, satTermC ρ t a) :
-    a.byValue b ↔ ∀ ρ t, satTermC ρ t a → satTermC ρ t b := by
-  refine ⟨byValue_sound a b, fun transfer => ?_⟩
-  obtain ⟨ρ, t, h⟩ := inhabited
-  have eq := fixed_sound ρ a t x h fixed
-  simpa [byValue, fixed, includes_iff ρ, target, ← eq] using transfer ρ t h
-
 #print axioms includes_iff
-#print axioms byValue_iff
 
 end TermConstraint
 end Essence

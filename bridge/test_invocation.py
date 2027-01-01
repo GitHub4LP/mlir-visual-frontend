@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from mlir import ir
 
-from mlir_ir_bridge import parse_mlir_with_status
+from mlir_ir_bridge import parse_mlir_module, parse_mlir_with_status
 from ods_to_essence import EssenceKernel, load_upstream_dialects
 from term_json import tc_eq_const, term_atom, term_ctor, term_int
 from test_boundary import graph
@@ -151,6 +151,28 @@ class TestInvocation(unittest.TestCase):
             hook, = d["schema"]["formula"]["opaques"]
             self.assertIn("call.roles:", hook["id"])
             self.assertTrue(hook["termDeps"] and hook["rangeDeps"])
+
+    def test_infer_intermediate_types_from_shared_signature(self):
+        g, types = parse_mlir_module("""module {
+          func.func private @step(i16) -> i16
+          func.func @chain(%x: i16) -> i16 {
+            %y = func.call @step(%x) : (i16) -> i16
+            %z = func.call @step(%y) : (i16) -> i16
+            return %z : i16
+          }
+        }""", deepcopy(self.schemas))
+        _, fn = g["body"]["blocks"][0]["nodes"]
+        fn["schema"]["mechanisms"]["symbol"]["callable"]["exactBody"] = True
+        first, second, _ = fn["regions"][0]["blocks"][0]["nodes"]
+        pending = self.kernel.inline(g, [], None, {})
+        self.assertEqual(pending["pathVerdict"], "unknown")
+        self.assertIn("no type evidence", pending["error"])
+        for call in (first, second):
+            call["schema"]["mechanisms"]["symbol"]["sameCallTypes"] = True
+        inferred = self.kernel.inline(g, [], None, {})
+        self.assertEqual(dict(inferred["valueTypes"]), types)
+        middle = first["resultVals"][0][0]
+        self.assertEqual(self.kernel.inline(g, [], None, {middle: term_int(8)})["pathVerdict"], "reject")
 
     def test_reject_invalid_selection_and_defer_changed_binding(self):
         n = invocation()

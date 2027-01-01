@@ -1,4 +1,5 @@
 import Essence.Constraints.Membership
+import Essence.Constraints.Fixed
 import Essence.Unify.Meet
 
 /-! Sufficient inclusion rules for domains. A determined value decides a
@@ -6,6 +7,33 @@ import Essence.Unify.Meet
     judgments under one assignment. -/
 
 namespace Essence
+
+namespace TermConstraint
+
+def byValue (a b : TermConstraint) := a.fixed?.any b.includes
+
+theorem byValue_sound (a b : TermConstraint) (ok : a.byValue b) (ρ : Env) (t : Term)
+    (h : satTermC ρ t a) : satTermC ρ t b := by
+  unfold byValue at ok
+  cases fixed : a.fixed? with
+  | none => simp [fixed] at ok
+  | some x =>
+    rw [fixed_sound ρ a t x h fixed]
+    exact ((includes_iff ρ b x).mp (by simpa [fixed] using ok)).2
+
+/-- The source may still constrain its parameters. One model rules out
+    vacuity and makes inclusion into a closed target decidable. -/
+theorem byValue_iff {a b : TermConstraint} {x : Term} (fixed : a.fixed? = some x)
+    (target : b.closed) (inhabited : ∃ ρ t, satTermC ρ t a) :
+    a.byValue b ↔ ∀ ρ t, satTermC ρ t a → satTermC ρ t b := by
+  refine ⟨byValue_sound a b, fun transfer => ?_⟩
+  obtain ⟨ρ, t, h⟩ := inhabited
+  have eq := fixed_sound ρ a t x h fixed
+  simpa [byValue, fixed, includes_iff ρ, target, ← eq] using transfer ρ t h
+
+#print axioms byValue_iff
+
+end TermConstraint
 
 mutual
 def termCSubsumes (a b : TermConstraint) : Bool :=

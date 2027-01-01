@@ -17,9 +17,9 @@ def decideSource (x y : TypeSource) : Decidable (x = y) := by
   · rename_i d xs e ys
     haveI : Decidable (xs = ys) := decideSources xs ys
     exact decidable_of_iff (d = e ∧ xs = ys) (by simp)
-  · rename_i d i a e j b
+  · rename_i p a q b
     haveI : Decidable (a = b) := decideSource a b
-    exact decidable_of_iff (d = e ∧ i = j ∧ a = b) (by simp)
+    exact decidable_of_iff (p = q ∧ a = b) (by simp)
 
 def decideSources (xs ys : List TypeSource) : Decidable (xs = ys) := by
   cases xs <;> cases ys <;> try (apply isFalse; intro h; cases h; done)
@@ -37,7 +37,7 @@ def inputs : TypeSource → List VarId
   | .input v => [v]
   | .literal _ => []
   | .make _ xs => inputsList xs
-  | .field _ _ x => x.inputs
+  | .project _ x => x.inputs
 
 def inputsList : List TypeSource → List VarId
   | [] => []
@@ -51,7 +51,7 @@ def subst (σ : Substitution) : TypeSource → Option TypeSource
   | .input v => σ v
   | .literal t => some (.literal t)
   | .make k xs => (substList σ xs).map (.make k)
-  | .field k i x => (subst σ x).map (.field k i)
+  | .project p x => (subst σ x).map (.project p)
 
 def substList (σ : Substitution) : List TypeSource → Option (List TypeSource)
   | [] => some []
@@ -67,7 +67,7 @@ theorem subst_eval : ∀ t : TypeSource, (t.subst σ).bind (eval read) =
   | .make k xs => by
     rw [subst, eval, ← substList_eval]
     cases substList σ xs <;> simp [eval]
-  | .field k i t => by
+  | .project p t => by
     rw [subst, eval, ← subst_eval]
     cases subst σ t <;> simp [eval]
 
@@ -83,7 +83,7 @@ mutual
 theorem subst_iff : ∀ t : TypeSource, (t.subst σ).isSome ↔ ∀ v ∈ t.inputs, (σ v).isSome
   | .literal _ | .input _ => by simp [subst, inputs]
   | .make _ xs => by simp [subst, inputs, substList_iff]
-  | .field _ _ x => by simp [subst, inputs, subst_iff x]
+  | .project _ x => by simp [subst, inputs, subst_iff x]
 
 theorem substList_iff : ∀ xs, (substList σ xs).isSome ↔ ∀ v ∈ inputsList xs, (σ v).isSome
   | [] => by simp [substList, inputsList]
@@ -98,7 +98,7 @@ theorem eval_congr : ∀ s : TypeSource, (∀ v ∈ s.inputs, a v = b v) → s.e
   | .literal _, _ => rfl
   | .input v, h => h v (by simp [inputs])
   | .make k xs, h => by rw [eval, eval, evalArgs_congr xs h]
-  | .field k i x, h => by rw [eval, eval, eval_congr x h]
+  | .project p x, h => by rw [eval, eval, eval_congr x h]
 theorem evalArgs_congr : ∀ xs, (∀ v ∈ inputsList xs, a v = b v) → evalArgs a xs = evalArgs b xs
   | [], _ => rfl
   | x :: xs, h => by

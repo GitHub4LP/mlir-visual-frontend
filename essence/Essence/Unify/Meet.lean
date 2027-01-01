@@ -1,5 +1,9 @@
-import Essence.Constraints.Boundary
-import Essence.Constraints.Product
+module
+
+public import Essence.Constraints.Boundary
+public import Essence.Constraints.Product
+import all Essence.Term
+import all Essence.Term.Value
 
 /-!
 # MLIR Essence — Boundary Equivalence & Certified `TermConstraint` Meet (`Unify/Meet.lean`)
@@ -8,6 +12,7 @@ Boundary-level equivalence (`Env.agreeOnExt`, `Formula.ExtEquiv`), structural `T
 simplification (`simplifyTC`), and certified lattice meet (`meetTermC`, `meetTermC_spec`).
 -/
 
+@[expose] public section
 namespace Essence
 
 -- ============================================================================

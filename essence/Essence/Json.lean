@@ -1220,6 +1220,8 @@ instance : ToJson WFReport where
     , ("diagnostics", toJson r.diagnostics)
     , ("environmentChecks", checksJson r.environmentChecks) ]
 
+deriving instance ToJson, FromJson for TermHead, TermPath
+
 private partial def sourceJson (s : TypeSource) : Json :=
   match s with
   | .literal t => mkObj [("term", toJson t)]
@@ -1227,17 +1229,21 @@ private partial def sourceJson (s : TypeSource) : Json :=
   | .make .list args => mkObj [("list", toJson (args.map sourceJson))]
   | .make (.ctor d n) args => mkObj [("ctor", mkObj [
       ("dialect", toJson d), ("name", toJson n), ("params", toJson (args.map sourceJson))])]
-  | .field .list i base => mkObj [("item", mkObj [("index", toJson i), ("of", sourceJson base)])]
-  | .field (.ctor d n) i base => mkObj [("field", mkObj [
+  | .project (.field .list i .here) base =>
+    mkObj [("item", mkObj [("index", toJson i), ("of", sourceJson base)])]
+  | .project (.field (.ctor d n) i .here) base => mkObj [("field", mkObj [
       ("dialect", toJson d), ("name", toJson n), ("index", toJson i), ("of", sourceJson base)])]
+  | .project p base => mkObj [("project", mkObj [("path", toJson p), ("of", sourceJson base)])]
 
 instance : ToJson TypeSource := ⟨sourceJson⟩
 
 private partial def parseSource (j : Json) : Except String TypeSource := do
-  unless (["term", "var", "ctor", "field", "list", "item"].filter fun k => (j.getObjVal? k).isOk).length == 1 do
+  unless (["term", "var", "ctor", "field", "list", "item", "project"].filter fun k => (j.getObjVal? k).isOk).length == 1 do
     throw "Expected one term source"
   if let .ok t := j.getObjVal? "term" then return .literal (← fromJson? t)
   if let .ok v := j.getObjVal? "var" then return .input (← fromJson? v)
+  if let .ok p := j.getObjVal? "project" then
+    return .project (← p.getObjValAs? TermPath "path") (← parseSource (← p.getObjVal? "of"))
   if let .ok xs := j.getObjVal? "list" then
     return .make .list (← (← fromJson? (α := List Json) xs).mapM parseSource)
   if let .ok f := j.getObjVal? "item" then

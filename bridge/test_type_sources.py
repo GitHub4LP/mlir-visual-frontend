@@ -51,6 +51,26 @@ class TestTypeSources(unittest.TestCase):
             body = chain("packet", schema(sat("o", domain)))
             self.assertEqual(self.kernel.derive(body)["resultTypeSources"], [expected])
 
+    def test_project_through_alternatives_after_publication(self):
+        tag = term_int(3)
+        first = tc_param("trial", "Left", [tc_var("o"), tc_eq_const(tag)])
+        second = tc_param("trial", "Right", [tc_eq_const(tag), tc_var("o")])
+        for choices in ([first, second], [second, first]):
+            g = chain("view", schema(sat("i", tc_any_of(choices))))
+            outer = chain("again", self.kernel.derive(g)["schema"])
+            public = self.kernel.derive(outer)
+            self.assertIn("project", public["resultTypeSources"][0])
+            for key, fields in (("Left", [term_int(9), tag]), ("Right", [tag, term_int(9)])):
+                types = {"%v0": term_ctor("trial", key, fields)}
+                r = self.kernel.inline(outer, [(g, [])], None, types)
+                self.assertEqual(dict(r["valueTypes"])["%v1"], term_int(9))
+
+        overlap = tc_param("trial", "Left", [tc_any(), tc_var("o")])
+        missing = tc_param("trial", "Right", [tc_eq_const(tag), tc_any()])
+        for branch in (overlap, missing):
+            g = chain("open", schema(sat("i", tc_any_of([first, branch]))))
+            self.assertEqual(self.kernel.derive(g)["resultTypeSources"], [None])
+
     def test_nested_construction_and_extraction(self):
         tag = term_int(32)
         pack = schema(sat("o", box(tc_var("i"))))

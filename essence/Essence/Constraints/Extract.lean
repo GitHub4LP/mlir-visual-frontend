@@ -1,71 +1,110 @@
 module
 
-public import Essence.Constraints.Fixed
+public import Essence.Constraints.Branches
 import all Essence.Term
 
-/-! Read the same constructor constraints in the opposite direction. -/
+/-! Recover bound variables by projecting a supplied term. -/
 
-@[expose] public section
+public section
+namespace Essence.TermPath
+
+mutual
+def paths : TermConstraint → Bindings
+  | .var v inner => (v, .here) :: paths inner
+  | .product k ps => fields k 0 ps
+  | .allOf cs => together cs
+  | .anyOf cs => alternatives cs
+  | _ => []
+
+def fields (k : TermHead) (i : Nat) : List TermConstraint → Bindings
+  | [] => []
+  | c :: cs => (paths c).map (fun (v, p) => (v, .field k i p)) ++ fields k (i+1) cs
+
+def together : List TermConstraint → Bindings
+  | [] => []
+  | c :: cs => paths c ++ together cs
+
+def alternatives : List TermConstraint → Bindings
+  | [] => []
+  | [c] => paths c
+  | c :: d :: cs => merge c (.anyOf (d :: cs)) (paths c) (alternatives (d :: cs))
+end
+
+variable {ρ : Env}
+
+theorem correct_append {t xs ys} :
+    Correct ρ t (xs ++ ys) ↔ Correct ρ t xs ∧ Correct ρ t ys := by
+  simp only [Correct, List.mem_append, or_imp, forall_and]
+
+mutual
+theorem paths_sound : ∀ c t, satTermC ρ t c → Correct ρ t (paths c)
+  | .var v inner, t, h => by
+    rw [satTermC] at h
+    intro w p hw
+    rcases List.mem_cons.mp hw with same | old
+    · cases same
+      simp [read, h.1]
+    · exact paths_sound inner t h.2 _ _ old
+  | .product k ps, _, h => by
+    obtain ⟨ts, rfl, sat⟩ := (satTermC_product ..).mp h
+    exact fields_sound ps ts k [] sat
+  | .allOf cs, t, h => by
+    rw [satTermC] at h
+    exact together_sound cs t h
+  | .anyOf cs, t, h => by
+    rw [satTermC] at h
+    exact alternatives_sound cs t h
+  | .any, _, _ | .base .., _, _ | .eqConst .., _, _ | .test .., _, _
+  | .listOf .., _, _ | .intVal .., _, _ => by simp [paths, Correct]
+
+theorem fields_sound : ∀ cs ts (k : TermHead) (pre : List Term),
+    satTermCParams ρ ts cs → Correct ρ (k.pack (pre ++ ts)) (fields k pre.length cs)
+  | [], _, _, _, _ => by simp [fields, Correct]
+  | _ :: _, [], _, _, h => by simp [satTermCParams] at h
+  | c :: cs, t :: ts, k, pre, h => by
+    rw [satTermCParams] at h
+    rw [fields, correct_append]
+    refine ⟨?_, by simpa using fields_sound cs ts k (pre ++ [t]) h.2⟩
+    intro v p mem
+    obtain ⟨⟨w, q⟩, hit, eq⟩ := List.mem_map.mp mem
+    cases eq
+    simpa [read] using paths_sound c t h.1 v q hit
+
+theorem together_sound : ∀ cs t, satTermCAll ρ t cs → Correct ρ t (together cs)
+  | [], _, _ => by simp [together, Correct]
+  | c :: cs, t, h => by
+    rw [satTermCAll] at h
+    exact correct_append.mpr ⟨paths_sound c t h.1, together_sound cs t h.2⟩
+
+theorem alternatives_sound : ∀ cs t, satTermCAny ρ t cs → Correct ρ t (alternatives cs)
+  | [], _, h => by simp [satTermCAny] at h
+  | [c], t, h => by
+    simp [satTermCAny] at h
+    exact paths_sound c t h
+  | c :: d :: cs, t, h => by
+    rw [satTermCAny] at h
+    rw [alternatives]
+    apply merge_sound
+    exact h.imp (fun h => ⟨h, paths_sound c t h⟩)
+      (fun h => ⟨by rw [satTermC]; exact h, alternatives_sound (d :: cs) t h⟩)
+end
+
+#print axioms paths_sound
+
+end Essence.TermPath
 
 namespace Essence.TypeSource
 
-mutual
-def extract (base : TypeSource) : TermConstraint → Table
-  | .var v inner => (v, base) :: extract base inner
-  | .product k ps => extractParams base k 0 ps
-  | .allOf cs => extractAll base cs
-  | _ => []
+def extract (base : TypeSource) (c : TermConstraint) : Table :=
+  (TermPath.paths c).map (fun (v, p) => (v, base.through p))
 
-def extractParams (base : TypeSource) (k : TermHead) (i : Nat) : List TermConstraint → Table
-  | [] => []
-  | c :: cs => extract (.field k i base) c ++ extractParams base k (i+1) cs
-
-def extractAll (base : TypeSource) : List TermConstraint → Table
-  | [] => []
-  | c :: cs => extract base c ++ extractAll base cs
-end
-
-variable {ρ : Env} {read : Inputs}
-
-mutual
-theorem extract_sound : ∀ (c : TermConstraint) (t : Term) (base : TypeSource),
-    satTermC ρ t c → base.eval read = some t → Valid ρ read (extract base c)
-  | .var v inner, t, base, h, eq => by
-    rw [satTermC] at h
-    intro w src hw
-    rcases List.mem_cons.mp hw with same | mem
-    · cases same
-      exact eq.trans (congrArg some h.1.symm)
-    · exact extract_sound inner t base h.2 eq w src mem
-  | .product k ps, t, base, h, eq => by
-    obtain ⟨_, rfl, sat⟩ := (satTermC_product ..).mp h
-    exact extractParams_sound ps _ base k [] sat eq
-  | .allOf cs, t, base, h, eq => by
-    rw [satTermC] at h
-    exact extractAll_sound cs t base h eq
-  | .any, _, _, _, _ | .base .., _, _, _, _ | .eqConst .., _, _, _, _
-  | .test .., _, _, _, _ | .listOf .., _, _, _, _ | .intVal .., _, _, _, _
-  | .anyOf .., _, _, _, _ => by simp [extract, Valid]
-
-theorem extractParams_sound : ∀ cs ts (base : TypeSource) (k : TermHead) (pre : List Term),
-    satTermCParams ρ ts cs → base.eval read = some (k.pack (pre ++ ts)) →
-    Valid ρ read (extractParams base k pre.length cs)
-  | [], _, _, _, _, _, _ => by simp [extractParams, Valid]
-  | _ :: _, [], _, _, _, h, _ => by simp [satTermCParams] at h
-  | c :: cs, t :: ts, base, k, pre, h, eq => by
-    rw [satTermCParams] at h
-    rw [extractParams, valid_append]
-    refine ⟨extract_sound c t _ h.1 ?_, ?_⟩
-    · simp [eval, eq]
-    · simpa using extractParams_sound cs ts base k (pre ++ [t]) h.2 (by simpa using eq)
-
-theorem extractAll_sound : ∀ cs t (base : TypeSource),
-    satTermCAll ρ t cs → base.eval read = some t → Valid ρ read (extractAll base cs)
-  | [], _, _, _, _ => by simp [extractAll, Valid]
-  | c :: cs, t, base, h, eq => by
-    rw [satTermCAll] at h
-    exact valid_append.mpr ⟨extract_sound c t base h.1 eq, extractAll_sound cs t base h.2 eq⟩
-end
+theorem extract_sound {ρ : Env} {read : Inputs} (c t base)
+    (sat : satTermC ρ t c) (eq : eval read base = some t) : Valid ρ read (extract base c) := by
+  intro v src mem
+  obtain ⟨⟨w, p⟩, hit, same⟩ := List.mem_map.mp mem
+  cases same
+  rw [through_eval, eq, Option.bind_some]
+  exact TermPath.paths_sound c t sat v p hit
 
 #print axioms extract_sound
 

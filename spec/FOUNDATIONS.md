@@ -95,6 +95,8 @@ X ≠ [] ∧ Each(Like(P),X) ∧ z = C(s,E(z)) ∧ ok(s,E(z)) ∧ ∀ x ∈ X, E
 
 Substitute the field equation forward and choose `t = E(z)` backward. The first input now determines the field. With `s` fixed it determines `z` on admitted inputs. A second use with `z` in its input group must then share the same field. This derives a new joint signature and an inference rule from the wiring. [`ConstantLike`][traits] also promises folding. Such a promise needs a supplied law or a proof.
 
+For `Left(t,k) | Right(k,t)`, no fixed field path recovers `t`. A [guard](../essence/Essence/Constraints/Guard.lean) forgets private reads and retains a necessary condition on the observed term. [Combine projections](../essence/Essence/Constraints/Branches.lean) when they coincide or when one guard excludes the other branch. Keep the original conditions for formation.
+
 ### Relating roles across boundaries
 
 Let two selectors return ordered positions `A,B`. A correspondence is an index family `J` with maps `l : J → A` and `r : J → B`. For a declared relation `R`, impose `∀ j, R(readA(l j), readB(r j))`. A zip first requires equal lengths. A correspondence alone implies neither coverage nor equality. Check totality, order and uniqueness where required.
