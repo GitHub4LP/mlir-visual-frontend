@@ -1023,11 +1023,12 @@ decreasing_by
 def freshPrefix (cur : CompositeDef) (base : String) (preferBase : Bool := false) : String :=
   let names := (compositeInlinedFormula cur).support.append cur.extVars
   let used := occupiedNames cur.body ++ cur.boundary.operands.flatMap Prod.snd ++
-    names.tVars ++ names.iVars ++ names.rVars
+    (names.tVars ++ names.iVars ++ names.rVars).map VarId.spelling
   let taken (tag : String) :=
     let localName := tag ++ "_"
     let value := "%" ++ localName
-    used.any fun n => n.startsWith localName || n.startsWith value || n.startsWith (valTVar value)
+    used.any fun n => n.startsWith localName ||
+      n.startsWith value || n.startsWith (valTVar value).spelling
   let rec go : Nat → String
     | 0 => base
     | i + 1 =>

@@ -387,7 +387,7 @@ theorem bypass {n : IRNode} (ok : ctx.canBypass n σ = true)
   have wf : ctx.WellPlaced [n] [] σ := by
     refine ⟨?_, by rw [checkNodesSegments_L3_deep], by simp [checkNodesPlacement_deep],
       by rw [checkNodesTermChildren_L4], by rw [checkNodesSymbols_L5_deep],
-      by simp [FreshDefinitions, nodesAllDefined, List.Disjoint], wire, ?_,
+      by simp [FreshDefinitions, FreshIn, nodesAllDefined, List.Disjoint], wire, ?_,
       cfg, middle⟩
     · cases ctx.host.body.kind <;> simp [substValsNodes, checkNodesDominanceL1, checkNodesChildrenL1]
     · cases hk : ctx.host.body.kind with

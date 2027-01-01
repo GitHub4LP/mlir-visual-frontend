@@ -1173,7 +1173,7 @@ private def transferTypes (c : CompositeDef) (groups : ValueTransfers) : List (V
 
 private def conversionInstanceVerdict (c : CompositeDef) (types : List (ValueId × Term)) : Verdict :=
   if types.isEmpty then .accept else
-    (canonicalize c.extVars (c.instanceFormula types)).modelVerdict
+    (canonicalize c.retainedVars (c.instanceFormula types)).modelVerdict
 
 /-- **Pure Lean 4 Executable Dialect & Type Conversion Driver (`runDialectConversion`)**:
     1. Pre-certifies all `GraphMorphism` patterns via `checkGraphMorphism`;
@@ -1201,7 +1201,7 @@ def runDialectConversion (host : CompositeDef) (targetSpec : ConversionTargetSpe
     let initDom  := initPair.2
     { status := .blocked,
       pathVerdict := .reject,
-      constraintVerdict := (canonicalize host.extVars (compositeInlinedFormula host)).modelVerdict,
+      constraintVerdict := (canonicalize host.retainedVars (compositeInlinedFormula host)).modelVerdict,
       contractVerdict := .reject,
       legalityVerdict := targetSpec.regionLegalityVerdict initDom host.body,
       coConversion := checkCoConversionObligations host initDom,
@@ -1229,7 +1229,7 @@ def runDialectConversion (host : CompositeDef) (targetSpec : ConversionTargetSpe
     let rem   := collectIllegalOpsRegion finalTgt finalHost.body
     let instanceCheck := conversionInstanceVerdict finalHost evidence
     let constraints := Verdict.and
-      (canonicalize finalHost.extVars (compositeInlinedFormula finalHost)).modelVerdict instanceCheck
+      (canonicalize finalHost.retainedVars (compositeInlinedFormula finalHost)).modelVerdict instanceCheck
     let signature := signatureVerdict targetSpec host finalHost convRes.2.2.2.2 cancelRes.2.2.1
     let contract := Verdict.all
       [finalWF.verdict, constraints, finalVerd, finalCoConv.verdict, signature.getD .accept]

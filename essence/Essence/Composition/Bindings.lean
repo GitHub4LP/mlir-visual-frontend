@@ -62,4 +62,25 @@ theorem join_iff {a b : ExtVars} {ρ σ : Env} :
 
 end Env
 
+/-- Once the last client of an internal observation has been discharged,
+    equality of the joint observations descends to the public boundary. -/
+theorem Formula.ExtEquiv.hide {pub hidden : ExtVars} {f g : Formula}
+    (h : Formula.ExtEquiv (pub.append hidden) f g) : Formula.ExtEquiv pub f g := by
+  have move {ρ σ τ : Env} (a : Env.agreeOnExt pub ρ σ)
+      (b : Env.agreeOnExt (pub.append hidden) σ τ) : Env.agreeOnExt pub ρ τ :=
+    ExtVars.read_eq.mp ((ExtVars.read_eq.mpr a).trans
+      (ExtVars.read_eq.mpr (Env.agreeOnExt_append.mp b).1))
+  have accept {x y : Formula} (e : Formula.ExtEquiv (pub.append hidden) x y) (o ρ) :
+      x.ExistsAccepts pub o ρ → y.ExistsAccepts pub o ρ := by
+    rintro ⟨σ, a, ok⟩
+    obtain ⟨τ, b, ht⟩ := (e.1 o σ).mp ⟨σ, Env.agreeOnExt_refl .., ok⟩
+    exact ⟨τ, move a b, ht⟩
+  have reject {x y : Formula} (e : Formula.ExtEquiv (pub.append hidden) x y) (o ρ) :
+      x.AllReject pub o ρ → y.AllReject pub o ρ := by
+    intro fail σ a
+    exact (e.2 o σ).mp (fun τ b => fail τ (move a b)) σ (Env.agreeOnExt_refl ..)
+  exact ⟨fun o ρ => ⟨accept h o ρ, accept h.symm o ρ⟩, fun o ρ => ⟨reject h o ρ, reject h.symm o ρ⟩⟩
+
+#print axioms Formula.ExtEquiv.hide
+
 end Essence

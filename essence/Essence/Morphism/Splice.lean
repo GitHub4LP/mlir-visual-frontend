@@ -11,7 +11,6 @@ variable {n : IRNode} {d : CompositeDef} {ns : List IRNode} {m τ : SSAMap} {p :
 structure FlatBlock (d : CompositeDef) (ns : List IRNode) (kept : List IRNode := ns) : Prop where
   block : ∃ id args, d.body.blocks = [⟨id, args, ns⟩]
   flat : ∀ n ∈ ns, Leaf n
-  separate : ∀ n ∈ kept, ∀ x y, nsVar n.id x ≠ valTVar y
   ports : Ports (d.boundary.operands ++ d.boundary.results) ((nodesFormula kept).append d.delegation.formula)
   generic : d.boundary.inputTypes = []
   regions : d.boundary.regions = []
@@ -102,7 +101,7 @@ def Hidden (τ : SSAMap) (f : Formula) (e : ExtVars) : Prop :=
 private theorem Hidden.restore {f e} (h : Hidden τ f e) (plan : Plan n d m τ) (ρ : Env) :
     ∃ γ, satCore γ (SSA.equalities τ) ∧ Env.agreeOnExt f.support ρ γ ∧ Env.agreeOnExt e ρ γ := by
   obtain ⟨t, ht, keep⟩ := extendValues valTVar (fun v => ρ.tVal (valTVar (redirected τ v))) ρ.tVal
-    (fun x y eq => by simp only [valTVar, String.append_right_inj] at eq; rw [eq])
+    (fun x y eq => by simp only [valTVar, VarId.value.injEq] at eq; rw [eq])
   have same (v) (hv : v ∈ f.support.tVars ++ e.tVars) : ρ.tVal v = t v := by
     by_cases ex : ∃ x, valTVar x = v
     · obtain ⟨x, rfl⟩ := ex
@@ -219,13 +218,13 @@ private theorem Splice.witnesses (s : Splice ctx n d k m τ p ns xs dst r base) 
       ⟨(Holds.congr (maps.formula flat o)).mpr body, routed⟩⟩
   · rintro ⟨γ, ext, out⟩
     obtain ⟨σ, eq, same, he⟩ := s.hidden.restore s.plan γ
-    obtain ⟨ψ, maps⟩ := pull m p σ s.block.separate
+    obtain ⟨ψ, maps⟩ := pull m p σ ns
     obtain ⟨nodes, routed⟩ := (s.split eq).mp
       ((Holds.congr (Formula.congr_support _ o same)).mp out)
     have body := (Holds.congr (maps.formula flat o)).mp nodes
     obtain ⟨η, fixed, ssa, fits, fieldEq, targets⟩ := relay.bind s.block.ports maps
     obtain ⟨δ, hf, hd, vals, t, i, r⟩ := s.call.insert
-      (fun _ _ e => (String.append_right_inj _).mp e) σ η
+      (nsVar_injective _) (nsVar_ne_val _) σ η
     have names : δ.under n.id = η := by
       simp only [Env.under, Function.comp_def, t, i, r]
     have b := s.plan.bound (p := p) eq names vals (fun x => (maps.values x).trans (ssa x).symm)

@@ -21,7 +21,7 @@ theorem Leaf.binding (h : Leaf n) :
       (fun acc (s, vs) => acc ++ bindPortSlot n.id s vs) []) ++
       ((n.schema.results.zip n.resultVals).foldl
       (fun acc (s, vs) => acc ++ bindPortSlot n.id s vs) []) ++ bindNodeProps n,
-       n.propertyBindings.opaques.map (OpaquePred.prefixVars n.id)⟩ := by
+       n.propertyBindings.opaques.map (OpaquePred.mapVars (nsVar n.id))⟩ := by
   simp [IRNode.attachment, IRNode.bindingFormula, bindNodeSymUses, pendingBindings,
     bindNodeRegionBranches, bindNodeSuccessors, fixedRegions, fixedSuccessors, IRNode.regionEqualities,
     h.regions, h.successors, h.regionSlots, h.successorSlots, h.flow, h.uses,
@@ -109,7 +109,8 @@ private theorem flow (flat : FlatNode n) (priv : ρ.under (p ++ "_" ++ n.id) = �
       simp [fixedRegions, rename, flat.regions, remapRegionsHygienic]
     simp only [pendingBindings, eq, reg, show (rename m p n).schema = n.schema from rfl,
       show (rename m p n).id = p ++ "_" ++ n.id from rfl]
-    rw [evalOpaques_prefix, evalOpaques_prefix, priv]
+    change ρ.pull (nsVar (p ++ "_" ++ n.id)) = η.pull (nsVar n.id) at priv
+    rw [evalOpaques_mapVars, evalOpaques_mapVars, priv]
     rfl
 
 theorem Renaming.flat_formula (h : Renaming m p ns ρ η) (flat : ∀ n ∈ ns, FlatNode n) (o : ExtOracle) :
@@ -173,10 +174,9 @@ structure Apart (key : VarId → VarId) (f : Formula) (e : ExtVars) : Prop where
   terms (x) : key x ∉ f.support.tVars ++ e.tVars
   ints (x) : key x ∉ f.support.iVars ++ e.iVars
   ranges (x) : key x ∉ f.support.rVars ++ e.rVars
-  values (x y) : key x ≠ valTVar y
 
 theorem Apart.insert {key : VarId → VarId} {f : Formula} {e : ExtVars} (h : Apart key f e)
-    (inj : Function.Injective key) (ρ η : Env) :
+    (inj : Function.Injective key) (disjoint : ∀ x y, key x ≠ valTVar y) (ρ η : Env) :
     ∃ δ : Env, Env.agreeOnExt f.support ρ δ ∧ Env.agreeOnExt e ρ δ ∧
       (∀ x, δ.tVal (valTVar x) = ρ.tVal (valTVar x)) ∧
       (∀ x, δ.tVal (key x) = η.tVal x) ∧ (∀ x, δ.iVal (key x) = η.iVal x) ∧
@@ -184,7 +184,7 @@ theorem Apart.insert {key : VarId → VarId} {f : Formula} {e : ExtVars} (h : Ap
   obtain ⟨t, ht, kt⟩ := extendValues key η.tVal ρ.tVal (fun _ _ eq => congrArg _ (inj eq))
   obtain ⟨i, hi, ki⟩ := extendValues key η.iVal ρ.iVal (fun _ _ eq => congrArg _ (inj eq))
   obtain ⟨r, hr, kr⟩ := extendValues key η.rVal ρ.rVal (fun _ _ eq => congrArg _ (inj eq))
-  refine ⟨⟨t, i, r⟩, ?_, ?_, fun x => kt _ (fun y => h.values y x), ht, hi, hr⟩
+  refine ⟨⟨t, i, r⟩, ?_, ?_, fun x => kt _ (fun y => disjoint y x), ht, hi, hr⟩
   · exact ⟨fun v hv => (kt v (fun x eq => h.terms x (eq ▸ List.mem_append_left _ hv))).symm,
       fun v hv => (ki v (fun x eq => h.ints x (eq ▸ List.mem_append_left _ hv))).symm,
       fun v hv => (kr v (fun x eq => h.ranges x (eq ▸ List.mem_append_left _ hv))).symm⟩
@@ -192,7 +192,22 @@ theorem Apart.insert {key : VarId → VarId} {f : Formula} {e : ExtVars} (h : Ap
       fun v hv => (ki v (fun x eq => h.ints x (eq ▸ List.mem_append_right _ hv))).symm,
       fun v hv => (kr v (fun x eq => h.ranges x (eq ▸ List.mem_append_right _ hv))).symm⟩
 
-def privateName (p : String) (x : VarId) := p ++ "_" ++ x
+/-- Physical expansion renames the owner of each occurrence. Reserve the
+    bare prefix for the other bindings in the local witness. -/
+def privateName (p : String) : VarId → VarId
+  | .occurrence a v => .occurrence (p ++ "_" ++ a) v
+  | v => .occurrence p v
+
+theorem privateName_injective (p : String) : Function.Injective (privateName p) := by
+  have ne (a : String) : p ++ "_" ++ a ≠ p := by
+    intro eq
+    have := congrArg String.length eq
+    simp only [String.length_append, show "_".length = 1 by decide] at this
+    omega
+  intro x y
+  cases x <;> cases y <;> simp [privateName, ne, Ne.symm (ne _)]
+
+#print axioms privateName_injective
 
 /-- Private values cannot capture a bound value or a variable of the caller. -/
 structure Fresh (m : SSAMap) (p : String) (f : Formula) (e : ExtVars) : Prop where
@@ -205,7 +220,7 @@ theorem Fresh.push {f e} (fresh : Fresh m p f e)
     (ns : List IRNode) : ∃ δ, Renaming m p ns δ η ∧ Env.agreeOnExt f.support ρ δ ∧ Env.agreeOnExt e ρ δ := by
   have same (x y : ValueId) (eq : valTVar (mapHygienicVal m p x) = valTVar (mapHygienicVal m p y)) :
       η.tVal (valTVar x) = η.tVal (valTVar y) := by
-    simp only [valTVar, String.append_right_inj] at eq
+    simp only [valTVar, VarId.value.injEq] at eq
     cases hx : m.lookup x <;> cases hy : m.lookup y
     · rw [(mapHygienicVal_private p hx hy).mp eq]
     · exact False.elim (fresh.bound x y hx (by rw [eq]; simp [mapHygienicVal, hy]))
@@ -223,14 +238,13 @@ theorem Fresh.push {f e} (fresh : Fresh m p f e)
       | some w => simp [mapHygienicVal, hx, types _ _ hx]
     · exact (keep _ (not_exists.mp ex)).symm
   obtain ⟨δ, hf, he, vals, terms, ints, ranges⟩ := fresh.nodes.insert
-    (fun _ _ eq => (String.append_right_inj _).mp eq) { ρ with tVal := t } η
+    (privateName_injective p) (by intro x y; cases x <;> simp [privateName, valTVar]) { ρ with tVal := t } η
   refine ⟨δ, ⟨fun x => (vals _).trans (ht x), fun a _ => ?_⟩,
     agree (b := { ρ with tVal := t })
       ⟨fun v hv => stable v (List.mem_append_left _ hv), fun _ _ => rfl, fun _ _ => rfl⟩ hf,
     agree (b := { ρ with tVal := t })
       ⟨fun v hv => stable v (List.mem_append_right _ hv), fun _ _ => rfl, fun _ _ => rfl⟩ he⟩
-  have name (v) : nsVar (p ++ "_" ++ a.id) v = privateName p (nsVar a.id v) := by
-    simp [nsVar, privateName, String.append_assoc]
+  have name (v) : nsVar (p ++ "_" ++ a.id) v = privateName p (nsVar a.id v) := rfl
   simp only [Env.under, Function.comp_def, name, terms, ints, ranges]
 
 theorem Realizes.push {n d σ τ f e} (h : Realizes n d ρ η σ m τ) (fresh : Fresh m p f e)
@@ -240,13 +254,12 @@ theorem Realizes.push {n d σ τ f e} (h : Realizes n d ρ η σ m τ) (fresh : 
 /-- Reconstruct the private assignment even when several inputs use the same
     caller value. Only the inverse on the private node namespace is needed. -/
 theorem pull (m : SSAMap) (p : String) (ρ : Env)
-    (sep : ∀ n ∈ ns, ∀ x y, nsVar n.id x ≠ valTVar y) : ∃ η, Renaming m p ns ρ η := by
+    (ns : List IRNode) : ∃ η, Renaming m p ns ρ η := by
   obtain ⟨t, ht, keep⟩ := extendValues valTVar (fun x => ρ.tVal (valTVar (mapHygienicVal m p x)))
-    (ρ.tVal ∘ privateName p) (fun x y eq => by simp only [valTVar, String.append_right_inj] at eq; rw [eq])
-  refine ⟨⟨t, ρ.iVal ∘ privateName p, ρ.rVal ∘ privateName p⟩, fun x => (ht x).symm, fun a ha => ?_⟩
-  have name (v) : nsVar (p ++ "_" ++ a.id) v = privateName p (nsVar a.id v) := by
-    simp [nsVar, privateName, String.append_assoc]
-  have eq (x) := keep (nsVar a.id x) (fun y => (sep a ha x y).symm)
+    (ρ.tVal ∘ privateName p) (fun x y eq => by simp only [valTVar, VarId.value.injEq] at eq; rw [eq])
+  refine ⟨⟨t, ρ.iVal ∘ privateName p, ρ.rVal ∘ privateName p⟩, fun x => (ht x).symm, fun a _ => ?_⟩
+  have name (v) : nsVar (p ++ "_" ++ a.id) v = privateName p (nsVar a.id v) := rfl
+  have eq (x) := keep (nsVar a.id x) (fun y => (nsVar_ne_val a.id x y).symm)
   simp only [Function.comp_def] at eq
   simp only [Env.under, Function.comp_def, name, eq]
 

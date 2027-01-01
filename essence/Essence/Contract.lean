@@ -45,8 +45,7 @@ theorem Entails.trans {a b c : BoundaryContract} (hab : a.Entails b) (hbc : b.En
 /-- Match by first occurrence, boundary first. Temporary names keep swaps
     simultaneous, even when a target has two names for the same group. -/
 private def alignNames (mk : VarId → VarId → Binding) (pairs : List (VarId × VarId)) : List Binding :=
-  let len := pairs.foldl (fun n p => max n (max p.1.length p.2.length)) 0
-  let tmp := String.ofList (List.replicate (len + 1) '_')
+  let tmp := VarId.freshPrefix (pairs.flatMap fun (x, y) => [x, y])
   let steps := (pairs.filter fun (x, y) => x != y).zipIdx.map fun ((x, y), i) =>
     let v := tmp ++ toString i
     (mk x v, mk v y)

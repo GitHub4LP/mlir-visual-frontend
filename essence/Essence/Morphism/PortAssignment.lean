@@ -111,7 +111,7 @@ theorem Leaf.attach {k} (leaf : Leaf n) (free : propertyPins n = .empty)
   change n.propertyBindings = .empty at free
   rw [leaf.binding, bindNodeProps, free]
   refine ⟨?_, ?_⟩
-  · simp only [ops, res, Formula.empty, Formula.prefixVars, List.map_nil, List.append_nil,
+  · simp only [ops, res, Formula.empty, Formula.prefixVars, Formula.mapVars, List.map_nil, List.append_nil,
       satCore_append, satCore_foldBindings]
     exact ⟨⟨by simp [satCore], site names bound.2.1 fits.1⟩, by simp [satCore], site names bound.2.2 fits.2⟩
   · rfl

@@ -38,7 +38,7 @@ private theorem nodes (ns : List IRNode) (path : List String) :
   | cons n ns =>
     have := n.sizeOf_regions_lt
     rw [nodesFormula, joined, joined, joined, regions, nodes, List.any_cons]
-    simp only [pending, IRNode.hasPendingChecks, Formula.prefixVars, List.isEmpty_map,
+    simp only [pending, IRNode.hasPendingChecks, Formula.prefixVars, Formula.mapVars, List.isEmpty_map,
       IRNode.bindingFormula]
 termination_by sizeOf ns
 
@@ -58,7 +58,7 @@ end Formation
 theorem CompositeDef.formula_pending (c : CompositeDef) (k : Nat) :
     (!(deriveComposite c k).schema.formula.opaques.isEmpty) =
       (regionHasOpaques c.body || !c.delegation.formula.opaques.isEmpty) := by
-  have eq := canonicalize_providers c.extVars (compositeInlinedFormula c) k
+  have eq := canonicalize_providers c.retainedVars (compositeInlinedFormula c) k
   change (deriveComposite c k).schema.formula.providers = _ at eq
   rw [← Formula.providers_empty, eq, Formula.providers_empty, compositeInlinedFormula,
     Formation.joined, Formation.region]

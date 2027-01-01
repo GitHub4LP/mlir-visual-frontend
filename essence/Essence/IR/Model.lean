@@ -141,7 +141,8 @@ inductive Visibility where
   deriving DecidableEq, Repr
 
 structure SymbolUseSpec where
-  propVar     : VarId
+  /-- Property key used to resolve a reference on the actual node. -/
+  propVar     : String
   symName?    : Option (List String) := none
   sigVar?     : Option VarId := none
   expectedOp? : Option OpName := none

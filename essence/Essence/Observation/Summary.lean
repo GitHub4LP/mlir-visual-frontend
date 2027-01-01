@@ -1,6 +1,6 @@
 import Essence.Observation.Completion
 import Essence.Constraints.Ports
-import Essence.Unify.Publication
+import Essence.Unify.Declaration
 
 /-! Pair the ordinary derived schema with reusable observations of a dataflow graph. -/
 
@@ -73,7 +73,7 @@ def attach (resolve : Resolver L) (c : CompositeDef) (d : DerivedComposite) :
   let result ← Wiring.bind resolve (parameters c) block.nodes ins.flatten outs.flatten
   -- Canonicalization can redirect a singleton read to an equal variable.
   -- Expose the same scalar/range laws as any declaration at the public boundary.
-  return ⟨d.publicSchema, ins.map List.length, outs.map List.length,
+  return ⟨d.declaration, ins.map List.length, outs.map List.length,
     cast (by rw [List.length_flatten, List.length_flatten]) result⟩
 
 /-- Derive once. A missing observation cannot erase the static contract. -/
@@ -98,7 +98,7 @@ theorem instantiate_preserves {s : Summary L} {node : IRNode} {actual}
     observation for each result position in the source graph. -/
 theorem derive_sound {resolve : Resolver L} {c : CompositeDef} {rounds : Nat} {s : Summary L}
     (ok : derive resolve c rounds = some s) :
-    s.schema = (deriveComposite c rounds).publicSchema ∧
+    s.schema = (deriveComposite c rounds).declaration ∧
     ((diagnoseCompositeWF c).wellFormed ∧ (deriveComposite c rounds).unsat = false) ∧
     ∃ block terms, c.body.blocks = [block] ∧
       Wiring.bind resolve (parameters c) block.nodes (c.boundary.operands.map Prod.snd).flatten
@@ -120,11 +120,12 @@ theorem derive_sound {resolve : Resolver L} {c : CompositeDef} {rounds : Nat} {s
 /-- The same public entry recovers constraints and formation at any site. -/
 theorem recover {resolve : Resolver L} {c : CompositeDef} {rounds : Nat} {s : Summary L}
     (ok : derive resolve c rounds = some s) :
-    Formula.ExtEquiv c.extVars (compositeInlinedFormula c) s.schema.formula ∧
+    Formula.ExtEquiv c.retainedVars (compositeInlinedFormula c)
+      (s.schema.formula.mapVars (deriveComposite c rounds).restore) ∧
     ∀ e, s.schema.formationAt e = (diagnoseDefinitionWF c true e).verdict := by
   obtain ⟨decl, ⟨wf, _⟩, _⟩ := derive_sound ok
   rw [decl]
-  refine ⟨derive_public_formula c rounds wf, fun e => ?_⟩
+  refine ⟨derive_declaration c rounds wf, fun e => ?_⟩
   have intrinsic : (diagnoseDefinitionWF c).wellFormed = true := by
     have admissible : (diagnoseCompositeWF c).verdict ≠ .reject := by
       intro bad
@@ -133,7 +134,7 @@ theorem recover {resolve : Resolver L} {c : CompositeDef} {rounds : Nat} {s : Su
     unfold diagnoseCompositeWF at admissible
     rw [derive_formation c rounds] at admissible
     split at admissible <;> first | assumption | contradiction
-  rw [derive_formation c rounds e, ite_eq_left intrinsic]
+  rw [DerivedComposite.declaration, OpSchema.bindLocals_formation, derive_formation c rounds e, ite_eq_left intrinsic]
   rfl
 
 #print axioms recover

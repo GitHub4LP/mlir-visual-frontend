@@ -683,9 +683,9 @@ end
 def mkCastNode (castSchema : OpSchema) (nid : NodeId)
     (inVals outVals : List ValueId)
     (inDoms outDoms : List TermConstraint := []) : IRNode :=
-  let inRVar := (castSchema.operands.head?.map (·.rangeVar)).getD "inputs"
-  let outRVar := (castSchema.results.head?.map (·.rangeVar)).getD "outputs"
-  let mkDomCs (rVar pfx : String) (doms : List TermConstraint) : List Constraint :=
+  let inRVar := (castSchema.operands.head?.map (·.rangeVar)).getD (.named "inputs")
+  let outRVar := (castSchema.results.head?.map (·.rangeVar)).getD (.named "outputs")
+  let mkDomCs (rVar : VarId) (pfx : String) (doms : List TermConstraint) : List Constraint :=
     (doms.zipIdx).foldl (fun acc (d, i) =>
       let sd := sanitizeCastDomain d
       if sd == .any then acc

@@ -19,7 +19,7 @@ theorem Valid.renamed (h : r.Valid d ns e) (maps : Renaming m p ns γ ψ) :
   obtain ⟨a, ha, _, _, v, _, eq⟩ := h.owner (u,w) hw
   change w = _ at eq
   subst w
-  simpa only [Env.under, Function.comp_apply, privateName, nsVar, String.append_assoc] using
+  simpa only [Env.under, Function.comp_apply, privateName, nsVar] using
     congrArg (fun ρ => ρ.tVal v) (maps.locals a ha)
 
 theorem Valid.route (h : r.Valid d ns e) (b : n.BoundTo d δ η) (links : satCore η r.equations)

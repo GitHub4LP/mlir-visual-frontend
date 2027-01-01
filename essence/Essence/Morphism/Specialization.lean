@@ -66,7 +66,7 @@ private theorem Specialization.pins (s : Specialization ctx call bare d out k) :
   rw [s.original.binding, s.specialized.binding]
   have empty : bare.propertyBindings = .empty := s.unpinned
   simp only [bindNodeProps, propertyPins, s.name, s.operands, s.results, s.ins, s.outs, empty,
-    Formula.append, Formula.empty, Formula.prefixVars, List.map_nil, List.append_nil, List.nil_append]
+    Formula.append, Formula.empty, Formula.prefixVars, Formula.mapVars, List.map_nil, List.append_nil, List.nil_append]
 
 private theorem splitUse (ctx : BlockContext) (n : IRNode) (e : ExtVars) :
     (compositeInlinedFormula (ctx.plug [n])).ExtEquiv e
@@ -84,7 +84,7 @@ private theorem reframe (f g h r : Formula) (p : String) (e : ExtVars) :
     ((f.prefixVars p).append ((g.append (h.prefixVars p)).append r)).ExtEquiv e
       (((f.append h).prefixVars p).append (g.append r)) := by
   have dist : (f.append h).prefixVars p = (f.prefixVars p).append (h.prefixVars p) := by
-    simp [Formula.prefixVars, Formula.append]
+    simp [Formula.prefixVars, Formula.mapVars, Formula.append]
   rw [dist]
   constructor
   · intro o ρ

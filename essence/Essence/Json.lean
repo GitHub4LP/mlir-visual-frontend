@@ -5,7 +5,7 @@ import Essence.Constraints.Sources
 import Essence.IR
 import Essence.Formation
 import Essence.Unify
-import Essence.Unify.Publication
+import Essence.Unify.Declaration
 import Essence.Query
 import Essence.Morphism
 
@@ -932,7 +932,9 @@ instance : FromJson OpSchema where
         mechanisms := ← getOpt j "mechanisms" {}
         dependencies := ← getOpt j "dependencies" [] }
     let base ← readSchemaCore fromJson? fromJson? s (← getOpt f "core" [])
-    readPositionBindings base j
+    let out ← readPositionBindings base j
+    -- Elaboration can bind auxiliary variables, just like composition.
+    return out.bindLocals out.names.eraseDups
 
 deriving instance ToJson, FromJson for ModelSource
 
@@ -1229,18 +1231,22 @@ private def resultSourcesJson (s : OpSchema) : Json :=
       | none => sourceJson expr)
 
 instance : ToJson DerivedComposite where
-  toJson d := mkObj
-    [ ("schema", toJson d.publicSchema)
+  toJson d :=
+    let names := d.names
+    let f := VarId.exportName names
+    let s := d.publicSchema.bindLocals names
+    mkObj
+    [ ("schema", toJson s)
     , ("unsat", toJson d.unsat)
     , ("wellFormed", toJson d.wellFormed)
     , ("wfVerdict", toJson d.wfVerdict)
     , ("wfDiagnostics", toJson d.wfDiagnostics)
     , ("environmentChecks", checksJson d.environmentChecks)
-    , ("portDomains", toJson d.portDomains)
-    , ("resultTypeSources", resultSourcesJson d.schema)
-    , ("interPortEqs", toJson d.interPortEqs)
-    , ("intBounds", toJson d.intBounds)
-    , ("intOrders", toJson d.intOrders)
+    , ("portDomains", toJson (d.portDomains.map fun p => { p with domain := p.domain.mapVars f }))
+    , ("resultTypeSources", resultSourcesJson s)
+    , ("interPortEqs", toJson (d.interPortEqs.map fun p => { p with lhs := f p.lhs, rhs := f p.rhs }))
+    , ("intBounds", toJson (d.intBounds.map fun b => { b with varId := f b.varId }))
+    , ("intOrders", toJson (d.intOrders.map fun p => { p with lhs := f p.lhs, rhs := f p.rhs }))
     , ("localAllocs", toJson d.localAllocs)
     , ("escapingVals", toJson d.escapingVals) ]
 

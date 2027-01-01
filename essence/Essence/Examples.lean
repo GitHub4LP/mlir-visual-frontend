@@ -766,12 +766,12 @@ private def canLift (ts : List VarId) (is : List IntExpr) (rs : List VarId) :=
   decide ((witnessContract "new").Hygienic ⟨[], [⟨"sibling", ts, is, rs⟩]⟩ [] [])
 
 #guard (witnessContract "old").check (witnessContract "new") == .accept
-#guard canLift ["new.k"] [.var "new.r"] ["new.t"]
-#guard !canLift ["new.t"] [] []
-#guard !canLift [] [.mul (.const 2) (.var "new.k")] []
-#guard !canLift [] [] ["new.r"]
-#guard !decide ((witnessContract "new").Hygienic .empty ["new.t"] [])
-#guard !decide ((witnessContract "new").Hygienic .empty [] ["new.r"])
+#guard canLift [(nsVar "new" "k")] [.var (nsVar "new" "r")] [(nsVar "new" "t")]
+#guard !canLift [(nsVar "new" "t")] [] []
+#guard !canLift [] [.mul (.const 2) (.var (nsVar "new" "k"))] []
+#guard !canLift [] [] [(nsVar "new" "r")]
+#guard !decide ((witnessContract "new").Hygienic .empty [(nsVar "new" "t")] [])
+#guard !decide ((witnessContract "new").Hygienic .empty [] [(nsVar "new" "r")])
 
 -- A missing private range can be constructed, but every observation of it counts.
 private def groupContract (extra : List Constraint := []) (hooks : List OpaquePred := []) : BoundaryContract :=
@@ -827,20 +827,24 @@ private def enclosing : RegionContext :=
 
 #guard enclosing.inner [] == ["table", "body"]
 #guard (enclosing.plug [useSite "new"]).attachment [] |>.core.contains
-  (.termEq "new.sig" (symSigVar ["f"] ["table", "body"]))
+  (.termEq (nsVar "new" "sig") (symSigVar ["f"] ["table", "body"]))
 #guard (enclosing.block.plug [useSite "old"]).body.flowBindings == (enclosing.block.plug [useSite "new"]).body.flowBindings
 -- A zero-value yield still binds the parent range to an empty group.
 #guard (let n := useSite "exit"
         let exit := { n with schema.mechanisms.flow.isRegionBranchTerminator := true, operandVals := [] }
         (enclosing.block.plug [exit]).body.yields == [[]] &&
-        ((enclosing.plug [exit]).bindingFormula []).core.contains (.rangeLenEq "table.out" (.const 0)))
+        ((enclosing.plug [exit]).bindingFormula []).core.contains (.rangeLenEq (nsVar "table" "out") (.const 0)))
 
--- Different prefixes can still give a child and its parent the same name.
-#guard (let n := useSite "outer.inner"
-        let c := { enclosing with owner.id := "outer", owner.schema.formula :=
-          ⟨[], [⟨"ownerHook", ["inner.t"], [], []⟩]⟩ }
-        let b := c.plug [n]
-        b.checkBindings b [] [] [] == .unknown)
+-- A dotted component is distinct from two levels. Reusing the same
+-- owner and key really does interfere with the private witness.
+private def nestedBinding (id field : String) :=
+  let c := { enclosing with owner.id := "outer", owner.schema.formula :=
+    ⟨[], [⟨"ownerHook", [field], [], []⟩]⟩ }
+  let b := c.plug [useSite id]
+  b.checkBindings b [] [] []
+
+#guard nestedBinding "outer.inner" "inner.t" == .accept
+#guard nestedBinding "outer" "t" == .unknown
 
 -- Losing an allocation satisfies raw effect inclusion but exposes a sibling read.
 private def allocationHost (alloc : Bool) : CompositeDef :=

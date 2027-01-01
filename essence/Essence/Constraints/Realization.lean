@@ -15,7 +15,7 @@ variable (q : OpaquePred) (vs : List VarId) (ds : List TermConstraint)
 
 theorem name_injective : Injective (q.name vs ds) := by
   intro i j h
-  exact Nat.repr_injective ((String.append_right_inj _).mp h)
+  exact Nat.repr_injective ((String.append_right_inj _).mp (VarId.named.inj h))
 
 /-- Preserve every old read and vary only the private term witnesses.
     Taking P to be equality to true checks acceptance. Excluding false

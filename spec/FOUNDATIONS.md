@@ -38,7 +38,7 @@ choose F or H           F(ρ) ∪ H(ρ)
 let x ← F in H          ⋃ { H(ρ[x ↦ v]) | v ∈ F(ρ) }
 ```
 
-Binding once and reading twice preserves sharing. Two independent choices can differ. A formation check filters assignments. A symmetry law `p ⇒ q` permits using `q` under `p` without requiring `p` for formation. Prove a guarantee for every admitted record and interpretation. Check feasibility separately to exclude vacuity.
+Binding once and reading twice preserves sharing. Two independent choices can differ. A [scoped variable](../essence/Essence/Term/Variable.lean) records its origin. A published declaration keeps public names and assigns distinct names to private witnesses through their last read. A formation check filters assignments. A symmetry law `p ⇒ q` permits using `q` under `p` without requiring `p` for formation. Prove a guarantee for every admitted record and interpretation. Check feasibility separately to exclude vacuity.
 
 Extensions supply typed declarations and expressions. Interpret a hook only with explicit assumptions and dependencies. A residual C++ call preserves the dependency but earns no coverage for the mechanism inside it. See the [worked tests](DERIVATIONS.md).
 

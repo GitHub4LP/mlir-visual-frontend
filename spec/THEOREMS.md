@@ -48,6 +48,8 @@ The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind t
 
 [`derive_formation`](../essence/Essence/Formation.lean) recovers formation from intrinsic validity and a schema under any site environment. [`derive_providers`](../essence/Essence/Unify/Providers.lean) preserves the ordered calls' providers. [`OpaquePred.witness_iff`](../essence/Essence/Constraints/Realization.lean) quantifies typed arguments without changing existing reads.
 
+[`Formula.mapVars_spec`](../essence/Essence/Constraints/Renaming.lean) transports core and oracle reads along any variable map. [`VarId.export_inj`](../essence/Essence/Constraints/Names.lean) separates all names in scope. [`derive_declaration` and `signature_restore`](../essence/Essence/Unify/Declaration.lean) recover the formula and deferred signature tests under one assignment.
+
 [`derive_public_core`](../essence/Essence/Unify/Publication.lean) proves that publishing port laws preserves every core assignment for well-formed definitions. [`Summary.recover`](../essence/Essence/Observation/Summary.lean) recovers the original external formula semantics and site verdict from an observation entry.
 
 [`Wiring.known_output`](../essence/Essence/Observation/Completion.lean) fixes every known result under arbitrary assignments to unmodeled positions. [`Rewire.PreservesAt.agree`](../essence/Essence/Observation/Rewire.lean) equates actual selected results for independent completions on both sides.
@@ -87,7 +89,7 @@ The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind t
 | 10 | `synth_pure_iff` | Core Metatheorem | Synthesized `Pure = true` iff net effects are empty and effective speculatability is `.always`. |
 | 11 | `synth_sameOperandsAndResultType_sound` | Core Metatheorem | The derived `sameOperandsAndResultType` flag implies exact equality of all single operand and result types in every model. |
 | 12 | `synth_inferableResultSlot_at` / `synth_inferableResultSlots_functional` | Core Metatheorem | Each reported index selects an actual result whose type agrees across models with the same operand types. |
-| 13 | `wellformedness_implies_L1_L3_L4_L5` / `checkCompositeWF_uniqueSSA` | Core Metatheorem | Structural WF implies unique SSA definitions across nested regions, unambiguous input bindings, dominance, isolation, placement, L3 segments, L4 terminators and L5 symbols. |
+| 13 | `wellformedness_implies_L1_L3_L4_L5` / `checkCompositeWF_uniqueSSA` / `checkCompositeWF_uniqueOwners` | Core Metatheorem | Structural WF implies unique node IDs and SSA definitions across nested regions, unambiguous input bindings, dominance, isolation, placement, L3 segments, L4 terminators and L5 symbols. |
 | 14 | `diagnoseCompositeWF_sound` | Core Metatheorem | A true `wellFormed` implies `checkCompositeWF` and empty diagnostics. |
 | 14b | `diagnoseCompositeWF_verdict_accept_iff` / `diagnoseCompositeWF_verdict_reject_iff` / `diagnoseCompositeWF_verdict_unknown_iff` | Core Metatheorem | Failed modeled checks reject. Unresolved visibility, delegated links and opaque obligations prevent acceptance. |
 | 14c | `synth_delegated_bindings` / `diagnoseCompositeWF_bad_binding` | Core Metatheorem | A single internal witness realizes every projected property and range equality. A binding resolution error rejects WF. |

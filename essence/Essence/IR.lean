@@ -1,6 +1,8 @@
 module
 
 public import Essence.Constraints.Witness
+public import Essence.IR.Names
+public import Essence.IR.Definitions
 
 /-! Structural checks, data flow and binding formulas for nested IR. -/
 
@@ -70,32 +72,6 @@ def blockDominates (doms : List (BlockId × List BlockId)) (a b : BlockId) : Boo
 
 def nodeAllOperands (n : IRNode) : List ValueId :=
   n.operandVals.flatten ++ (n.successors.map (·.2.values)).flatten
-
-def nodeAllResults (n : IRNode) : List ValueId :=
-  n.resultVals.flatten
-
-mutual
-def regionAllDefined (r : IRRegion) : List ValueId :=
-  blocksAllDefined r.blocks
-termination_by sizeOf r
-
-def blocksAllDefined : List IRBlock → List ValueId
-  | [] => []
-  | ⟨_, args, nodes⟩ :: bs => args ++ nodesAllDefined nodes ++ blocksAllDefined bs
-termination_by bs => sizeOf bs
-
-def nodesAllDefined : List IRNode → List ValueId
-  | [] => []
-  | n :: ns =>
-      have := n.sizeOf_regions_lt
-      nodeAllResults n ++ regionsAllDefined n.regions ++ nodesAllDefined ns
-termination_by ns => sizeOf ns
-
-def regionsAllDefined : List IRRegion → List ValueId
-  | [] => []
-  | r :: rs => regionAllDefined r ++ regionsAllDefined rs
-termination_by rs => sizeOf rs
-end
 
 def regionTopLevelDefined (r : IRRegion) : List ValueId :=
   r.blocks.foldl (fun acc b =>
@@ -806,12 +782,12 @@ end
 
 /-- Least backward closure. An edge points from a visible destination to a
     possible source. Zero steps cover a boundary input returned unchanged. -/
-inductive Escapes (edges : List (ValueId × ValueId)) (seeds : List ValueId) : ValueId → Prop
+inductive Escapes {α : Type} (edges : List (α × α)) (seeds : List α) : α → Prop
   | seed {v} : v ∈ seeds → Escapes edges seeds v
   | step {d s} : (d, s) ∈ edges → Escapes edges seeds d → Escapes edges seeds s
 
 /-- Each step discharges an edge and adds one previously unseen source. -/
-def computeEscapingValues (edges : List (ValueId × ValueId)) (seeds : List ValueId) : List ValueId :=
+def computeEscapingValues {α : Type} [BEq α] [LawfulBEq α] (edges : List (α × α)) (seeds : List α) : List α :=
   match _h : edges.find? (fun e => seeds.contains e.1 && !seeds.contains e.2) with
   | none => seeds
   | some e => computeEscapingValues (edges.erase e) (e.2 :: seeds)
@@ -822,8 +798,9 @@ decreasing_by
   have := List.length_pos_of_mem he
   omega
 
-theorem mem_computeEscapingValues_iff (edges : List (ValueId × ValueId)) (seeds : List ValueId)
-    (v : ValueId) : v ∈ computeEscapingValues edges seeds ↔ Escapes edges seeds v := by
+theorem mem_computeEscapingValues_iff {α : Type} [BEq α] [LawfulBEq α]
+    (edges : List (α × α)) (seeds : List α)
+    (v : α) : v ∈ computeEscapingValues edges seeds ↔ Escapes edges seeds v := by
   fun_induction computeEscapingValues edges seeds with
   | case1 edges seeds h =>
     refine ⟨.seed, fun hv => ?_⟩
@@ -1119,20 +1096,6 @@ theorem eliminateLocalEffects_all_local_pure (es : List EffectInstance)
 -- 5. Recursive Graph Constraint Instantiation (`graphFormula`: Inlined Semantics)
 -- ============================================================================
 
-def nsVar (pfx : String) (v : VarId) : VarId := pfx ++ "." ++ v
-
-@[expose] def valTVar (v : ValueId) : VarId := "$val." ++ v
-
-def slotRVar (pfx : String) (slot : String) : VarId := pfx ++ "." ++ slot
-
-/-- Preserve plain external names. Frame components when a delimiter would be ambiguous. -/
-def symSigVar (path : List String) (scope : List String := []) : VarId :=
-  if scope.isEmpty && !path.isEmpty && path.all (fun p => !p.isEmpty && !p.contains ':') then
-    "$sym." ++ String.intercalate "::" path
-  else
-    let encode (xs : List String) := String.join (xs.map fun x => toString x.length ++ ":" ++ x)
-    "$sym@" ++ encode scope ++ "|" ++ encode path
-
 def childScope (scope : List String) (table : Option NodeId) (r : IRRegion) :=
   match table with
   | none => scope
@@ -1209,72 +1172,9 @@ def bindSymbolTableDefs (isSymTab : Bool) (r : IRRegion) (scope : List String :=
       Constraint.termSat (symSigVar path scope) (.eqConst sigTerm)
   else []
 
-def IntExpr.prefixVars (pfx : String) : IntExpr → IntExpr
-  | .const k      => .const k
-  | .var v        => .var (nsVar pfx v)
-  | .add a b      => .add (a.prefixVars pfx) (b.prefixVars pfx)
-  | .sub a b      => .sub (a.prefixVars pfx) (b.prefixVars pfx)
-  | .mul a b      => .mul (a.prefixVars pfx) (b.prefixVars pfx)
-  | .floorDiv a d => .floorDiv (a.prefixVars pfx) d
-  | .ceilDiv a d  => .ceilDiv (a.prefixVars pfx) d
-  | .mod a d      => .mod (a.prefixVars pfx) d
-
-mutual
-def TermConstraint.prefixVars (pfx : String) : TermConstraint → TermConstraint
-  | .any => .any
-  | .eqConst t => .eqConst t
-  | .base d n => .base d n
-  | .test g => .test g
-  | .param d n pcs => .param d n (TermConstraint.prefixVarsList pfx pcs)
-  | .listOf e len? => .listOf (e.prefixVars pfx) (len?.map (IntExpr.prefixVars pfx))
-  | .intVal e => .intVal (e.prefixVars pfx)
-  | .var v inner => .var (nsVar pfx v) (inner.prefixVars pfx)
-  | .allOf cs => .allOf (TermConstraint.prefixVarsList pfx cs)
-  | .anyOf cs => .anyOf (TermConstraint.prefixVarsList pfx cs)
-
-def TermConstraint.prefixVarsList (pfx : String) : List TermConstraint → List TermConstraint
-  | [] => []
-  | c :: cs => c.prefixVars pfx :: TermConstraint.prefixVarsList pfx cs
-end
-
-mutual
-def RangeConstraint.prefixVars (pfx : String) : RangeConstraint → RangeConstraint
-  | .anyRange => .anyRange
-  | .single c => .single (c.prefixVars pfx)
-  | .rangeOf c => .rangeOf (c.prefixVars pfx)
-  | .rangeLen inner le => .rangeLen (inner.prefixVars pfx) (le.prefixVars pfx)
-  | .rangeVar r inner => .rangeVar (nsVar pfx r) (inner.prefixVars pfx)
-  | .concat ps => .concat (RangeConstraint.prefixVarsList pfx ps)
-
-def RangeConstraint.prefixVarsList (pfx : String) : List RangeConstraint → List RangeConstraint
-  | [] => []
-  | p :: ps => p.prefixVars pfx :: RangeConstraint.prefixVarsList pfx ps
-end
-
-def Constraint.prefixVars (pfx : String) : Constraint → Constraint
-  | .termSat v c     => .termSat (nsVar pfx v) (c.prefixVars pfx)
-  | .termEq v₁ v₂    => .termEq (nsVar pfx v₁) (nsVar pfx v₂)
-  | .relate p xs => .relate p (xs.map (BindingRef.rename (nsVar pfx) (nsVar pfx)))
-  | .rangeSat r c    => .rangeSat (nsVar pfx r) (c.prefixVars pfx)
-  | .rangeEq r₁ r₂   => .rangeEq (nsVar pfx r₁) (nsVar pfx r₂)
-  | .rangeAt r idx v => .rangeAt (nsVar pfx r) (idx.prefixVars pfx) (nsVar pfx v)
-  | .rangeLenEq r le => .rangeLenEq (nsVar pfx r) (le.prefixVars pfx)
-  | .intRel cmp a b  => .intRel cmp (a.prefixVars pfx) (b.prefixVars pfx)
-  | .dimSum r ax out => .dimSum (nsVar pfx r) (ax.prefixVars pfx) (out.prefixVars pfx)
-
-def OpaquePred.prefixVars (pfx : String) (o : OpaquePred) : OpaquePred :=
-  { id        := o.id
-    termDeps  := o.termDeps.map (nsVar pfx)
-    intDeps   := o.intDeps.map (IntExpr.prefixVars pfx)
-    rangeDeps := o.rangeDeps.map (nsVar pfx) }
-
-def Formula.prefixVars (pfx : String) (f : Formula) : Formula :=
-  { core    := f.core.map (Constraint.prefixVars pfx)
-    opaques := f.opaques.map (OpaquePred.prefixVars pfx) }
-
 private def instantiateSymbolUse (n : IRNode) (scope : List String) (u : SymbolUseSpec) : SymbolUseSpec :=
   let localUse := { u with sigVar? := u.sigVar?.map (nsVar n.id)
-                           expectedSig := u.expectedSig.map (·.prefixVars n.id) }
+                           expectedSig := u.expectedSig.map (·.mapVars (nsVar n.id)) }
   if let some inner := u.scope? then
     { localUse with scope? := some (n.id :: inner ++ scope) }
   else
@@ -1321,7 +1221,7 @@ def bindNodeSymUses (n : IRNode) (scope : List String) : List Constraint :=
     | some path =>
       let v := symSigVar path scope
       (u.sigVar?.toList.map fun sv => Constraint.termEq (nsVar n.id sv) v) ++
-        (u.expectedSig.toList.map fun c => Constraint.termSat v (c.prefixVars n.id))
+        (u.expectedSig.toList.map fun c => Constraint.termSat v (c.mapVars (nsVar n.id)))
 
 def bindValues (r : VarId) (vs : List ValueId) : List Constraint :=
   .rangeLenEq r (.const vs.length) ::
@@ -1386,7 +1286,7 @@ def pendingBindings (n : IRNode) : List OpaquePred :=
       (n.schema.properties.flatMap PropertySlot.variables) (routing.indices.map fun i => .const (Int.ofNat i))
       ((n.schema.operands ++ n.schema.results).map PortSlot.rangeVar ++
         n.schema.regions.flatMap fun r => [r.entryArgRange, r.yieldedRange])]
-  (compat ++ regions ++ successors ++ properties ++ routes).map (OpaquePred.prefixVars n.id)
+  (compat ++ regions ++ successors ++ properties ++ routes).map (OpaquePred.mapVars (nsVar n.id))
 
 /-- Constraints contributed by the actual bindings, separate from the reusable schema. -/
 def IRNode.bindingFormula (n : IRNode) (scope : List String) : Formula :=
@@ -2104,6 +2004,10 @@ theorem diagRegionStruct_iff (p anc nt sym tab r) :
 def CompositeDef.uniqueSSA (c : CompositeDef) : Bool :=
   c.unambiguousInputs && decide (regionAllDefined c.body).Nodup
 
+/-- SSA values and operation occurrences occupy independent namespaces. -/
+def CompositeDef.uniqueBinders (c : CompositeDef) :=
+  c.uniqueSSA && decide (regionAllDefined c.body .owners).Nodup
+
 /-- Full deep recursive intrinsic structural well-formedness check across
     L1 (unique definitions, dominance and isolation), Placement (`HasParent`/`HasAncestor`),
     L3 (segments/`SingleBlock`), L4 (terminators/successors/`RegionBranchTerminator`),
@@ -2116,7 +2020,7 @@ def checkCompositeWF (c : CompositeDef) : Bool :=
   let pl := checkRegionPlacement_deep c.boundary.enclosingOp? initAnc c.body
   let l4 := checkRegionTerminators_L4_deep (c.boundary.regionKind == .graphRegion) c.body
   let l5 := checkRegionSymbols_L5_deep c.boundary.isSymbolTable c.body
-  c.uniqueSSA && l1 && l3 && pl && l4 && l5
+  c.uniqueBinders && l1 && l3 && pl && l4 && l5
 
 def IRNode.hasPendingChecks (n : IRNode) : Bool :=
   !n.schema.formula.opaques.isEmpty || !(pendingBindings n).isEmpty
@@ -2184,14 +2088,14 @@ def diagBoundaryOutputExits (c : CompositeDef) : List WFDiagnostic :=
 def CompositeDef.hasPendingSymbols (c : CompositeDef) : Bool :=
   (collectUnresolvedSymUsesRegion c.boundary.isSymbolTable c.body).any (·.scope?.isSome)
 
-private def diagSSA (c : CompositeDef) : List WFDiagnostic :=
-  if !c.unambiguousInputs then
-    [{ law := "L1", message := "a boundary input is redefined inside the body" }]
-  else
-    let defs := regionAllDefined c.body
+private def diagBinders (c : CompositeDef) : List WFDiagnostic :=
+  let duplicate (d : Definitions) (kind : String) :=
+    let defs := regionAllDefined c.body d
     match defs.find? (fun v => defs.count v > 1) with
     | none => []
-    | some v => [{ law := "L1", message := s!"duplicate SSA definition '{v}'" }]
+    | some v => [({ law := "L1", message := s!"duplicate {kind} '{v}'" } : WFDiagnostic)]
+  let inputs := wfGuard c.unambiguousInputs "L1" none none "a boundary input is redefined inside the body"
+  inputs ++ duplicate .values "SSA definition" ++ duplicate .owners "node ID"
 
 /-- Check a definition before substitution. Its caller supplies the scoped
     checks only after the graph has been placed in the host. -/
@@ -2208,7 +2112,7 @@ def diagnoseDefinitionWF (c : CompositeDef) (atSite := false)
     wfGuard (evidence != .reject) "Environment" none none
       (if site.consistent c.environmentUses then "incompatible use-site environment"
        else "the required roles have no common immediate owner") ++
-    (if structural then [] else diagSSA c) ++
+    (if structural then [] else diagBinders c) ++
     diagRegionL1 boundInputs c.body ++ boundary.diagnostics ++
     (links.errors.map fun msg => { law := "Boundary", message := msg }) ++
     diagRegionStruct c.boundary.enclosingOp? initAnc

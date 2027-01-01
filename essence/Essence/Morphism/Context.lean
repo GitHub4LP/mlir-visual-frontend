@@ -8,9 +8,6 @@ namespace Essence.CompositeDef
 def captures (c : CompositeDef) :=
   collectFreeCapturesRegion (c.boundary.operands.flatMap Prod.snd) c.body
 
-def symbolRequirements (c : CompositeDef) :=
-  collectUnresolvedSymUsesRegion c.boundary.isSymbolTable c.body
-
 /-- The host's external assignment and opaque oracle stay fixed. Internal
     witnesses can change, including when nodes disappear or get fresh names. -/
 structure ContextRefines (before after : CompositeDef) : Prop where
@@ -34,7 +31,7 @@ theorem ContextRefines.trans {a b c : CompositeDef} (ab : a.ContextRefines b)
 private def observed (c : CompositeDef) (uses : List SymbolUseSpec)
     (types : List (ValueId × Term)) : BoundaryContract :=
   ⟨c.boundary.extVars.tVars ++ uses.filterMap (·.sigVar?), c.extVars.rVars,
-    (canonicalize c.extVars (c.instanceFormula types)).formula⟩
+    (canonicalize c.retainedVars (c.instanceFormula types)).formula⟩
 
 /-- The names in a schema contract are exactly those retained by derivation. -/
 theorem derived_contractOn (c : CompositeDef) (rounds : Nat) (uses : List SymbolUseSpec) :

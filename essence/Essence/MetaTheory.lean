@@ -50,7 +50,7 @@ theorem composite_inline_extEquiv (c : CompositeDef) (rounds : Nat := 8) :
     Formula.ExtEquiv c.extVars
       (compositeInlinedFormula c)
       (deriveComposite c rounds).schema.formula :=
-  canonicalize_extEquiv c.extVars (compositeInlinedFormula c) rounds
+  (canonicalize_extEquiv c.retainedVars (compositeInlinedFormula c) rounds).hide
 
 /-- **Theorem 1a (Acceptance Equivalence)**:
     An external boundary assignment is accepted by the derived schema iff it is
@@ -202,7 +202,7 @@ theorem extractIntBounds_sound (ρ : Env) (edges : List DiffEdge)
 theorem principal_unsat_sound (c : CompositeDef) (rounds : Nat := 8)
     (huns : (deriveComposite c rounds).unsat = true) :
     ∀ 𝒪 ρ, ¬ (compositeInlinedFormula c).Accepts 𝒪 ρ :=
-  canonicalize_unsat_orig_no_accept c.extVars (compositeInlinedFormula c) rounds huns
+  canonicalize_unsat_orig_no_accept c.retainedVars (compositeInlinedFormula c) rounds huns
 
 /-- **Theorem 2b (Port Domain Projection Soundness)**:
     Every projected port/property domain holds on every model of the derived
@@ -250,7 +250,7 @@ theorem principal_intOrders_sound (c : CompositeDef) (rounds : Nat := 8)
       if ord.strict then ρ.iVal ord.lhs < ρ.iVal ord.rhs
       else ρ.iVal ord.lhs ≤ ρ.iVal ord.rhs :=
   extractIntOrders_sound ρ _
-    (canonicalize_diffEdges_sound c.extVars (compositeInlinedFormula c) rounds ρ hsat)
+    (canonicalize_diffEdges_sound c.retainedVars (compositeInlinedFormula c) rounds ρ hsat)
 
 /-- **Theorem 2e (`IntVar` Bound Soundness)**:
     Every projected lower/upper integer bound holds on every model of the derived
@@ -261,7 +261,7 @@ theorem principal_intBounds_sound (c : CompositeDef) (rounds : Nat := 8)
       (match b.lower? with | some lo => lo ≤ ρ.iVal b.varId | none => True) ∧
       (match b.upper? with | some hi => ρ.iVal b.varId ≤ hi | none => True) :=
   extractIntBounds_sound ρ _
-    (canonicalize_diffEdges_sound c.extVars (compositeInlinedFormula c) rounds ρ hsat)
+    (canonicalize_diffEdges_sound c.retainedVars (compositeInlinedFormula c) rounds ρ hsat)
 
 /-- **Theorem 2f (Maximality — Zero Legal Types Lost)**:
     For every accepting environment `ρ` of the inlined composite graph,
@@ -690,8 +690,13 @@ theorem wellformedness_implies_L1_L3_L4_L5 (c : CompositeDef)
 
 theorem checkCompositeWF_uniqueSSA (c : CompositeDef) (h : checkCompositeWF c = true) :
     c.unambiguousInputs = true ∧ (regionAllDefined c.body).Nodup := by
-  simp only [checkCompositeWF, CompositeDef.uniqueSSA, Bool.and_eq_true, decide_eq_true_eq] at h
-  exact h.1.1.1.1.1
+  simp only [checkCompositeWF, CompositeDef.uniqueBinders, CompositeDef.uniqueSSA, Bool.and_eq_true, decide_eq_true_eq] at h
+  exact h.1.1.1.1.1.1
+
+theorem checkCompositeWF_uniqueOwners (c : CompositeDef) (h : checkCompositeWF c = true) :
+    (regionAllDefined c.body .owners).Nodup := by
+  simp only [checkCompositeWF, CompositeDef.uniqueBinders, Bool.and_eq_true, decide_eq_true_eq] at h
+  exact h.1.1.1.1.1.2
 
 /-- Soundness of structured well-formedness diagnostics: `wellFormed = true` implies
     both empty diagnostics and deep recursive `checkCompositeWF = true`. -/
@@ -916,6 +921,7 @@ theorem synth_inferShapedType_sound (c : CompositeDef) (rounds : Nat := 8)
 #print axioms synth_inferableResultSlots_functional
 #print axioms wellformedness_implies_L1_L3_L4_L5
 #print axioms checkCompositeWF_uniqueSSA
+#print axioms checkCompositeWF_uniqueOwners
 #print axioms synth_delegated_bindings
 #print axioms diagnoseCompositeWF_bad_binding
 #print axioms diagnoseCompositeWF_sound

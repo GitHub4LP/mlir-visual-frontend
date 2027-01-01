@@ -16,7 +16,7 @@ def Formula.providers (f : Formula) := f.opaques.map OpaquePred.id
 
 @[simp] theorem Formula.providers_prefix (f : Formula) (x : String) :
     (f.prefixVars x).providers = f.providers := by
-  simp [providers, prefixVars, Function.comp_def, OpaquePred.prefixVars]
+  simp [providers, prefixVars, mapVars, Function.comp_def, OpaquePred.mapVars]
 
 private theorem elim_providers (ext : ExtVars) (k : Nat) (f : Formula) :
     (elimLoop ext k f).providers = f.providers := by
@@ -61,7 +61,7 @@ theorem derive_providers (c : CompositeDef) (k : Nat) (x : String) :
     ((deriveComposite c k).schema.formula.prefixVars x).providers =
       (regionFormula c.body).providers ++ c.bindingFormula.providers := by
   rw [Formula.providers_prefix]
-  exact (canonicalize_providers c.extVars (compositeInlinedFormula c) k).trans
+  exact (canonicalize_providers c.retainedVars (compositeInlinedFormula c) k).trans
     (Formula.providers_append ..)
 
 #print axioms canonicalize_providers

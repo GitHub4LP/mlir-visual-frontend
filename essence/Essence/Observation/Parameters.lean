@@ -28,7 +28,7 @@ private def readThrough (tab : TypeSource.Table) : Bindings (Reading Parameter) 
     match p.subst lookup with
     | some x => .known x.simplify
     | none => .pending (p.inputs.eraseDups.filterMap fun v =>
-        if (lookup v).isSome then none else some (.parameter n.schema.dialect n.schema.name v))
+        if (lookup v).isSome then none else some (.parameter n.schema.dialect n.schema.name v.spelling))
 
 def parameters (c : CompositeDef) : Bindings (Reading Parameter) :=
   let visible := c.boundary.properties.flatMap (fun p => p.1.variables)

@@ -151,41 +151,41 @@ theorem blocks (bs : List IRBlock) : substValsBlocks σ bs = bs.map (block σ) :
   induction ns <;> simp [substValsNodes, nodesDirectResults, nodeAllResults, *]
 
 mutual
-theorem reads (r : IRRegion) : collectUsedValsRegion (substValsRegion σ r) =
-    (collectUsedValsRegion r).map (redirected σ) ∧ regionAllDefined (substValsRegion σ r) = regionAllDefined r := by
+theorem reads (r : IRRegion) (d : Definitions := .values) : collectUsedValsRegion (substValsRegion σ r) =
+    (collectUsedValsRegion r).map (redirected σ) ∧ regionAllDefined (substValsRegion σ r) d = regionAllDefined r d := by
   simp only [substValsRegion, collectUsedValsRegion, regionAllDefined]
-  exact readsBlocks r.blocks
+  exact readsBlocks r.blocks d
 termination_by sizeOf r
 
-theorem readsBlocks (bs : List IRBlock) : collectUsedValsBlocks (substValsBlocks σ bs) =
-    (collectUsedValsBlocks bs).map (redirected σ) ∧ blocksAllDefined (substValsBlocks σ bs) = blocksAllDefined bs := by
+theorem readsBlocks (bs : List IRBlock) (d : Definitions := .values) : collectUsedValsBlocks (substValsBlocks σ bs) =
+    (collectUsedValsBlocks bs).map (redirected σ) ∧ blocksAllDefined (substValsBlocks σ bs) d = blocksAllDefined bs d := by
   cases bs with
   | nil => simp [substValsBlocks, collectUsedValsBlocks, blocksAllDefined]
   | cons b bs =>
     cases b with | mk id args ns =>
-      simp [substValsBlocks, collectUsedValsBlocks, blocksAllDefined, (readsNodes ns).1,
-        (readsNodes ns).2, (readsBlocks bs).1, (readsBlocks bs).2]
+      simp [substValsBlocks, collectUsedValsBlocks, blocksAllDefined, (readsNodes ns d).1,
+        (readsNodes ns d).2, (readsBlocks bs d).1, (readsBlocks bs d).2]
 termination_by sizeOf bs
 
-theorem readsNodes (ns : List IRNode) : collectUsedValsNodes (substValsNodes σ ns) =
-    (collectUsedValsNodes ns).map (redirected σ) ∧ nodesAllDefined (substValsNodes σ ns) = nodesAllDefined ns := by
+theorem readsNodes (ns : List IRNode) (d : Definitions := .values) : collectUsedValsNodes (substValsNodes σ ns) =
+    (collectUsedValsNodes ns).map (redirected σ) ∧ nodesAllDefined (substValsNodes σ ns) d = nodesAllDefined ns d := by
   cases ns with
   | nil => simp [substValsNodes, collectUsedValsNodes, nodesAllDefined]
   | cons n ns =>
     have := n.sizeOf_regions_lt
     rw [nodes, List.map_cons, ← nodes]
-    simp only [collectUsedValsNodes, nodesAllDefined, operands, List.map_append, (readsNodes ns).1,
-      (readsNodes ns).2]
-    simp [node, nodeAllResults, (readsRegions n.regions).1, (readsRegions n.regions).2]
+    simp only [collectUsedValsNodes, nodesAllDefined, operands, List.map_append, (readsNodes ns d).1,
+      (readsNodes ns d).2]
+    simp [node, nodeAllResults, (readsRegions n.regions d).1, (readsRegions n.regions d).2]
 termination_by sizeOf ns
 
-theorem readsRegions (rs : List IRRegion) : collectUsedValsRegions (substValsRegions σ rs) =
-    (collectUsedValsRegions rs).map (redirected σ) ∧ regionsAllDefined (substValsRegions σ rs) = regionsAllDefined rs := by
+theorem readsRegions (rs : List IRRegion) (d : Definitions := .values) : collectUsedValsRegions (substValsRegions σ rs) =
+    (collectUsedValsRegions rs).map (redirected σ) ∧ regionsAllDefined (substValsRegions σ rs) d = regionsAllDefined rs d := by
   cases rs with
   | nil => simp [substValsRegions, collectUsedValsRegions, regionsAllDefined]
   | cons r rs =>
-    simp [substValsRegions, collectUsedValsRegions, regionsAllDefined, (reads r).1, (reads r).2,
-      (readsRegions rs).1, (readsRegions rs).2]
+    simp [substValsRegions, collectUsedValsRegions, regionsAllDefined, (reads r d).1, (reads r d).2,
+      (readsRegions rs d).1, (readsRegions rs d).2]
 termination_by sizeOf rs
 end
 

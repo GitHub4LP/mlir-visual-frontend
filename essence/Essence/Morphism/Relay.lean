@@ -29,13 +29,17 @@ def fromBindings (host : CompositeDef) (site : NodeId) (d : CompositeDef) : Rela
   exposed := host.delegation.properties.reverse.flatMap fun (outer, owner, inner) =>
     if owner == site then outer.variables.zip inner.variables else []
 
+def isValue : VarId → Bool
+  | .value _ => true
+  | _ => false
+
 @[mk_iff valid_iff] structure Valid (r : Relay) (d : CompositeDef) (ns : List IRNode) (e : ExtVars) : Prop where
   links : d.delegation.formula = ⟨r.equations, []⟩
   unique : ∀ f ∈ r.fields, r.fields.lookup f.1 = some f.2
   owner : ∀ f ∈ r.fields, ∃ a ∈ ns, ∃ s ∈ a.schema.properties, ∃ v ∈ s.variables, f.2 = nsVar a.id v
   privateTarget : ∀ f ∈ r.fields, r.fields.lookup f.2 = none
   localT : ∀ v ∈ (nodesFormula ns).support.tVars, r.fields.lookup v = none
-  separate : ∀ f ∈ r.fields, ¬ (valTVar "").toList <+: f.1.toList
+  separate : ∀ f ∈ r.fields, isValue f.1 = false
   ports : ∀ v ∈ (d.boundary.operands ++ d.boundary.results).filterMap (fun s => s.1.elemVar?),
     r.fields.lookup v = none
   bound : ∀ f ∈ r.fields, f.1 ∈ d.extVars.tVars
@@ -51,10 +55,9 @@ theorem Valid.ssa (h : r.Valid d ns e) (x : ValueId) : r.fields.lookup (valTVar 
   intro f hf
   simp only [bne_iff_ne]
   intro eq
-  apply h.separate f hf
-  rw [← eq]
-  simp only [valTVar, String.append_empty, String.toList_append]
-  exact List.prefix_append ..
+  have := h.separate f hf
+  rw [← eq] at this
+  contradiction
 
 theorem valid_empty (links : d.delegation.formula = ⟨[], []⟩) :
     ({} : Relay).Valid d ns e := by

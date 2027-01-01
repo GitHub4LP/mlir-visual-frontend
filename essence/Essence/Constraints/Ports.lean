@@ -31,13 +31,13 @@ theorem PortSlot.laws_iff (p : PortSlot) (ρ : Env) :
 theorem PortSlot.laws_of_binding (p : PortSlot) (pfx : String) (xs : List ValueId) (ρ : Env)
     (size : p.variadicity.validCount xs.length = true)
     (bind : satCore ρ (bindPortSlot pfx p xs)) :
-    satCore ρ (p.laws.map (Constraint.prefixVars pfx)) := by
+    satCore ρ (p.laws.map (Constraint.mapVars (nsVar pfx))) := by
   cases h : p.variadicity with
   | single =>
     obtain ⟨x, rfl⟩ := List.length_eq_one_iff.mp (by simpa [h, PortVariadicity.validCount] using size)
     cases v : p.elemVar? <;>
       simp [laws, h, v, bindPortSlot, PortSlot.bind, bindValues, satCore, satConstraint,
-        Constraint.prefixVars, IntExpr.prefixVars, IntExpr.eval] at bind ⊢ <;> grind
+        Constraint.mapVars, IntExpr.mapVars, IntExpr.eval] at bind ⊢ <;> grind
   | _ => simp [laws, h, satCore]
 
 /-- Elaborate the same declaration at any depth, including a derived schema. -/

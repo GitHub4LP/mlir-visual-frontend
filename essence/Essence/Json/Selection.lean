@@ -13,6 +13,12 @@ namespace Essence.JsonCodec
 
 open Lean (Json FromJson ToJson)
 
+instance : FromJson VarId where
+  fromJson? j := VarId.named <$> Lean.fromJson? j
+
+instance : ToJson VarId where
+  toJson v := .str v.spelling
+
 deriving instance ToJson, FromJson for ShapedLayout, Aspect, ComparisonScope, BindingRef
 deriving instance ToJson for GroupRelation
 
@@ -118,8 +124,7 @@ def readSchemaCore (decode : Json → Except String TermConstraint)
     | _ => atoms := atoms.push (← atom j)
   let base := { s with formula.core := atoms.toList }
   let schema := base.shareGroups groups.toList
-  let sigVars := s.mechanisms.symbol.symbolUses.flatMap fun use =>
-    use.expectedSig.toList.flatMap TermConstraint.iVars
+  let sigVars := (SymbolUseSpec.support s.mechanisms.symbol.symbolUses).iVars
   let f := counts.foldl (fun (f : Formula) (n, xs) =>
     let core := Selection.atLeast (sigVars ++ f.support.iVars) n xs
     f.append ⟨core, []⟩) schema.formula

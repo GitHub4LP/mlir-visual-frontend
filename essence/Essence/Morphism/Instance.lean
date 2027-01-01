@@ -12,12 +12,12 @@ def CompositeDef.instanceFormula (c : CompositeDef) (types : List (ValueId × Te
 
 /-- A veto for a proved contradiction. Its failure is not a satisfiability proof. -/
 def CompositeDef.instanceUnsat (c : CompositeDef) (types : List (ValueId × Term)) : Bool :=
-  (canonicalize c.extVars (c.instanceFormula types)).unsat
+  (canonicalize c.retainedVars (c.instanceFormula types)).unsat
 
 theorem CompositeDef.instanceUnsat_sound (c : CompositeDef) (types : List (ValueId × Term))
     (h : c.instanceUnsat types = true) :
     ∀ 𝒪 ρ, ¬ (c.instanceFormula types).Accepts 𝒪 ρ :=
-  canonicalize_unsat_orig_no_accept c.extVars _ 8 h
+  canonicalize_unsat_orig_no_accept c.retainedVars _ 8 h
 
 /-- Check the graph as derived and again with any extra concrete evidence.
     The search is incomplete, so a successful guard is only a veto check. -/

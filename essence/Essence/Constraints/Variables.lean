@@ -37,26 +37,35 @@ def OpSchema.contractOn (s : OpSchema) (uses : List SymbolUseSpec)
 
 def OpSchema.contract (s : OpSchema) := s.contractOn s.mechanisms.symbol.symbolUses
 
+/-- Reads that can survive outside the formula when a declaration is reused. -/
+def SymbolUseSpec.support (uses : List SymbolUseSpec) : ExtVars :=
+  let expected := uses.flatMap (·.expectedSig.toList)
+  ⟨expected.flatMap TermConstraint.tVars, expected.flatMap TermConstraint.iVars, []⟩
+
 /-- Include dependencies that appear only when instantiating a symbol use. -/
 def OpSchema.reservedTerms (s : OpSchema) : List VarId :=
-  s.contract.terms ++ s.mechanisms.symbol.symbolUses.flatMap fun use =>
-    use.expectedSig.toList.flatMap TermConstraint.tVars
+  s.contract.terms ++ (SymbolUseSpec.support s.mechanisms.symbol.symbolUses).tVars
 
-/-- A namespace disjoint from the supplied names, even after adding any suffix. -/
-def VarId.freshPrefix (vs : List VarId) : VarId :=
-  let n := (0 :: vs.map String.length).max (by simp)
+/-- A prefix longer than every candidate spelling. -/
+def VarId.freshPrefix (vs : List VarId) : String :=
+  let n := (0 :: vs.map (·.spelling.length)).max (by simp)
   String.ofList (List.replicate (n + 1) '_')
 
-theorem VarId.freshPrefix_not_mem (vs : List VarId) (suffix : String) :
-    VarId.freshPrefix vs ++ suffix ∉ vs := by
+theorem VarId.fresh_spelling (vs : List VarId) (suffix : String) :
+    VarId.freshPrefix vs ++ suffix ∉ vs.map VarId.spelling := by
   intro h
-  let n := (0 :: vs.map String.length).max (by simp)
+  let n := (0 :: vs.map (·.spelling.length)).max (by simp)
   have le : (VarId.freshPrefix vs ++ suffix).length ≤ n :=
-    List.le_max_of_mem (List.mem_cons_of_mem _ (List.mem_map_of_mem h))
+    List.le_max_of_mem (List.mem_cons_of_mem _ (by simpa using List.mem_map_of_mem (f := String.length) h))
   rw [String.length_append, show (VarId.freshPrefix vs).length = n + 1 by
       simp [freshPrefix, n]] at le
   omega
 
+theorem VarId.freshPrefix_not_mem (vs : List VarId) (suffix : String) :
+    VarId.named (VarId.freshPrefix vs ++ suffix) ∉ vs :=
+  fun h => VarId.fresh_spelling vs suffix (List.mem_map_of_mem h)
+
+#print axioms VarId.fresh_spelling
 #print axioms VarId.freshPrefix_not_mem
 
 end Essence

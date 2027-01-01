@@ -48,7 +48,6 @@ structure CFGExpansion (ctx : BlockContext) (n : IRNode) (d : CompositeDef) (k :
   entry : entryBlockHasNoPreds d.body = true
   representative : d.boundary.results.flatMap Prod.snd ∈ d.body.returnRows
   flat : ∀ x ∈ retainedNodes d.body.blocks, FlatNode x
-  separate : ∀ x ∈ retainedNodes d.body.blocks, ∀ a b, nsVar x.id a ≠ valTVar b
   ports : Ports (d.boundary.operands ++ d.boundary.results)
     ((nodesFormula (retainedNodes d.body.blocks)).append d.delegation.formula)
   wiring : (routes ctx n d).Across ctx n d (tag ++ "_body") (retainedNodes d.body.blocks)
@@ -133,7 +132,7 @@ private theorem pull (frame : Holds strict o ρ (branchFrame ctx n d m tag piece
       Holds strict o δ (ctx.useFrame n) ∧ Holds strict o η (compositeInlinedFormula d) := by
   simp only [branchFrame, Holds.append] at frame
   obtain ⟨caller, kept, edges⟩ := frame
-  obtain ⟨ψ, maps⟩ := Inline.pull m (tag ++ "_body") ρ s.separate
+  obtain ⟨ψ, maps⟩ := Inline.pull m (tag ++ "_body") ρ (retainedNodes d.body.blocks)
   have nodes := (Holds.congr (maps.flat_formula s.flat o)).mp kept
   obtain ⟨η, fixed, ssa, fits, fields, targets⟩ := s.wiring.1.bind s.ports maps
   have vals (x) := (maps.values x).trans (ssa x).symm
@@ -141,7 +140,7 @@ private theorem pull (frame : Holds strict o ρ (branchFrame ctx n d m tag piece
   have rep := rows _ s.representative
   have ret := (returnBindings_iff η (d.boundary.results.flatMap Prod.snd) d.body.returnRows).mpr
     (fun row hr => (rows row hr).trans rep.symm)
-  obtain ⟨δ, hf, hd, same, t, i, r⟩ := s.call.insert (fun _ _ e => (String.append_right_inj _).mp e) ρ η
+  obtain ⟨δ, hf, hd, same, t, i, r⟩ := s.call.insert (nsVar_injective _) (nsVar_ne_val _) ρ η
   have names : δ.under n.id = η := by simp only [Env.under, Function.comp_def, t, i, r]
   have bound : n.BoundTo d δ η := by
     refine ⟨by rw [names]; exact Env.agreeOnExt_refl _ _, ?_, ?_⟩

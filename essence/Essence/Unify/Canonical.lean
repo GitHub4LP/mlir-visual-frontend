@@ -1,4 +1,5 @@
 import Essence.Constraints.Equality
+import Essence.Composition.Bindings
 import Essence.Constraints.Derive
 import Essence.Unify.DiffLogic
 import Essence.Unify.Conjunction
@@ -876,6 +877,14 @@ def CompositeDef.effectSummary (c : CompositeDef) : EffectSummary :=
       elements               := c.elementBindings escapeEdges }
   ⟨effMech, localAllocs, possibleAllocs, escapingVals⟩
 
+def CompositeDef.symbolRequirements (c : CompositeDef) :=
+  collectUnresolvedSymUsesRegion c.boundary.isSymbolTable c.body
+
+/-- Clients of the formula include delayed signature checks. Their local
+    parameters are live during elimination, but are not public ports. -/
+def CompositeDef.retainedVars (c : CompositeDef) :=
+  c.extVars.append (SymbolUseSpec.support c.symbolRequirements)
+
 /-- Master Composite Derivation (`deriveComposite`):
     1. Builds exact inlined formula (`compositeInlinedFormula c`);
     2. Canonicalizes with exact residual retention (`canonicalize`);
@@ -885,7 +894,7 @@ def CompositeDef.effectSummary (c : CompositeDef) : EffectSummary :=
 def deriveComposite (c : CompositeDef) (rounds : Nat := 8) : DerivedComposite :=
   let ext := c.extVars
   let inlined := compositeInlinedFormula c
-  let canon := canonicalize ext inlined rounds
+  let canon := canonicalize c.retainedVars inlined rounds
   -- Family 1: Placement (`IsolatedFromAbove`)
   let boundInputs := c.boundary.operands.foldl (fun acc (_, vs) => acc ++ vs) []
   let freeCaps := collectFreeCapturesRegion boundInputs c.body
@@ -894,7 +903,7 @@ def deriveComposite (c : CompositeDef) (rounds : Nat := 8) : DerivedComposite :=
   let links := c.delegation
   let flowMech : FlowMech := { regionBranches := links.branches, invocationBounds := links.bounds }
   -- Family 3: Symbol Scoping (unresolved external symbol uses!)
-  let unresolvedSyms := collectUnresolvedSymUsesRegion c.boundary.isSymbolTable c.body
+  let unresolvedSyms := c.symbolRequirements
   let symMech : SymbolMech :=
     { isSymbolTable := c.boundary.isSymbolTable
       symbolDef?    := none

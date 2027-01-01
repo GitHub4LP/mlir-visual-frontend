@@ -73,13 +73,18 @@ theorem derive_public_core (c : CompositeDef) (k : Nat) (ρ : Env)
   rw [← List.map_append, List.forall_mem_map]
   exact port_laws same (CompositeDef.valid_ports wf) bound
 
+theorem derive_retained_formula (c : CompositeDef) (k : Nat) (wf : (diagnoseCompositeWF c).wellFormed) :
+    Formula.ExtEquiv c.retainedVars (compositeInlinedFormula c) (deriveComposite c k).publicSchema.formula :=
+  (canonicalize_extEquiv c.retainedVars (compositeInlinedFormula c) k).trans
+    (Formula.ExtEquiv.of_satCore_iff (fun ρ => (derive_public_core c k ρ wf).symm) rfl)
+
 theorem derive_public_formula (c : CompositeDef) (k : Nat) (wf : (diagnoseCompositeWF c).wellFormed) :
     Formula.ExtEquiv c.extVars (compositeInlinedFormula c) (deriveComposite c k).publicSchema.formula :=
-  (composite_inline_extEquiv c k).trans
-    (Formula.ExtEquiv.of_satCore_iff (fun ρ => (derive_public_core c k ρ wf).symm) rfl)
+  (derive_retained_formula c k wf).hide
 
 #print axioms CompositeDef.valid_ports
 #print axioms derive_public_core
+#print axioms derive_retained_formula
 #print axioms derive_public_formula
 
 end Essence

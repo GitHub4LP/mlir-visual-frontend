@@ -1268,7 +1268,8 @@ theorem checkGraphMorphism_core_sound (gm : GraphMorphism)
   split at ok
   · rename_i same
     simp only [BoundaryMorphism.contracts, same, ↓reduceIte]
-    exact checkGraphRewrite_core_sound _ ok
+    exact checkGraphRewrite_core_sound
+      { name := gm.name, lhs := gm.lhs, rhs := gm.rhs, rounds := gm.rounds } ok
   · have core := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp ok).1).2
     rw [Bool.or_eq_true, beq_iff_eq] at core
     exact core.elim (fun h => (BoundaryContract.check_accept _ _ h).core)
@@ -2562,51 +2563,55 @@ theorem context_plug_preserves_L5_deep (ctx : BlockContext) (isSymTab : Bool)
 namespace BlockContext
 open SSA
 
-/-- Replacement IDs may reuse removed definitions. They must be distinct
-    from each other, the retained frame and every external input. -/
+/-- New binders may reuse the removed fragment's names. -/
+def FreshIn (ctx : BlockContext) (ys : List IRNode) (d : Definitions) :=
+  (nodesAllDefined ys d).Nodup ∧
+  (nodesAllDefined ys d).Disjoint (regionAllDefined (ctx.plug []).body d)
+
 def FreshDefinitions (ctx : BlockContext) (ys : List IRNode) : Prop :=
-  (nodesAllDefined ys).Nodup ∧
-  (nodesAllDefined ys).Disjoint (regionAllDefined (ctx.plug []).body) ∧
+  ctx.FreshIn ys .values ∧ ctx.FreshIn ys .owners ∧
   (nodesAllDefined ys).Disjoint (ctx.host.boundary.operands.flatMap Prod.snd)
 
+private theorem FreshIn.redirect {ctx : BlockContext} {xs ys : List IRNode} {σ : SSAMap}
+    {d : Definitions} (site : ctx.FreshIn ys d)
+    (nd : (regionAllDefined (ctx.plug xs).body d).Nodup) :
+    (regionAllDefined (redirectResults (ctx.plug ys) σ).body d).Nodup := by
+  obtain ⟨localDefs, apart⟩ := site
+  let before := blocksAllDefined ctx.preBlocks d ++ d.args ctx.blockArgs ++ nodesAllDefined ctx.preNodes d
+  let after := nodesAllDefined ctx.postNodes d ++ blocksAllDefined ctx.postBlocks d
+  have defs (zs) : regionAllDefined (ctx.plug zs).body d = before ++ nodesAllDefined zs d ++ after := by
+    simp [regionAllDefined, plug, before, after, nodesAllDefined_append, blocksAllDefined_append,
+      blocksAllDefined, List.append_assoc]
+  rw [body, (reads σ _ d).2, defs]
+  rw [defs] at nd apart
+  simp only [nodesAllDefined, List.append_nil] at apart
+  simp only [List.nodup_append, ← List.disjoint_iff_ne, List.disjoint_append_left] at nd ⊢
+  obtain ⟨left, right⟩ := List.disjoint_append_right.mp apart
+  exact ⟨⟨nd.1.1, localDefs, fun _ h k => left k h⟩, nd.2.1, nd.2.2.1, right⟩
+
 private theorem FreshDefinitions.redirect {ctx : BlockContext} {xs ys : List IRNode} {σ : SSAMap}
-    (site : ctx.FreshDefinitions ys) (src : (ctx.plug xs).uniqueSSA = true) :
-    (redirectResults (ctx.plug ys) σ).uniqueSSA = true := by
-  have ns (a b) : nodesAllDefined (a ++ b) = nodesAllDefined a ++ nodesAllDefined b := by
-    induction a <;> simp [nodesAllDefined, *, List.append_assoc]
-  have bs (a b) : blocksAllDefined (a ++ b) = blocksAllDefined a ++ blocksAllDefined b := by
-    induction a with
-    | nil => simp [blocksAllDefined]
-    | cons x => cases x; simp [blocksAllDefined, *, List.append_assoc]
-  simp only [CompositeDef.uniqueSSA, Bool.and_eq_true, decide_eq_true_eq] at src ⊢
-  obtain ⟨src, nd⟩ := src
-  obtain ⟨localDefs, apart, inputs⟩ := site
-  refine ⟨?_, ?_⟩
+    (site : ctx.FreshDefinitions ys) (src : (ctx.plug xs).uniqueBinders = true) :
+    (redirectResults (ctx.plug ys) σ).uniqueBinders = true := by
+  simp only [CompositeDef.uniqueBinders, CompositeDef.uniqueSSA, Bool.and_eq_true, decide_eq_true_eq] at src ⊢
+  obtain ⟨⟨src, values⟩, owners⟩ := src
+  obtain ⟨newValues, newOwners, inputs⟩ := site
+  refine ⟨⟨?_, newValues.redirect values⟩, newOwners.redirect owners⟩
   · have fresh : ∀ v ∈ ctx.host.boundary.operands.flatMap Prod.snd, v ∉ nodesAllDefined ys :=
       fun _ hv h => inputs h hv
     rw [CompositeDef.unambiguousInputs, body, (redirectResults_boundary ..).1, substValsRegion]
     cases pre : ctx.preBlocks with
     | nil =>
       simp only [CompositeDef.unambiguousInputs, plug, pre, List.nil_append, List.cons_append,
-        substValsBlocks, (readsNodes σ _).2, (readsBlocks σ _).2, ns, List.all_eq_true,
+        substValsBlocks, (readsNodes σ _).2, (readsBlocks σ _).2, nodesAllDefined_append, List.all_eq_true,
         Bool.and_eq_true, Bool.not_eq_true', Bool.eq_false_iff] at src ⊢
       grind
     | cons b rest =>
       cases b
       simp only [CompositeDef.unambiguousInputs, plug, pre, List.cons_append, substValsBlocks,
-        (readsNodes σ _).2, (readsBlocks σ _).2, bs, blocksAllDefined, ns, List.all_eq_true,
+        (readsNodes σ _).2, (readsBlocks σ _).2, blocksAllDefined_append, blocksAllDefined,
+        nodesAllDefined_append, List.all_eq_true,
         Bool.and_eq_true, Bool.not_eq_true', Bool.eq_false_iff] at src ⊢
       grind
-  · let before := blocksAllDefined ctx.preBlocks ++ ctx.blockArgs ++ nodesAllDefined ctx.preNodes
-    let after := nodesAllDefined ctx.postNodes ++ blocksAllDefined ctx.postBlocks
-    have defs (zs) : regionAllDefined (ctx.plug zs).body = before ++ nodesAllDefined zs ++ after := by
-      simp [regionAllDefined, plug, before, after, ns, bs, blocksAllDefined, List.append_assoc]
-    rw [body, (reads σ _).2, defs]
-    rw [defs] at nd apart
-    simp only [nodesAllDefined, List.append_nil] at apart
-    simp only [List.nodup_append, ← List.disjoint_iff_ne, List.disjoint_append_left] at nd ⊢
-    obtain ⟨left, right⟩ := List.disjoint_append_right.mp apart
-    exact ⟨⟨nd.1.1, localDefs, fun _ h k => left k h⟩, nd.2.1, nd.2.2.1, right⟩
 
 end BlockContext
 

@@ -25,13 +25,17 @@ def affineDimVar (i : Nat) : VarId := "d" ++ toString i
 /-- Canonical MLIR symbol variable name `s{j}`. -/
 def affineSymVar (j : Nat) : VarId := "s" ++ toString j
 
+private def parseIdx? (pfx : String) : VarId → Option Nat
+  | .named v => if v.startsWith pfx then (v.drop 1).toNat? else none
+  | _ => none
+
 /-- Parse a canonical dimension variable name `d{i}` back to its index `i`. -/
 def parseAffineDimIdx? (v : VarId) : Option Nat :=
-  if v.startsWith "d" then (v.drop 1).toNat? else none
+  parseIdx? "d" v
 
 /-- Parse a canonical symbol variable name `s{j}` back to its index `j`. -/
 def parseAffineSymIdx? (v : VarId) : Option Nat :=
-  if v.startsWith "s" then (v.drop 1).toNat? else none
+  parseIdx? "s" v
 
 /-- Simultaneous variable substitution on `IntExpr`. -/
 def IntExpr.substMap (σ : VarId → IntExpr) : IntExpr → IntExpr

@@ -1,5 +1,7 @@
 module
 
+public import Essence.Term.Variable
+
 /-! Compile-time values and expressions shared by projections and constraints. -/
 
 @[expose] public section
@@ -8,7 +10,6 @@ namespace Essence
 
 abbrev DialectName := String
 abbrev CtorName    := String
-abbrev VarId       := String
 
 -- ============================================================================
 -- 1. Atoms, Integer Expressions, Affine Maps, and Unified Compile-Time Terms

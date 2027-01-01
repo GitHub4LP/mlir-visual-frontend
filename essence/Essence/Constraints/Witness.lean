@@ -13,7 +13,7 @@ namespace OpaquePred
 def reserved (q : OpaquePred) (vs : List VarId) (ds : List TermConstraint) :=
   vs ++ q.termDeps ++ ds.flatMap TermConstraint.tVars
 
-def name (q : OpaquePred) (vs : List VarId) (ds : List TermConstraint) (i : Nat) :=
+def name (q : OpaquePred) (vs : List VarId) (ds : List TermConstraint) (i : Nat) : VarId :=
   VarId.freshPrefix (q.reserved vs ds) ++ toString i
 
 theorem name_fresh (q : OpaquePred) (vs : List VarId) (ds : List TermConstraint) (i : Nat) :

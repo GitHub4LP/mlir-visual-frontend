@@ -44,7 +44,7 @@ theorem minimum_iff (name : VarId → VarId) (n : Nat) (xs : List Selection) (ρ
   exact and_congr_left fun h => by rw [sizeExpr_eval h]; omega
 
 def requireCount (reserved : List VarId) (n : Nat) (xs : List Selection) :=
-  minimum (VarId.freshPrefix reserved ++ ·) n xs
+  minimum (VarId.occurrence (VarId.freshPrefix reserved)) n xs
 
 /-- The auxiliary integers can always be chosen without changing another read. -/
 theorem requireCount_iff (reserved : List VarId) (n : Nat) (xs : List Selection) (ρ : Env) :
@@ -55,9 +55,9 @@ theorem requireCount_iff (reserved : List VarId) (n : Nat) (xs : List Selection)
     funext s
     cases s <;> rfl
   simp only [requireCount, minimum_iff, same]
-  let name := (VarId.freshPrefix reserved ++ ·)
+  let name := VarId.occurrence (VarId.freshPrefix reserved)
   let sizes := fun r => ((ρ.rVal r).length : Int)
-  have inj : Function.Injective name := fun _ _ => (String.append_right_inj _).mp
+  have inj : Function.Injective name := fun _ _ h => (VarId.occurrence.inj h).2
   constructor
   · rintro ⟨_, _, h, _⟩
     exact h
@@ -66,7 +66,9 @@ theorem requireCount_iff (reserved : List VarId) (n : Nat) (xs : List Selection)
     intro v hv
     apply (Function.extend_apply' sizes ρ.iVal v _).symm
     rintro ⟨r, rfl⟩
-    exact VarId.freshPrefix_not_mem reserved r hv
+    apply VarId.fresh_spelling reserved ("." ++ r.spelling)
+    simpa only [name, VarId.spelling, String.append_assoc] using
+      List.mem_map_of_mem (f := VarId.spelling) hv
 
 /-- A mandatory term already contributes a value, independent of its projection. -/
 def atLeast (reserved : List VarId) (n : Nat) (xs : List Selection) : List Constraint :=
