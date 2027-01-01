@@ -84,11 +84,16 @@ links = [(("m", 0, 0), ("a", 0, 0))]
 first = lib.compose("mixed", ops, links, [("a", 0, 0)])
 again = lib.compose("reuse", {"p": "custom.mixed"}, [], [("p", 0, 0)])
 text = lib.emit_native_mlir(again, [term_int(32)] * 3)
+
+caller = lib.compose("entry", {"c": "func.call"}, [], [("c", 0, 0)], calls={"c": again})
+module = lib.emit_module([(caller, [term_int(32)] * 3), (again, [])])
 ```
 
 Free operand positions become inputs in declaration order. Pass `inputs` as a partition of those positions to reorder or share arguments. Outputs may repeat. The report's `assembly.chosenWidths` lists instances whose topology needed a witness. Supply `sizes={id: (operand_lengths, result_lengths)}` to select another layout. Search choices never pin types in the generated graph.
 
 [`native_report`](bridge/test_program.py) takes input types in port order or a partial SSA type map. Lean builds a module using the selected `table`, `owner` and `exit` declarations. Keep `pathVerdict`, `wfReport`, `constraintVerdict` and `pending` with the candidate. An unresolved verifier can remain even when the emitted text verifies natively.
+
+Use [`calls`](bridge/test_link.py) for a retained symbol reference. This selects a direct call forwarding all positions with exact type agreement. `module_report` solves the definitions together under one environment. Pass `[]` to leave a member's types open. The resulting `host` is an ordinary module suitable for reuse and conversion.
 
 `EssenceSession.define_op` registers a polymorphic schema and its graph. Lean binds every return by position, unions possible aliases and requires a common source for exact forwarding. Inlining joins CFG exits through a continuation. The [multi-block proof](spec/MODEL_AUDIT.md) separates the inserted branches’ constraints from the retained graph. It checks the actual host in both directions before returning it.
 

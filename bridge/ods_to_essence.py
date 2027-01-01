@@ -1655,16 +1655,17 @@ class EssenceKernel:
         definitions: List[Any],
         branch: Optional[Dict[str, Any]],
         value_types: Optional[Dict[str, Any]] = None,
-        *,
-        program: Optional[dict] = None,
     ) -> Dict[str, Any]:
-        return self._call(["program" if program is not None else "inline"], {
+        return self._call(["inline"], {
             "host": host,
             "definitions": definitions,
             "branch": branch,
             "valueTypes": None if value_types is None else list(value_types.items()),
-            **(program or {}),
         })
+
+    def program(self, sources, definitions, branch, convention, table, environment):
+        return self._call(["program"], dict(sources=sources, definitions=definitions,
+            branch=branch, convention=convention, table=table, environment=environment))
 
     def check_wf(self, composite: Dict[str, Any]) -> bool:
         return bool(self._call(["check-wf"], composite)["wellFormed"])
@@ -1705,17 +1706,18 @@ class EssenceKernel:
 
     def assemble(self, name: str, instances: Dict[str, dict], links: Sequence, outputs: Sequence, *,
                  dialect: str = "custom", inputs=None, sizes=None, properties=None,
-                 property_types=None, environment=None, observations=None) -> dict:
+                 property_types=None, environment=None, observations=None, calls=None) -> dict:
         """Build and check one graph topology, leaving the inferred contract polymorphic."""
         sizes, properties, property_types = sizes or {}, properties or {}, property_types or {}
-        if (sizes.keys() | properties.keys() | property_types.keys()) - instances.keys():
-            raise ValueError("Sizes or properties refer to an unknown instance")
+        calls = calls or {}
+        if (sizes.keys() | properties.keys() | property_types.keys() | calls.keys()) - instances.keys():
+            raise ValueError("An assembly binding refers to an unknown instance")
         parts = []
         for key, schema in instances.items():
             supplied = properties.get(key, {})
             node = dict(id=key, schema=schema, propTerms=[dict(name=k, term=v) for k, v in supplied.items()],
                         propTypes=list(property_types.get(key, {}).items()))
-            parts.append(dict(node=node, sizes=sizes.get(key)))
+            parts.append(dict(node=node, sizes=sizes.get(key), callee=calls.get(key)))
         request = dict(dialect=dialect, name=name, parts=parts, links=_links(links), environment=environment or {},
                        inputs=None if inputs is None else [list(map(_endpoint, group)) for group in inputs],
                        outputs=list(map(_endpoint, outputs)))

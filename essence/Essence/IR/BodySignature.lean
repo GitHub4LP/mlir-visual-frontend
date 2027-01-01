@@ -54,10 +54,9 @@ end BodySignature
 def IRNode.bodySignature? (n : IRNode) : Option (Nat × BodySignature.Source) := do
   let cal ← n.schema.mechanisms.symbol.callable?
   guard cal.exactBody
-  let v ← cal.fnTypePropVar?
-  let [field] := n.schema.properties.filter (·.termVar == v) | none
+  let field ← n.signatureField?
   let source := match (field.payload n.propTerms).bind decodeFunctionSig? with
-    | none => Sum.inl (nsVar n.id v)
+    | none => Sum.inl (nsVar n.id field.termVar)
     | some sig => Sum.inr sig
   return (cal.regionIdx, source)
 

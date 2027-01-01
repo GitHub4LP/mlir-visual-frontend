@@ -212,7 +212,7 @@ def runApplyRewrite (rounds : Nat := 8) : IO UInt32 := do
         let rep := applyGraphRewrite host { name := name, lhs := lhs, rhs := rhs, rounds := rounds }
           blockIdx startIdx endIdx opVals resVals types
         let known := rep.rewrittenHost.map fun out =>
-          Inline.inferTypes out (out.instanceFormula types).core
+          (Inline.solve out (out.instanceFormula types)).2
         return (toJson rep).setObjVal! "valueTypes" (toJson (known.getD []))
       match res with
       | .error e =>

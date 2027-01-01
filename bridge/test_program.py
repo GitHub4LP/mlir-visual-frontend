@@ -88,7 +88,8 @@ class TestProgram(unittest.TestCase):
                          "reject")
         text = lib.emit_native_mlir(g.impl, types, **opts, sizes=[1, 1])
         self.assertEqual(text, lib.emit_native_mlir(report["host"], **opts))
-        self.assertIn('tag = "repeat", sig = (i8) -> (i16, i16)', text)
+        self.assertIn('tag = "repeat"', text)
+        self.assertIn('sig = (i8) -> (i16, i16)', text)
         self.assertEqual(lib.native_report(g.impl, types, **opts, sizes=[1, 0])["verdict"], "reject")
         opts["owner"] = "other.space"
         self.assertEqual(lib.native_report(g.impl, types, **opts, sizes=[1, 1])["verdict"], "reject")

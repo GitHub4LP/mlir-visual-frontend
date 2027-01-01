@@ -167,6 +167,29 @@ theorem inferTypes_forced (c : CompositeDef) (core : List Constraint) (v : Value
   have eq := TypeSource.forced (read := fun _ => none) found hs (by simp)
   exact Option.some.inj (eq.symm.trans value)
 
+def solve (c : CompositeDef) (φ : Formula) :=
+  let norm := canonicalize (hostAllValExtVars c) φ
+  (norm.unsat, if norm.unsat then [] else inferTypes c norm.formula.core)
+
+theorem solve_forced {c : CompositeDef} {φ : Formula} {v : ValueId} {t : Term}
+    (h : (v, t) ∈ (solve c φ).2) {ρ : Env} (sat : satCore ρ φ.core) :
+    ρ.tVal (valTVar v) = t := by
+  simp only [solve] at h
+  split at h
+  · contradiction
+  obtain ⟨η, same, model⟩ := canonicalize_model (hostAllValExtVars c) φ 8 sat
+  have eq := inferTypes_forced _ _ _ _ h η model
+  obtain ⟨u, mem, hit⟩ := List.mem_filterMap.mp h
+  simp only [bind, Option.bind_eq_some_iff, pure, Option.some.injEq, Prod.mk.injEq] at hit
+  obtain ⟨_, _, _, _, rfl, rfl⟩ := hit
+  exact (same.1 _ (List.mem_append_left _ (List.mem_map_of_mem (f := valTVar)
+    (List.mem_eraseDups.mp mem)))).trans eq
+
+#print axioms solve_forced
+
+private def specialize (c : CompositeDef) (pins : Types) (concrete : Bool) :=
+  if concrete then solve c (c.instanceFormula pins) else (false, [])
+
 structure Report where
   host : CompositeDef
   valueTypes : Types
@@ -208,11 +231,11 @@ def run (host : CompositeDef) (defs : Registry) (branch : Option OpSchema)
     else if frame == .reject then
       .error (.reject, "inline changed external dependencies")
     else
-      let φ := out.instanceFormula s.types
-      if types.isSome && (canonicalize (hostAllValExtVars out) φ).unsat then
+      let instanceTypes := specialize out s.types types.isSome
+      if instanceTypes.1 then
         .error (.reject, "inconsistent inline constraints")
       else
-        let ts := if types.isSome then inferTypes out φ.core else []
+        let ts := instanceTypes.2
         match (collectAllValsInHost out).find? (fun v => types.isSome && (ts.lookup v).isNone) with
         | some v => .error (.unknown, s!"no type evidence for {v}")
         | none =>

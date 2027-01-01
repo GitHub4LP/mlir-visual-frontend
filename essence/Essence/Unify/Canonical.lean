@@ -605,6 +605,22 @@ theorem canonicalize_extEquiv (ext : ExtVars) (Φ : Formula) (rounds : Nat := 8)
     Formula.ExtEquiv ext Φ (canonicalize ext Φ rounds).formula :=
   (canonLoop_spec ext rounds Φ).1
 
+/-- Private witnesses can change. A single normalized model agrees on
+    every retained observation, even when some external calls are open. -/
+theorem canonicalize_model (ext : ExtVars) (φ : Formula) (rounds : Nat)
+    {ρ : Env} (sat : satCore ρ φ.core) :
+    ∃ η, Env.agreeOnExt ext ρ η ∧ satCore η (canonicalize ext φ rounds).formula.core := by
+  let oracle : ExtOracle := fun _ _ _ _ => some true
+  have calls : evalOpaques oracle ρ φ.opaques = some true := by
+    induction φ.opaques with
+    | nil => rfl
+    | cons _ _ ih => simp [evalOpaques, OpaquePred.eval, oracle, ih]
+  obtain ⟨η, same, model, _⟩ := ((canonicalize_extEquiv ext φ rounds).1 oracle ρ).mp
+    ⟨ρ, Env.agreeOnExt_refl _ _, sat, calls⟩
+  exact ⟨η, same, model⟩
+
+#print axioms canonicalize_model
+
 theorem canonicalize_unsat_sound (ext : ExtVars) (Φ : Formula) (rounds : Nat := 8)
     (huns : (canonicalize ext Φ rounds).unsat = true) :
     ∀ ρ, ¬ satCore ρ (canonicalize ext Φ rounds).formula.core := by

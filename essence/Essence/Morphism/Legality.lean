@@ -76,15 +76,7 @@ theorem inferHostValueDomains_sound (c : CompositeDef) (rounds : Nat)
       satTermC ρ' (ρ.tVal (valTVar v)) (inferHostValueDomains c rounds v) := by
   let ext := hostAllValExtVars c
   let Φ := compositeInlinedFormula c
-  let 𝒪 : ExtOracle := fun _ _ _ _ => some true
-  have hop : evalOpaques 𝒪 ρ Φ.opaques = some true := by
-    induction Φ.opaques with
-    | nil => rfl
-    | cons _ _ ih => simp [evalOpaques, OpaquePred.eval, 𝒪, ih]
-  have hacc : Φ.ExistsAccepts ext 𝒪 ρ :=
-    ⟨ρ, Env.agreeOnExt_refl ext ρ, hsat, hop⟩
-  have heq := (canonicalize_extEquiv ext Φ rounds).1 𝒪 ρ
-  obtain ⟨ρ', hagree, hsat', _⟩ := heq.mp hacc
+  obtain ⟨ρ', hagree, hsat'⟩ := canonicalize_model ext Φ rounds hsat
   have hmem : valTVar v ∈ ext.tVars :=
     List.mem_append_left _ (List.mem_map_of_mem (f := valTVar) hv)
   have htv : ρ'.tVal (valTVar v) = ρ.tVal (valTVar v) := (hagree.1 (valTVar v) hmem).symm

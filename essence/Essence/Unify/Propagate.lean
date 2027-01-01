@@ -1,5 +1,6 @@
 import Essence.Unify.Meet
 import Essence.Constraints.Consequences
+import Essence.Constraints.Extract
 import Essence.Constraints.Rows
 import Essence.Constraints.Lengths
 
@@ -529,7 +530,7 @@ theorem satTermCListOf_getElem? (ρ : Env) (ts : List Term) (tc : TermConstraint
       | succ k => simp at hget; exact ih k hlist.2 hget
 
 def propTermSatOne : Constraint → List Constraint
-  | .termSat _ tc => implicationsOfTermC tc
+  | .termSat _ tc => implicationsOfTermC tc ++ TermPath.equalities tc
   | _ => []
 
 def propRangeAtEqOne (cs : List Constraint) : Constraint → List Constraint
@@ -599,7 +600,9 @@ theorem propagateDerived_sound (ρ : Env) (cs : List Constraint) (hsat : satCore
   · obtain ⟨c0, hc0, hmem⟩ := (foldr_append_mem propTermSatOne cs c).mp h1
     cases c0 with
     | termSat v tc =>
-        exact implicationsOfTermC_sound ρ (ρ.tVal v) tc (hsat _ hc0) c hmem
+        rcases List.mem_append.mp hmem with known | read
+        · exact implicationsOfTermC_sound ρ (ρ.tVal v) tc (hsat _ hc0) c known
+        · exact TermPath.equalities_sound (t := ρ.tVal v) (d := tc) (hsat _ hc0) c read
     | _ => simp [propTermSatOne] at hmem
   · obtain ⟨c1, hc1, hmem⟩ := (foldr_append_mem (propRangeAtEqOne cs) cs c).mp h2
     cases c1 with

@@ -19,6 +19,7 @@ structure SymbolEntry where
   vis    : Visibility
   opName : OpName
   fnSig? : Option Term := none
+  field? : Option VarId := none
   signatureDomains? : Option SignatureDomains := none
   deriving Repr
 
@@ -28,6 +29,11 @@ def OpSchema.propertyKey (s : OpSchema) (v : Option VarId) (fallback : String) :
 
 def IRNode.signatureKey (n : IRNode) :=
   n.schema.propertyKey (n.schema.mechanisms.symbol.callable?.bind (·.fnTypePropVar?)) "function_type"
+
+def IRNode.signatureField? (n : IRNode) : Option PropertySlot := do
+  let v ← n.schema.mechanisms.symbol.callable?.bind (·.fnTypePropVar?)
+  let [p] := n.schema.properties.filter (·.termVar == v) | none
+  return p
 
 def IRNode.symbolVisibility (n : IRNode) (fallback : Visibility) : Visibility :=
   let v := (n.propTerms.lookup "sym_visibility").join.orElse fun _ =>
@@ -47,8 +53,12 @@ def extractNodeSymbolDef? (n : IRNode) : Option SymbolEntry :=
       let name := match (n.propTerms.lookup key).join with
         | some (.atom (.str s)) => s
         | _ => n.id
+      let field := n.signatureField?
+      let signature := (field.bind (·.payload n.propTerms)).orElse fun _ =>
+        (n.propTerms.lookup n.signatureKey).join
       some { owner := n.id, name, vis := n.symbolVisibility vis, opName := n.schema.fullName,
-             fnSig? := (n.propTerms.lookup n.signatureKey).join, signatureDomains? := n.signatureDomains? }
+             fnSig? := signature, field? := field.map (nsVar n.id ·.termVar)
+             signatureDomains? := n.signatureDomains? }
 
 def collectSymbolTableEntries (r : IRRegion) : List SymbolEntry :=
   r.blocks.foldl (fun acc b =>
@@ -252,21 +262,38 @@ def SymbolUseSpec.atTable? (u : SymbolUseSpec) (r : IRRegion) (scope : List Stri
   if entry.any supplied then none
   else some { u with scope? := some scope }
 
--- Bind `SymbolTable` definitions (including nested `SymbolTable` qualified paths
--- for non-private symbols) to their canonical `symSigVar path` variables (L5).
+/-- A visible path reads either a supplied term or the defining occurrence's
+    field. Uses of an open definition share the same eventual signature. -/
+abbrev SignatureBinding := Term ⊕ VarId
+
+def SymbolEntry.binding (e : SymbolEntry) : Option SignatureBinding :=
+  (e.fnSig?.map Sum.inl).orElse fun _ => e.field?.map Sum.inr
+
+def bindSignature (key : VarId) : SignatureBinding → Constraint
+  | .inl t => .termSat key (.eqConst t)
+  | .inr v => .termEq key v
+
+theorem bindSignature_iff (ρ : Env) (key : VarId) (b : SignatureBinding) :
+    satConstraint ρ (bindSignature key b) ↔ ρ.tVal key = b.elim id ρ.tVal := by
+  cases b <;> simp [satConstraint, bindSignature, satTermC]
+
+#print axioms bindSignature_iff
+
+abbrev QualifiedBindings := List (List String × SignatureBinding)
+
 mutual
 def collectQualifiedSymDefsRegion (pfx : List String) (isLocal : Bool) (r : IRRegion) :
-    List (List String × Term) :=
+    QualifiedBindings :=
   let own := (collectSymbolTableEntries r).filterMap fun entry =>
     let visible := match entry.vis with | .priv => isLocal | .pub | .nested => true
     if visible then
-      entry.fnSig?.map fun sigTerm => (pfx ++ [entry.name], sigTerm)
+      entry.binding.map (pfx ++ [entry.name], ·)
     else none
   own ++ collectQualifiedSymDefsBlocks pfx isLocal r.blocks
 termination_by sizeOf r
 
 def collectQualifiedSymDefsBlocks (pfx : List String) (isLocal : Bool) :
-    List IRBlock → List (List String × Term)
+    List IRBlock → QualifiedBindings
   | [] => []
   | ⟨_, _, nodes⟩ :: bs =>
       collectQualifiedSymDefsNodes pfx isLocal nodes ++
@@ -274,7 +301,7 @@ def collectQualifiedSymDefsBlocks (pfx : List String) (isLocal : Bool) :
 termination_by bs => sizeOf bs
 
 def collectQualifiedSymDefsNodes (pfx : List String) (isLocal : Bool) :
-    List IRNode → List (List String × Term)
+    List IRNode → QualifiedBindings
   | [] => []
   | n :: ns =>
       have := n.sizeOf_regions_lt
@@ -292,7 +319,7 @@ def collectQualifiedSymDefsNodes (pfx : List String) (isLocal : Bool) :
 termination_by ns => sizeOf ns
 
 def collectQualifiedSymDefsRegions (pfx : List String) (isLocal : Bool) :
-    List IRRegion → List (List String × Term)
+    List IRRegion → QualifiedBindings
   | [] => []
   | r :: rs =>
       collectQualifiedSymDefsRegion pfx isLocal r ++
@@ -303,7 +330,7 @@ end
 def bindSymbolTableDefs (isSymTab : Bool) (r : IRRegion) (scope : List String := []) : List Constraint :=
   if isSymTab then
     (collectQualifiedSymDefsRegion [] true r).map fun (path, sigTerm) =>
-      Constraint.termSat (symSigVar path scope) (.eqConst sigTerm)
+      bindSignature (symSigVar path scope) sigTerm
   else []
 
 def instantiateSymbolUse (n : IRNode) (scope : List String) (u : SymbolUseSpec) : SymbolUseSpec :=

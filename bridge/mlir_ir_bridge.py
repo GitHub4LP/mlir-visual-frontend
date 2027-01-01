@@ -1045,7 +1045,7 @@ def composite_to_mlir_generic(
         lines = []
         for bi, blk in enumerate(reg["blocks"]):
             arg_str = ", ".join(f"{a}: {vtype(a)}" for a in blk["args"])
-            if bi > 0 or blk["args"]:
+            if bi > 0 or blk["args"] or not blk["nodes"]:
                 lbl = f"^{blk['id']}({arg_str}):" if blk["args"] else f"^{blk['id']}:"
                 lines.append(f"{indent}{lbl}")
             for node in blk["nodes"]:

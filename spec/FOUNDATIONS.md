@@ -129,6 +129,8 @@ Instantiate each declaration under the actual owner. Give shared symbols one int
 | Nesting | Bind arguments at entry. Honor isolation and owner restrictions. Resolve symbols and environmental requirements under their own scope rules. Keep dependencies on the eventual host open. |
 | Observation | Substitute into its premises and conclusion together. Combine only by a justified rule for that observation. Preserve the provider and assumptions across export. |
 
+[Module construction](../essence/Essence/Composition/Program.lean) gives each member private SSA identities. Every reference to the same visible definition reads one signature field. A repeated projection of that field has one value even when other positions remain undetermined. Solve the joint requirements before committing any member's signature. Recheck the concrete table, including direct call targets.
+
 For static clauses, track [joint assignments][semantics] in **A** (accepted) and **P** (not rejected) under one oracle. Retain reasons for uncertainty in `P ∖ A`. For either set `D`, joining two clauses on the shared tuple `y` and hiding it gives
 
 ```text

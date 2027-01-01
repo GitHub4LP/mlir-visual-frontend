@@ -182,11 +182,17 @@ class CompositeLibrary:
         comp["dialect"] = dialect
         return self.define_composite(comp, value_types=types, claimed_schema=claimed_schema, rounds=rounds)
 
-    def compose(self, name: str, instances: Dict[str, str], links, outputs, **options) -> OpDef:
-        """Assemble, check and publish a reusable graph from named occurrences."""
+    def compose(self, name: str, instances: Dict[str, str], links, outputs, *, calls=None, **options) -> OpDef:
+        """Assemble a graph. Explicit calls forward the full tuple with exact type agreement."""
         schemas = {key: self.get(op).schema for key, op in instances.items()}
+        references = {}
+        for key, target in (calls or {}).items():
+            callee = self.get(target) if isinstance(target, str) else target
+            if callee.impl is None:
+                raise CompositeError("A retained call needs a definition boundary")
+            references[key] = dict(name=callee.impl["name"], boundary=callee.impl["boundary"])
         assembly = self.kernel.assemble(name, schemas, links, outputs,
-                                        observations=self._bindings(instances.values()), **options)
+                                        calls=references, observations=self._bindings(instances.values()), **options)
         if assembly["graph"] is None:
             raise CompositeError(assembly["issue"], details=assembly)
         return self._register(assembly["graph"], assembly["derived"])
@@ -212,21 +218,17 @@ class CompositeLibrary:
     # Hygienic Recursive Inlining to Pure Native MLIR IR
     # -----------------------------------------------------------------------
 
-    def inline_report(
-        self,
-        comp: Dict[str, Any],
-        val_types: Optional[Dict[str, Dict[str, Any]]] = None,
-        *,
-        program: Optional[dict] = None,
-    ) -> Dict[str, Any]:
-        """Expand through Lean. Omit types for a symbolic graph, supply them for emission."""
+    def _registry(self, branch):
         definitions = [
             (op.impl, list((op.value_types or {}).items()))
             for op in self.ops.values() if op.impl is not None
         ]
-        branch = self.ops.get("cf.br")
-        return self.kernel.inline(comp, definitions, branch.schema if branch else None, val_types,
-                                  program=program)
+        jump = self.ops.get(branch)
+        return definitions, jump.schema if jump else None
+
+    def inline_report(self, comp: dict, val_types: Optional[dict] = None, *, branch="cf.br") -> dict:
+        """Expand through Lean. Omit types for a symbolic graph, supply them for emission."""
+        return self.kernel.inline(comp, *self._registry(branch), val_types)
 
     def inline_to_native(
         self,
@@ -239,20 +241,39 @@ class CompositeLibrary:
             raise CompositeError(report["error"], details=report)
         return report["host"], dict(report["valueTypes"])
 
-    def native_report(self, comp: OpDef | dict, val_types: dict | list | tuple = (), *,
-                      owner="func.func", exit="func.return",
-                      table="builtin.module", sizes=None) -> dict:
-        """Select the exact entry/return convention. Lean builds and checks the program."""
+    @staticmethod
+    def _source(comp: OpDef | dict, val_types):
         if isinstance(comp, OpDef):
             if comp.impl is None:
                 raise CompositeError("Expected a definition with a body")
             comp = comp.impl
-        if not isinstance(val_types, dict):
-            args = (v for g in comp["boundary"]["operands"] for v in g["vals"])
-            val_types = dict(zip(args, val_types, strict=True)) if val_types else {}
+        if isinstance(val_types, dict):
+            return comp, list(val_types.items())
+        args = (v for g in comp["boundary"]["operands"] for v in g["vals"])
+        return comp, list(zip(args, val_types, strict=True)) if val_types else []
+
+    def module_report(self, members, *, owner="func.func", exit="func.return", table="builtin.module",
+                      branch="cf.br", sizes=None, environment=None) -> dict:
+        """Solve the supplied (definition, types) pairs together in one destination scope."""
+        sources = [self._source(g, types) for g, types in members]
         convention = dict(owner=self.get(owner).schema, exit=self.get(exit).schema, sizes=sizes)
-        program = dict(convention=convention, table=self.get(table).schema)
-        return self.inline_report(comp, val_types, program=program)
+        return self.kernel.program(sources, *self._registry(branch), convention,
+                                   self.get(table).schema, environment or {})
+
+    def native_report(self, comp: OpDef | dict, val_types: dict | list | tuple = (), **options) -> dict:
+        """Select the exact entry/return convention. Lean builds and checks the program."""
+        body = comp.impl if isinstance(comp, OpDef) else comp
+        options.setdefault("environment", (body or {}).get("boundary", {}).get("environment"))
+        return self.module_report([(comp, val_types)], **options)
+
+    @staticmethod
+    def _emit(report):
+        if "error" in report:
+            raise CompositeError(report["error"], details=report)
+        return composite_to_mlir_generic(report["host"], dict(report["valueTypes"]))
+
+    def emit_module(self, members, **options) -> str:
+        return self._emit(self.module_report(members, **options))
 
     def emit_native_mlir(
         self,
@@ -261,10 +282,7 @@ class CompositeLibrary:
         **options,
     ) -> str:
         """Emit the checked candidate. Consult native_report for pending requirements."""
-        report = self.native_report(comp, val_types, **options)
-        if "error" in report:
-            raise CompositeError(report["error"], details=report)
-        return composite_to_mlir_generic(report["host"], dict(report["valueTypes"]))
+        return self._emit(self.native_report(comp, val_types, **options))
 
     def apply_certified_rewrite(
         self,

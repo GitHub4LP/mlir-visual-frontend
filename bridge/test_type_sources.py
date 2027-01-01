@@ -117,6 +117,24 @@ class TestTypeSources(unittest.TestCase):
             host["boundary"]["inputTypes"] = [["%v0", t]]
             self.assertEqual(self.kernel.derive(host)["unsat"], not valid)
 
+    def test_partial_products(self):
+        tag = term_int(3)
+        # The other field remains arbitrary. The observed field is forced
+        # before a complete value can be constructed for either base.
+        left = box(tc_items([tc_var("i"), tc_any()]))
+        right = box(tc_items([tc_var("o"), tc_any()]))
+        alias = dict(kind="termEq", lhs="left", rhs="right")
+        for equations in ([alias], []):
+            part = schema(sat("left", left), sat("right", right), *equations)
+            g = chain("partial", part)
+            result = self.kernel.inline(g, [], None, {"%v0": tag})
+            expected = [{"var": "a0"}] if equations else [None]
+            self.assertEqual(self.kernel.derive(g)["resultTypeSources"], expected)
+            if equations:
+                self.assertEqual(dict(result["valueTypes"])["%v1"], tag)
+            else:
+                self.assertIn("no type evidence", result["error"])
+
     def test_only_forced_fields_can_supply_a_result(self):
         t = term_int(16)
         for rule, expected in [

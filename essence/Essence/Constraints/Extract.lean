@@ -89,7 +89,27 @@ theorem alternatives_sound : ∀ cs t, satTermCAny ρ t cs → Correct ρ t (alt
       (fun h => ⟨by rw [satTermC]; exact h, alternatives_sound (d :: cs) t h⟩)
 end
 
+/-- Two guaranteed reads of one path agree before any other field has
+    been determined. Generate a star, with one representative per path. -/
+def equalities (d : TermConstraint) : List Constraint :=
+  let ps := paths d
+  ps.filterMap fun (v, p) => do
+    let other ← ps.find? (·.2 == p)
+    guard (v != other.1)
+    return .termEq other.1 v
+
+theorem equalities_sound {t d} (sat : satTermC ρ t d) : satCore ρ (equalities d) := by
+  intro c mem
+  obtain ⟨⟨v, p⟩, seen, ok⟩ := List.mem_filterMap.mp mem
+  simp only [bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at ok
+  obtain ⟨⟨w, q⟩, found, _, _, rfl⟩ := ok
+  have same : q = p := by simpa using List.find?_some found
+  subst q
+  have good := paths_sound d t sat
+  exact Option.some.inj ((good w p (List.mem_of_find?_eq_some found)).symm.trans (good v p seen))
+
 #print axioms paths_sound
+#print axioms equalities_sound
 
 end Essence.TermPath
 
