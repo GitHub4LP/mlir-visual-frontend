@@ -1,5 +1,5 @@
 import Essence.Unify.Publication
-import Essence.Constraints.Names
+import Essence.Composition.Reindex
 import Essence.Formation
 
 /-! A derived declaration binds the same public variables as its graph.
@@ -34,40 +34,48 @@ def DerivedComposite.names (d : DerivedComposite) :=
 
 def DerivedComposite.declaration (d : DerivedComposite) := d.publicSchema.bindLocals d.names
 
-def DerivedComposite.restore (d : DerivedComposite) := VarId.restore d.names
+@[simp] theorem SymbolUseSpec.map_id (u : SymbolUseSpec) : u.mapVars id = u := by
+  have idMap : TermConstraint.mapVars id = id := funext TermConstraint.mapVars_id
+  simp [mapVars, idMap]
 
-/-- Delayed checks read exactly the same arguments under the inverse
-    assignment, even if a variable occurs nowhere else in the formula. -/
-theorem DerivedComposite.signature_restore (d : DerivedComposite) (u : SymbolUseSpec)
-    (hu : u ∈ d.publicSchema.mechanisms.symbol.symbolUses)
-    (q : TermConstraint) (hq : u.expectedSig = some q) (ρ : Env) (t : Term) :
-    let published := u.mapVars (VarId.exportName d.names)
-    ∃ q', published.expectedSig = some q' ∧
-      (satTermC (ρ.pull d.restore) t q' ↔ satTermC ρ t q) := by
-  refine ⟨q.mapVars (VarId.exportName d.names), by simp [SymbolUseSpec.mapVars, hq], ?_⟩
-  rw [term_mapVars]
-  have use : q ∈ d.publicSchema.mechanisms.symbol.symbolUses.flatMap (·.expectedSig.toList) :=
-    List.mem_flatMap.mpr ⟨u, hu, by simp [hq]⟩
-  apply satTermC_congr
-  · intro v hv
-    have dep := (List.mem_flatMap (f := TermConstraint.tVars)).mpr ⟨q, use, hv⟩
-    have mem : v ∈ d.names := by simp [names, OpSchema.names, OpSchema.reservedTerms, SymbolUseSpec.support, dep]
-    exact congrArg ρ.tVal (VarId.restore_export mem)
-  · intro v hv
-    have dep := (List.mem_flatMap (f := TermConstraint.iVars)).mpr ⟨q, use, hv⟩
-    have mem : v ∈ d.names := by simp [names, OpSchema.names, SymbolUseSpec.support, dep]
-    exact congrArg ρ.iVal (VarId.restore_export mem)
+/-- Every caller assignment reads the original requirement through the
+    same coordinate map as the formula. -/
+theorem SymbolUseSpec.expected_map {u : SymbolUseSpec} {q : TermConstraint}
+    (hq : u.expectedSig = some q) (p : VarId → VarId) (ρ : Env) (t : Term) :
+    ∃ q', (u.mapVars p).expectedSig = some q' ∧
+      (satTermC ρ t q' ↔ satTermC (ρ.pull p) t q) :=
+  ⟨q.mapVars p, by simp [mapVars, hq], term_mapVars ..⟩
+
+def DerivedComposite.exportName (d : DerivedComposite) := VarId.exportName d.names
 
 theorem derive_declaration (c : CompositeDef) (k : Nat) (wf : (diagnoseCompositeWF c).wellFormed) :
     let d := deriveComposite c k
-    Formula.ExtEquiv c.retainedVars (compositeInlinedFormula c) (d.declaration.formula.mapVars d.restore) := by
-  apply (derive_retained_formula c k wf).trans
-  apply Formula.export_restore
+    (compositeInlinedFormula c).Presents d.declaration.formula c.retainedVars d.exportName := by
+  intro d
+  have terms : d.publicSchema.contract.terms = c.extVars.tVars :=
+    congrArg BoundaryContract.terms (c.derived_contractOn k c.symbolRequirements)
+  have ranges : d.publicSchema.contract.ranges = c.extVars.rVars :=
+    congrArg BoundaryContract.ranges (c.derived_contractOn k c.symbolRequirements)
+  have uses : d.publicSchema.mechanisms.symbol.symbolUses = c.symbolRequirements := rfl
+  have visible : c.retainedVars.names ⊆ d.publicSchema.names := by
+    intro v hv
+    simp only [CompositeDef.retainedVars, ExtVars.names, ExtVars.append, List.mem_append,
+      show c.extVars.iVars = [] from rfl, show (SymbolUseSpec.support c.symbolRequirements).rVars = [] from rfl,
+      List.not_mem_nil] at hv
+    simp only [OpSchema.names, OpSchema.reservedTerms, List.mem_append, terms, ranges, uses]
+    grind
+  apply (derive_retained_formula c k wf).reindex (VarId.restore d.names)
   intro v hv
-  simp [DerivedComposite.names, OpSchema.names, hv]
+  apply VarId.restore_export
+  have cover : v ∈ d.publicSchema.names := by
+    rcases List.mem_append.mp hv with h | h
+    · change v ∈ d.publicSchema.formula.support.names at h
+      simp [OpSchema.names, h]
+    · exact visible h
+  simp [DerivedComposite.names, cover]
 
 #print axioms OpSchema.bindLocals_formation
-#print axioms DerivedComposite.signature_restore
+#print axioms SymbolUseSpec.expected_map
 #print axioms derive_declaration
 
 end Essence

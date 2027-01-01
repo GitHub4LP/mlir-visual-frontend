@@ -31,7 +31,7 @@ theorem Valid.route (h : r.Valid d ns e) (b : n.BoundTo d δ η) (links : satCor
   obtain ⟨⟨x, w⟩, hw, hxu⟩ := h.routed (z,u) hz
   change x = u at hxu
   subst x
-  have call : δ.tVal (nsVar n.id u) = η.tVal u := b.1.1 u (h.bound _ hw)
+  have call : δ.tVal (nsVar n.id u) = η.tVal u := (Env.agreeOnExt_append.mp b.1).1.1 u (h.bound _ hw)
   have body : η.tVal u = η.tVal w :=
     links (.termEq u w) (List.mem_map_of_mem (f := fun (u, w) => Constraint.termEq u w) hw)
   simp only [satConstraint, call, body, ext.1 z (h.visible _ hz), h.unique _ hw,

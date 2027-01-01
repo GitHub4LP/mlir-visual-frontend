@@ -66,28 +66,4 @@ theorem restore_export {v : VarId} {vs : List VarId} (h : v ∈ vs) :
 
 end VarId
 
-/-- Registration preserves both answers of every oracle, including when
-    the only read of a private binding occurs in a pending check. -/
-theorem Formula.export_restore (f : Formula) (vs : List VarId) (cover : f.support.names ⊆ vs)
-    (ext : ExtVars) :
-    f.ExtEquiv ext ((f.mapVars (VarId.exportName vs)).mapVars (VarId.restore vs)) := by
-  have eq (ρ : Env) (o : ExtOracle) :=
-    (f.mapVars (VarId.exportName vs)).mapVars_spec (VarId.restore vs) ρ o
-  have same (ρ : Env) (o : ExtOracle) :
-      let g := (f.mapVars (VarId.exportName vs)).mapVars (VarId.restore vs)
-      (f.Accepts o ρ ↔ g.Accepts o ρ) ∧ (f.Rejects o ρ ↔ g.Rejects o ρ) := by
-    let σ := ρ.pull (VarId.restore vs)
-    have agree : Env.agreeOnExt f.support ρ (σ.pull (VarId.exportName vs)) := by
-      have fix (v) (hv : v ∈ f.support.names) := VarId.restore_export (cover hv)
-      refine ⟨?_, ?_, ?_⟩ <;> intro v hv <;>
-        simp only [σ, Env.pull, Function.comp_apply, fix v (by simp [ExtVars.names, hv])]
-    have a := f.congr_support o agree
-    have b := f.mapVars_spec (VarId.exportName vs) σ o
-    exact ⟨a.1.trans (b.1.symm.trans (eq ρ o).1.symm),
-           a.2.trans (b.2.symm.trans (eq ρ o).2.symm)⟩
-  exact ⟨fun o _ => exists_congr fun ρ => and_congr_right fun _ => (same ρ o).1,
-         fun o _ => forall_congr' fun ρ => imp_congr_right fun _ => (same ρ o).2⟩
-
-#print axioms Formula.export_restore
-
 end Essence

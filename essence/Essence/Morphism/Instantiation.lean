@@ -1,4 +1,5 @@
 import Essence.Morphism.Context
+import Essence.Composition.Witness
 
 /-! Transport a reusable schema proof to actual, lexically scoped uses. -/
 
@@ -24,6 +25,24 @@ theorem Formula.prefixVars_spec (p : String) (ρ : Env) (o : ExtOracle) (f : For
     ((f.prefixVars p).Accepts o ρ ↔ f.Accepts o (ρ.under p)) ∧
     ((f.prefixVars p).Rejects o ρ ↔ f.Rejects o (ρ.under p)) :=
   f.mapVars_spec (nsVar p) ρ o
+
+/-- A local solution may be chosen independently of its frame once the
+    assignments on the shared reads coincide. -/
+theorem Formula.ApartFrom.attach {f frame : Formula} {e pub : ExtVars} {p : String}
+    {strict : Bool} {o : ExtOracle} {ρ δ : Env}
+    (apart : f.ApartFrom e p frame pub) (same : Env.agreeOnExt e (ρ.under p) δ)
+    (localOk : Holds strict o δ f) (rest : Holds strict o ρ frame) :
+    ∃ σ, Env.agreeOnExt pub ρ σ ∧ Holds strict o σ ((f.prefixVars p).append frame) := by
+  obtain ⟨τ, eq⟩ := Env.under_surjective p δ
+  change τ.under p = δ at eq
+  subst δ
+  obtain ⟨σ, ext, keep, take⟩ := Separated.join apart (δ := ρ) (σ := τ) (Env.agree_map.mpr same)
+  have pref := (Holds.congr (f.prefixVars_spec p τ o)).mpr localOk
+  exact ⟨σ, ext, Holds.append.mpr
+    ⟨(Holds.congr ((f.prefixVars p).congr_support o take)).mp pref,
+      (Holds.congr (frame.congr_support o keep)).mp rest⟩⟩
+
+#print axioms Formula.ApartFrom.attach
 
 namespace BoundaryContract
 

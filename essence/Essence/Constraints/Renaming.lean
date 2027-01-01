@@ -71,6 +71,22 @@ def Formula.mapVars (f : VarId → VarId) (φ : Formula) : Formula :=
   { core    := φ.core.map (Constraint.mapVars f)
     opaques := φ.opaques.map (OpaquePred.mapVars f) }
 
+@[simp] theorem IntExpr.mapVars_id (e : IntExpr) : e.mapVars id = e := by
+  induction e <;> simp [mapVars, *]
+
+mutual
+@[simp] theorem TermConstraint.mapVars_id : ∀ c : TermConstraint, c.mapVars id = c
+  | .any | .eqConst _ | .base .. | .test _ => rfl
+  | .var _ c => by simp [mapVars, mapVars_id c]
+  | .listOf c len => by cases len <;> simp [mapVars, mapVars_id c]
+  | .intVal _ => by simp [mapVars]
+  | .param _ _ cs | .allOf cs | .anyOf cs => by simp [mapVars, mapVarsList_id cs]
+
+@[simp] theorem TermConstraint.mapVarsList_id : ∀ cs : List TermConstraint, mapVarsList id cs = cs
+  | [] => rfl
+  | c :: cs => by simp [mapVarsList, mapVars_id c, mapVarsList_id cs]
+end
+
 def Env.pull (ρ : Env) (f : VarId → VarId) : Env :=
   ⟨ρ.tVal ∘ f, ρ.iVal ∘ f, ρ.rVal ∘ f⟩
 

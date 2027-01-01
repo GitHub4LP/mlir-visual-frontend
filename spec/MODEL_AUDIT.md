@@ -59,7 +59,7 @@ The output swap of `P` discharges the input swap of `s`. Hence `s(P(x,y)) = s(P(
 
 **Boundary.** Each definition uses one dataflow block in dependency order. The caller supplies a fixed interpretation, totality assumptions and any additional equations. Published symbols require a binding proof. Premise discharge and the schema requirements remain separate. The query grants no authority to reorder effects or register traits.
 
-**Abstraction boundary.** Require a matching derived declaration, legal segments and separate private names. The caller and definition share external assignments and agree on every group’s ordered types. Under one oracle, a host accepts for some witness exactly when both sides accept for a compatible pair. It rejects for all witnesses exactly when every pair rejects on at least one side.
+**Abstraction boundary.** The [same proof](../essence/Essence/Morphism/Presentation.lean) covers a canonical schema and a published declaration with renamed witnesses. Keep joint reads, including integer arguments of deferred lookups. Require legal segments and separation from the caller outside this set. The caller and definition share external assignments and agree on every group’s ordered types. Under one oracle, a host accepts for some witness exactly when both sides accept for a compatible pair. It rejects for all witnesses exactly when every pair rejects on at least one side.
 
 **[Inlining][inline].** [Splice.equiv](../essence/Essence/Morphism/Splice.lean) preserves existential acceptance and universal rejection for a single use under the same oracle. The local proof needs no whole-graph verdict. The driver still checks both directions.
 

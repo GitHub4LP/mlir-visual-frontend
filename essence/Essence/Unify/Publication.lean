@@ -6,6 +6,22 @@ import Essence.Constraints.Ports
 
 namespace Essence
 
+/-- The names in a schema contract are exactly those retained by derivation. -/
+theorem CompositeDef.derived_contractOn (c : CompositeDef) (rounds : Nat) (uses : List SymbolUseSpec) :
+    (deriveComposite c rounds).schema.contractOn uses =
+      ⟨c.boundary.extVars.tVars ++ uses.filterMap (·.sigVar?), c.extVars.rVars,
+        (deriveComposite c rounds).schema.formula⟩ := by
+  have regions (rs : List (RegionSlot × Option RegionId)) (acc : List VarId) :
+      rs.foldl (fun xs r => xs ++ [r.1.entryArgRange, r.1.yieldedRange]) acc =
+        acc ++ rs.flatMap (fun r => [r.1.entryArgRange, r.1.yieldedRange]) := by
+    induction rs generalizing acc with
+    | nil => simp
+    | cons r rs ih => simp [ih]
+  simp only [OpSchema.contractOn, deriveComposite, extVars,
+    CompositeBoundary.extVars, regions, List.nil_append, List.filterMap_append,
+    List.filterMap_map, List.map_append, List.map_map, List.flatMap_map, Function.comp_def]
+  <;> rfl
+
 def DerivedComposite.publicSchema (d : DerivedComposite) := d.schema.withPortLaws
 
 theorem CompositeDef.valid_ports {c : CompositeDef} (wf : (diagnoseCompositeWF c).wellFormed) :

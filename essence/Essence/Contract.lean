@@ -119,9 +119,7 @@ def localWitness (t : BoundaryContract) (known : Constraint → Bool) : Bool :=
 /-- Only observed terms and ranges may be shared with the host. Integers
     are internal to a boundary contract. Test each sort independently. -/
 def Hygienic (b : BoundaryContract) (frame : Formula) (ts rs : List VarId) : Prop :=
-  (∀ v ∈ b.formula.support.tVars, v ∈ frame.support.tVars ++ ts → v ∈ b.terms) ∧
-  (∀ v ∈ b.formula.support.iVars, v ∉ frame.support.iVars) ∧
-  (∀ v ∈ b.formula.support.rVars, v ∈ frame.support.rVars ++ rs → v ∈ b.ranges)
+  b.formula.Separated ⟨b.terms, [], b.ranges⟩ frame ⟨ts, [], rs⟩
 
 instance (b : BoundaryContract) (f : Formula) (ts rs : List VarId) : Decidable (b.Hygienic f ts rs) := by
   unfold Hygienic
@@ -133,16 +131,7 @@ theorem Hygienic.join {b : BoundaryContract} {g : Formula} {ts rs : List VarId} 
     (sameT : ∀ v ∈ b.terms, δ.tVal v = σ.tVal v) (sameR : ∀ v ∈ b.ranges, δ.rVal v = σ.rVal v) :
     ∃ τ, Env.agreeOn ts [] rs δ τ ∧ Env.agreeOnExt g.support δ τ ∧
       Env.agreeOnExt b.formula.support σ τ := by
-  obtain ⟨terms, ints, ranges⟩ := fresh
-  let host := g.support.append ⟨ts, [], rs⟩
-  have agree : Env.agreeOnExt (b.formula.support.shared host) σ δ := by
-    simp only [host, ExtVars.shared, ExtVars.append, Env.agreeOnExt, Env.agreeOn,
-      List.mem_filter, List.contains_iff_mem, List.append_nil]
-    exact ⟨fun v h => (sameT v (terms v h.1 h.2)).symm,
-      fun v h => (ints v h.1 h.2).elim, fun v h => (sameR v (ranges v h.1 h.2)).symm⟩
-  obtain ⟨τ, take, keep⟩ := Env.join_iff.mpr agree
-  obtain ⟨frame, ports⟩ := Env.agreeOnExt_append.mp keep
-  exact ⟨τ, ports, frame, take⟩
+  exact Formula.Separated.join fresh ⟨sameT, by simp, sameR⟩
 
 /-- Attach a second formula at a shared interface. Each side supplies its own
     witness. Only variables on the interface may connect the target witnesses. -/

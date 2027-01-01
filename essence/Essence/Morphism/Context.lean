@@ -1,4 +1,5 @@
 import Essence.Morphism.Instance
+import Essence.Unify.Publication
 import Essence.Morphism.Port
 
 /-! Refinement at the actual host boundary, after matching and substitution. -/
@@ -32,22 +33,6 @@ private def observed (c : CompositeDef) (uses : List SymbolUseSpec)
     (types : List (ValueId × Term)) : BoundaryContract :=
   ⟨c.boundary.extVars.tVars ++ uses.filterMap (·.sigVar?), c.extVars.rVars,
     (canonicalize c.retainedVars (c.instanceFormula types)).formula⟩
-
-/-- The names in a schema contract are exactly those retained by derivation. -/
-theorem derived_contractOn (c : CompositeDef) (rounds : Nat) (uses : List SymbolUseSpec) :
-    (deriveComposite c rounds).schema.contractOn uses =
-      ⟨c.boundary.extVars.tVars ++ uses.filterMap (·.sigVar?), c.extVars.rVars,
-        (deriveComposite c rounds).schema.formula⟩ := by
-  have regions (rs : List (RegionSlot × Option RegionId)) (acc : List VarId) :
-      rs.foldl (fun xs r => xs ++ [r.1.entryArgRange, r.1.yieldedRange]) acc =
-        acc ++ rs.flatMap (fun r => [r.1.entryArgRange, r.1.yieldedRange]) := by
-    induction rs generalizing acc with
-    | nil => simp
-    | cons r rs ih => simp [ih]
-  simp only [OpSchema.contractOn, deriveComposite, extVars,
-    CompositeBoundary.extVars, regions, List.nil_append, List.filterMap_append,
-    List.filterMap_map, List.map_append, List.map_map, List.flatMap_map, Function.comp_def]
-  <;> rfl
 
 private theorem observed_eq (c : CompositeDef) (uses : List SymbolUseSpec) :
     c.observed uses [] = (deriveComposite c).schema.contractOn uses := by
@@ -157,13 +142,6 @@ theorem ContextRefines.environment {a b : CompositeDef} (h : a.ContextRefines b)
 end Essence.CompositeDef
 
 namespace Essence
-
-/-- Derivation preserves every static dependency, including its lexical scope. -/
-theorem environment_abstraction (c : CompositeDef) (rounds : Nat) (n : IRNode)
-    (decl : n.schema = (deriveComposite c rounds).schema) (closed : n.regions = []) :
-    n.environmentUses = c.environmentUses := by
-  rw [IRNode.environmentUses, decl, closed]
-  simp [OpSchema.requirements, PlacementMech.tests, deriveComposite]
 
 /-- The frame can contain arbitrary blocks and siblings. No check on the
     resulting host or assumption about its registrations is needed. -/

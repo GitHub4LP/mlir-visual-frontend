@@ -101,12 +101,12 @@ theorem Ports.bindings (generic : d.boundary.inputTypes = []) (table : d.boundar
     (satCore_append ..).mpr ⟨returns, delegated.1⟩⟩, delegated.2⟩
 
 theorem Leaf.attach {k} (leaf : Leaf n) (free : propertyPins n = .empty)
-    (decl : n.schema = (deriveComposite d k).schema)
+    (decl : n.schema.Presents d k)
     (names : ρ.under n.id = η) (bound : n.BoundTo d ρ η)
     (fits : ∀ s ∈ d.boundary.operands ++ d.boundary.results, Fits η s) (o : ExtOracle) :
     (n.attachment []).Accepts o ρ := by
-  have ops : n.schema.operands = d.boundary.operands.map Prod.fst := by rw [decl]; rfl
-  have res : n.schema.results = d.boundary.results.map Prod.fst := by rw [decl]; rfl
+  have ops := decl.operands
+  have res := decl.results
   rw [List.forall_mem_append] at fits
   change n.propertyBindings = .empty at free
   rw [leaf.binding, bindNodeProps, free]

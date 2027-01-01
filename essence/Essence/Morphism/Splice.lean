@@ -132,7 +132,7 @@ structure Splice (ctx : BlockContext) (n : IRNode) (d : CompositeDef) (k : Nat)
     (m τ : SSAMap) (p : String) (ns : List IRNode) (source : List IRNode := ns)
     (dst : BlockContext := ctx) (r : Relay := Relay.fromBindings (ctx.plug [n]) n.id d)
     (base : Formula := r.remainder ctx n) : Prop where
-  decl : n.schema = (deriveComposite d k).schema
+  decl : n.schema.Presents d k
   shape : checkNodeSegments_L3 n = true
   leaf : Leaf n
   free : propertyPins n = .empty
@@ -141,8 +141,7 @@ structure Splice (ctx : BlockContext) (n : IRNode) (d : CompositeDef) (k : Nat)
       ctx.host.boundary.properties = some targets ∧
     dst = { ctx with host.boundary.properties := targets }
   plan : Plan n d m τ
-  schema : (n.schema.contract.prefixed n.id).Hygienic (ctx.useFrame n)
-    (ctx.plug [n]).extVars.tVars (ctx.plug [n]).extVars.rVars
+  schema : n.schema.formula.ApartFrom d.retainedVars n.id (ctx.useFrame n) (ctx.plug [n]).extVars
   wiring : r.Matches ctx dst n d m p ns base
   call : Apart (nsVar n.id) base (ctx.plug [n]).extVars
   fresh : Fresh m p (kept base τ) (ctx.plug [n]).extVars
@@ -152,14 +151,6 @@ structure Splice (ctx : BlockContext) (n : IRNode) (d : CompositeDef) (k : Nat)
 
 variable {dst : BlockContext} {r : Relay} {base : Formula}
 variable {strict : Bool} {o : ExtOracle}
-
-theorem Holds.core {f} (h : Holds strict o ρ f) : satCore ρ f.core := by
-  cases strict <;> simp [Holds, Formula.Accepts, Formula.Rejects] at h <;> exact h.1
-
-theorem Holds.of_accepts {f : Formula} (h : f.Accepts o ρ) : Holds strict o ρ f := by
-  cases strict
-  · exact Formula.accepts_not_rejects h
-  · exact h
 
 variable {xs : List IRNode}
 
@@ -236,7 +227,8 @@ private theorem Splice.witnesses (s : Splice ctx n d k m τ p ns xs dst r base) 
       exact ⟨(Holds.congr (Formula.congr_support _ o fixed)).mp body,
         Holds.of_accepts (s.block.bindings cut fits o (by rw [relay.links]; exact ⟨fieldEq, rfl⟩))⟩
     obtain ⟨ζ, keep, full⟩ := restore η retained
-    have bound := n.bound_groups s.decl s.shape (agree b.1 keep)
+    have live : Env.agreeOnExt d.retainedVars η ζ := by rw [s.decl.closed_vars s.leaf.uses]; exact keep
+    have bound := n.bound_groups s.decl s.shape (agree b.1 live)
       ((satCore_append ..).mp site.1).1 ((satCore_append ..).mp full.core).2
     exact ⟨δ, ζ, agree (agree ext he) hd, bound,
       ⟨Holds.of_accepts site, frame⟩, full⟩
@@ -244,9 +236,8 @@ private theorem Splice.witnesses (s : Splice ctx n d k m τ p ns xs dst r base) 
 /-- The same two witness transports establish the contextual result for
     both forms of physical expansion. -/
 theorem equiv_of_witnesses {out : Formula}
-    (decl : n.schema = (deriveComposite d k).schema) (shape : checkNodeSegments_L3 n = true)
-    (schema : (n.schema.contract.prefixed n.id).Hygienic (ctx.useFrame n)
-      (ctx.plug [n]).extVars.tVars (ctx.plug [n]).extVars.rVars)
+    (decl : n.schema.Presents d k) (shape : checkNodeSegments_L3 n = true)
+    (schema : n.schema.formula.ApartFrom d.retainedVars n.id (ctx.useFrame n) (ctx.plug [n]).extVars)
     (witnesses : ∀ strict o ρ,
       (∃ δ η, Env.agreeOnExt (ctx.plug [n]).extVars ρ δ ∧ n.BoundTo d δ η ∧
         Holds strict o δ (ctx.useFrame n) ∧ Holds strict o η (compositeInlinedFormula d)) ↔
@@ -254,15 +245,10 @@ theorem equiv_of_witnesses {out : Formula}
     (rounds : Nat) :
     Formula.ExtEquiv (ctx.plug [n]).extVars (deriveComposite (ctx.plug [n]) rounds).schema.formula
       out := by
-  constructor
-  · intro o ρ
-    rw [(ctx.abstraction decl shape schema rounds o ρ).1]
-    exact witnesses true o ρ
-  · intro o ρ
-    rw [(ctx.abstraction decl shape schema rounds o ρ).2]
-    classical
-    apply Decidable.not_iff_not.mp
-    simpa [Holds, Formula.AllReject, Classical.not_forall, not_imp, exists_and_left] using witnesses false o ρ
+  have apart : n.schema.formula.ApartFrom (d.retainedVars.mapVars id) n.id
+      (ctx.useFrame n) (ctx.plug [n]).extVars := by simpa using schema
+  exact Formula.extEquiv_iff_witnesses.mpr fun strict o ρ =>
+    (ctx.abstraction decl shape apart rounds strict o ρ).trans (witnesses strict o ρ)
 
 /-- Rebinding changes property targets and redirects SSA results. Neither
     operation changes the list of public variables. -/

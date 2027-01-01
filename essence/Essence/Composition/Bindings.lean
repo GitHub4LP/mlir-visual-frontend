@@ -62,6 +62,32 @@ theorem join_iff {a b : ExtVars} {ρ σ : Env} :
 
 end Env
 
+/-- Only variables on the cut may be read on both sides of a binding.
+    The caller's exported variables count as reads, too. -/
+def Formula.Separated (f : Formula) (cut : ExtVars) (frame : Formula) (pub : ExtVars) : Prop :=
+  (∀ v ∈ f.support.tVars, v ∈ frame.support.tVars ++ pub.tVars → v ∈ cut.tVars) ∧
+  (∀ v ∈ f.support.iVars, v ∈ frame.support.iVars ++ pub.iVars → v ∈ cut.iVars) ∧
+  (∀ v ∈ f.support.rVars, v ∈ frame.support.rVars ++ pub.rVars → v ∈ cut.rVars)
+
+instance (f cut frame pub) : Decidable (Formula.Separated f cut frame pub) := by
+  unfold Formula.Separated
+  infer_instance
+
+theorem Formula.Separated.join {f g : Formula} {cut pub : ExtVars} {δ σ : Env}
+    (sep : f.Separated cut g pub) (same : Env.agreeOnExt cut δ σ) :
+    ∃ τ, Env.agreeOnExt pub δ τ ∧ Env.agreeOnExt g.support δ τ ∧ Env.agreeOnExt f.support σ τ := by
+  have agree : Env.agreeOnExt (f.support.shared (g.support.append pub)) σ δ := by
+    simp only [ExtVars.shared, ExtVars.append, Env.agreeOnExt, Env.agreeOn,
+      List.mem_filter, List.contains_iff_mem]
+    exact ⟨fun v h => (same.1 v (sep.1 v h.1 h.2)).symm,
+      fun v h => (same.2.1 v (sep.2.1 v h.1 h.2)).symm,
+      fun v h => (same.2.2 v (sep.2.2 v h.1 h.2)).symm⟩
+  obtain ⟨τ, take, keep⟩ := Env.join_iff.mpr agree
+  obtain ⟨frame, ports⟩ := Env.agreeOnExt_append.mp keep
+  exact ⟨τ, ports, frame, take⟩
+
+#print axioms Formula.Separated.join
+
 /-- Once the last client of an internal observation has been discharged,
     equality of the joint observations descends to the public boundary. -/
 theorem Formula.ExtEquiv.hide {pub hidden : ExtVars} {f g : Formula}

@@ -190,7 +190,7 @@ structure SeparateValues (ctx : BlockContext) (n : IRNode) (m : SSAMap) (tag : S
     depend on formula witnesses, flat bodies or resolved symbol hooks. -/
 structure CFGUse (n : IRNode) (d : CompositeDef) (k : Nat) (m : SSAMap) (br : OpSchema)
     (tag : String) (piece : IRRegion) : Prop where
-  decl : n.schema = (deriveComposite d k).schema
+  decl : n.schema.Presents d k
   shape : checkNodeSegments_L3 n = true
   regions : n.regions = []
   inputs : n.operandVals.map List.length = d.boundary.operands.map (·.2.length)
@@ -237,7 +237,7 @@ private theorem call_iff :
       (y, v) ∈ (vs.map f).zip vs ↔ v ∈ vs ∧ f v = y := by
     induction vs <;> simp [*]; grind
   have same : collectEscapeEdgesNodes [n] = instantiateAliases n := by
-    have route : n.schema.mechanisms.flow.routing = .positional := by rw [s.decl]; rfl
+    have route : n.schema.mechanisms.flow.routing = .positional := by rw [s.decl.flow]; rfl
     simp [collectEscapeEdgesNodes, s.regions, collectEscapeEdgesRegions, IRNode.regionOrigins,
       route, RegionRouting.origins, IRNode.transferTable, TransferTable.ofBindings]
   rw [same, IRNode.aliases_iff s.decl s.shape s.inputs s.outputs, args]

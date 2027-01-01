@@ -1,4 +1,5 @@
 import Essence.Morphism.Nodes
+import Essence.Composition.Witness
 import Essence.Contract.Projection
 import Essence.Composition.Delegation
 
@@ -42,26 +43,7 @@ theorem checkTransfer_sound (h : checkTransfer t = .ok ()) :
   obtain ⟨⟨⟨⟨regs, sym⟩, deps⟩, _⟩, attrs⟩ := localNode
   exact ⟨eff, spec, regs, sym, deps, attrs⟩
 
-/-- Use the same witness argument for acceptance and non-rejection. -/
-def Holds (strict : Bool) (o : ExtOracle) (ρ : Env) (f : Formula) :=
-  if strict then f.Accepts o ρ else ¬ f.Rejects o ρ
-
 variable {strict : Bool} {η : Env}
-
-theorem Holds.append {f g} : Holds strict o ρ (f.append g) ↔ Holds strict o ρ f ∧ Holds strict o ρ g := by
-  cases strict <;> simp [Holds, Formula.append_accepts_iff, Formula.append_rejects_iff]
-
-theorem Holds.congr {f g : Formula}
-    (h : (f.Accepts o ρ ↔ g.Accepts o η) ∧ (f.Rejects o ρ ↔ g.Rejects o η)) :
-    Holds strict o ρ f ↔ Holds strict o η g := by simp only [Holds, h.1, h.2]
-
-theorem Holds.transport {g : Formula} (eq : Formula.ExtEquiv e f g)
-    (w : Holds strict o ρ f) : ∃ η, Env.agreeOnExt e ρ η ∧ Holds strict o η g := by
-  cases strict
-  · classical
-    have h : ¬ g.AllReject e o ρ := fun hr => w ((eq.2 o ρ).mpr hr ρ (Env.agreeOnExt_refl _ _))
-    simpa [Holds, Formula.AllReject, Classical.not_forall, not_imp] using h
-  · exact (eq.1 o ρ).mp ⟨ρ, Env.agreeOnExt_refl _ _, w⟩
 
 private def projected (vs : List VarId) (f : Formula) : BoundaryContract :=
   f.projectOn ⟨vs, [], []⟩

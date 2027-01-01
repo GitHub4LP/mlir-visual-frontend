@@ -27,7 +27,7 @@ theorem Renaming.forward_link {m p ns ρ η γ} (r : Renaming m p ns γ η)
   have bound : mid.observe (ρ.under call.id).tVal = mid.observe η.tVal := by
     apply obs
     intro v hv
-    apply site.1.1
+    apply (Env.agreeOnExt_append.mp site.1).1.1
     obtain ⟨pair, member, rfl⟩ := List.mem_map.mp slot
     exact List.mem_append_left _ (List.mem_append_right _
       (List.mem_flatMap.mpr ⟨pair, member, hv⟩))
@@ -44,7 +44,7 @@ theorem Renaming.forward_link {m p ns ρ η γ} (r : Renaming m p ns γ η)
 structure Specialization (ctx : BlockContext) (call bare : IRNode)
     (d out : CompositeDef) (k : Nat) : Prop where
   checked : specializeProperties call d (ctx.plug [call]).boundary.properties = .ok out
-  decl : bare.schema = (deriveComposite out k).schema
+  decl : bare.schema.Presents out k
   original : Leaf call
   specialized : Leaf bare
   name : call.id = bare.id
@@ -95,9 +95,8 @@ private theorem reframe (f g h r : Formula) (p : String) (e : ExtVars) :
 theorem Specialization.equiv (s : Specialization ctx call bare d out k) (rounds : Nat) :
     Formula.ExtEquiv (ctx.plug [bare]).extVars (deriveComposite (ctx.plug [call]) rounds).schema.formula
       (deriveComposite (ctx.plug [bare]) rounds).schema.formula := by
-  have localEq := (specializeProperties_equiv s.checked).trans (composite_inline_extEquiv out k)
-  rw [← s.decl] at localEq
-  have atSite := localEq.atOccurrence rfl s.before s.after
+  have localEq := (specializeProperties_equiv s.checked).trans (Formula.presents_id.mp s.decl.formula).hide
+  have atSite := localEq.atOccurrence s.before s.after
   have orig := (composite_inline_extEquiv (ctx.plug [call]) rounds).symm
   rw [s.visible] at orig
   refine orig.trans ((splitUse ctx call _).trans (Formula.ExtEquiv.trans ?_ (atSite.trans

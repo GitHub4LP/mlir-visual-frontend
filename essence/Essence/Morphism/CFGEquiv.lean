@@ -32,7 +32,7 @@ private def unchanged (ctx : BlockContext) (n : IRNode) (d : CompositeDef) :=
     split alone cannot discharge an arbitrary branch declaration. -/
 structure CFGExpansion (ctx : BlockContext) (n : IRNode) (d : CompositeDef) (k : Nat)
     (m : SSAMap) (br : OpSchema) (tag : String) (piece : IRRegion) (host : CompositeDef) : Prop where
-  decl : n.schema = (deriveComposite d k).schema
+  decl : n.schema.Presents d k
   shape : checkNodeSegments_L3 n = true
   leaf : Leaf n
   free : propertyPins n = .empty
@@ -52,8 +52,7 @@ structure CFGExpansion (ctx : BlockContext) (n : IRNode) (d : CompositeDef) (k :
     ((nodesFormula (retainedNodes d.body.blocks)).append d.delegation.formula)
   wiring : (routes ctx n d).Across ctx n d (tag ++ "_body") (retainedNodes d.body.blocks)
     (unchanged ctx n d) (callerFrame ctx n host)
-  schema : (n.schema.contract.prefixed n.id).Hygienic (ctx.useFrame n)
-    (ctx.plug [n]).extVars.tVars (ctx.plug [n]).extVars.rVars
+  schema : n.schema.formula.ApartFrom d.retainedVars n.id (ctx.useFrame n) (ctx.plug [n]).extVars
   call : Apart (nsVar n.id) (unchanged ctx n d) (ctx.plug [n]).extVars
   fresh : Fresh m (tag ++ "_body") (unchanged ctx n d) (continuationVars (ctx.plug [n]).extVars n)
   exits : dischargeCFGExits d = .ok ()
@@ -161,7 +160,8 @@ private theorem pull (frame : Holds strict o ρ (branchFrame ctx n d m tag piece
         (by rw [s.wiring.1.links]; exact ⟨fields, rfl⟩))⟩
   obtain ⟨ζ, obs, full⟩ := retained.transport (cfgExits_equiv d s.exits).symm
   have publicVars : Env.agreeOnExt d.extVars η ζ := ⟨fun v hv => obs.1 v (List.mem_append_left _ hv), obs.2⟩
-  have result := n.bound_groups s.decl s.shape (agree bound.1 publicVars)
+  have live : Env.agreeOnExt d.retainedVars η ζ := by rw [s.decl.closed_vars s.leaf.uses]; exact publicVars
+  have result := n.bound_groups s.decl s.shape (agree bound.1 live)
     ((satCore_append ..).mp site.1).1 ((satCore_append ..).mp full.core).2
   exact ⟨δ, ζ, hd, result, Holds.append.mpr ⟨Holds.of_accepts site,
     transferred⟩, full⟩

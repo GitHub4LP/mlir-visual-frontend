@@ -100,6 +100,8 @@ theorem derive_sound {resolve : Resolver L} {c : CompositeDef} {rounds : Nat} {s
     (ok : derive resolve c rounds = some s) :
     s.schema = (deriveComposite c rounds).declaration ∧
     ((diagnoseCompositeWF c).wellFormed ∧ (deriveComposite c rounds).unsat = false) ∧
+    s.inputs = (c.boundary.operands.map Prod.snd).map List.length ∧
+    s.outputs = (c.boundary.results.map Prod.snd).map List.length ∧
     ∃ block terms, c.body.blocks = [block] ∧
       Wiring.bind resolve (parameters c) block.nodes (c.boundary.operands.map Prod.snd).flatten
         (c.boundary.results.map Prod.snd).flatten = some terms ∧ HEq s.observations terms := by
@@ -112,7 +114,7 @@ theorem derive_sound {resolve : Resolver L} {c : CompositeDef} {rounds : Nat} {s
     split at ok <;> simp at ok
     obtain ⟨terms, bound, eq⟩ := Option.bind_eq_some_iff.mp ok
     cases Option.some.inj eq
-    refine ⟨rfl, ?_, block, terms, hblock, bound, cast_heq _ _⟩
+    refine ⟨rfl, ?_, rfl, rfl, block, terms, hblock, bound, cast_heq _ _⟩
     change ((deriveComposite c rounds).wellFormed ∧ _)
     grind
   · contradiction
@@ -120,8 +122,8 @@ theorem derive_sound {resolve : Resolver L} {c : CompositeDef} {rounds : Nat} {s
 /-- The same public entry recovers constraints and formation at any site. -/
 theorem recover {resolve : Resolver L} {c : CompositeDef} {rounds : Nat} {s : Summary L}
     (ok : derive resolve c rounds = some s) :
-    Formula.ExtEquiv c.retainedVars (compositeInlinedFormula c)
-      (s.schema.formula.mapVars (deriveComposite c rounds).restore) ∧
+    (compositeInlinedFormula c).Presents s.schema.formula c.retainedVars
+      (deriveComposite c rounds).exportName ∧
     ∀ e, s.schema.formationAt e = (diagnoseDefinitionWF c true e).verdict := by
   obtain ⟨decl, ⟨wf, _⟩, _⟩ := derive_sound ok
   rw [decl]

@@ -3,7 +3,7 @@
 import unittest
 
 from ods_to_essence import EssenceKernel, tc_eq_const, tc_var, term_int
-from term_json import ie_const, ie_var
+from term_json import ie_const, ie_var, tc_int_val, term_atom
 from test_boundary import declaration, graph, nested_yield, node
 
 
@@ -105,6 +105,27 @@ class BindingTest(unittest.TestCase):
         self.derive(g)
         b["slot"]["elemVar"] = "$val.y"
         self.assertTrue(self.kernel.derive(g)["unsat"])
+
+    def test_deferred_integer_read(self):
+        width = ie_var("width")
+        op = declaration("coupled")
+        ref = dict(propVar="ref", symName=["f"], expectedSig=tc_int_val(width))
+        op["mechanisms"]["symbol"] = dict(symbolUses=[ref])
+        op["formula"] = dict(core=[dict(kind="intRel", cmp="eq", lhs=width, rhs=ie_const(9))],
+                             opaques=[dict(id="flag", intDeps=[width])])
+        body = graph("delayed", [node("m", op, "x", "y")], ["x"], ["y"])
+        s = self.kernel.observe([dict(schema=op)], body, [0])["contract"]["schema"]
+        s = self.derive(graph("wrap", [node("g", s, "x", "y")], ["x"], ["y"]))
+        use, = s["mechanisms"]["symbol"]["symbolUses"]
+        hook, = s["formula"]["opaques"]
+        self.assertEqual(hook["intDeps"], [use["expectedSig"]["expr"]])
+        for value in (9, 10):
+            target = dict(dialect="decl", name="Def", mechanisms=dict(symbol=dict(symbolDef="pub")))
+            item = dict(id="f", schema=target, propTerms=[
+                dict(name="function_type", term=term_atom("int", value=value))])
+            site = graph("resolve", [item, node("q", s, "a", "b")], ["a"], ["b"])
+            site["boundary"]["isSymbolTable"] = True
+            self.assertEqual(self.kernel.derive(site)["unsat"], value != 9)
 
     def test_symbol_and_public_type(self):
         op = checked("t", 16)

@@ -1,10 +1,11 @@
 import Essence.Morphism.Core
+import Essence.Morphism.Presentation
 
 /-! Alias edges at actual SSA positions, including grouped uses. -/
 
 namespace Essence
 
-variable {n t : IRNode} {d : CompositeDef} {k : Nat} {x y : ValueId}
+variable {coord : VarId → VarId} {n t : IRNode} {d : CompositeDef} {k : Nat} {x y : ValueId}
 
 /-- Redirection and hygienic expansion preserve the selected partition. -/
 theorem instantiateAliases_map (f g : ValueId → ValueId) (decl : t.schema = n.schema)
@@ -40,12 +41,12 @@ theorem instantiateAliases_result (edge : (x, y) ∈ instantiateAliases n) : x �
     rwa [List.mem_singleton.mp hx]
   · exact lhs edge
 
-theorem IRNode.elements_of_sizes (decl : n.schema = (deriveComposite d k).schema)
+theorem IRNode.elements_of_sizes (decl : n.schema.Presents d k coord)
     (ops : n.operandVals.map List.length = d.boundary.operands.map (·.2.length))
     (res : n.resultVals.map List.length = d.boundary.results.map (·.2.length)) :
     n.elements = d.elementBindings (collectEscapeEdgesRegion d.body) := by
   have eff : n.schema.mechanisms.effect.elements = d.elementBindings (collectEscapeEdgesRegion d.body) := by
-    rw [decl]; rfl
+    rw [decl.effect]; rfl
   rw [IRNode.elements, eff]
   unfold CompositeDef.elementBindings
   dsimp only
@@ -78,7 +79,7 @@ private theorem ungrouped {gs : Slots} {vs : List (List ValueId)}
       simp only [List.flatMap_cons, tail.1]
       simp [tail.2, ← one]
 
-private theorem specialized (decl : n.schema = (deriveComposite d k).schema)
+private theorem specialized (decl : n.schema.Presents d k coord)
     (shape : checkNodeSegments_L3 n = true)
     (ops : n.operandVals.map List.length = d.boundary.operands.map (·.2.length))
     (res : n.resultVals.map List.length = d.boundary.results.map (·.2.length)) :
@@ -89,14 +90,14 @@ private theorem specialized (decl : n.schema = (deriveComposite d k).schema)
   cases fixed : d.boundary.grouped
   · have single : ∀ a ∈ d.boundary.operands ++ d.boundary.results, a.1.variadicity = .single := by
       simpa only [CompositeBoundary.grouped, List.any_eq_false, bne_iff_ne, Classical.not_not] using fixed
-    have op : n.schema.operands = d.boundary.operands.map Prod.fst := by rw [decl]; rfl
-    have rs : n.schema.results = d.boundary.results.map Prod.fst := by rw [decl]; rfl
+    have op : n.schema.operands = d.boundary.operands.map Prod.fst := decl.operands
+    have rs : n.schema.results = d.boundary.results.map Prod.fst := decl.results
     simp only [checkNodeSegments_L3, op, rs, Bool.and_eq_true] at shape
     obtain ⟨⟨⟨⟨_, vo⟩, _, vr⟩, _⟩, _⟩ := shape
     obtain ⟨a, b⟩ := ungrouped ops vo (fun _ h => single _ (List.mem_append_left _ h))
     obtain ⟨c, e⟩ := ungrouped res vr (fun _ h => single _ (List.mem_append_right _ h))
     have eq : d.boundary.elements = d.boundary := by simp only [CompositeBoundary.elements, a, c]
-    rw [eq, b, e, decl]
+    rw [eq, b, e, decl.effect]
     rfl
   · rfl
 
@@ -155,7 +156,7 @@ private theorem position (b : CompositeBoundary) (es : List (ValueId × ValueId)
 
 /-- Each instantiated alias corresponds to an actual path from the same
     result position, using the boundary tuple or any top-level exit. -/
-theorem IRNode.aliases_iff (decl : n.schema = (deriveComposite d k).schema)
+theorem IRNode.aliases_iff (decl : n.schema.Presents d k coord)
     (shape : checkNodeSegments_L3 n = true)
     (ops : n.operandVals.map List.length = d.boundary.operands.map (·.2.length))
     (res : n.resultVals.map List.length = d.boundary.results.map (·.2.length)) :

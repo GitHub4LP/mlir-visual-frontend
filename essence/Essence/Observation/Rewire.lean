@@ -33,6 +33,14 @@ def instanceNode (s : Summary L) : IRNode :=
     operandVals := groups "in" s.inputs 0
     resultVals := groups "out" s.outputs 0 }
 
+theorem instance_sizes (s : Summary L) :
+    s.instanceNode.operandVals.map List.length = s.inputs ∧
+    s.instanceNode.resultVals.map List.length = s.outputs := by
+  have sizes (base : String) (ns : List Nat) (k : Nat) :
+      (groups base ns k).map List.length = ns := by
+    induction ns generalizing k <;> simp [groups, *]
+  exact ⟨sizes _ _ _, sizes _ _ _⟩
+
 theorem instance_positions (s : Summary L) :
     s.instanceNode.operandVals.flatten.map valTVar = List.ofFn s.inputName ∧
     s.instanceNode.resultVals.flatten.map valTVar = List.ofFn s.outputName := by
