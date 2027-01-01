@@ -1,4 +1,4 @@
-import Essence.Observation.Reading
+import Essence.Observation.Definitions
 import Essence.Constraints.Substitution
 import Essence.Constraints.Derive
 import Essence.IR
@@ -7,10 +7,6 @@ import Essence.IR
     A public field or fixed term can be used again through any number of calls. -/
 
 namespace Essence.Observation
-
-abbrev Parameter := TypeSource
-abbrev Input (n : Nat) := Fin n ⊕ Parameter
-abbrev Bindings (A : Type) := IRNode → Parameter → A
 
 def fields (s : OpSchema) := s.properties.flatMap PropertySlot.variables
 

@@ -52,6 +52,8 @@ The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind t
 
 [`derive_public_core`](../essence/Essence/Unify/Publication.lean) proves that publishing port laws preserves every core assignment for well-formed definitions. [`Summary.recover`](../essence/Essence/Observation/Summary.lean) recovers the original external formula semantics and site verdict from an observation entry.
 
+[`Wiring.bind_perm`](../essence/Essence/Observation/Wiring.lean) preserves result expressions and pending reads under any node permutation with fixed providers and field bindings. [`bind_evidence`](../essence/Essence/Observation/Causes.lean) computes the least sets of known positions and propagated obligations. [`feedback_iff`](../essence/Essence/Observation/Feedback.lean) identifies reachable cycles.
+
 [`Wiring.known_output`](../essence/Essence/Observation/Completion.lean) fixes every known result under arbitrary assignments to unmodeled positions. [`Rewire.PreservesAt.agree`](../essence/Essence/Observation/Rewire.lean) equates actual selected results for independent completions on both sides.
 
 [`TypeSource.compose`](../essence/Essence/Constraints/Substitution.lean) preserves partial evaluation. [`Summary.realize`](../essence/Essence/Observation/Body.lean) recovers the grouped body witness and its interpreted outputs from a possible or accepted summary assignment. [`Rewire.joint_assignment`](../essence/Essence/Observation/Joint.lean) uses one target witness for formula transfer and selected results under the stated laws and premises.

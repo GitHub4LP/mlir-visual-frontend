@@ -30,14 +30,16 @@ def input {n} : Input n → Json
 
 private def need : Missing → Json
   | .result s => toJson s
+  | .feedback s => Json.mkObj [("feedback", toJson s)]
   | .parameter d n v => Json.mkObj [("dialect", toJson d), ("name", toJson n), ("field", toJson v)]
 
 private def readNeed (j : Json) : Except String Missing := do
   if let .ok raw := j.getObjVal? "field" then
     return .parameter (← j.getObjValAs? String "dialect") (← j.getObjValAs? String "name") (← fromJson? raw)
-  let s ← fromJson? (α := Symbol) j
+  let cycle := (j.getObjVal? "feedback").toOption
+  let s ← fromJson? (α := Symbol) (cycle.getD j)
   unless s.position < s.outputs.sum do throw "Invalid pending result"
-  return .result s
+  return if cycle.isSome then .feedback s else .result s
 
 private def encodeOutput {n} : Reading (signature.Term (Input n)) → Json
   | .known t => expr input t

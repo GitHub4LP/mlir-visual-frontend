@@ -60,8 +60,8 @@ def dataflow (b : IRBlock) (c : CompositeDef) : Bool :=
     (!t.schema.mechanisms.placement.isTerminator && !t.schema.mechanisms.placement.returnLike) ||
       (t.resultVals.flatten.isEmpty && b.returned? == some (c.boundary.results.flatMap Prod.snd))
 
-/-- Interpret a single dataflow block in dependency order. Guard evaluation,
-    effects and environment requirements remain in the ordinary schema. -/
+/-- Solve result equations in one dataflow block. Formation, effects and
+    environment requirements remain in the ordinary schema. -/
 def attach (resolve : Resolver L) (c : CompositeDef) (d : DerivedComposite) :
     Option (Summary L) := do
   guard (d.wellFormed && !d.unsat)

@@ -1,4 +1,5 @@
 import Essence.Observation.Wiring
+import Essence.Observation.Parameters
 
 /-! Unavailable results are independent, even across uses with the same
     declaration and operands. A known result holds for every completion. -/
@@ -16,49 +17,35 @@ def realizes (r : Resolver L) (ns : List IRNode) (ρ : ValueId → M) (localArgs
   ∀ n ∈ ns, ∀ f, r n = some f →
     f.admits (Sum.elim (tuple ρ n.operandVals.flatten) (localArgs n)) (tuple ρ n.resultVals.flatten)
 
-private def covers (ρ : ValueId → M) (env : Scope (Reading M)) : Prop :=
-  ∀ v a, env v = some a → a.allows (ρ v)
-
-private theorem covers_extend {env : Scope (Reading M)} {ρ : ValueId → M} {vs : List ValueId}
-    {ys : Fin vs.length → Reading M} (old : covers ρ env)
-    (new : ∀ i, (ys i).allows (tuple ρ vs i)) : covers ρ (extend env vs ys) := by
-  intro v a h
-  unfold extend at h
-  split at h
-  · rename_i lt
-    rw [← Option.some.inj h]
-    have actual := new ⟨_, lt⟩
-    simpa [tuple, List.getElem_idxOf lt] using actual
-  · exact old _ _ h
-
-private theorem covers_read {env : Scope (Reading M)} {ρ : ValueId → M} {vs : List ValueId}
-    {xs} (old : covers ρ env) (ok : read env vs = some xs) :
-    ∀ i, (xs i).allows (tuple ρ vs i) := by
-  unfold read at ok
-  split at ok
-  · cases ok
-    exact fun i => old (vs.get i) _ (Option.some_get _).symm
-  · contradiction
-
-private theorem run_allows (r : Resolver L) (ns : List IRNode) (outs : List ValueId)
+private theorem run_allows (r : Resolver L) (ns : List IRNode)
     (ρ : ValueId → M) {actual : Bindings M} (valid : realizes r ns ρ actual)
-    (args : Bindings (Reading M)) (holds : ∀ n ∈ ns, ∀ p, (args n p).allows (actual n p))
-    (env : Scope (Reading M)) (scope : covers ρ env)
-    {ys} (ok : run r (evaluate L M) args outs ns env = some ys) :
-    ∀ i, (ys i).allows (tuple ρ outs i) := by
-  induction ns generalizing env with
-  | nil => exact covers_read scope ok
-  | cons n ns ih =>
-    simp only [run, guard, Option.bind_eq_bind] at ok
-    split at ok <;> try contradiction
-    simp only [Option.pure_def, Option.bind_some, Option.bind_eq_some_iff] at ok
-    obtain ⟨f, hf, xs, hx, step⟩ := ok
-    refine ih (fun a ha => valid a (List.mem_cons_of_mem _ ha))
-      (fun a ha => holds a (List.mem_cons_of_mem _ ha)) _ (covers_extend scope ?_) step
-    apply f.apply_allows _ (valid n (by simp) f hf)
-    rintro (i | p)
-    · exact covers_read scope hx i
-    · exact holds n (by simp) p
+    (params : Bindings (Reading M)) (args : ∀ n ∈ ns, ∀ p, (params n p).allows (actual n p))
+    (ins : List ValueId) (v : ValueId) :
+    (run r model params ns ins (tuple ρ ins) v).allows (ρ v) := by
+  simp only [run, Reading.allows_explain]
+  apply Dependency.invariant (fun x (a : Reading M) => a.allows (ρ x))
+  · intro x
+    unfold seed
+    split
+    · rename_i h
+      simp [Reading.allows, tuple, List.getElem_idxOf h]
+    · trivial
+  · intro x read ih
+    unfold step
+    cases h : locate (results ns) x with
+    | none => trivial
+    | some p =>
+      dsimp only
+      cases found : r p.node with
+      | none => trivial
+      | some f =>
+        obtain ⟨member, eq⟩ := owner h
+        have checks := valid p.node member f found
+        rw [← eq]
+        apply f.apply_allows _ checks p.index
+        rintro (i | param)
+        · exact ih _
+        · exact args _ member param
 
 variable {r : Resolver L} {ns : List IRNode} {ins outs : List ValueId}
     {ps : Bindings (Reading Parameter)} {s : Outputs L (Input ins.length) (Fin outs.length)}
@@ -67,11 +54,10 @@ theorem bind_admits (ok : bind r ps ns ins outs = some s)
     (ρ : ValueId → M) (values : Parameter → M) (actual : Bindings M)
     (valid : realizes r ns ρ actual)
     (args : ∀ n ∈ ns, ∀ p, ((ps n p).map values).allows (actual n p)) :
-    s.admits (Sum.elim (tuple ρ ins) values) (tuple ρ outs) :=
-  run_allows r ns outs ρ valid (fun n p => (ps n p).map values) args _
-    (covers_extend (env := fun _ => none) (vs := ins) (ys := Reading.known ∘ tuple ρ ins)
-      (fun _ _ h => by contradiction) (fun _ => rfl))
-    (bind_sound r ps ns ins outs ok (Sum.elim (tuple ρ ins) values))
+    s.admits (Sum.elim (tuple ρ ins) values) (tuple ρ outs) := by
+  intro i
+  rw [bind_sound r ps ns ins outs ok]
+  exact run_allows r ns ρ valid (fun n p => (ps n p).map values) args ins (outs.get i)
 
 /-- Use the actual assignment of the static formula for all field arguments.
     No agreement between occurrences is assumed on unresolved reads. -/

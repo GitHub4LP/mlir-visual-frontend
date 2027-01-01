@@ -19,6 +19,7 @@ structure Symbol where
 
 inductive Missing where
   | result (provider : Symbol)
+  | feedback (provider : Symbol)
   | parameter (dialect name field : String)
   deriving DecidableEq
 

@@ -1,126 +1,120 @@
-import Essence.Observation.Outputs
-import Essence.Observation.Parameters
+module
 
-/-! Symbolic substitution along SSA definitions in dependency order. -/
+public import Essence.Observation.Feedback
 
-namespace Essence.Observation
+/-! A definition supplies independent equations at its result positions.
+    Read a position by substitution, without choosing a block schedule. -/
+
+@[expose] public section
+namespace Essence.Observation.Wiring
 
 open FirstOrder
 
-variable {L : Language} {A B X M : Type}
+variable {L : Language} {A B M : Type}
 
-/-- A use-site assumption or a previously derived contract. Resolution sees
-    the actual instance, including properties and group boundaries. -/
-abbrev Resolver (L : Language) := (n : IRNode) →
-  Option (Outputs L (Input n.operandVals.flatten.length) (Fin n.resultVals.flatten.length))
+def seed (ins : List ValueId) (xs : Fin ins.length → A) (v : ValueId) : Reading A :=
+  if h : ins.idxOf v < ins.length then .known (xs ⟨_, h⟩) else .pending []
 
-namespace Wiring
+def step (index : Index) (r : Resolver L) (op : Algebra L A) (ps : Bindings (Reading A)) :
+    Dependency.Step ValueId (Reading A) := fun v read =>
+  match index v with
+  | none => .pending []
+  | some p =>
+    match r p.node with
+    | none => .pending [.result p.provider]
+    | some f => f.apply op (Sum.elim (read ∘ p.node.operandVals.flatten.get) (ps p.node)) p.index
 
-abbrev Scope (A : Type) := ValueId → Option A
+def run (r : Resolver L) (op : Algebra L A) (ps : Bindings (Reading A)) (nodes : List IRNode)
+    (ins : List ValueId) (xs : Fin ins.length → A) :=
+  let rs := results nodes
+  let index := locate rs
+  let keys := rs.map Result.key
+  let table := Dependency.expand (seed ins xs) (step index r op ps) keys
+  fun v => (table v).explain fun _ => feedback index r keys v
 
-def extend (env : Scope A) (names : List ValueId) (values : Fin names.length → A) : Scope A :=
-  fun v => if h : names.idxOf v < names.length then some (values ⟨_, h⟩) else env v
+def symbolic (L : Language) (X : Type) : Algebra L (L.Term X) := fun f ts => .func f ts
 
-def read (env : Scope A) (names : List ValueId) : Option (Fin names.length → A) :=
-  if h : ∀ i : Fin names.length, (env (names.get i)).isSome then
-    some fun i => (env (names.get i)).get (h i)
+def bindParams (L : Language) (m : Nat) (ps : Bindings (Reading Parameter)) :
+    Bindings (Reading (L.Term (Input m))) := fun n p =>
+  (ps n p).map fun x => .var (.inr x)
+
+def bind (r : Resolver L) (ps : Bindings (Reading Parameter))
+    (ns : List IRNode) (ins outs : List ValueId) :
+    Option (Outputs L (Input ins.length) (Fin outs.length)) :=
+  if Valid r ns ins outs then
+    some ⟨run r (symbolic L _) (bindParams L ins.length ps) ns ins
+      (fun i => .var (.inl i)) ∘ outs.get⟩
   else none
 
-abbrev Apply (L : Language) (A : Type) :=
-  ∀ {n m : Nat}, Outputs L (Input n) (Fin m) → (Input n → A) → Fin m → A
-
-/-- Reject missing providers and ambiguous definitions. Inputs may repeat. -/
-def run (resolve : Resolver L) (apply : Apply L A) (params : Bindings A) (outs : List ValueId) :
-    List IRNode → Scope A → Option (Fin outs.length → A)
-  | [], env => read env outs
-  | n :: ns, env => do
-    let ys := n.resultVals.flatten
-    guard (ys.Nodup && ys.all (fun v => (env v).isNone))
-    let f ← resolve n
-    let xs ← read env n.operandVals.flatten
-    run resolve apply params outs ns (extend env ys (apply f (Sum.elim xs (params n))))
-
-/-- The free interpretation keeps only public variables and declaration symbols. -/
-def symbolic (L : Language) (X : Type) : Apply L (Reading (L.Term X)) :=
-  fun f => f.substitute
-
-def evaluate (L : Language) (M : Type) [L.Structure M] : Apply L (Reading M) :=
-  fun f => f.apply model
-
-private def bindParams (L : Language) (m : Nat) (params : Bindings (Reading Parameter)) :
-    Bindings (Reading (L.Term (Input m))) := fun n p =>
-  (params n p).map fun x => .var (.inr x)
-
-def bind (resolve : Resolver L) (params : Bindings (Reading Parameter))
-    (nodes : List IRNode) (ins outs : List ValueId) :
-    Option (Outputs L (Input ins.length) (Fin outs.length)) := do
-  guard ins.Nodup
-  let start := extend (fun _ => none) ins (fun i => Reading.known (Language.Term.var (L := L) (Sum.inl (β := Parameter) i)))
-  return ⟨← run resolve (symbolic L _) (bindParams L ins.length params) outs nodes start⟩
-
-private theorem extend_map (g : A → B) (env : Scope A) (ns : List ValueId)
-    (ys : Fin ns.length → A) :
-    (fun v => (extend env ns ys v).map g) =
-      extend (fun v => (env v).map g) ns (g ∘ ys) := by
-  funext v
-  unfold extend
-  split <;> rfl
-
-private theorem read_map (g : A → B) (env : Scope A) (ns : List ValueId) :
-    read (fun v => (env v).map g) ns = (read env ns).map (g ∘ ·) := by
-  simp only [read, Option.isSome_map]
-  split <;> simp [Function.comp_def]
-
-private theorem run_map (g : A → B) (resolve : Resolver L) (a : Apply L A) (b : Apply L B)
-    (natural : ∀ {n m} (f : Outputs L (Input n) (Fin m)) xs, g ∘ a f xs = b f (g ∘ xs))
-    (params : Bindings A) (outs : List ValueId) (ns : List IRNode) (env : Scope A) :
-    run resolve b (fun n => g ∘ params n) outs ns (fun v => (env v).map g) =
-      (run resolve a params outs ns env).map (g ∘ ·) := by
-  induction ns generalizing env with
-  | nil => exact read_map g env outs
-  | cons n ns ih =>
-    simp only [run, Option.isNone_map, read_map]
-    simp only [guard]
-    split
-    · cases resolve n <;> cases read env n.operandVals.flatten <;> simp
-      have combine {k : Nat} (m : Fin k → A) :
-          Sum.elim (g ∘ m) (g ∘ params n) = g ∘ Sum.elim m (params n) := by
+private theorem step_map (g : A → B) (a : Algebra L A) (b : Algebra L B)
+    (hom : ∀ {n} (f : L.Functions n) ys, g (a f ys) = b f (g ∘ ys))
+    (index : Index) (r : Resolver L) (ps : Bindings (Reading A)) (v : ValueId) (read : ValueId → Reading A) :
+    (step index r a ps v read).map g =
+      step index r b (fun n => Reading.map g ∘ ps n) v (Reading.map g ∘ read) := by
+  unfold step
+  cases index v with
+  | none => rfl
+  | some p =>
+    dsimp only
+    cases r p.node with
+    | none => rfl
+    | some f =>
+      have eq := congrFun (Outputs.apply_map a b g hom f
+        (Sum.elim (read ∘ p.node.operandVals.flatten.get) (ps p.node))) p.index
+      refine eq.trans ?_
+      have distribute : Reading.map g ∘ Sum.elim (read ∘ p.node.operandVals.flatten.get) (ps p.node) =
+          Sum.elim ((Reading.map g ∘ read) ∘ p.node.operandVals.flatten.get) (Reading.map g ∘ ps p.node) := by
         funext i; cases i <;> rfl
-      rw [combine, ← natural, ← extend_map, ih]
-    · rfl
+      rw [distribute]
 
-/-- Interpreting a successful summary gives exactly the observations obtained
-    by interpreting each occurrence separately under the same declarations. -/
-theorem bind_sound (resolve : Resolver L) (params : Bindings (Reading Parameter))
-    (nodes : List IRNode) (ins outs : List ValueId)
-    {summary : Outputs L (Input ins.length) (Fin outs.length)}
-    (ok : bind resolve params nodes ins outs = some summary) [L.Structure M] (x : Input ins.length → M) :
-    run resolve (evaluate L M) (fun n p => (params n p).map (x ∘ Sum.inr)) outs nodes
-      (extend (fun _ => none) ins (Reading.known ∘ x ∘ Sum.inl)) =
-      some (summary.eval x) := by
-  let start := extend (fun _ => none) ins (fun i => Reading.known (Language.Term.var (L := L) (Sum.inl (β := Parameter) i)))
-  have h := run_map (Reading.map (fun t : L.Term (Input ins.length) => t.realize x)) resolve
-    (symbolic L _) (evaluate L M) (fun f xs => f.substitute_eval xs x)
-    (bindParams L ins.length params) outs nodes start
-  unfold start at h
-  rw [extend_map] at h
+theorem run_map (g : A → B) (a : Algebra L A) (b : Algebra L B)
+    (hom : ∀ {n} (f : L.Functions n) ys, g (a f ys) = b f (g ∘ ys))
+    (r : Resolver L) (ps : Bindings (Reading A)) (ns : List IRNode)
+    (ins : List ValueId) (xs : Fin ins.length → A) (v : ValueId) :
+    (run r a ps ns ins xs v).map g =
+      run r b (fun n => Reading.map g ∘ ps n) ns ins (g ∘ xs) v := by
+  unfold run
+  dsimp only
+  rw [Reading.map_explain]
+  apply congrArg (Reading.explain _)
+  apply Dependency.map
+  · intro y
+    unfold seed
+    split <;> rfl
+  · exact step_map g a b hom _ _ _
+
+theorem bind_sound (r : Resolver L) (ps : Bindings (Reading Parameter)) (ns : List IRNode)
+    (ins outs : List ValueId) {s : Outputs L (Input ins.length) (Fin outs.length)}
+    (ok : bind r ps ns ins outs = some s) [L.Structure M] (x : Input ins.length → M) :
+    s.eval x = run r model (fun n p => (ps n p).map (x ∘ Sum.inr)) ns ins (x ∘ Sum.inl) ∘ outs.get := by
   unfold bind at ok
-  simp only [guard, Option.bind_eq_bind] at ok
-  split at ok
-  · cases runEq : run resolve (symbolic L _) (bindParams L ins.length params) outs nodes start with
-    | none => unfold start at runEq; simp [runEq] at ok
-    | some ys =>
-      unfold start at runEq
-      simp [runEq] at ok
-      subst summary
-      rw [runEq] at h
-      have fields : (fun n => Reading.map (fun t : L.Term (Input ins.length) => t.realize x) ∘
-          bindParams L ins.length params n) = fun n p => (params n p).map (x ∘ Sum.inr) := by
-        funext n p
-        simp [bindParams, Function.comp_def]
-      rw [fields] at h
-      exact h
-  · simp at ok
+  split at ok <;> try contradiction
+  cases ok
+  funext i
+  have h := run_map (fun t : L.Term (Input ins.length) => t.realize x) (symbolic L _) model
+    (by intros; rfl) r (bindParams L ins.length ps) ns ins (fun i => .var (.inl i)) (outs.get i)
+  have fields : (fun n => Reading.map (fun t : L.Term (Input ins.length) => t.realize x) ∘
+      bindParams L ins.length ps n) = fun n p => (ps n p).map (x ∘ Sum.inr) := by
+    funext n p
+    simp [bindParams, Function.comp_def]
+  rw [fields] at h
+  exact h
 
-end Wiring
-end Essence.Observation
+/-- All observations, including open requests, are unchanged by storage order. -/
+theorem bind_perm (r : Resolver L) (ps : Bindings (Reading Parameter)) {ns ms : List IRNode}
+    (p : ns.Perm ms) (ins outs : List ValueId) :
+    bind r ps ns ins outs = bind r ps ms ins outs := by
+  unfold bind
+  by_cases valid : Valid r ns ins outs
+  · rw [ite_eq_left valid, ite_eq_left ((valid_perm r p ins outs).mp valid)]
+    have perm : (results ns).Perm (results ms) := p.flatMap (fun _ _ => .refl _)
+    have same := locate_perm perm (List.nodup_append.mp valid.1).2.1
+    unfold run
+    dsimp only
+    rw [same, Dependency.perm _ _ (perm.map Result.key), feedback_perm _ _ (perm.map Result.key)]
+  · rw [ite_eq_right valid, ite_eq_right (mt (valid_perm r p ins outs).mpr valid)]
+
+#print axioms bind_perm
+#print axioms bind_sound
+
+end Essence.Observation.Wiring
