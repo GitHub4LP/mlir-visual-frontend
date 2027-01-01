@@ -60,6 +60,8 @@ Prove identity and preservation through each context constructor, then induct on
 
 For total symbolic functions in one interpretation, substitute along SSA edges to obtain a [tuple of terms](../essence/Essence/Observation/Contract.lean) over public inputs. For input wiring `σ`, relate outputs by proving `tᵢ(σ x) = tⱼ(x)`. In a free term algebra, distinct terms separate. [Local equations](../essence/Essence/Observation/Laws.lean) can identify more terms.
 
+Field arguments use the same [sources](../essence/Essence/Constraints/Derive.lean) as result inference. [Substitution](../essence/Essence/Constraints/Substitution.lean) carries constants, public variables, constructors and projections through each call. A [common assignment](../essence/Essence/Observation/Joint.lean) supplies these arguments to both the static transfer and the equations.
+
 Substitute actuals into each [premise](../essence/Essence/Observation/Equations.lean). Conjoin steps of one derivation and disjoin alternatives. [Export](../essence/Essence/Observation/Export.lean) the equation with this sufficient condition and the binding of its output symbols. A caller can now substitute again. See the [symmetry test](MODEL_AUDIT.md#what-must-survive-composition).
 
 ## How official mechanisms enter the model

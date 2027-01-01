@@ -1191,6 +1191,22 @@ private partial def sourceJson (s : TypeSource) : Json :=
   | .field d n i base => mkObj [("field", mkObj [
       ("dialect", toJson d), ("name", toJson n), ("index", toJson i), ("of", sourceJson base)])]
 
+instance : ToJson TypeSource := ⟨sourceJson⟩
+
+private partial def parseSource (j : Json) : Except String TypeSource := do
+  unless (["term", "var", "ctor", "field"].filter fun k => (j.getObjVal? k).isOk).length == 1 do
+    throw "Expected one term source"
+  if let .ok t := j.getObjVal? "term" then return .literal (← fromJson? t)
+  if let .ok v := j.getObjVal? "var" then return .input (← fromJson? v)
+  if let .ok c := j.getObjVal? "ctor" then
+    return .make (← c.getObjValAs? String "dialect") (← c.getObjValAs? String "name")
+      (← (← c.getObjValAs? (List Json) "params").mapM parseSource)
+  let f ← j.getObjVal? "field"
+  return .field (← f.getObjValAs? String "dialect") (← f.getObjValAs? String "name")
+    (← f.getObjValAs? Nat "index") (← parseSource (← f.getObjVal? "of"))
+
+instance : FromJson TypeSource := ⟨parseSource⟩
+
 private def resultSourcesJson (s : OpSchema) : Json :=
   let tab := s.sources s.inputTerms
   toJson (s.results.map fun slot =>

@@ -30,6 +30,28 @@ class PropertyTest(unittest.TestCase):
         comp, _ = parse_mlir_func("module {" + body + "}", self.schemas)
         return comp["body"]["blocks"][0]["nodes"][0]
 
+    def test_symbolic_fields_follow_the_same_bindings(self):
+        from composite_lib import CompositeLibrary
+
+        first = self.literal("7 : i8", "i8")
+        lib = CompositeLibrary({"arith.constant": first["schema"]}, self.kernel)
+        lib.declare_observation("arith.constant")
+        s = first["schema"]
+        for layer in ("first", "second"):
+            d = lib.define_composite(wrapper(s, layer))
+            self.assertEqual(d.contract["terms"][0]["args"],
+                             [dict(parameter=dict(var=v)) for v in ("payload", "type")])
+            s = d.schema
+        for width in (8, 16):
+            name = "i" + str(width)
+            n = dict(self.literal("7 : " + name, name), schema=s, resultVals=[["x"]])
+            d = lib.define_composite(graph(name, [n], [], ["x"]))
+            self.assertEqual(d.contract["terms"][0]["args"][1],
+                             dict(parameter=dict(term=term_int(width))))
+        result = lib.observe("sym.i8", [], replacement="sym.i16")
+        self.assertEqual(result["transport"]["equations"], "unknown")
+        self.assertEqual(result["transport"]["types"], "reject")
+
     def test_declared_type_through_abstraction(self):
         narrow = self.literal("7 : i8", "i8")
         wide = self.literal("7 : i16", "i16")

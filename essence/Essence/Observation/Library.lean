@@ -58,7 +58,7 @@ def resolve (lib : Library L) : Resolver L := fun n => do
 def observe (lib : Library L) : Resolver L := fun n =>
   match lib.entries.lookup? n.schema.dialect n.schema.name with
   | some p => p.atUse n
-  | none => some ⟨fun i => .pending [⟨n.schema.dialect, n.schema.name,
+  | none => some ⟨fun i => .pending [.result ⟨n.schema.dialect, n.schema.name,
       n.operandVals.map List.length, n.resultVals.map List.length, i.val⟩]⟩
 
 private def needs (lib : Library L) (n : IRNode) :=
@@ -88,7 +88,7 @@ private def insert (lib : Library L) (p : Provider L) : Except Issue (Library L)
 /-- Give the whole family of specializations a model at declaration time.
     Supplying one assumes total observations under the declaration's premises. -/
 def declare (lib : Library L) (s : OpSchema)
-    (symbols : ∀ (ins outs : List Nat), Fin outs.sum → L.Functions ins.sum) :
+    (symbols : ∀ (ins outs : List Nat), Fin outs.sum → L.Functions (ins.sum + (fields s).length)) :
     Except Issue (Library L) :=
   lib.insert <| .primitive s fun n =>
     let ins := n.operandVals.map List.length

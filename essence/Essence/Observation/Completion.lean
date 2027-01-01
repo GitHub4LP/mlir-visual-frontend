@@ -12,9 +12,9 @@ def tuple (ρ : ValueId → M) (vs : List ValueId) : Fin vs.length → M := ρ �
 
 /-- Each occurrence constrains only its observed positions. The assignment
     may choose unrelated values at any other positions. -/
-def realizes (r : Resolver L) (ns : List IRNode) (ρ : ValueId → M) : Prop :=
+def realizes (r : Resolver L) (ns : List IRNode) (ρ : ValueId → M) (localArgs : Bindings M) : Prop :=
   ∀ n ∈ ns, ∀ f, r n = some f →
-    f.admits (tuple ρ n.operandVals.flatten) (tuple ρ n.resultVals.flatten)
+    f.admits (Sum.elim (tuple ρ n.operandVals.flatten) (localArgs n)) (tuple ρ n.resultVals.flatten)
 
 private def covers (ρ : ValueId → M) (env : Scope (Reading M)) : Prop :=
   ∀ v a, env v = some a → a.allows (ρ v)
@@ -41,8 +41,10 @@ private theorem covers_read {env : Scope (Reading M)} {ρ : ValueId → M} {vs :
   · contradiction
 
 private theorem run_allows (r : Resolver L) (ns : List IRNode) (outs : List ValueId)
-    (ρ : ValueId → M) (valid : realizes r ns ρ) (env : Scope (Reading M)) (scope : covers ρ env)
-    {ys} (ok : run r (evaluate L M) outs ns env = some ys) :
+    (ρ : ValueId → M) {actual : Bindings M} (valid : realizes r ns ρ actual)
+    (args : Bindings (Reading M)) (holds : ∀ n ∈ ns, ∀ p, (args n p).allows (actual n p))
+    (env : Scope (Reading M)) (scope : covers ρ env)
+    {ys} (ok : run r (evaluate L M) args outs ns env = some ys) :
     ∀ i, (ys i).allows (tuple ρ outs i) := by
   induction ns generalizing env with
   | nil => exact covers_read scope ok
@@ -51,23 +53,47 @@ private theorem run_allows (r : Resolver L) (ns : List IRNode) (outs : List Valu
     split at ok <;> try contradiction
     simp only [Option.pure_def, Option.bind_some, Option.bind_eq_some_iff] at ok
     obtain ⟨f, hf, xs, hx, step⟩ := ok
-    exact ih (fun a ha => valid a (List.mem_cons_of_mem _ ha)) _
-      (covers_extend scope (f.apply_allows (covers_read scope hx) (valid n (by simp) f hf))) step
+    refine ih (fun a ha => valid a (List.mem_cons_of_mem _ ha))
+      (fun a ha => holds a (List.mem_cons_of_mem _ ha)) _ (covers_extend scope ?_) step
+    apply f.apply_allows _ (valid n (by simp) f hf)
+    rintro (i | p)
+    · exact covers_read scope hx i
+    · exact holds n (by simp) p
 
-theorem bind_admits {r : Resolver L} {ns : List IRNode} {ins outs : List ValueId} {s}
-    (ok : bind r ns ins outs = some s) (ρ : ValueId → M) (valid : realizes r ns ρ) :
-    s.admits (tuple ρ ins) (tuple ρ outs) :=
-  run_allows r ns outs ρ valid _
+variable {r : Resolver L} {ns : List IRNode} {ins outs : List ValueId}
+    {ps : Bindings (Reading Parameter)} {s : Outputs L (Input ins.length) (Fin outs.length)}
+
+theorem bind_admits (ok : bind r ps ns ins outs = some s)
+    (ρ : ValueId → M) (values : Parameter → M) (actual : Bindings M)
+    (valid : realizes r ns ρ actual)
+    (args : ∀ n ∈ ns, ∀ p, ((ps n p).map values).allows (actual n p)) :
+    s.admits (Sum.elim (tuple ρ ins) values) (tuple ρ outs) :=
+  run_allows r ns outs ρ valid (fun n p => (ps n p).map values) args _
     (covers_extend (env := fun _ => none) (vs := ins) (ys := Reading.known ∘ tuple ρ ins)
       (fun _ _ h => by contradiction) (fun _ => rfl))
-    (bind_sound r ns ins outs ok (tuple ρ ins))
+    (bind_sound r ps ns ins outs ok (Sum.elim (tuple ρ ins) values))
 
-theorem known_output {r : Resolver L} {ns : List IRNode} {ins outs : List ValueId} {s}
-    (ok : bind r ns ins outs = some s) (ρ : ValueId → M) (valid : realizes r ns ρ)
+/-- Use the actual assignment of the static formula for all field arguments.
+    No agreement between occurrences is assumed on unresolved reads. -/
+def arguments (η : Env) (encode : Option Term → M) : Bindings M :=
+  fun n p => encode (p.eval (some ∘ η.tVal ∘ nsVar n.id))
+
+theorem known_output {c : CompositeDef} (ok : bind r (parameters c) ns ins outs = some s)
+    (ρ : ValueId → M) (η : Env) (encode : Option Term → M)
+    (valid : realizes r ns ρ (arguments η encode))
+    (sat : satCore η (compositeInlinedFormula c).core)
+    (inputs : TypeSource.Inputs)
+    (supplied : ∀ v ∈ c.boundary.properties.flatMap (fun p => p.1.variables), inputs v = some (η.tVal v))
     {i t} (read : s.output i = .known t) :
-    t.realize (tuple ρ ins) = ρ (outs.get i) := by
-  have actual := bind_admits ok ρ valid i
-  simpa [Outputs.eval, read, Reading.map, Reading.allows, tuple] using actual
+    t.realize (Sum.elim (tuple ρ ins) (fun p => encode (p.eval inputs))) = ρ (outs.get i) := by
+  let field := fun p : Parameter => encode (p.eval inputs)
+  have args (n) (_ : n ∈ ns) (p) :
+      ((parameters c n p).map field).allows (arguments η encode n p) := by
+    cases h : parameters c n p with
+    | pending => trivial
+    | known w => exact congrArg encode (parameters_sound h η sat inputs supplied)
+  have actual := bind_admits ok ρ field _ valid args i
+  simpa [Outputs.eval, read, Reading.map, Reading.allows, tuple, field] using actual
 
 #print axioms bind_admits
 #print axioms known_output

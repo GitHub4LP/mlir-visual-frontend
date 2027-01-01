@@ -6,16 +6,16 @@ namespace Essence.Observation.Query
 
 open Lean (Json toJson fromJson?)
 
-private def premise {n} (p : Premise signature (Fin n)) : Except String Json := do
+private def premise {n} (p : Premise signature (Input n)) : Except String Json := do
   match p.claim with
   | .rel pred args =>
-    let input : Fin n ⊕ Fin 0 → Json := Sum.elim (fun i => toJson i.val) Fin.elim0
+    let input : Input n ⊕ Fin 0 → Json := Sum.elim Publication.input Fin.elim0
     let label : String := pred
     return Json.mkObj [("source", toJson p.source), ("predicate", toJson label),
       ("args", toJson (List.ofFn fun i => Publication.expr input (args i)))]
   | _ => throw "Expected a declared observation predicate"
 
-private def evidence {n} : Evidence (Premise signature (Fin n)) → Except String Json
+private def evidence {n} : Evidence (Premise signature (Input n)) → Except String Json
   | .proved => pure (toJson "proved")
   | .missing => pure (toJson "unknown")
   | .need p => premise p

@@ -35,6 +35,12 @@ private def graph (ys : List String) (ns : List IRNode) : CompositeDef :=
 private def swapLaw : Laws language :=
   Laws.empty.add (n := 2) "s" (.func (l := 2) "s" (fun i => .var i.rev))
 
+private def data {n m} (f : Outputs language (Input n) (Fin m)) :
+    Option (Contract language (Fin n) (Fin m)) :=
+  let g : Outputs language (Fin n) (Fin m) :=
+    ⟨f.substitute (Sum.elim (fun i => .known (.var i)) (fun _ => .pending []))⟩
+  g.complete?
+
 private def trial (reverse : Bool) : Option (List (Nat × Nat) × Bool × Bool × Bool) := do
   let f := binary "f"
   let s := binary "s"
@@ -46,13 +52,13 @@ private def trial (reverse : Bool) : Option (List (Nat × Nat) × Bool × Bool �
     (graph ["z"] (pair ++ [last]))
   let nested ← Summary.derive (fun n => p.instantiate n <|> s.instantiate n)
     (graph ["z"] [use "pair" p ["x","y"] ["u","v"], last])
-  let pairOutputs ← p.observations.complete?
+  let pairOutputs ← data p.observations
   let positions := List.finRange p.outputs.sum
   let moves := positions.flatMap fun i => positions.filterMap fun j =>
     if pairOutputs.corresponds .empty 0 Fin.rev i j then some (i.val, j.val) else none
   let invariant := fun (g : Summary language) (laws : Laws language) =>
     if h : 0 < g.outputs.sum then
-      g.observations.complete?.any fun f => f.corresponds laws 2 Fin.rev ⟨0, h⟩ ⟨0, h⟩
+      (data g.observations).any fun f => f.corresponds laws 2 Fin.rev ⟨0, h⟩ ⟨0, h⟩
     else false
   return (moves, invariant flat swapLaw, invariant nested swapLaw, invariant nested .empty)
 
@@ -101,7 +107,7 @@ private def guardedTrial (nested : Bool) : Option Bool := do
   let result ← Summary.derive (fun n => (if nested then p else f).instantiate n <|> s.instantiate n)
     (graph ["z"] (before ++ [use "last" s ["u","v"] ["z"]]))
   if h : 0 < result.outputs.sum then
-    let observed ← result.observations.complete?
+    let observed ← data result.observations
     let e := observed.explain conditional 1 Fin.rev ⟨0, h⟩ ⟨0, h⟩
     guard (!e.closed && (e.discharge (given 0)).closed && (e.discharge (given 1)).closed)
     if len : result.inputs.sum = 2 then

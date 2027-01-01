@@ -133,24 +133,33 @@ theorem Transfers.comp {u : Rewire a b} {v : Rewire b c}
 
 variable {M : Type} [L.Structure M]
 
+/-- Rewiring changes value positions. Parameters keep the public binding
+    checked by the static transfer, including any fixed property read. -/
+def arguments (w : Rewire a b) : Input b.inputs.sum → Input a.inputs.sum :=
+  Sum.map w.inputs id
+
 /-- Both selected observations must be determined. Even two identical
     missing-provider traces say nothing about equality of the results. -/
-def PreservesAt (w : Rewire a b) (x : Fin a.inputs.sum → M) : Prop :=
+def PreservesAt (w : Rewire a b) (x : Input a.inputs.sum → M) : Prop :=
   w.Transfers ∧ ∀ i, ∃ v,
-    b.observations.eval (x ∘ w.inputs) i = .known v ∧
+    b.observations.eval (x ∘ w.arguments) i = .known v ∧
     a.observations.eval x (w.outputs i) = .known v
 
-theorem PreservesAt.comp {u : Rewire a b} {v : Rewire b c} {x : Fin a.inputs.sum → M}
-    (hu : u.PreservesAt x) (hv : v.PreservesAt (x ∘ u.inputs)) :
+theorem PreservesAt.comp {u : Rewire a b} {v : Rewire b c} {x : Input a.inputs.sum → M}
+    (hu : u.PreservesAt x) (hv : v.PreservesAt (x ∘ u.arguments)) :
     (u.comp v).PreservesAt x := by
   refine ⟨hu.1.comp hv.1, fun i => ?_⟩
   obtain ⟨y, by', ay⟩ := hu.2 (v.outputs i)
   obtain ⟨z, cz, bz⟩ := hv.2 i
+  have args : x ∘ (u.comp v).arguments = (x ∘ u.arguments) ∘ v.arguments := by
+    funext j
+    cases j <;> rfl
+  rw [args]
   exact ⟨z, cz, ay.trans (by'.symm.trans bz)⟩
 
-theorem PreservesAt.agree {w : Rewire a b} {x : Fin a.inputs.sum → M}
+theorem PreservesAt.agree {w : Rewire a b} {x : Input a.inputs.sum → M}
     {u v} (h : w.PreservesAt x) (left : a.observations.admits x u)
-    (right : b.observations.admits (x ∘ w.inputs) v) : v = u ∘ w.outputs := by
+    (right : b.observations.admits (x ∘ w.arguments) v) : v = u ∘ w.outputs := by
   funext i
   obtain ⟨z, r, l⟩ := h.2 i
   have hl := left (w.outputs i)
@@ -164,16 +173,16 @@ theorem PreservesAt.agree {w : Rewire a b} {x : Fin a.inputs.sum → M}
 variable [∀ n, DecidableEq (L.Functions n)]
 
 def equation (w : Rewire a b) (laws : Laws L) (depth : Nat)
-    (j : Fin b.outputs.sum) (k : Fin a.outputs.sum) : Evidence (Premise L (Fin a.inputs.sum)) :=
+    (j : Fin b.outputs.sum) (k : Fin a.outputs.sum) : Evidence (Premise L (Input a.inputs.sum)) :=
   match b.observations.output j, a.observations.output k with
-  | .known u, .known v => laws.explain depth (u.relabel w.inputs) v
+  | .known u, .known v => laws.explain depth (u.relabel w.arguments) v
   | _, _ => .missing
 
 def explain (w : Rewire a b) (laws : Laws L) (depth : Nat) :
-    Evidence (Premise L (Fin a.inputs.sum)) :=
+    Evidence (Premise L (Input a.inputs.sum)) :=
   Evidence.all (List.finRange b.outputs.sum) fun j => w.equation laws depth j (w.outputs j)
 
-theorem sound {w : Rewire a b} {laws : Laws L} {depth : Nat} {x : Fin a.inputs.sum → M}
+theorem sound {w : Rewire a b} {laws : Laws L} {depth : Nat} {x : Input a.inputs.sum → M}
     (valid : laws.Holds M) (types : w.check = .accept)
     (proof : (w.explain laws depth).Valid (fun p => p.claim.Realize x)) :
     w.PreservesAt x := by
@@ -197,7 +206,7 @@ def verdict (types : Verdict) {α : Type*} (e : Evidence α) : Verdict :=
 theorem verdict_accept {w : Rewire a b} {laws : Laws L} {depth : Nat}
     (valid : laws.Holds M)
     (ok : verdict w.check (w.explain laws depth) = .accept)
-    (x : Fin a.inputs.sum → M) : w.PreservesAt x := by
+    (x : Input a.inputs.sum → M) : w.PreservesAt x := by
   cases h : w.check <;> simp [h, verdict] at ok
   exact sound valid h (Evidence.valid_of_closed ok _)
 

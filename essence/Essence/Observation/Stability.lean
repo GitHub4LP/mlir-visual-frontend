@@ -17,10 +17,10 @@ def PreservesOn (r s : Resolver L) (ns : List IRNode) : Prop :=
 
 namespace PreservesOn
 
-theorem run {A : Type} (apply : Wiring.Apply L A)
+theorem run {A : Type} (apply : Wiring.Apply L A) (params : Bindings A)
     (outs : List ValueId) (nodes : List IRNode) (env : Wiring.Scope A) {out}
-    (same : PreservesOn r s nodes) (ok : Wiring.run r apply outs nodes env = some out) :
-    Wiring.run s apply outs nodes env = some out := by
+    (same : PreservesOn r s nodes) (ok : Wiring.run r apply params outs nodes env = some out) :
+    Wiring.run s apply params outs nodes env = some out := by
   induction nodes generalizing env with
   | nil => exact ok
   | cons n ns ih =>
@@ -36,17 +36,17 @@ theorem run {A : Type} (apply : Wiring.Apply L A)
         exact ih _ (fun m hm => same m (List.mem_cons_of_mem _ hm)) ok
     · contradiction
 
-theorem bind (ns : List IRNode) (ins outs : List ValueId) {summary}
+theorem bind (ps : Bindings (Reading Parameter)) (ns : List IRNode) (ins outs : List ValueId) {summary}
     (same : PreservesOn r s ns)
-    (ok : Wiring.bind r ns ins outs = some summary) :
-    Wiring.bind s ns ins outs = some summary := by
+    (ok : Wiring.bind r ps ns ins outs = some summary) :
+    Wiring.bind s ps ns ins outs = some summary := by
   simp only [Wiring.bind, guard, Option.bind_eq_bind] at ok ⊢
   split at ok
   · rename_i h
     rw [ite_eq_left h]
     simp only [Option.pure_def, Option.bind_some, Option.bind_eq_some_iff] at ok ⊢
     obtain ⟨x, hx, h⟩ := ok
-    exact ⟨x, same.run _ _ _ _ hx, h⟩
+    exact ⟨x, same.run _ _ _ _ _ hx, h⟩
   · contradiction
 
 theorem derive (c : CompositeDef) (k : Nat) {summary}
@@ -59,21 +59,21 @@ theorem derive (c : CompositeDef) (k : Nat) {summary}
   split at ok
   · split at ok <;> simp_all
     obtain ⟨x, hx, he⟩ := Option.bind_eq_some_iff.mp ok
-    exact Option.bind_eq_some_iff.mpr ⟨x, PreservesOn.bind _ _ _ (by simpa using same) hx, he⟩
+    exact Option.bind_eq_some_iff.mpr ⟨x, PreservesOn.bind _ _ _ _ (by simpa using same) hx, he⟩
   · contradiction
 
 end PreservesOn
 
-theorem Preserves.run (same : Preserves r s) {A : Type} (apply : Wiring.Apply L A)
+theorem Preserves.run (same : Preserves r s) {A : Type} (apply : Wiring.Apply L A) (params : Bindings A)
     (outs : List ValueId) (nodes : List IRNode) (env : Wiring.Scope A) {out}
-    (ok : Wiring.run r apply outs nodes env = some out) :
-    Wiring.run s apply outs nodes env = some out :=
-  PreservesOn.run apply outs nodes env (fun n _ => same n) ok
+    (ok : Wiring.run r apply params outs nodes env = some out) :
+    Wiring.run s apply params outs nodes env = some out :=
+  PreservesOn.run apply params outs nodes env (fun n _ => same n) ok
 
-theorem Preserves.bind (same : Preserves r s) (ns : List IRNode) (ins outs : List ValueId) {summary}
-    (ok : Wiring.bind r ns ins outs = some summary) :
-    Wiring.bind s ns ins outs = some summary :=
-  PreservesOn.bind ns ins outs (fun n _ => same n) ok
+theorem Preserves.bind (same : Preserves r s) (ps : Bindings (Reading Parameter)) (ns : List IRNode) (ins outs : List ValueId) {summary}
+    (ok : Wiring.bind r ps ns ins outs = some summary) :
+    Wiring.bind s ps ns ins outs = some summary :=
+  PreservesOn.bind ps ns ins outs (fun n _ => same n) ok
 
 theorem Preserves.derive (same : Preserves r s) (c : CompositeDef) (k : Nat) {summary}
     (ok : Summary.derive r c k = some summary) :

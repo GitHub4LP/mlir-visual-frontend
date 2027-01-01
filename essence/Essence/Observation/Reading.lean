@@ -17,9 +17,14 @@ structure Symbol where
   position : Nat
   deriving DecidableEq, Repr
 
+inductive Missing where
+  | result (provider : Symbol)
+  | parameter (dialect name field : String)
+  deriving DecidableEq
+
 inductive Reading (A : Type) where
   | known (value : A)
-  | pending (needs : List Symbol)
+  | pending (needs : List Missing)
   deriving DecidableEq
 
 namespace Reading
@@ -38,7 +43,7 @@ def allows : Reading A → A → Prop
   | .known a, b => a = b
   | .pending _, _ => True
 
-def needs : Reading A → List Symbol
+def needs : Reading A → List Missing
   | .known _ => []
   | .pending ds => ds
 

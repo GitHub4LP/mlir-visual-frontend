@@ -24,9 +24,24 @@ def expr {X : Type} (var : X → Json) : signature.Term X → Json
 
 deriving instance Lean.ToJson, Lean.FromJson for Symbol
 
-private def encodeOutput {n} : Reading (signature.Term (Fin n)) → Json
-  | .known t => expr (fun i => toJson i.val) t
-  | .pending ds => Json.mkObj [("pending", toJson ds)]
+def input {n} : Input n → Json
+  | .inl i => toJson i.val
+  | .inr p => Json.mkObj [("parameter", toJson p)]
+
+private def need : Missing → Json
+  | .result s => toJson s
+  | .parameter d n v => Json.mkObj [("dialect", toJson d), ("name", toJson n), ("field", toJson v)]
+
+private def readNeed (j : Json) : Except String Missing := do
+  if let .ok raw := j.getObjVal? "field" then
+    return .parameter (← j.getObjValAs? String "dialect") (← j.getObjValAs? String "name") (← fromJson? raw)
+  let s ← fromJson? (α := Symbol) j
+  unless s.position < s.outputs.sum do throw "Invalid pending result"
+  return .result s
+
+private def encodeOutput {n} : Reading (signature.Term (Input n)) → Json
+  | .known t => expr input t
+  | .pending ds => Json.mkObj [("pending", toJson (ds.map need))]
 
 private def encode (p : Publication) : Json :=
   let s := p.entry
@@ -38,11 +53,16 @@ private def tuple {α : Type} (n : Nat) (xs : List α) : Except String (Fin n �
   if h : xs.length = n then .ok fun i => xs.get (Fin.cast h.symm i)
   else .error "Contract tuple length mismatch"
 
-private partial def term (deps : List OpSchema) (n : Nat) (j : Json) :
-    Except String (signature.Term (Fin n)) := do
+private partial def term (deps : List OpSchema) (vars : List VarId) (n : Nat) (j : Json) :
+    Except String (signature.Term (Input n)) := do
   if let .ok i := j.getNat? then
-    if h : i < n then return .var ⟨i, h⟩
+    if h : i < n then return .var (.inl ⟨i, h⟩)
     throw "Unbound contract input"
+  if let .ok raw := j.getObjVal? "parameter" then
+    if (j.getObjVal? "op").isOk then throw "Ambiguous observation expression"
+    let p ← fromJson? (α := TypeSource) raw
+    unless p.inputs.all vars.contains do throw "Unbound contract field"
+    return .var (.inr p)
   let (d, name) ← j.getObjValAs? (String × String) "op"
   let some s := deps.find? (fun s => s.dialect == d && s.name == name)
     | throw s!"Undeclared contract symbol {d}.{name}"
@@ -52,15 +72,15 @@ private partial def term (deps : List OpSchema) (n : Nat) (j : Json) :
     throw s!"Invalid groups for {s.fullName}"
   let pos ← j.getObjValAs? Nat "result"
   if h : pos < outs.sum then
-    let args ← (← j.getObjValAs? (List Json) "args").mapM (term deps n)
-    return .func (Symbol.ofSchema s ins outs ⟨pos, h⟩) (← tuple ins.sum args)
+    let args ← (← j.getObjValAs? (List Json) "args").mapM (term deps vars n)
+    return .func (Symbol.ofSchema s ins outs ⟨pos, h⟩) (← tuple (ins.sum + (fields s).length) args)
   throw s!"Invalid result for {s.fullName}"
 
-private def output (deps : List OpSchema) (n : Nat) (j : Json) :
-    Except String (Reading (signature.Term (Fin n))) := do
-  let .ok raw := j.getObjVal? "pending" | return .known (← term deps n j)
-  let ds ← (fromJson? raw : Except String (List Symbol))
-  unless !(j.getObjVal? "op").isOk && !ds.isEmpty && ds.all (fun d => d.position < d.outputs.sum) do
+private def output (deps : List OpSchema) (vars : List VarId) (n : Nat) (j : Json) :
+    Except String (Reading (signature.Term (Input n))) := do
+  let .ok raw := j.getObjVal? "pending" | return .known (← term deps vars n j)
+  let ds ← (← fromJson? (α := List Json) raw).mapM readNeed
+  unless !ds.isEmpty && ["op", "parameter"].all (fun k => !(j.getObjVal? k).isOk) do
     throw "Invalid pending output"
   return .pending ds
 
@@ -69,7 +89,7 @@ def decode (j : Json) : Except String Publication := do
   let ins ← j.getObjValAs? (List Nat) "inputs"
   let outs ← j.getObjValAs? (List Nat) "outputs"
   let deps ← j.getObjValAs? (List OpSchema) "requires"
-  let ts ← (← j.getObjValAs? (List Json) "terms").mapM (output deps ins.sum)
+  let ts ← (← j.getObjValAs? (List Json) "terms").mapM (output deps (fields s) ins.sum)
   let entry : Summary signature := ⟨s, ins, outs, ⟨← tuple outs.sum ts⟩⟩
   unless checkNodeSegments_L3 entry.instanceNode do throw s!"Invalid groups for {s.fullName}"
   return ⟨entry, deps⟩

@@ -52,6 +52,8 @@ The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind t
 
 [`Wiring.known_output`](../essence/Essence/Observation/Completion.lean) fixes every known result under arbitrary assignments to unmodeled positions. [`Rewire.PreservesAt.agree`](../essence/Essence/Observation/Rewire.lean) equates actual selected results for independent completions on both sides.
 
+[`TypeSource.compose`](../essence/Essence/Constraints/Substitution.lean) preserves partial evaluation. [`Summary.admits_body`](../essence/Essence/Observation/Body.lean) binds interpreted SSA values to the same public assignment as the schema. [`Rewire.joint_assignment`](../essence/Essence/Observation/Joint.lean) uses one target witness for formula transfer and selected results under the stated laws and premises.
+
 ## Proof-Depth Legend
 
 | Tag | Meaning |

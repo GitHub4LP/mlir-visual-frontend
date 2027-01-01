@@ -16,7 +16,7 @@ structure Summary (L : Language) where
   schema : OpSchema
   inputs : List Nat
   outputs : List Nat
-  observations : Outputs L (Fin inputs.sum) (Fin outputs.sum)
+  observations : Outputs L (Input inputs.sum) (Fin outputs.sum)
 
 namespace Summary
 
@@ -35,14 +35,16 @@ instance [∀ n, DecidableEq (L.Functions n)] : DecidableEq (Summary L)
 /-- A primitive can give each observed result a symbol on the complete
     argument tuple. Sharing a symbol across uses fixes its interpretation. -/
 def primitive (schema : OpSchema) (inputs outputs : List Nat)
-    (symbols : Fin outputs.sum → L.Functions inputs.sum) : Summary L :=
-  ⟨schema, inputs, outputs, Outputs.total ⟨fun i => .func (symbols i) (fun j => .var j)⟩⟩
+    (symbols : Fin outputs.sum → L.Functions (inputs.sum + (fields schema).length)) : Summary L :=
+  let args : Fin (inputs.sum + (fields schema).length) → L.Term (Input inputs.sum) :=
+    Fin.append (fun i => .var (.inl i)) (fun i => .var (.inr (.input ((fields schema).get i))))
+  ⟨schema, inputs, outputs, Outputs.total ⟨fun i => .func (symbols i) args⟩⟩
 
 /-- Apply a summary supplied by the binding environment. Schema equality
     checks compatibility. It cannot identify the definition to bind. -/
 def instantiate (s : Summary L) : Resolver L := fun n => do
   guard (n.schema == s.schema && checkNodeSegments_L3 n)
-  guard (n.propTerms.isEmpty && n.propTypes.isEmpty && n.regions.isEmpty &&
+  guard (validFields n && n.regions.isEmpty &&
     n.successors.isEmpty && n.discardableAttrs.isEmpty && n.signatureDomains?.isNone)
   if h : n.operandVals.map List.length = s.inputs ∧ n.resultVals.map List.length = s.outputs then
     return cast (by rw [List.length_flatten, List.length_flatten, h.1, h.2]) s.observations
@@ -63,12 +65,12 @@ def dataflow (b : IRBlock) (c : CompositeDef) : Bool :=
 def attach (resolve : Resolver L) (c : CompositeDef) (d : DerivedComposite) :
     Option (Summary L) := do
   guard (d.wellFormed && !d.unsat)
-  guard (c.boundary.properties.isEmpty && c.boundary.regions.isEmpty && c.boundary.successors.isEmpty)
+  guard (c.boundary.regions.isEmpty && c.boundary.successors.isEmpty)
   let [block] := c.body.blocks | none
   guard (dataflow block c)
   let ins := c.boundary.operands.map Prod.snd
   let outs := c.boundary.results.map Prod.snd
-  let result ← Wiring.bind resolve block.nodes ins.flatten outs.flatten
+  let result ← Wiring.bind resolve (parameters c) block.nodes ins.flatten outs.flatten
   -- Canonicalization can redirect a singleton read to an equal variable.
   -- Expose the same scalar/range laws as any declaration at the public boundary.
   return ⟨d.publicSchema, ins.map List.length, outs.map List.length,
@@ -99,7 +101,7 @@ theorem derive_sound {resolve : Resolver L} {c : CompositeDef} {rounds : Nat} {s
     s.schema = (deriveComposite c rounds).publicSchema ∧
     ((diagnoseCompositeWF c).wellFormed ∧ (deriveComposite c rounds).unsat = false) ∧
     ∃ block terms, c.body.blocks = [block] ∧
-      Wiring.bind resolve block.nodes (c.boundary.operands.map Prod.snd).flatten
+      Wiring.bind resolve (parameters c) block.nodes (c.boundary.operands.map Prod.snd).flatten
         (c.boundary.results.map Prod.snd).flatten = some terms ∧ HEq s.observations terms := by
   simp only [derive, elaborate, attach] at ok
   simp only [guard, Option.bind_eq_bind] at ok

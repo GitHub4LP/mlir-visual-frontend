@@ -47,7 +47,7 @@ Pass definitions in dependency order. A node can use `"use": ["dialect", "name"]
 
 A contract carries the grouped schema and outputs for one dataflow block, including functions with a matching return. Each output is a term or a list of `pending` providers. An unmodeled result can vary independently at every occurrence. A caller can still use other results. Loading checks bindings and group sizes. Externally supplied contracts are trusted declarations. The round-trip guarantee covers unmodified kernel exports. Keep the body for inlining.
 
-An action specifies operand and result group sizes in `inputs` and `outputs`. Given `arguments = σ` and `results = ρ`, it promises `F(x ∘ σ)[i] = F(x)[ρ[i]]`. Optional `conditions` pair predicate names with argument indices.
+An action specifies operand and result group sizes in `inputs` and `outputs`. Given `arguments = σ` and `results = ρ`, it promises `F(x ∘ σ)[i] = F(x)[ρ[i]]`. Optional `conditions` pair predicate names with argument indices. Count flattened operands first, then property variables in declaration order (payload and any declared storage type). Rewiring keeps fields fixed. [Examples](bridge/test_observation_fields.py) show how a caller supplies an open field or a fixed term.
 
 Pass `replacement` to compare a candidate graph with the original. By default the candidate is the graph itself. Each entry of `arguments` or `results` selects an original flattened position for a candidate position. The result map defaults to identity for equal arities.
 

@@ -13,7 +13,7 @@ def signature : FirstOrder.Language where
 instance (n : Nat) : DecidableEq (signature.Functions n) := inferInstanceAs (DecidableEq Symbol)
 
 def Symbol.ofSchema (s : OpSchema) (inputs outputs : List Nat) (i : Fin outputs.sum) :
-    signature.Functions inputs.sum :=
+    signature.Functions (inputs.sum + (fields s).length) :=
   ⟨s.dialect, s.name, inputs, outputs, i.val⟩
 
 /-- A declaration relates two whole tuples. Compile the promised relation
@@ -61,6 +61,19 @@ def fitsGroups (slots : List PortSlot) (sizes : List Nat) : Bool :=
 
 namespace Action
 
+/-- Extend a positional substitution by identity on the declared parameters. -/
+def withFields {n} (σ : Fin n → Fin n) (k : Nat) : Fin (n + k) → Fin (n + k) :=
+  Fin.append (fun i => Fin.castAdd k (σ i)) (Fin.natAdd n)
+
+theorem withFields_data {n} (σ : Fin n → Fin n) (k : Nat) (i : Fin n) :
+    withFields σ k (Fin.castAdd k i) = Fin.castAdd k (σ i) := by simp [withFields]
+
+theorem withFields_fixed {n k} (σ : Fin n → Fin n) (i : Fin k) :
+    withFields σ k (Fin.natAdd n i) = Fin.natAdd n i := by simp [withFields]
+
+#print axioms withFields_data
+#print axioms withFields_fixed
+
 /-- Build equations outⱼ(x) = outᵢ(σ x) for the declared specialization.
     Invalid references never create partial laws. -/
 def register (a : Action) (s : OpSchema) (laws : Laws signature) : Option (Laws signature) := do
@@ -69,13 +82,14 @@ def register (a : Action) (s : OpSchema) (laws : Laws signature) : Option (Laws 
   let m := a.outputs.sum
   let some σ := selection n n a.arguments | none
   let some ρ := selection m m a.results | none
+  let k := (fields s).length
   let guards ← a.conditions.mapM fun (label, args) => do
-    let some select := selection args.length n args | none
+    let some select := selection args.length (n + k) args | none
     let pred : signature.Relations args.length := label
     return (⟨s.fullName ++ "." ++ label,
-      FirstOrder.Language.Relations.formula pred fun i => .var (select i)⟩ : Premise signature (Fin n))
+      FirstOrder.Language.Relations.formula pred fun i => .var (select i)⟩ : Premise signature (Fin (n + k)))
   let symbols := Symbol.ofSchema s a.inputs a.outputs
-  return laws.transport symbols σ ρ guards
+  return laws.transport symbols (withFields σ k) ρ guards
 
 end Action
 

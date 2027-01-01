@@ -1,5 +1,6 @@
 import Essence.Observation.Export
 import Essence.Observation.Transport
+import Essence.Observation.Body
 
 /-! Symbolic observations with explicit local premises. -/
 
