@@ -1,6 +1,7 @@
 module
 
 public import Essence.Constraints.Shared
+public import Essence.Constraints.Widths
 import Mathlib.Logic.Function.Basic
 import all Essence.Term
 
@@ -43,8 +44,24 @@ theorem minimum_iff (name : VarId → VarId) (n : Nat) (xs : List Selection) (ρ
     IntCmp.eval, IntExpr.eval, eq_comm (a := (↑(List.length _) : Int))]
   exact and_congr_left fun h => by rw [sizeExpr_eval h]; omega
 
+/-- A length is already determined by its range. Naming every length
+    simultaneously preserves all previously read integers. -/
+theorem extendSizes (reserved : List VarId) (ρ : Env) :
+    ∃ iv : VarId → Int, (∀ v ∈ reserved, ρ.iVal v = iv v) ∧
+      ∀ r, iv (sizeName reserved r) = (ρ.rVal r).length := by
+  let name := sizeName reserved
+  let sizes := fun r => ((ρ.rVal r).length : Int)
+  have inj : Function.Injective name := fun _ _ h => (VarId.occurrence.inj h).2
+  refine ⟨Function.extend name sizes ρ.iVal, ?_, fun r => inj.extend_apply sizes ρ.iVal r⟩
+  intro v hv
+  apply (Function.extend_apply' sizes ρ.iVal v _).symm
+  rintro ⟨r, rfl⟩
+  apply VarId.fresh_spelling reserved ("." ++ r.spelling)
+  simpa only [name, sizeName, VarId.spelling, String.append_assoc] using
+    List.mem_map_of_mem (f := VarId.spelling) hv
+
 def requireCount (reserved : List VarId) (n : Nat) (xs : List Selection) :=
-  minimum (VarId.occurrence (VarId.freshPrefix reserved)) n xs
+  minimum (sizeName reserved) n xs
 
 /-- The auxiliary integers can always be chosen without changing another read. -/
 theorem requireCount_iff (reserved : List VarId) (n : Nat) (xs : List Selection) (ρ : Env) :
@@ -55,20 +72,14 @@ theorem requireCount_iff (reserved : List VarId) (n : Nat) (xs : List Selection)
     funext s
     cases s <;> rfl
   simp only [requireCount, minimum_iff, same]
-  let name := VarId.occurrence (VarId.freshPrefix reserved)
-  let sizes := fun r => ((ρ.rVal r).length : Int)
-  have inj : Function.Injective name := fun _ _ h => (VarId.occurrence.inj h).2
   constructor
   · rintro ⟨_, _, h, _⟩
     exact h
   · intro h
-    refine ⟨Function.extend name sizes ρ.iVal, ?_, h, fun r _ => inj.extend_apply sizes ρ.iVal r⟩
-    intro v hv
-    apply (Function.extend_apply' sizes ρ.iVal v _).symm
-    rintro ⟨r, rfl⟩
-    apply VarId.fresh_spelling reserved ("." ++ r.spelling)
-    simpa only [name, VarId.spelling, String.append_assoc] using
-      List.mem_map_of_mem (f := VarId.spelling) hv
+    obtain ⟨iv, agree, sizes⟩ := extendSizes reserved ρ
+    exact ⟨iv, agree, h, fun r _ => sizes r⟩
+
+#print axioms extendSizes
 
 /-- A mandatory term already contributes a value, independent of its projection. -/
 def atLeast (reserved : List VarId) (n : Nat) (xs : List Selection) : List Constraint :=
@@ -97,3 +108,34 @@ theorem atLeast_iff (reserved : List VarId) (n : Nat) (xs : List Selection) (ρ 
 #print axioms requireCount_iff
 
 end Essence.Selection
+
+namespace Essence.OpSchema
+open PortLayout
+
+theorem withWidths_iff (s : OpSchema) (ρ : Env) :
+    (∃ iv : VarId → Int, (∀ v ∈ s.keptInts, ρ.iVal v = iv v) ∧ satCore {ρ with iVal := iv} s.withWidths.formula.core) ↔
+      satCore ρ s.formula.core ∧ s.sized ρ := by
+  have stable (iv : VarId → Int) (h : ∀ v ∈ s.keptInts, ρ.iVal v = iv v) :
+      satCore ρ s.formula.core ↔ satCore {ρ with iVal := iv} s.formula.core := by
+    refine forall_congr' fun c => forall_congr' fun hc =>
+      satConstraint_congr c (fun _ _ => rfl) (fun v hv => h v ?_) (fun _ _ => rfl)
+    exact List.mem_append_left _ (List.mem_append_left _ (List.mem_flatMap.mpr ⟨c, hc, hv⟩))
+  constructor
+  · rintro ⟨iv, same, h⟩
+    obtain ⟨base, valid⟩ := s.withWidths_sound _ h
+    exact ⟨(stable iv same).mpr base, valid⟩
+  · rintro ⟨base, left, right⟩
+    obtain ⟨iv, same, lens⟩ := Selection.extendSizes s.keptInts ρ
+    have ok := (stable iv same).mp base
+    have bound (r) : (s.width r).eval iv = (ρ.rVal r).length := by
+      unfold width
+      cases h : rangeLength? s.formula.core r with
+      | none => simpa [IntExpr.eval] using lens r
+      | some e => exact rangeLength_sound ok h
+    refine ⟨iv, same, ?_⟩
+    rw [withWidths, satCore_dedupAdd, satCore_append]
+    exact ⟨ok, laws_of_sizes bound left, laws_of_sizes bound right⟩
+
+#print axioms withWidths_iff
+
+end Essence.OpSchema

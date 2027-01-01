@@ -1610,6 +1610,9 @@ class EssenceKernel:
     def inspect_schemas(self, schemas: List[Dict[str, Any]]) -> Dict[str, Any]:
         return self._call(["inspect-schemas"], schemas)
 
+    def partitions(self, requests: list) -> list:
+        return self._call(["partitions"], requests)
+
     def audit_import(self, payload: Any) -> Any:
         return self._call(["audit-import"], payload)
 

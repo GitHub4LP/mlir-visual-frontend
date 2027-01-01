@@ -92,8 +92,8 @@ private theorem specialized (decl : n.schema.Presents d k coord)
       simpa only [CompositeBoundary.grouped, List.any_eq_false, bne_iff_ne, Classical.not_not] using fixed
     have op : n.schema.operands = d.boundary.operands.map Prod.fst := decl.operands
     have rs : n.schema.results = d.boundary.results.map Prod.fst := decl.results
-    simp only [checkNodeSegments_L3, op, rs, Bool.and_eq_true] at shape
-    obtain ⟨⟨⟨⟨_, vo⟩, _, vr⟩, _⟩, _⟩ := shape
+    simp only [checkNodeSegments_L3_groups, op, rs] at shape
+    obtain ⟨⟨_, vo⟩, ⟨_, vr⟩, _⟩ := shape
     obtain ⟨a, b⟩ := ungrouped ops vo (fun _ h => single _ (List.mem_append_left _ h))
     obtain ⟨c, e⟩ := ungrouped res vr (fun _ h => single _ (List.mem_append_right _ h))
     have eq : d.boundary.elements = d.boundary := by simp only [CompositeBoundary.elements, a, c]

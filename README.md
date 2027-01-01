@@ -98,11 +98,11 @@ The [driver](essence/Essence/Morphism/Legality.lean) splices single-block rules 
 
 `EssenceSession.convert` uses Lean's `generatedTypes` and ordered `convertedValues`. Each entry records the materialized `newVal` and its provider after cancellation (`finalVal`, null if eliminated without a surviving definition). Lean rechecks each `type_map` group before emission. Missing concrete types block emission.
 
-`signatureVerdict` checks ordered providers at the entry, every return and the grouped public boundary. For modules it checks changed declarations and their direct calls in the same table. Null means the check did not apply or run. Inspect `castRedirects` and `pathVerdict` separately for provisional cancellations.
+`signatureVerdict` checks ordered providers at the entry, every return and the grouped public boundary. For modules it tracks changed definitions and direct calls through nested tables. `pendingSignatureUses` identifies references that prevent a safe signature change. Null means the check did not apply or run. Inspect `castRedirects` and `pathVerdict` separately for provisional cancellations.
 
 ## Quick Verification
 
-On Linux the full suite builds the [native interface adapter](bridge/successors.cpp) with a C++20 compiler, Python headers and an `mlir-wheel` matching the exact `mlir-python-bindings` build. Run `python bridge/successors.py` to build it separately. Without the adapter, method positions remain unresolved and possible sources stay conservative.
+Use the [Lean toolchain](essence/lean-toolchain) and Mathlib dependency declared in `essence/`. On Linux, install `eudsl-tblgen` and matching builds of `mlir-python-bindings` and `mlir-wheel` in `.venv`. The suite builds the [native interface adapter](bridge/successors.cpp) with a C++20 compiler and Python headers. Run `python bridge/successors.py` to build it separately. Without the adapter, method positions remain unresolved and possible sources stay conservative.
 
 ```bash
 bash scripts/check_all.sh

@@ -509,7 +509,7 @@ private theorem zip_map {α β γ : Type} (f : β → γ) (xs : List α) (ys : L
   induction xs generalizing ys <;> cases ys <;> simp [*]
 
 theorem segments (n : IRNode) : checkNodeSegments_L3 (node σ n) = checkNodeSegments_L3 n := by
-  simp [checkNodeSegments_L3, node, zip_map, List.filterMap_map, Function.comp_def]
+  simp [checkNodeSegments_L3, node, Function.comp_def]
 
 theorem slots (n : IRNode) : checkNodeRegionSlots_L3 (node σ n) = checkNodeRegionSlots_L3 n := by
   have he (rs : List IRRegion) : substValsRegions σ rs = rs.map (substValsRegion σ) := by

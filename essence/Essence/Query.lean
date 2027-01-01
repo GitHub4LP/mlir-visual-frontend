@@ -5,6 +5,7 @@ import Essence.IR
 import Essence.Unify
 import Essence.Contract
 import Essence.Constraints.Signature
+import Essence.Constraints.Widths
 
 /-!
 # Schema refinement and port connectability
@@ -2156,7 +2157,7 @@ structure Connection where
 def connection? (src : OpSchema) (i : Nat) (dst : OpSchema) (j : Nat) : Option Connection := do
   let s ← src.results[i]?
   let d ← dst.operands[j]?
-  let both := Formula.append (src.formula.prefixVars "src") (dst.formula.prefixVars "dst")
+  let both := Formula.append (src.withWidths.formula.prefixVars "src") (dst.withWidths.formula.prefixVars "dst")
   let problem (v : VarId) (ts rs : List VarId) (links : List Constraint) : Connection :=
     ⟨Formula.append both ⟨links, []⟩, ⟨ts, [], rs⟩, v⟩
   let sr := nsVar "src" s.rangeVar
@@ -2269,15 +2270,15 @@ theorem checkPortConnectable_unsat_sound (srcSchema dstSchema : OpSchema)
     (site : env.check (srcSchema.requirements ++ dstSchema.requirements) ≠ .reject)
     (hno : (checkPortConnectable srcSchema srcIdx dstSchema dstIdx rounds env).connectable = false)
     (ρ : Env) :
-    ¬ (satCore ρ (srcSchema.formula.prefixVars "src").core ∧
-       satCore ρ (dstSchema.formula.prefixVars "dst").core ∧
+    ¬ (satCore ρ (srcSchema.withWidths.formula.prefixVars "src").core ∧
+       satCore ρ (dstSchema.withWidths.formula.prefixVars "dst").core ∧
        ρ.tVal (nsVar "src" sv) = ρ.tVal (nsVar "dst" dv)) := by
   simp [checkPortConnectable, connection?, Connection.check, hs, hd, hsv, hdv, site] at hno
   intro ⟨h1, h2, heq⟩
   let sVar := nsVar "src" sv
   let dVar := nsVar "dst" dv
-  let combined := Formula.append (Formula.append (srcSchema.formula.prefixVars "src")
-                    (dstSchema.formula.prefixVars "dst")) ⟨[.termEq sVar dVar], []⟩
+  let combined := Formula.append (Formula.append (srcSchema.withWidths.formula.prefixVars "src")
+                    (dstSchema.withWidths.formula.prefixVars "dst")) ⟨[.termEq sVar dVar], []⟩
   let ext : ExtVars := { tVars := [sVar, dVar], iVars := [], rVars := [] }
   have hsat : satCore ρ combined.core := by
     simp only [combined, Formula.append, satCore_append]
@@ -2302,15 +2303,15 @@ theorem checkPortConnectable_single_to_range_unsat_sound (srcSchema dstSchema : 
     (site : env.check (srcSchema.requirements ++ dstSchema.requirements) ≠ .reject)
     (hno : (checkPortConnectable srcSchema srcIdx dstSchema dstIdx rounds env).connectable = false)
     (ρ : Env) :
-    ¬ (satCore ρ (srcSchema.formula.prefixVars "src").core ∧
-       satCore ρ (dstSchema.formula.prefixVars "dst").core ∧
+    ¬ (satCore ρ (srcSchema.withWidths.formula.prefixVars "src").core ∧
+       satCore ρ (dstSchema.withWidths.formula.prefixVars "dst").core ∧
        (ρ.rVal (nsVar "dst" dSlot.rangeVar))[0]? = some (ρ.tVal (nsVar "src" sv))) := by
   simp [checkPortConnectable, connection?, Connection.check, hs, hd, hsv, hdv, site] at hno
   intro ⟨h1, h2, hidx⟩
   let sVar := nsVar "src" sv
   let dR := nsVar "dst" dSlot.rangeVar
-  let combined := Formula.append (Formula.append (srcSchema.formula.prefixVars "src")
-                    (dstSchema.formula.prefixVars "dst")) ⟨[.rangeAt dR (.const 0) sVar], []⟩
+  let combined := Formula.append (Formula.append (srcSchema.withWidths.formula.prefixVars "src")
+                    (dstSchema.withWidths.formula.prefixVars "dst")) ⟨[.rangeAt dR (.const 0) sVar], []⟩
   let ext : ExtVars := { tVars := [sVar], iVars := [], rVars := [dR] }
   have hsat : satCore ρ combined.core := by
     simp only [combined, Formula.append, satCore_append]

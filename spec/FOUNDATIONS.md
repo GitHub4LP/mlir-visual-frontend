@@ -70,7 +70,7 @@ Substitute actuals into each [premise](../essence/Essence/Observation/Equations.
 
 ### One construction for type constraints and structural traits
 
-A [selection](../essence/Essence/Constraints/Selection.lean) gives a family `B` of terms `tᵢ` and guarded [reads](../essence/Essence/Constraints/Projection.lean) `πᵢ`. One variadic slot contributes every actual member. One mandatory singleton identifies its scalar and sole range member through [port laws](../essence/Essence/Constraints/Ports.lean).
+A [selection](../essence/Essence/Constraints/Selection.lean) gives a family `B` of terms `tᵢ` and guarded [reads](../essence/Essence/Constraints/Projection.lean) `πᵢ`. [Port laws](../essence/Essence/Constraints/Ports.lean) identify a singleton’s scalar with its sole member. [Group widths](../essence/Essence/Constraints/Widths.lean) are natural numbers. Fixed slots have width one, optional slots at most one. A shared width binds all variable-length slots on that side, including optional ones. [Partitioning](../essence/Essence/IR/Partition.lean) recovers the ordered groups from explicit sizes or a determined common width.
 
 ```text
 pull(π,P)(t) ⇔ ∃ u. π(t,u) ∧ P(u)

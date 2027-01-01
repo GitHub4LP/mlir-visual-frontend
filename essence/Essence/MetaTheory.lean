@@ -795,10 +795,8 @@ theorem derived_node_preserves_L3 (c : CompositeDef) (rounds : Nat := 8)
     (hresArity : ∀ p ∈ (deriveComposite c rounds).schema.results.zip node.resultVals,
       p.1.variadicity.validCount p.2.length = true) :
     checkNodeSegments_L3 node = true := by
-  simp only [checkNodeSegments_L3, hschema, Bool.and_eq_true, _root_.beq_iff_eq, List.all_eq_true]
-  refine ⟨⟨⟨⟨hopLen, hopArity⟩, ⟨hresLen, hresArity⟩⟩, ?_⟩, ?_⟩
-  · simp [deriveComposite]
-  · simp [deriveComposite]
+  simp only [checkNodeSegments_L3_groups, hschema, List.all_eq_true]
+  exact ⟨⟨hopLen, hopArity⟩, ⟨hresLen, hresArity⟩, by simp [deriveComposite], by simp [deriveComposite]⟩
 
 /-- **Theorem 4c (Multi-Level Nesting — L1 Leaf Encapsulation)**:
     When a derived composite is instantiated as an atomic node (`regions = []`)

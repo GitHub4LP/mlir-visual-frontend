@@ -3,6 +3,7 @@ module
 public import Essence.Constraints.Witness
 public import Essence.IR.Invocation
 public import Essence.IR.Definitions
+public import Essence.IR.Layout
 
 /-! Structural checks, data flow and binding formulas for nested IR. -/
 
@@ -204,27 +205,24 @@ def checkNodeRegionSlots_L3 (n : IRNode) : Bool :=
   regCountOk && singleBlkOk
 
 def checkNodeSegments_L3 (n : IRNode) : Bool :=
-  let opOk := n.operandVals.length == n.schema.operands.length &&
-    (n.schema.operands.zip n.operandVals).all (fun (slot, vals) => slot.variadicity.validCount vals.length)
-  let resOk := n.resultVals.length == n.schema.results.length &&
-    (n.schema.results.zip n.resultVals).all (fun (slot, vals) => slot.variadicity.validCount vals.length)
-  let sameVarOp :=
-    if n.schema.mechanisms.segment.sameVariadicOperandSize then
-      let varLens := (n.schema.operands.zip n.operandVals).filterMap fun (s, vs) =>
-        if s.variadicity == .variadic then some vs.length else none
-      match varLens with
-      | [] => true
-      | l0 :: ls => ls.all (· == l0)
-    else true
-  let sameVarRes :=
-    if n.schema.mechanisms.segment.sameVariadicResultSize then
-      let varLens := (n.schema.results.zip n.resultVals).filterMap fun (s, vs) =>
-        if s.variadicity == .variadic then some vs.length else none
-      match varLens with
-      | [] => true
-      | l0 :: ls => ls.all (· == l0)
-    else true
-  opOk && resOk && sameVarOp && sameVarRes
+  n.schema.inputLayout.accepts (n.operandVals.map List.length) &&
+    n.schema.outputLayout.accepts (n.resultVals.map List.length)
+
+theorem checkNodeSegments_L3_groups (n : IRNode) :
+    checkNodeSegments_L3 n ↔
+      (n.operandVals.length = n.schema.operands.length ∧
+        (n.schema.operands.zip n.operandVals).all fun (s, vs) => s.variadicity.validCount vs.length) ∧
+      (n.resultVals.length = n.schema.results.length ∧
+        (n.schema.results.zip n.resultVals).all fun (s, vs) => s.variadicity.validCount vs.length) ∧
+      (n.schema.mechanisms.segment.sameVariadicOperandSize →
+        PortLayout.uniform (PortLayout.variableSizes n.schema.inputLayout.kinds (n.operandVals.map List.length))) ∧
+      (n.schema.mechanisms.segment.sameVariadicResultSize →
+        PortLayout.uniform (PortLayout.variableSizes n.schema.outputLayout.kinds (n.resultVals.map List.length))) := by
+  simp only [checkNodeSegments_L3, PortLayout.accepts, OpSchema.inputLayout, OpSchema.outputLayout,
+    PortLayout.fits_groups, Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq]
+  grind
+
+#print axioms checkNodeSegments_L3_groups
 
 mutual
 /-- Deep recursive L3 check across a region and all nested child regions. -/
@@ -384,12 +382,10 @@ def ElementBindings.partition (e : ElementBindings) := (e.operands, e.results)
 /-- Specialization must agree with the slot declaration, including any
     exact bindings promised independently of the partition. -/
 def ElementBindings.agrees (e : ElementBindings) (s : OpSchema) : Bool :=
-  let fits := fun (ns : List Nat) (ps : List PortSlot) =>
-    ns.length == ps.length && (ns.zip ps).all fun (n, p) => p.variadicity.validCount n
   let m := s.mechanisms.effect
   let project := AliasingEdge.project e.partition
   let aliases := e.aliasing.map project
-  fits e.operands s.operands && fits e.results s.results &&
+  s.inputLayout.accepts e.operands && s.outputLayout.accepts e.results &&
     aliases.all m.aliasing.contains && m.aliasing.all aliases.contains &&
     m.forwarding.all (e.forwarding.map project).contains
 

@@ -131,7 +131,7 @@ def readSchemaCore (decode : Json → Except String TermConstraint)
   let f := counts.foldl (fun (f : Formula) (n, xs) =>
     let core := Selection.atLeast (sigVars ++ f.support.iVars) n xs
     f.append ⟨core, []⟩) schema.formula
-  return { schema with formula := f }.withPortLaws
+  return { schema with formula := f }.withPortLaws.withWidths
 
 /-- An instance supplies the grouping in which its methods returned positions.
     The exported wire format uses ordinary formula and segment fields. -/

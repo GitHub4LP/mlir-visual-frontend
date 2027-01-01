@@ -2,6 +2,7 @@ import Lean.Data.Json
 import Essence
 import Essence.Examples
 import Essence.Json
+import Essence.Json.Partition
 import Essence.Observation.Query
 
 open Essence
@@ -328,6 +329,7 @@ def main (args : List String) : IO UInt32 := do
   | ["inline"] => runRequest "inline" inlineJson
   | ["formation"] => runRequest "formation" formationJson
   | ["check-wf"] => runCheckWF
+  | ["partitions"] => runRequest "partitions" partitions
   | ["inspect-schemas"] => runInspectSchemas
   | ["refine"] => runRefine
   | ["connectable"] => runConnectable 8
@@ -338,5 +340,5 @@ def main (args : List String) : IO UInt32 := do
   | ["dialect-convert"] => runDialectConvertCLI
   | ["audit-import"] => runAuditImport
   | _ =>
-      IO.eprintln "Usage: essence_cli [selftest | derive [--rounds N] | observe | inline | formation | check-wf | inspect-schemas | refine | connectable | check-rewrite | check-morphism | apply-rewrite | greedy-rewrite | dialect-convert | audit-import]"
+      IO.eprintln "Usage: essence_cli [selftest | derive [--rounds N] | observe | inline | formation | check-wf | partitions | inspect-schemas | refine | connectable | check-rewrite | check-morphism | apply-rewrite | greedy-rewrite | dialect-convert | audit-import]"
       return 2

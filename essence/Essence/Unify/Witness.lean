@@ -171,9 +171,17 @@ private def propose (pick : Choice) (pins core : List Constraint) : Env :=
     let entries := core.filterMap fun c => match c with
       | .rangeAt s i v => if s == r then some (i.eval iv, v) else none
       | _ => none
-    let len := entries.foldl (fun n p => max n (p.1 + 1).toNat) 0
-    (List.range (min len entries.length)).map fun (i : Nat) =>
-      ((entries.lookup (i : Int)).map tv).getD Term.unitAttr
+    let len := match rangeLength? core r with
+      | some expr => (expr.eval iv).toNat
+      | none => entries.foldl (fun n p => max n (p.1 + 1).toNat) 0
+    let fill := core.findSome? fun c => match c with
+      | .rangeSat s (.rangeOf tc) | .rangeSat s (.single tc) =>
+        if s == r then some (((collectTopVars tc).head?.map tv).getD (inhabit pick iv tc)) else none
+      | _ => none
+    -- Do not allocate from an unbounded numeric literal. The full check
+    -- below rejects a truncated proposal and leaves the search inconclusive.
+    (List.range (min len core.length)).map fun (i : Nat) =>
+      ((entries.lookup (i : Int)).map tv).getD (fill.getD Term.unitAttr)
   { tVal := tv, iVal := iv, rVal := rv }
 
 def model? (pick : Choice) (core : List Constraint) (pins : List Constraint := []) : Option Env :=

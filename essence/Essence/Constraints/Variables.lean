@@ -51,6 +51,8 @@ def VarId.freshPrefix (vs : List VarId) : String :=
   let n := (0 :: vs.map (·.spelling.length)).max (by simp)
   String.ofList (List.replicate (n + 1) '_')
 
+def Selection.sizeName (reserved : List VarId) := VarId.occurrence (VarId.freshPrefix reserved)
+
 theorem VarId.fresh_spelling (vs : List VarId) (suffix : String) :
     VarId.freshPrefix vs ++ suffix ∉ vs.map VarId.spelling := by
   intro h

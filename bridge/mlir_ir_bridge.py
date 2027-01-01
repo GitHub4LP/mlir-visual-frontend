@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import mlir.ir as ir
 
 from successors import read_edges
+from partitions import read_partitions
 from roles import observe_roles, observe_routing
 
 from ods_to_essence import (
@@ -452,48 +453,16 @@ def _fallback_schema(op_name: str, n_operands: int, n_results: int, n_regions: i
     }
 
 
-def _split_values_by_slots(
-    flat_vals: List[str],
-    slots: List[Dict[str, Any]],
-    seg_sizes: Optional[List[int]] = None,
-) -> List[List[str]]:
-    """Split a flat MLIR operand/result list into per-PortSlot lists."""
-    if not slots:
-        return []
-    if seg_sizes is not None and len(seg_sizes) == len(slots):
-        out: List[List[str]] = []
-        pos = 0
-        for sz in seg_sizes:
-            out.append(flat_vals[pos : pos + sz])
-            pos += sz
-        return out
-
-    # Infer without segment sizes: at most one variadic/optional slot absorbs the remainder
-    fixed_count = sum(1 for s in slots if s["variadicity"] == "single")
-    var_indices = [i for i, s in enumerate(slots) if s["variadicity"] != "single"]
-    if not var_indices:
-        return [[flat_vals[i]] if i < len(flat_vals) else [] for i in range(len(slots))]
-
-    rem = max(len(flat_vals) - fixed_count, 0)
-    out = []
-    pos = 0
-    for i, s in enumerate(slots):
-        if s["variadicity"] == "single":
-            out.append([flat_vals[pos]] if pos < len(flat_vals) else [])
-            pos += 1
-        elif i == var_indices[0]:
-            take = min(rem, 1) if (s["variadicity"] == "optional" and len(var_indices) > 1) else rem
-            if len(var_indices) > 1 and s["variadicity"] == "variadic":
-                take = rem // len(var_indices)
-            out.append(flat_vals[pos : pos + take])
-            pos += take
-            rem -= take
-        else:
-            take = min(rem, 1) if s["variadicity"] == "optional" else rem
-            out.append(flat_vals[pos : pos + take])
-            pos += take
-            rem -= take
-    return out
+def _split_values_by_slots(values, slots, sizes):
+    """Slice at offsets certified by the kernel, preserving occurrence order."""
+    if len(slots) != len(sizes) or sum(sizes) != len(values):
+        raise ValueError("Partition does not cover the supplied slots and values")
+    groups = []
+    offset = 0
+    for size in sizes:
+        groups.append(values[offset:offset + size])
+        offset += size
+    return groups
 
 
 def _contains_opaque_affine_attr(term: Any) -> bool:
@@ -585,6 +554,10 @@ class _IRLowerer:
         return self.val_map[v]
 
     def lower_region(self, reg: ir.Region, kind: str = "ssaCFG") -> Dict[str, Any]:
+        self.partitions = read_partitions(reg, self.schemas, EssenceKernel(), _downcast_ir)
+        return self._lower_region(reg, kind)
+
+    def _lower_region(self, reg: ir.Region, kind: str) -> Dict[str, Any]:
         rid = f"r{self.region_counter}"
         self.region_counter += 1
         block_ids: Dict[ir.Block, str] = {}
@@ -610,37 +583,36 @@ class _IRLowerer:
         self.node_counter += 1
 
         schema = self.schemas.get(op_name)
-        if schema is None:
-            self.import_events.append({"kind": "fallback_schema", "op": op_name, "nodeId": nid})
-            schema = _fallback_schema(
-                op_name,
-                len(op.operands),
-                len(op.results),
-                len(op.regions),
-                len(op.successors),
-            )
-        self._check_declaration(op_name, schema, nid)
-        self._account(nid, "Ops", [op_name], [f"{schema['dialect']}.{schema['name']}".lstrip(".")])
-        # Segment sizes attributes (if present)
-        opnd_segs: Optional[List[int]] = None
-        res_segs: Optional[List[int]] = None
-        if "operandSegmentSizes" in op.attributes:
-            seg_attr = _downcast_ir(op.attributes["operandSegmentSizes"])
-            opnd_segs = [int(x) for x in seg_attr]
-        if "resultSegmentSizes" in op.attributes:
-            seg_attr = _downcast_ir(op.attributes["resultSegmentSizes"])
-            res_segs = [int(x) for x in seg_attr]
-
         flat_opnds = [self.val_id(v) for v in op.operands]
         flat_res = [self.val_id(v) for v in op.results]
-        operand_vals = _split_values_by_slots(flat_opnds, schema["operands"], opnd_segs)
-        result_vals = _split_values_by_slots(flat_res, schema["results"], res_segs)
+        observed = {}
+        if schema is not None:
+            self._check_declaration(op_name, schema, nid)
+            inputs, outputs = self.partitions[op]
+            for side, (request, reply) in zip(("operand", "result"), (inputs, outputs)):
+                if reply["verdict"] != "accept":
+                    self.import_events.append(dict(kind="inventory.partition", op=op_name, nodeId=nid,
+                                                   detail=side, request=request, verdict=reply["verdict"]))
+                    self.fallback_ops.append(op_name)
+                    schema = None
+                if request["sizes"] is not None:
+                    observed[side + "SegmentSizes"] = request["sizes"]
+        if schema is None:
+            self.import_events.append({"kind": "fallback_schema", "op": op_name, "nodeId": nid})
+            schema = _fallback_schema(op_name, len(flat_opnds), len(flat_res), len(op.regions), len(op.successors))
+            self._check_declaration(op_name, schema, nid)
+            operand_vals, result_vals = [[v] for v in flat_opnds], [[v] for v in flat_res]
+            observed.clear()  # Retain the original attributes on a fallback.
+        else:
+            operand_vals = _split_values_by_slots(flat_opnds, schema["operands"], inputs[1]["sizes"])
+            result_vals = _split_values_by_slots(flat_res, schema["results"], outputs[1]["sizes"])
+        self._account(nid, "Ops", [op_name], [f"{schema['dialect']}.{schema['name']}".lstrip(".")])
         self._account(nid, "Operands", flat_opnds, [v for group in operand_vals for v in group])
         self._account(nid, "Results", flat_res, [v for group in result_vals for v in group])
-        if opnd_segs is not None:
-            self._account(nid, "OperandSegments", opnd_segs, list(map(len, operand_vals)))
-        if res_segs is not None:
-            self._account(nid, "ResultSegments", res_segs, list(map(len, result_vals)))
+        for key, groups in [("operand", operand_vals), ("result", result_vals)]:
+            if key + "SegmentSizes" in observed:
+                self._account(nid, key.capitalize() + "Segments",
+                              observed[key + "SegmentSizes"], list(map(len, groups)))
 
         # Separate semantic properties vs discardable attrs (L2)
         prop_names = {p["name"] for p in schema["properties"]}
@@ -650,7 +622,7 @@ class _IRLowerer:
         discardable: List[Dict[str, Any]] = []
         attr_names = []
         for k, raw_attr in _iter_attr_map(op.attributes):
-            if k in ("operandSegmentSizes", "resultSegmentSizes"):
+            if k in observed:
                 continue
             attr_names.append(k)
             t = mlir_attr_to_term(raw_attr)
@@ -677,7 +649,7 @@ class _IRLowerer:
         for ri, reg in enumerate(op.regions):
             rkind = schema["regions"][ri]["kind"] if ri < len(schema["regions"]) else "ssaCFG"
             region_ids.append(f"r{self.region_counter}")
-            out_regs.append(self.lower_region(reg, kind=rkind))
+            out_regs.append(self._lower_region(reg, kind=rkind))
         self._account(nid, "Regions", region_ids, [reg["id"] for reg in out_regs])
 
         schema = observe_roles(op, schema, operand_vals, result_vals, self.import_events, nid)

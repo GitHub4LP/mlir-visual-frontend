@@ -77,6 +77,10 @@ theorem Formula.agreeOn_append {f g : Formula} {ρ σ : Env} :
 
 #print axioms Formula.agreeOn_append
 
+theorem satCore_append (ρ : Env) (a b : List Constraint) :
+    satCore ρ (a ++ b) ↔ satCore ρ a ∧ satCore ρ b :=
+  List.forall_mem_append
+
 theorem Formula.congr_support (f : Formula) (o : ExtOracle) {ρ σ : Env}
     (h : Env.agreeOnExt f.support ρ σ) :
     (f.Accepts o ρ ↔ f.Accepts o σ) ∧ (f.Rejects o ρ ↔ f.Rejects o σ) := by

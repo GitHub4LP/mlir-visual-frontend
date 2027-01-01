@@ -1,6 +1,7 @@
 import Essence.Unify.Meet
 import Essence.Constraints.Consequences
 import Essence.Constraints.Rows
+import Essence.Constraints.Lengths
 
 /-!
 # MLIR Essence — Implication Extraction & Constraint Propagation (`Unify/Propagate.lean`)
@@ -358,13 +359,6 @@ theorem satCore_unpackOne (ρ : Env) (c : Constraint) :
   | relate _ _ | rangeSat _ _ =>
       simp [unpackOne, satCore]
 
-theorem satCore_append (ρ : Env) (a b : List Constraint) :
-    satCore ρ (a ++ b) ↔ satCore ρ a ∧ satCore ρ b := by
-  simp only [satCore, List.mem_append]
-  constructor
-  · intro h; exact ⟨fun c hc => h c (Or.inl hc), fun c hc => h c (Or.inr hc)⟩
-  · rintro ⟨h1, h2⟩ c (hc | hc); exact h1 c hc; exact h2 c hc
-
 theorem satCore_foldBindings {α : Type} (ρ : Env) (f : α → List Constraint) (xs : List α)
     (a : List Constraint) : satCore ρ (xs.foldl (fun cs x => cs ++ f x) a) ↔
       satCore ρ a ∧ ∀ x ∈ xs, satCore ρ (f x) := by
@@ -548,11 +542,7 @@ def propRangeAtEqOne (cs : List Constraint) : Constraint → List Constraint
   | _ => []
 
 def propRangeSatOne (cs : List Constraint) : Constraint → List Constraint
-  | .rangeLenEq r (.var v) =>
-      cs.filterMap fun c => match c with
-        | .rangeLenEq s (.const k) =>
-          if r == s then some (.intRel .eq (.var v) (.const k)) else none
-        | _ => none
+  | .rangeLenEq r n => lengthFacts r n cs
   | .rangeSat r1 (.rangeOf tc) =>
       cs.filterMap fun c2 =>
         match c2 with
@@ -640,26 +630,7 @@ theorem propagateDerived_sound (ρ : Env) (cs : List Constraint) (hsat : satCore
   · obtain ⟨c1, hc1, hmem⟩ := (foldr_append_mem (propRangeSatOne cs) cs c).mp h3
     cases c1 with
     | rangeLenEq r e =>
-        cases e with
-        | var v =>
-          simp only [propRangeSatOne, List.mem_filterMap] at hmem
-          obtain ⟨d, hd, h⟩ := hmem
-          cases d with
-          | rangeLenEq s len =>
-            cases len with
-            | const k =>
-              by_cases eq : r = s
-              · subst s
-                simp at h
-                subst c
-                have hv := hsat _ hc1
-                have hk := hsat _ hd
-                simp only [satConstraint, IntCmp.eval] at hv hk ⊢
-                exact hv.symm.trans hk
-              · simp [eq] at h
-            | _ => cases h
-          | _ => cases h
-        | _ => simp [propRangeSatOne] at hmem
+        exact lengthFacts_sound hsat (show satConstraint ρ (.rangeLenEq r e) from hsat _ hc1) c hmem
     | rangeSat r1 rc1 =>
         cases rc1 with
         | rangeOf tc =>

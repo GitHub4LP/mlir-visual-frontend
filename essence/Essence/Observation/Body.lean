@@ -85,8 +85,8 @@ theorem validInstance (ok : derive r c k = some s) : checkNodeSegments_L3 s.inst
     rw [instanceNode, decl]; rfl
   have j : s.instanceNode.schema.mechanisms.segment.sameVariadicResultSize = false := by
     rw [instanceNode, decl]; rfl
-  simp only [checkNodeSegments_L3, op, res, i, j, a.1, a.2, b.1, b.2, beq_self_eq_true,
-    Bool.false_eq_true, ↓reduceIte, Bool.and_self]
+  rw [checkNodeSegments_L3_groups, op, res]
+  exact ⟨a, b, by simp [i], by simp [j]⟩
 
 /-- A single assignment of the comparison contract recovers the body,
     the actual grouped bindings and all symbolic outputs. Conditional on

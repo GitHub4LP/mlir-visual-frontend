@@ -59,11 +59,11 @@ theorem IRNode.bound_groups {n : IRNode} {d : CompositeDef} {k : Nat} {ρ η : E
     n.BoundTo d ρ η coord := by
   have ops := decl.operands
   have res := decl.results
-  simp only [checkNodeSegments_L3, ops, res, List.length_map, Bool.and_eq_true, beq_iff_eq] at shape
+  simp only [checkNodeSegments_L3_groups, ops, res, List.length_map] at shape
   simp only [bindingFormula, ops, res, satCore_append, satCore_foldBindings] at site
   simp only [CompositeDef.bindingFormula, boundaryBindings, PortSlot.bind, satCore_append, satCore_foldBindings] at body
   obtain ⟨⟨_, a⟩, _, b⟩ := body.1.1.1
-  obtain ⟨⟨⟨⟨opLen, _⟩, resLen, _⟩, _⟩, _⟩ := shape
+  obtain ⟨⟨opLen, _⟩, ⟨resLen, _⟩, _⟩ := shape
   obtain ⟨⟨_, opGroups⟩, _, resGroups⟩ := site.1.1.1
   refine ⟨ports, groups (p := n.id) opLen ?_ opGroups (fun s hs => (a s hs).1),
     groups (p := n.id) resLen ?_ resGroups (fun s hs => (b s hs).1)⟩
