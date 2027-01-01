@@ -96,7 +96,7 @@ private def splice (branch : Option OpSchema) (base : String) (dest : RegionKind
   -- A call can supply facts not forced by the polymorphic body. Only the
   -- caller's actual operands can specialize the exit obligations.
   let pins := inputs.filterMap fun (v, w) => (s.types.lookup w).map (v, ·)
-  let instanceDef := { d with boundary.inputTypes := b.inputTypes ++ pins }
+  let instanceDef := { d with boundary := b.pinInputs pins }
   if single then
     let nodes ← liftM (trim instanceDef entry.nodes)
     return { d.body with blocks := [{ id := tag, nodes := remapNodesHygienic bindings pfx nodes }] }

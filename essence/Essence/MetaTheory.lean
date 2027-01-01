@@ -367,6 +367,28 @@ theorem returnBindings_iff (ρ : Env) (results : List ValueId) (rows : List (Lis
     split <;> simp_all only [satCore, List.forall_mem_singleton, satConstraint, IntCmp.eval,
       IntExpr.eval, Int.ofNat_inj, true_and, false_and]
 
+/-- A result demand follows the position to every exit in the same
+    assignment, even when the representative tuple repeats one value. -/
+theorem CompositeDef.types_at_exits {c : CompositeDef} {ρ : Env}
+    (h : satCore ρ c.bindingFormula.core) {i : Nat} {d : TermConstraint}
+    (pin : (PortRef.mk .output i, d) ∈ c.boundary.typePins) :
+    ∀ row ∈ c.body.returnRows, ∃ v, row[i]? = some v ∧ satTermC ρ (ρ.tVal (valTVar v)) d := by
+  simp only [bindingFormula, boundaryBindings, satCore_append] at h
+  obtain ⟨v, hv, sat⟩ := (c.boundary.pins_iff ρ).mp h.1.1.2 _ pin
+  change c.boundary.resultValues[i]? = some v at hv
+  intro row mem
+  have eq := (returnBindings_iff ..).mp h.2.1 row mem
+  change row.map (ρ.tVal ∘ valTVar) = c.boundary.resultValues.map (ρ.tVal ∘ valTVar) at eq
+  have read := congrArg (fun xs => xs[i]?) eq
+  simp only [List.getElem?_map, hv, Option.map_some] at read
+  obtain ⟨u, hu, same⟩ := Option.map_eq_some_iff.mp read
+  change ρ.tVal (valTVar u) = ρ.tVal (valTVar v) at same
+  refine ⟨u, hu, ?_⟩
+  rw [same]
+  exact sat
+
+#print axioms CompositeDef.types_at_exits
+
 /-- Slot-only summaries cover every pair in a group. With a matching fixed
     partition the same law applies to the singleton groups at each position. -/
 theorem synth_alias_escape (c : CompositeDef) (rounds : Nat) (n : IRNode)

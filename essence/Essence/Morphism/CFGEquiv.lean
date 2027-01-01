@@ -36,7 +36,7 @@ structure CFGExpansion (ctx : BlockContext) (n : IRNode) (d : CompositeDef) (k :
   shape : checkNodeSegments_L3 n = true
   leaf : Leaf n
   free : propertyPins n = .empty
-  generic : d.boundary.inputTypes = []
+  generic : d.boundary.typePins = []
   table : d.boundary.isSymbolTable = false
   regions : d.boundary.regions = []
   successors : d.boundary.successors = []

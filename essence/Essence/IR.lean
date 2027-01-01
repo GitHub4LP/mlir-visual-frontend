@@ -4,6 +4,7 @@ public import Essence.Constraints.Witness
 public import Essence.IR.Invocation
 public import Essence.IR.Definitions
 public import Essence.IR.Layout
+public import Essence.IR.BoundaryTypes
 
 /-! Structural checks, data flow and binding formulas for nested IR. -/
 
@@ -1270,14 +1271,19 @@ def BoundaryOutputReport.calls (r : BoundaryOutputReport) (c : CompositeDef) : L
     r.pending.map valTVar, affected, results.map (·.1.rangeVar)⟩]
 
 def CompositeBoundary.validPorts (b : CompositeBoundary) :=
-  (b.operands ++ b.results).all fun (p, xs) => p.variadicity.validCount xs.length
+  ((b.operands ++ b.results).all fun (p, xs) => p.variadicity.validCount xs.length) && b.validPins
+
+theorem CompositeBoundary.validCounts {b : CompositeBoundary} (ok : b.validPorts) :
+    (b.operands ++ b.results).all fun (p, xs) => p.variadicity.validCount xs.length := by
+  simp only [validPorts, Bool.and_eq_true] at ok
+  exact ok.1
 
 def CompositeDef.delegation (c : CompositeDef) : BoundaryDelegation :=
   let d := BoundaryDelegation.resolve c.boundary c.body
   { d with
     formula := d.formula.append ⟨[], (checkBoundaryOutputs c).calls c⟩
     errors := if c.boundary.validPorts then d.errors
-              else "operand or result group does not fit its declared size" :: d.errors }
+              else "boundary group size or type position is invalid" :: d.errors }
 
 theorem CompositeDef.delegation_empty (c : CompositeDef) (hp : c.boundary.properties = [])
     (hr : c.boundary.regions = []) (hs : c.boundary.successors = [])
@@ -1287,14 +1293,11 @@ theorem CompositeDef.delegation_empty (c : CompositeDef) (hp : c.boundary.proper
   simp [delegation, BoundaryDelegation.resolve, BoundaryOutputReport.calls, visible, sizes, hp, hr, hs,
     Formula.append, Formula.empty]
 
-/-- Bind value ports and concrete input types. -/
+/-- Bind value groups and concrete evidence at their flat positions. -/
 def boundaryBindings (b : CompositeBoundary) : List Constraint :=
   let bindSide (pairs : List (PortSlot × List ValueId)) : List Constraint :=
     pairs.foldl (fun acc (slot, vals) => acc ++ slot.bind id vals) []
-  let inputs := b.operands.flatMap Prod.snd
-  let typed := b.inputTypes.filterMap fun (v, t) =>
-    if inputs.contains v then some (Constraint.termSat (valTVar v) (.eqConst t)) else none
-  bindSide b.operands ++ bindSide b.results ++ typed
+  bindSide b.operands ++ bindSide b.results ++ b.pinConstraints
 
 /-- The same positional equations as a branch to a common continuation.
     A zip alone would silently truncate an ill-sized return. -/

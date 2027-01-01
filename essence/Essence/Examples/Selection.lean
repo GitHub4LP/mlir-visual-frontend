@@ -24,8 +24,8 @@ private def graph (s : OpSchema) (vs : List ValueId) (types : List (ValueId × T
     CompositeDef :=
   let n : IRNode := { id := "use", schema := s, operandVals := [["u"], vs] }
   { dialect := "trial", name := "wrapper"
-    boundary := { regionKind := .graphRegion, inputTypes := types
-                  operands := [(x, ["u"]), (ys, vs)] }
+    boundary := ({ regionKind := .graphRegion, operands := [(x, ["u"]), (ys, vs)] } :
+      CompositeBoundary).pinInputs types
     body := { id := "body", kind := .graphRegion, blocks := [{ id := "block", nodes := [n] }] } }
 
 private def check (s : OpSchema) (ts : List Term) (expected : Verdict) (wf := Verdict.accept) : Bool :=

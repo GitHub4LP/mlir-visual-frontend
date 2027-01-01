@@ -1076,6 +1076,8 @@ instance : FromJson IRBlock where fromJson? := irBlockFromJson
 instance : ToJson IRRegion where toJson := irRegionToJson
 instance : FromJson IRRegion where fromJson? := irRegionFromJson
 
+deriving instance ToJson, FromJson for PortSide, PortRef
+
 instance : ToJson CompositeBoundary where
   toJson b := mkObj
     [ ("operands", Json.arr (b.operands.toArray.map fun (s, vs) =>
@@ -1095,6 +1097,8 @@ instance : ToJson CompositeBoundary where
         | some (nid, name) => (toJson slot).setObjVal! "binding"
             (mkObj [("nodeId", toJson nid), ("successorName", toJson name)])))
     , ("inputTypes", toJson b.inputTypes)
+    , ("resultTypes", toJson b.resultTypes)
+    , ("portConstraints", toJson b.portConstraints)
     , ("environment", toJson b.environment)
     , ("isSymbolTable", toJson b.isSymbolTable)
     , ("symbolDef", match b.symbolDef? with
@@ -1137,6 +1141,10 @@ instance : FromJson CompositeBoundary where
           let vis ← sj.getObjValAs? Visibility "visibility"
           let nm ← sj.getObjValAs? String "name"
           pure (some (vis, nm))
+    let inputs ← getOpt j "inputTypes" ([] : List (ValueId × Term))
+    let outputs ← getOpt j "resultTypes" ([] : List (Nat × Term))
+    let args := CompositeBoundary.nameInputs (operands.flatMap Prod.snd) inputs
+    let demands ← getOpt j "portConstraints" ([] : List TypePin)
     return
       { operands      := operands
         results       := results
@@ -1144,7 +1152,7 @@ instance : FromJson CompositeBoundary where
         regions       := regions
         successors    := ← getOpt j "successors" []
         successorBindings := targets.zipIdx.filterMap fun (target, i) => target.map (i, ·)
-        inputTypes    := ← getOpt j "inputTypes" []
+        typePins      := args ++ outputs.map (fun (i, t) => (⟨.output, i⟩, .eqConst t)) ++ demands
         environment   := ← getOpt j "environment" {}
         isSymbolTable := ← getOpt j "isSymbolTable" false
         symbolDef?    := symbolDef?

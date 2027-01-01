@@ -46,7 +46,8 @@ def SignaturePlan.matchesBoundary (p : SignaturePlan) (src tgt : CompositeDef)
   let changes := p.transfers tag src.body
   p.realized tag src.body tgt.body steps ∧ groups.take changes.length = changes ∧
     (p.groups? tag src).map (Prod.map id (List.map (Prod.map id (List.map steps.resolve)))) =
-      some (tgt.boundary.operands, tgt.boundary.results)
+      some (tgt.boundary.operands, tgt.boundary.results) ∧
+    tgt.boundary.typePins = p.transportPins src.boundary
 
 instance (p : SignaturePlan) (src tgt groups steps) :
     Decidable (p.matchesBoundary src tgt groups steps) := by

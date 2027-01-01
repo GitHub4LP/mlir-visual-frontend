@@ -131,7 +131,9 @@ def signatureVerdict (spec : ConversionTargetSpec) (src tgt : CompositeDef)
     (groups : ValueTransfers) (steps : CastRedirects) : Option Verdict :=
   match spec.signaturePlan? src with
   | some plan =>
-    if plan.matchesBoundary src tgt groups steps then some (plan.tau src.boundary tgt.boundary).verdict
+    if plan.matchesBoundary src tgt groups steps then
+      some (Verdict.and (plan.tau src.boundary tgt.boundary).verdict
+        (if plan.concrete src.boundary then .accept else .unknown))
     else some .reject
   | none =>
     if spec.convertSignature && !spec.typeConversions.isEmpty && src.boundary.isSymbolTable then

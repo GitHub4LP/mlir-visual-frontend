@@ -31,6 +31,97 @@ theorem realized.read_exit {p : SignaturePlan} {tag a b steps}
   refine ⟨_, List.mem_map.mpr ⟨(i, id, vs), mem, rfl⟩, ?_⟩
   simpa only [List.map_flatten] using p.outputs.read_after (resultTag tag i) vs (h.2.1 _ source) steps positions
 
+private theorem zip_positions (s : PortSide) (is : List Nat) (ds : List TermConstraint)
+    (len : is.length = ds.length) :
+    let pairs := is.zipWith (fun i d => (PortRef.mk s i, d)) ds
+    pairs.map Prod.fst = is.map (PortRef.mk s) ∧ pairs.map Prod.snd = ds := by
+  induction is generalizing ds with
+  | nil => cases ds <;> simp_all
+  | cons i is ih =>
+    cases ds with
+    | nil => contradiction
+    | cons d ds =>
+      have eq := ih ds (Nat.succ.inj len)
+      simpa using eq
+
+/-- A pin follows its complete ordered group of images on its original
+    side. Exact type facts and abstract target domains use the same cut. -/
+theorem pinImage_spec (p : SignaturePlan) (a : TypePin) {x : TypeImage}
+    (atSource : (p.side a.1.side)[a.1.index]? = some x) :
+    (p.pinImage a).map Prod.fst =
+        (Rows.expand (p.side a.1.side).widths [a.1.index]).map (PortRef.mk a.1.side) ∧
+      (p.pinImage a).map Prod.snd = x.replacement.getD [a.2] := by
+  let plan := p.side a.1.side
+  have eq := congrArg (fun ns => ns[a.1.index]?) (Rows.positions_complete plan.widths).2
+  change plan[a.1.index]? = _ at atSource
+  have size : plan.widths[a.1.index]? = some x.targets.length := by
+    simp [TypePlan.widths, atSource]
+  rw [List.getElem?_map, size] at eq
+  obtain ⟨row, found, width⟩ := Option.map_eq_some_iff.mp eq
+  unfold pinImage Rows.expand
+  dsimp only
+  change (Rows.positions (p.side a.1.side).widths)[a.1.index]? = some row at found
+  rw [Rows.column_cons found, atSource]
+  simp only [Rows.column, List.filterMap_nil, List.flatten_nil, List.append_nil, Option.bind_some]
+  apply zip_positions
+  rw [width]
+  cases h : x.replacement <;> simp [TypeImage.targets, h]
+
+theorem matchesBoundary.transport {p : SignaturePlan} {a b gs steps}
+    (ok : p.matchesBoundary a b gs steps) {pin : TypePin} :
+    pin ∈ b.boundary.typePins ↔ ∃ orig ∈ p.sources a.boundary, pin ∈ p.imagePins a.boundary orig := by
+  rw [ok.2.2.2]
+  simp only [transportPins, List.mem_flatMap]
+
+theorem localize_fresh (p : SignaturePlan) (b : CompositeBoundary) (a v) :
+    p.localize b a v ∉ reserved b := by
+  simp only [localize, String.append_assoc]
+  exact VarId.freshPrefix_not_mem _ _
+
+theorem localize_inj {p : SignaturePlan} {b : CompositeBoundary} {a x y}
+    (hx : x ∈ p.parameters a) (hy : y ∈ p.parameters a)
+    (h : p.localize b a x = p.localize b a y) : x = y := by
+  have pos := Nat.repr_injective ((String.append_right_inj _).mp (VarId.named.inj h))
+  let vs := p.parameters a
+  have get (u) (hu : u ∈ vs) : vs[vs.idxOf u]? = some u := by
+    rw [List.getElem?_eq_getElem (List.idxOf_lt_length_iff.mpr hu), List.getElem_idxOf]
+  exact Option.some.inj ((get _ hx).symm.trans ((congrArg (vs[·]?) pos).trans (get _ hy)))
+
+theorem imagePins_positions (p : SignaturePlan) (b : CompositeBoundary) (a : TypePin) :
+    (p.imagePins b a).map Prod.fst = (p.pinImage a).map Prod.fst := by
+  unfold imagePins
+  split <;> simp [Function.comp_def]
+
+theorem sources_include (p : SignaturePlan) (b : CompositeBoundary) :
+    b.typePins ⊆ p.sources b := by
+  intro a h
+  simp [sources, h]
+
+theorem changed_has_source (p : SignaturePlan) (b : CompositeBoundary) (r : PortRef) (x : TypeImage)
+    (pos : (p.side r.side)[r.index]? = some x) (changed : x.replacement.isSome) :
+    ∃ d, (r, d) ∈ p.sources b := by
+  by_cases present : b.typePins.any (·.1 == r)
+  · obtain ⟨⟨q, d⟩, mem, eq⟩ := List.any_eq_true.mp present
+    change (q == r) = true at eq
+    cases beq_iff_eq.mp eq
+    exact ⟨d, p.sources_include b mem⟩
+  · refine ⟨x.source, ?_⟩
+    have hit : (x, r.index) ∈ (p.side r.side).zipIdx :=
+      List.mem_zipIdx_iff_getElem?.mpr pos
+    cases r with
+    | mk side i =>
+      cases side
+      · exact List.mem_append_left _ (List.mem_append_right _
+          (List.mem_filterMap.mpr ⟨_, hit, by simp [changed, present]⟩))
+      · exact List.mem_append_right _ (List.mem_filterMap.mpr ⟨_, hit, by simp [changed, present]⟩)
+
+#print axioms localize_fresh
+#print axioms localize_inj
+#print axioms changed_has_source
+#print axioms imagePins_positions
+#print axioms pinImage_spec
+#print axioms matchesBoundary.transport
+
 theorem select?_sound {vs : List ValueId} {exits : List (List ValueId × List (List ValueId))}
     {images : List (List ValueId)} (ok : select? vs exits = some images) :
     List.Forall₂ (fun (occ : ValueId × Nat) slice =>
@@ -89,7 +180,7 @@ theorem matchesBoundary.exports {p : SignaturePlan} {c t gs steps}
     ∃ slices, select? outs (p.providers tag c) = some slices ∧
       t.boundary.results.flatMap Prod.snd = slices.flatten.map steps.resolve := by
   intro tag outs
-  have checked := h.2.2
+  have checked := h.2.2.1
   simp only [groups?, guard, Option.bind_eq_bind] at checked
   split at checked <;> try contradiction
   split at checked <;> try contradiction

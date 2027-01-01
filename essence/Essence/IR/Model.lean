@@ -512,11 +512,27 @@ end
 @[simp] theorem IRNode.sizeOf_regions_lt (n : IRNode) : sizeOf n.regions < sizeOf n := by
   cases n; simp; omega
 
+/-- Side of a composite boundary: inputs (operands) vs outputs (results). -/
+inductive PortSide where
+  | input
+  | output
+  deriving DecidableEq, Repr
+
+/-- Boundary port reference identified by side and zero-based slot position. -/
+structure PortRef where
+  side  : PortSide
+  index : Nat
+  deriving DecidableEq, Repr
+
+/-- A type observation uses a flat position, as in the correspondence
+    between the element boundaries of two signatures. -/
+abbrev TypePin := PortRef × TermConstraint
+
 /-- Explicit boundary interface of a composite Op. -/
 structure CompositeBoundary where
   environment   : UseEnvironment := {}
   /-- Optional type evidence for concrete invocations. Generic signatures leave it empty. -/
-  inputTypes    : List (ValueId × Term) := []
+  typePins      : List TypePin := []
   operands      : List (PortSlot × List ValueId)   := []
   results       : List (PortSlot × List ValueId)   := []
   properties    : List (PropertySlot × Option (NodeId × String)) := []

@@ -9,6 +9,54 @@ structure SignaturePlan where
   inputs : TypePlan
   outputs : TypePlan
 
+namespace SignaturePlan
+
+def side (p : SignaturePlan) : PortSide → TypePlan
+  | .input => p.inputs
+  | .output => p.outputs
+
+/-- Follow the same ordered image as SSA values. At an unchanged position
+    the source fact survives even if a neighboring position was split. -/
+def pinImage (p : SignaturePlan) (a : TypePin) : List (PortRef × TermConstraint) :=
+  let xs := p.side a.1.side
+  let targets := (xs[a.1.index]?.bind (·.replacement)).getD [a.2]
+  let positions := Rows.expand xs.widths [a.1.index]
+  positions.zipWith (fun i d => (⟨a.1.side, i⟩, d)) targets
+
+/-- A change introduces a requirement even when the old domain was
+    inferred from the body. Unchanged positions carry their original facts. -/
+def sources (p : SignaturePlan) (b : CompositeBoundary) :=
+  let extra (side : PortSide) := (p.side side).zipIdx.filterMap fun (x, i) =>
+    let pos := PortRef.mk side i
+    if x.replacement.isSome && !b.typePins.any (·.1 == pos) then some (pos, x.source) else none
+  b.typePins ++ extra .input ++ extra .output
+
+def reserved (b : CompositeBoundary) :=
+  b.extVars.tVars ++ b.typePins.flatMap fun pin => pin.2.tVars ++ pin.2.iVars
+
+def parameters (p : SignaturePlan) (a : TypePin) :=
+  (p.pinImage a).flatMap fun pin => pin.2.tVars ++ pin.2.iVars
+
+/-- A converter is applied independently at each source position. The
+    members of one image share its parameters, apart from the host. -/
+def localize (p : SignaturePlan) (b : CompositeBoundary) (a : TypePin) (v : VarId) : VarId :=
+  let side := if a.1.side == .input then "i" else "o"
+  .named (VarId.freshPrefix (reserved b) ++ "$" ++ side ++ "_" ++
+    Nat.repr a.1.index ++ "_" ++ Nat.repr ((p.parameters a).idxOf v))
+
+def imagePins (p : SignaturePlan) (b : CompositeBoundary) (a : TypePin) :=
+  if ((p.side a.1.side)[a.1.index]?.bind (·.replacement)).isSome then
+    (p.pinImage a).map (Prod.map id (TermConstraint.mapVars (p.localize b a)))
+  else p.pinImage a
+
+def transportPins (p : SignaturePlan) (b : CompositeBoundary) :=
+  (p.sources b).flatMap (p.imagePins b)
+
+def concrete (p : SignaturePlan) (b : CompositeBoundary) :=
+  (p.transportPins b).all (·.2.fixed?.isSome)
+
+end SignaturePlan
+
 def IRRegion.exits (r : IRRegion) : List (Nat × BlockId × List ValueId) :=
   if r.kind == .ssaCFG then
     r.blocks.zipIdx.filterMap fun (b, i) => b.returned?.map fun vs => (i, b.id, vs)
@@ -132,9 +180,8 @@ def convertCompositeBoundary (rules : List TypeConversionRule) (dom : ValueId �
   let tag := freshPrefix c "sig" true
   let some (operands, results) := plan.groups? tag c | return (c, [])
   let (body, changes) := plan.rewrite dom cast tag c.body
-  let args := plan.inputs.changedAt (tag ++ "_arg") (c.boundary.operands.flatMap Prod.snd)
-  let inputTypes := c.boundary.inputTypes.filter fun (v, _) => !args.any (·.1 == v)
-  return ({ c with body, boundary := { c.boundary with operands, results, inputTypes } }, changes)
+  let typePins := plan.transportPins c.boundary
+  return ({ c with body, boundary := { c.boundary with operands, results, typePins } }, changes)
 
 #print axioms IRRegion.exit_rows
 #print axioms jointDomain_iff

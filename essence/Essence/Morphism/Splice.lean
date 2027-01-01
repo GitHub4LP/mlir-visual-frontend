@@ -12,7 +12,7 @@ structure FlatBlock (d : CompositeDef) (ns : List IRNode) (kept : List IRNode :=
   block : ∃ id args, d.body.blocks = [⟨id, args, ns⟩]
   flat : ∀ n ∈ ns, Leaf n
   ports : Ports (d.boundary.operands ++ d.boundary.results) ((nodesFormula kept).append d.delegation.formula)
-  generic : d.boundary.inputTypes = []
+  generic : d.boundary.typePins = []
   regions : d.boundary.regions = []
   successors : d.boundary.successors = []
   table : d.boundary.isSymbolTable = false

@@ -74,10 +74,23 @@ theorem verdict_accept_iff (typeOf : ValueId → Option Term) (nodes : List IRNo
 
 end RewriteGuard
 
-/-- A proof under input pins applies only at bindings with those types. -/
-def CompositeBoundary.pinsMatch (b : CompositeBoundary) (bindings : SSAMap)
+/-- A specialized rule must hold on the concrete providers of all its
+    observed positions, including results and repeated occurrences. -/
+def CompositeBoundary.pinsMatch (b : CompositeBoundary) (ins outs : List ValueId)
     (typeOf : ValueId → Option Term) : Bool :=
-  b.inputTypes.all fun (v, t) => ((bindings.lookup v).bind typeOf) == some t
+  b.typePins.all fun (p, d) =>
+    ((p.read? ins outs).bind typeOf).any fun t => termCSubsumes (.eqConst t) d
+
+theorem CompositeBoundary.pinsMatch_sound {b : CompositeBoundary} {ins outs typeOf}
+    (ok : b.pinsMatch ins outs typeOf) (ρ : Env) :
+    ∀ a ∈ b.typePins, ∃ v t, a.1.read? ins outs = some v ∧ typeOf v = some t ∧ satTermC ρ t a.2 := by
+  intro a mem
+  have valid := List.all_eq_true.mp ok a mem
+  simp only [Option.any_eq_true, Option.bind_eq_some_iff] at valid
+  obtain ⟨t, ⟨v, pos, known⟩, sub⟩ := valid
+  exact ⟨v, t, pos, known, termCSubsumes_sound ρ t (.eqConst t) a.2 sub (by simp [satTermC])⟩
+
+#print axioms CompositeBoundary.pinsMatch_sound
 
 namespace Concrete
 

@@ -47,7 +47,7 @@ private theorem port_laws {c : CompositeDef} {ρ σ : Env}
     (agree : Env.agreeOnExt c.extVars ρ σ) (sizes : c.boundary.validPorts)
     (h : satCore σ (boundaryBindings c.boundary)) (g : PortSlot × List ValueId)
     (hg : g ∈ c.boundary.operands ++ c.boundary.results) : satCore ρ g.1.laws := by
-  have size := List.all_eq_true.mp sizes g hg
+  have size := List.all_eq_true.mp (CompositeBoundary.validCounts sizes) g hg
   have bind : satCore σ (g.1.bind id g.2) := by
     simp only [boundaryBindings, satCore_append, satCore_foldBindings] at h
     exact (List.forall_mem_append.mpr ⟨h.1.1.2, h.1.2.2⟩) g hg

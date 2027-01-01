@@ -428,18 +428,10 @@ class TestEssenceSession(unittest.TestCase):
         self.assertFalse(ok_vec_rep["unsat"], ok_vec_rep)
         from mlir_ir_bridge import parse_mlir_func, mlir_type_to_term
         from mlir import ir
-        def _override_ret_pin(comp: dict, new_ty_term: dict) -> None:
-            for n in comp["body"]["blocks"][0]["nodes"]:
-                if n["id"] == "n_concrete_pins":
-                    n["schema"]["formula"]["core"][-1]["constraint"] = {
-                        "kind": "eqConst",
-                        "term": new_ty_term,
-                    }
-
         bad_vec_comp, _ = parse_mlir_func(valid_vec_src, sess_ext.native_schemas, preserve_concrete_types=True)
         with ir.Context():
             bad_vec_ty = mlir_type_to_term(ir.Type.parse("vector<4xi32>"))
-        _override_ret_pin(bad_vec_comp, bad_vec_ty)
+        bad_vec_comp["boundary"]["resultTypes"][-1][1] = bad_vec_ty
         bad_vec_rep = sess_ext.kernel.derive(bad_vec_comp)
         self.assertTrue(bad_vec_rep["unsat"], bad_vec_rep)
 
@@ -458,7 +450,7 @@ class TestEssenceSession(unittest.TestCase):
         bad_cmp_comp, _ = parse_mlir_func(valid_cmp_src, sess_ext.native_schemas, preserve_concrete_types=True)
         with ir.Context():
             bad_cmp_ty = mlir_type_to_term(ir.Type.parse("tensor<8xi1>"))
-        _override_ret_pin(bad_cmp_comp, bad_cmp_ty)
+        bad_cmp_comp["boundary"]["resultTypes"][-1][1] = bad_cmp_ty
         bad_cmp_rep = sess_ext.kernel.derive(bad_cmp_comp)
         self.assertTrue(bad_cmp_rep["unsat"], bad_cmp_rep)
 
@@ -629,14 +621,6 @@ class TestEssenceSession(unittest.TestCase):
         from mlir import ir
         from mlir_ir_bridge import mlir_type_to_term, parse_mlir_func
 
-        def _override_pin(comp: dict, idx: int, new_ty_term: dict) -> None:
-            for n in comp["body"]["blocks"][0]["nodes"]:
-                if n["id"] == "n_concrete_pins":
-                    n["schema"]["formula"]["core"][idx]["constraint"] = {
-                        "kind": "eqConst",
-                        "term": new_ty_term,
-                    }
-
         # (c1) `arith.extsi` (`SameInputOutputTensorDims`):
         #      tensor<4xi16> -> tensor<4xi32> and tensor<?xi16> -> tensor<?xi32> are SAT,
         #      while tensor<4xi16> -> tensor<?xi32> MUST be rejected as UNSAT!
@@ -663,7 +647,7 @@ class TestEssenceSession(unittest.TestCase):
         )
         with ir.Context():
             bad_extsi_ty = mlir_type_to_term(ir.Type.parse("tensor<?xi32>"))
-        _override_pin(bad_extsi_comp, -1, bad_extsi_ty)
+        bad_extsi_comp["boundary"]["resultTypes"][-1][1] = bad_extsi_ty
         bad_extsi_rep = sess_buf.kernel.derive(bad_extsi_comp)
         self.assertTrue(bad_extsi_rep["unsat"], bad_extsi_rep)
 
@@ -688,7 +672,7 @@ class TestEssenceSession(unittest.TestCase):
         )
         with ir.Context():
             bad_rhs_ty = mlir_type_to_term(ir.Type.parse("vector<4xi32>"))
-        _override_pin(bad_contract_comp, 1, bad_rhs_ty)
+        bad_contract_comp["boundary"]["inputTypes"][1][1] = bad_rhs_ty
         bad_contract_rep = sess_buf.kernel.derive(bad_contract_comp)
         self.assertTrue(bad_contract_rep["unsat"], bad_contract_rep)
 
@@ -708,7 +692,7 @@ class TestEssenceSession(unittest.TestCase):
         )
         with ir.Context():
             bad_out_ty = mlir_type_to_term(ir.Type.parse("tensor<4xf16>"))
-        _override_pin(bad_softmax_comp, 1, bad_out_ty)
+        bad_softmax_comp["boundary"]["inputTypes"][1][1] = bad_out_ty
         bad_softmax_rep = sess_buf.kernel.derive(bad_softmax_comp)
         self.assertTrue(bad_softmax_rep["unsat"], bad_softmax_rep)
 

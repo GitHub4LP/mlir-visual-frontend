@@ -107,6 +107,8 @@ Let two selectors return ordered positions `A,B`. A correspondence is an index f
 * [Region branches][flow] select positions from the parent operands or a terminator. An edge can target entry arguments or parent results. [Transport](../essence/Essence/Flow/Expansion.lean) an edge through a type split by replacing each linked pair with equally many ordered pairs. Matching total widths is insufficient.
 * [Successor operands][succ] pair forwarded positions with arguments after the produced prefix. Those earlier arguments need a different origin.
 
+A [boundary type requirement](../essence/Essence/IR/BoundaryTypes.lean) constrains a position on the flattened input or output side. SSA redirection changes the provider. Each return supplies the same ordered output types. Conversion moves the requirement along the entire positional image. A target domain can constrain later uses before it determines a concrete type.
+
 [Partial SSA wiring](../essence/Essence/Composition/Wiring.lean) reads one type per connected position. All reads of a declaration occurrence share its local assignment. One definition may feed several uses. Equal types cannot justify two definitions for the same use. [Assembly](../essence/Essence/Composition/Assembly.lean) partitions unconnected uses into external inputs and selects outputs in order. A chosen width fixes the incidence structure. Derive the graph again with its type variables free.
 
 Compose `A ← J → B` and `B ← K → C` using pairs `(j,k)` with the same middle **position**. Preserve repeated occurrences. Join their constraints on the same middle assignments before hiding them. Replacing this join by a direct test needs a separate law. Compatibility can hold through a dynamic dimension between two incompatible sizes.

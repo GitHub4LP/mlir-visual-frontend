@@ -602,7 +602,7 @@ private theorem initConversionState_wf_preserved (host : CompositeDef) (targetSp
 private def materializeConversion (host : CompositeDef) (spec : ConversionTargetSpec)
     (rules : List GraphMorphism) (cast : OpSchema) (fuel : Nat) (types : List (ValueId × Term)) :=
   let start := initConversionState host spec cast (diagnoseCompositeWF host)
-  dialectConvLoop spec (certifyMorphisms spec rules (types ++ host.boundary.inputTypes)) cast fuel 0
+  dialectConvLoop spec (certifyMorphisms spec rules (types ++ host.boundary.typeEvidence)) cast fuel 0
     start.1 start.2.1 start.2.2.1 start.2.2.2
 
 /-- The actual graph and concrete evidence just before cancellation. -/
@@ -768,7 +768,7 @@ theorem runDialectConversion_sound (host : CompositeDef) (targetSpec : Conversio
     · let s := initConversionState host targetSpec castSchema (diagnoseCompositeWF host)
       have h0 : s.2.1 = diagnoseCompositeWF s.1 :=
         initConversionState_wf_eq host targetSpec castSchema (diagnoseCompositeWF host) rfl
-      let certified := certifyMorphisms targetSpec morphisms (types ++ host.boundary.inputTypes)
+      let certified := certifyMorphisms targetSpec morphisms (types ++ host.boundary.typeEvidence)
       let c := dialectConvLoop targetSpec certified castSchema
         maxSteps 0 s.1 s.2.1 s.2.2.1 s.2.2.2
       have h1 : c.2.1 = diagnoseCompositeWF c.1 :=
@@ -874,12 +874,15 @@ theorem runDialectConversion_signature (host : CompositeDef) (spec : ConversionT
     let r := runDialectConversion host spec rules cast fuel types
     r.converted = true →
       plan.matchesBoundary host r.host r.convertedValues r.castRedirects ∧
-      (r.contractVerdict = .accept → (plan.tau host.boundary r.host.boundary).Accepted) := by
+      (r.contractVerdict = .accept → (plan.tau host.boundary r.host.boundary).Accepted ∧
+        plan.concrete host.boundary) := by
   intro r h
   have evidence := committed_signature host spec rules cast fuel types h
   simp only [signatureVerdict, hp] at evidence
   split at evidence
-  · exact ⟨by assumption, fun hc => (Tau.verdict_accept_iff _).mp (evidence.2 hc)⟩
+  · refine ⟨by assumption, fun hc => ?_⟩
+    obtain ⟨tau, pins⟩ := Verdict.and_accept_iff.mp (evidence.2 hc)
+    exact ⟨(Tau.verdict_accept_iff _).mp tau, by split at pins <;> first | assumption | contradiction⟩
   · exact (evidence.1 rfl).elim
 
 theorem runDialectConversion_module (host : CompositeDef) (spec : ConversionTargetSpec)
@@ -975,7 +978,7 @@ theorem runDialectConversion_wf_preserved (host : CompositeDef)
   · let s := initConversionState host targetSpec castSchema (diagnoseCompositeWF host)
     have h0 : checkCompositeWF s.1 = true :=
       initConversionState_wf_preserved host targetSpec castSchema (diagnoseCompositeWF host) hwf
-    let certified := certifyMorphisms targetSpec morphisms (types ++ host.boundary.inputTypes)
+    let certified := certifyMorphisms targetSpec morphisms (types ++ host.boundary.typeEvidence)
     let c := dialectConvLoop targetSpec certified castSchema
       maxSteps 0 s.1 s.2.1 s.2.2.1 s.2.2.2
     have h1 : checkCompositeWF c.1 = true :=

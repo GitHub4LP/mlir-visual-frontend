@@ -76,7 +76,7 @@ private theorem fits (ports : List (PortSlot × List ValueId)) (actual : List (L
 
 theorem validInstance (ok : derive r c k = some s) : checkNodeSegments_L3 s.instanceNode := by
   obtain ⟨decl, ⟨wf, _⟩, ins, outs, _⟩ := derive_sound ok
-  have size := List.forall_mem_append.mp (List.all_eq_true.mp (CompositeDef.valid_ports wf))
+  have size := List.forall_mem_append.mp (List.all_eq_true.mp (CompositeBoundary.validCounts (CompositeDef.valid_ports wf)))
   have a := fits _ _ (s.instance_sizes.1.trans ins) size.1
   have b := fits _ _ (s.instance_sizes.2.trans outs) size.2
   have op : s.instanceNode.schema.operands = c.boundary.operands.map Prod.fst := by rw [instanceNode, decl]; rfl

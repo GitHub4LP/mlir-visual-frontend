@@ -804,7 +804,7 @@ private def spliceMatchedMorphism (cm : CertifiedMorphism) (valDom : ValueId →
   let rhs := gm.rhs.boundary
   let ops := rhs.operands.flatMap Prod.snd
   let res := rhs.results.flatMap Prod.snd
-  let body := rhsBlk.patternNodes.filter fun n => n.schema.fullName != "essence.type_pin"
+  let body := rhsBlk.patternNodes
   let (before, vmap, after) ←
     if b.isIdentity lhs.operands.length lhs.results.length then do
       guard (ops.length == hOps.length && res.length == hRes.length)
@@ -825,15 +825,18 @@ private def spliceMatchedMorphism (cm : CertifiedMorphism) (valDom : ValueId →
   -- Reuse the actual hygienic substitution, including private names and
   -- interleaved target positions. Never specialize a retained host binding.
   let fresh := nodesAllDefined (before ++ spliced)
-  let types := gm.rhsTypes.filterMap fun (v, ty) =>
+  let supplied := (gm.rhsTypes ++ rhs.typeEvidence).eraseDups
+  let types := supplied.filterMap fun (v, ty) =>
     let w := mapHygienicVal vmap privatePrefix v
-    if fresh.contains w && !hRes.contains w then some (w, ty) else none
+    if fresh.contains w && !hOps.contains w && !hRes.contains w then some (w, ty) else none
   let typeOf := fun v => (cm.instanceTypes.lookup v).orElse fun _ =>
     match valDom v with
     | .eqConst t => some t
     | _ => none
-  guard (lhs.pinsMatch ((lhs.operands.flatMap Prod.snd).zip hOps) typeOf)
-  guard (rhs.pinsMatch vmap fun v => (types.lookup v).orElse fun _ => typeOf v)
+  guard (lhs.pinsMatch hOps hRes typeOf)
+  let actual := mapHygienicVal vmap privatePrefix
+  guard (rhs.pinsMatch (ops.map actual) (res.map actual) fun v =>
+    (types.lookup v).orElse fun _ => typeOf v)
   let replacement := before ++ spliced ++ after
   if cm.requireModel then
     -- The host fixes the matched boundary. Only private definitions can

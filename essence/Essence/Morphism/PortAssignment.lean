@@ -52,10 +52,10 @@ private theorem values {r : VarId} {vs : List ValueId} (h : ρ.rVal r = vs.map (
   have atIdx : x = vs[i] := by simpa using eq
   simp [satConstraint, IntExpr.eval, h, List.getElem?_eq_getElem bound, atIdx]
 
-theorem Ports.boundary {b : CompositeBoundary} (generic : b.inputTypes = [])
+theorem Ports.boundary {b : CompositeBoundary} (generic : b.typePins = [])
     (fits : ∀ s ∈ b.operands ++ b.results, Fits η s) : satCore η (boundaryBindings b) := by
   rw [List.forall_mem_append] at fits
-  simp only [boundaryBindings, PortSlot.bind, generic, List.filterMap_nil, List.append_nil, satCore_append, satCore_foldBindings]
+  simp only [boundaryBindings, PortSlot.bind, CompositeBoundary.pinConstraints, generic, List.map_nil, List.append_nil, satCore_append, satCore_foldBindings]
   refine ⟨⟨by simp [satCore], fun s hs => ⟨values (fits.1 s hs).1, ?_⟩⟩,
     by simp [satCore], fun s hs => ⟨values (fits.2 s hs).1, ?_⟩⟩
   all_goals
@@ -91,7 +91,7 @@ private theorem site {gs : List Group} {vs : List (List ValueId)} (names : ρ.un
         · simp [satCore]
 
 /-- Recover a definition's boundary from its three sources of evidence. -/
-theorem Ports.bindings (generic : d.boundary.inputTypes = []) (table : d.boundary.isSymbolTable = false)
+theorem Ports.bindings (generic : d.boundary.typePins = []) (table : d.boundary.isSymbolTable = false)
     (fits : ∀ s ∈ d.boundary.operands ++ d.boundary.results, Fits η s)
     (returns : satCore η (returnBindings (d.boundary.results.flatMap Prod.snd) d.body.returnRows))
     (o : ExtOracle) (delegated : d.delegation.formula.Accepts o η) :

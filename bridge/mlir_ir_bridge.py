@@ -741,13 +741,11 @@ def _mlir_func_to_composite_with_status(
 
     entry_args = body_reg["blocks"][0]["args"] if body_reg["blocks"] else []
     # These IDs name the result positions. Lean binds every ReturnLike exit.
-    return_block = None
     ret_vals: List[str] = []
     for blk in body_reg["blocks"]:
         if blk["nodes"]:
             last = blk["nodes"][-1]
             if last["schema"]["mechanisms"]["placement"].get("returnLike"):
-                return_block = blk
                 ret_vals = [v for grp in last["operandVals"] for v in grp]
                 break
 
@@ -774,60 +772,6 @@ def _mlir_func_to_composite_with_status(
             "vals": [vid],
         })
 
-    if preserve_concrete_types:
-        # Attach signature types at the use of the representative tuple.
-        pin_core = []
-        pin_opnds = []
-        pin_vals = []
-        for idx, vid in enumerate(entry_args + ret_vals):
-            if vid in lowerer.val_types:
-                ev = f"pin:{idx}"
-                pin_opnds.append({
-                    "name": f"p{idx}",
-                    "variadicity": "single",
-                    "rangeVar": f"pin_r:{idx}",
-                    "elemVar": ev,
-                })
-                pin_vals.append([vid])
-                pin_core.append({
-                    "kind": "termSat",
-                    "var": ev,
-                    "constraint": tc_eq_const(lowerer.val_types[vid]),
-                })
-        if pin_core and body_reg["blocks"]:
-            pin_node = {
-                "id": "n_concrete_pins",
-                "schema": {
-                    "dialect": "essence",
-                    "name": "type_pin",
-                    "operands": pin_opnds,
-                    "results": [],
-                    "properties": [],
-                    "regions": [],
-                    "successors": [],
-                    "formula": {"core": pin_core, "opaques": []},
-                    "mechanisms": {
-                        "placement": {},
-                        "flow": {},
-                        "symbol": {},
-                        "effect": {"effects": {"kind": "known", "effects": []}, "speculatability": "always"},
-                        "segment": {},
-                        "algebraic": {},
-                    },
-                },
-                "operandVals": pin_vals,
-                "resultVals": [],
-                "propTerms": [],
-                "regions": [],
-                "successors": [],
-                "discardableAttrs": [],
-            }
-            target_blk = return_block or body_reg["blocks"][0]
-            if target_blk["nodes"]:
-                target_blk["nodes"].insert(-1, pin_node)
-            else:
-                target_blk["nodes"].append(pin_node)
-
     comp = {
         "dialect": dialect,
         "name": sym_name,
@@ -840,6 +784,10 @@ def _mlir_func_to_composite_with_status(
         },
         "body": body_reg,
     }
+    if preserve_concrete_types:
+        # A result position may read a different SSA definition at each exit.
+        comp["boundary"]["inputTypes"] = [[v, lowerer.val_types[v]] for v in entry_args]
+        comp["boundary"]["resultTypes"] = [[i, lowerer.val_types[v]] for i, v in enumerate(ret_vals)]
     return comp, lowerer.val_types, lowerer.import_status()
 
 
@@ -1093,8 +1041,6 @@ def composite_to_mlir_generic(
             for node in blk["nodes"]:
                 sc = node["schema"]
                 full_op = f"{sc['dialect']}.{sc['name']}" if sc["dialect"] else sc["name"]
-                if full_op == "essence.type_pin":
-                    continue
                 opnds = [v for grp in node["operandVals"] for v in grp]
                 res = [v for grp in node["resultVals"] for v in grp]
                 lhs = (f"{', '.join(res)} = " if res else "")
@@ -1186,8 +1132,8 @@ def composite_to_mlir_generic(
         body_lines = emit_region(comp["body"], "  ")
         return "\n".join(["module {", *body_lines, "}"]) + "\n"
 
-    in_tys = ", ".join(vtype(o["vals"][0]) for o in comp["boundary"]["operands"] if o["vals"])
-    out_tys = ", ".join(vtype(r["vals"][0]) for r in comp["boundary"]["results"] if r["vals"])
+    in_tys = ", ".join(vtype(v) for group in comp["boundary"]["operands"] for v in group["vals"])
+    out_tys = ", ".join(vtype(v) for group in comp["boundary"]["results"] for v in group["vals"])
     fn_ty = f"({in_tys}) -> ({out_tys})"
     body_lines = emit_region(comp["body"], "    ")
     lines = [

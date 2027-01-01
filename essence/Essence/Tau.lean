@@ -20,18 +20,6 @@ boundary accounting from legality and materialization:
 
 namespace Essence
 
-/-- Side of a composite boundary: inputs (operands) vs outputs (results). -/
-inductive PortSide where
-  | input
-  | output
-  deriving DecidableEq, Repr
-
-/-- Boundary port reference identified by side and zero-based slot position. -/
-structure PortRef where
-  side  : PortSide
-  index : Nat
-  deriving DecidableEq, Repr
-
 /-- Every port of a `CompositeBoundary` (operand slots followed by result slots). -/
 def CompositeBoundary.ports (b : CompositeBoundary) : List PortRef :=
   (List.range b.operands.length).map (fun i => ⟨.input, i⟩) ++

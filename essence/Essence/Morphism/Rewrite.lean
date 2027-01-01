@@ -653,6 +653,11 @@ private def GreedyTrace.commit (t : GreedyTrace) (step : RewriteStep) (wf : WFRe
   { toExecutionTrace := t.toExecutionTrace.record { step.toCheckedStep with verdict := step.effectiveVerdict } wf
     initialTypes := t.initialTypes }
 
+/-- Both sides of an ordinary rewrite use the same actual positions. -/
+private def pinsMatch (rw : GraphRewrite) (ins outs : List ValueId)
+    (typeOf : ValueId → Option Term) : Bool :=
+  [rw.lhs.boundary, rw.rhs.boundary].all fun b => b.pinsMatch ins outs typeOf
+
 /-- A root rewrite observes producers but never moves or erases them. Follow the
     already bound SSA edges backwards, independent of sibling order and intervening effects. -/
 private def rootReplacement (rw : GraphRewrite) (nodes : List IRNode) (idx : Nat) (pfx : String)
@@ -672,6 +677,7 @@ private def rootReplacement (rw : GraphRewrite) (nodes : List IRNode) (idx : Nat
     let bindings ← matchSingleNode bindings pat producer
     return (bindings, producer :: hits)) (env, [host])
   let typeOf := fun v => (env.lookup v).bind fun hv => types.lookup hv
+  guard (pinsMatch rw rw.lhs.boundary.entryValues rw.lhs.boundary.resultValues typeOf)
   let guards := RewriteGuard.verdict typeOf matched rw.guards
   -- A false condition excludes the match. A missing fact blocks the candidate.
   guard (guards != .reject)
@@ -749,13 +755,6 @@ private def rejectedRewrites (rules : List GraphRewrite) (types : List (ValueId 
     let report := checkGraphRewrite rw
     !report.valid && (report.sitePremises.isEmpty && !rw.needsInstance report types)).map (·.name)
 
-/-- Specialization is local to the concrete types on the matched operands. -/
-private def pinsMatch (rw : GraphRewrite) (ins : List ValueId)
-    (types : List (ValueId × Term)) : Bool :=
-  [rw.lhs.boundary, rw.rhs.boundary].all fun b =>
-    let bindings := (b.operands.flatMap Prod.snd).zip ins
-    b.pinsMatch bindings (fun v => types.lookup v)
-
 /-- Stable benefit order, followed by position order within a block. -/
 private def findRuleMatchesInBlock (rules : List ScheduledRewrite) (stepTag : String)
     (blkNodes : List IRNode) (outerUsedVals : List ValueId) :
@@ -769,7 +768,7 @@ private def findRuleMatchesInBlock (rules : List ScheduledRewrite) (stepTag : St
       guard rw.guards.isEmpty
       let (ops, res, indices) ← matchPatternAt rw.lhs blkNodes idx outerUsedVals rw.propTransforms
       let nodes ← spliceMatchedRHS rw.rhs (stepTag ++ "_" ++ rw.name) blkNodes indices ops res rw.propTransforms
-      return ({ name := rw.name, verdict, instanceOK := pinsMatch rw ops types }, nodes)
+      return ({ name := rw.name, verdict, instanceOK := pinsMatch rw ops res (types.lookup ·) }, nodes)
 
 /-- Six-state honest engine classification:
     - `converged`: certified fixed point / full target legality with zero cast residue;
@@ -1048,7 +1047,7 @@ private def rewriteWindow? (host : CompositeDef) (rw : GraphRewrite)
     host.boundary.results.flatMap Prod.snd
   let (ins, outs, indices) ← matchPatternAt rw.lhs blk.nodes startIdx outside rw.propTransforms
   guard (ins == operands && outs == results && indices == List.range' startIdx (endIdx - startIdx))
-  guard (pinsMatch rw operands (types ++ host.boundary.inputTypes))
+  guard (pinsMatch rw operands results ((types ++ host.boundary.typeEvidence).lookup ·))
   let nodes ← spliceMatchedRHS rw.rhs (freshPrefix host "rw") blk.nodes indices ins outs rw.propTransforms
   let blocks := updateBlockAt blockIdx (fun b => { b with nodes }) host.body.blocks
   return { host with body := { host.body with blocks } }
@@ -1138,7 +1137,7 @@ theorem applyGraphRewrite_context (host : CompositeDef) (rw : GraphRewrite)
 private def candidatesFor (rules : List ScheduledRewrite) (enableDCE : Bool)
     (step : Nat) (cur : CompositeDef) (generated : List (ValueId × Term)) :=
   let pfx := if rules.isEmpty then "" else freshPrefix cur s!"g{step}"
-  let ready := rules.map fun r => { r with types := generated ++ r.types ++ cur.boundary.inputTypes, pfx }
+  let ready := rules.map fun r => { r with types := generated ++ r.types ++ cur.boundary.typeEvidence, pfx }
   collectRewritesInRegion ready enableDCE pfx (cur.boundary.results.flatMap Prod.snd) cur.body
 
 private def greedyRewriteLoop (certified : List ScheduledRewrite) (enableDCE : Bool)

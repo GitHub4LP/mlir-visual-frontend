@@ -297,7 +297,18 @@ variable {σ}
 private theorem outputs (h : satCore ρ (equalities σ)) (c : CompositeDef) :
     (boundaryBindings (redirectResults c σ).boundary).map (satConstraint ρ) =
       (boundaryBindings c.boundary).map (satConstraint ρ) := by
-  simp only [boundary, boundaryBindings, PortSlot.bind, List.foldl_map, List.map_append, Prod.map, id]
+  have pins : (redirectResults c σ).boundary.pinConstraints.map (satConstraint ρ) =
+      c.boundary.pinConstraints.map (satConstraint ρ) := by
+    have results := (redirectResults_boundary c σ).2
+    change (redirectResults c σ).boundary.resultValues =
+      c.boundary.resultValues.map (redirected σ) at results
+    have args : (redirectResults c σ).boundary.entryValues = c.boundary.entryValues := by
+      rw [CompositeBoundary.entryValues, boundary]; rfl
+    have keep : (redirectResults c σ).boundary.typePins = c.boundary.typePins := by rw [boundary]
+    simp only [CompositeBoundary.pinConstraints, List.map_map, results, args, keep, Function.comp_def]
+    exact List.map_congr_left fun a _ => a.redirect _ _ _ _ (typed h)
+  simp only [boundaryBindings, List.map_append, pins]
+  simp only [boundary, PortSlot.bind, List.foldl_map, Prod.map, id]
   congr 2
   apply fold ρ _ _ _ _ rfl
   rintro ⟨p, vs⟩

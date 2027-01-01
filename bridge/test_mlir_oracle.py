@@ -742,10 +742,9 @@ class TestMlirCppDifferentialOracle(unittest.TestCase):
             preserve_concrete_types=True,
         )
         # Swap pinned types so input is i64 and output is i32
-        for n in comp_valid["body"]["blocks"][0]["nodes"]:
-            if n["schema"]["name"] == "type_pin":
-                c0, c1 = n["schema"]["formula"]["core"][0], n["schema"]["formula"]["core"][1]
-                c0["constraint"], c1["constraint"] = c1["constraint"], c0["constraint"]
+        arg = comp_valid["boundary"]["inputTypes"][0]
+        result = comp_valid["boundary"]["resultTypes"][0]
+        arg[1], result[1] = result[1], arg[1]
         res = self.kernel.derive(comp_valid)
         caught_or_unknown = (
             (not res["wellFormed"])
