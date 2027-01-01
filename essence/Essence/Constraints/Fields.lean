@@ -42,7 +42,7 @@ theorem fieldsOrSelf_default {fields : List Field} {ρ : Env} {t u : Term}
     · exact eq
     · have mem : (f.dialect, f.name) ∈ fields.map Field.head :=
         List.mem_map_of_mem (f := Field.head) hf
-      simp [Term.outside, mem] at h
+      simp [TermHead.pack, Term.outside, mem] at h
   · exact fun eq => Or.inl ⟨h, eq⟩
 
 #print axioms fieldsOrSelf_iff

@@ -51,7 +51,7 @@ theorem satTermC_collectTopVars (ρ : Env) (t : Term) :
       | inr h => exact satTermC_collectTopVars ρ t inner hi x h
   | .allOf cs, hall, x, hx => satTermC_collectTopVarsList ρ t cs (by simpa [satTermC] using hall) x hx
   | .any, _, _, hx | .eqConst _, _, _, hx | .base _ _, _, _, hx | .test _, _, _, hx
-  | .param _ _ _, _, _, hx | .listOf _ _, _, _, hx | .intVal _, _, _, hx
+  | .product _ _, _, _, hx | .listOf _ _, _, _, hx | .intVal _, _, _, hx
   | .anyOf _, _, _, hx => by simp [collectTopVars] at hx
 
 theorem satTermC_collectTopVarsList (ρ : Env) (t : Term) :
@@ -85,7 +85,7 @@ theorem satTermC_collectTopIntExprs (ρ : Env) (t : Term) :
   | .eqConst (.atom .dynDim), _, _, hx | .eqConst (.ctor _ _ _), _, _, hx
   | .eqConst (.list _), _, _, hx | .eqConst (.dict _), _, _, hx
   | .eqConst (.affine _), _, _, hx | .eqConst (.intSet _), _, _, hx
-  | .test _, _, _, hx | .base _ _, _, _, hx | .param _ _ _, _, _, hx | .listOf _ _, _, _, hx
+  | .test _, _, _, hx | .base _ _, _, _, hx | .product _ _, _, _, hx | .listOf _ _, _, _, hx
   | .anyOf _, _, _, hx => by simp [collectTopIntExprs] at hx
 
 theorem satTermC_collectTopIntExprsList (ρ : Env) (t : Term) :
@@ -149,7 +149,7 @@ def implicationsOfTermC : TermConstraint → List Constraint
         | .any => []
         | _    => [Constraint.termSat v inner]
       selfSat ++ eqs ++ ieqs ++ implicationsOfTermC inner
-  | .param _ _ pcs => implicationsOfTermCParams pcs
+  | .product _ pcs => implicationsOfTermCParams pcs
   | .allOf cs =>
       pairwiseTermEqs (collectTopVarsList cs) ++
       pairwiseIntEqs (collectTopIntExprsList cs) ++
@@ -217,14 +217,9 @@ theorem implicationsOfTermC_sound (ρ : Env) :
       · exact pairwiseIntEqs_sound ρ t (collectTopIntExprs inner)
           (satTermC_collectTopIntExprs ρ t inner hi) ic hieq
       · exact implicationsOfTermC_sound ρ t inner hi ic hrec
-  | .ctor _ _ ts, .param _ _ pcs, h, ic, hic => by
-      simp only [satTermC] at h
-      exact implicationsOfTermCParams_sound ρ ts pcs h.2.2 ic hic
-  | .atom _, .param _ _ _, h, _, _ => by simp [satTermC] at h
-  | .list _, .param _ _ _, h, _, _ => by simp [satTermC] at h
-  | .dict _, .param _ _ _, h, _, _ => by simp [satTermC] at h
-  | .affine _, .param _ _ _, h, _, _ => by simp [satTermC] at h
-  | .intSet _, .param _ _ _, h, _, _ => by simp [satTermC] at h
+  | t, .product k pcs, h, ic, hic => by
+      obtain ⟨ts, _, sat⟩ := (satTermC_product ..).mp h
+      exact implicationsOfTermCParams_sound ρ ts pcs sat ic hic
   | t, .allOf cs, hall, ic, hic => by
       have hall' : satTermCAll ρ t cs := by simpa [satTermC] using hall
       simp only [implicationsOfTermC, List.mem_append] at hic
@@ -326,7 +321,7 @@ theorem satCore_unpackOne (ρ : Env) (c : Constraint) :
           rw [← hs]
           simp only [satCore, List.mem_cons, List.not_mem_nil, or_false,
             forall_eq_or_imp, forall_eq, satConstraint]
-      | eqConst _ | test _ | base _ _ | param _ _ _ | listOf _ _ | intVal _ | anyOf _ =>
+      | eqConst _ | test _ | base _ _ | product _ _ | listOf _ _ | intVal _ | anyOf _ =>
           rw [htc] at hs
           simp only [satCore, List.mem_singleton, forall_eq, satConstraint]
           exact hs

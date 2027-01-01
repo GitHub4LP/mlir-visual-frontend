@@ -208,6 +208,7 @@ partial def termConstraintToJson : TermConstraint → Json
   | .base d n         => mkObj [("kind", "base"), ("dialect", toJson d), ("name", toJson n)]
   | .param d n ps     => mkObj [("kind", "param"), ("dialect", toJson d), ("name", toJson n),
                                 ("params", Json.arr (ps.toArray.map termConstraintToJson))]
+  | .items ps         => mkObj [("kind", "items"), ("params", Json.arr (ps.toArray.map termConstraintToJson))]
   | .listOf e len?    => mkObj [("kind", "listOf"), ("elem", termConstraintToJson e), ("len", optJson len?)]
   | .intVal e         => mkObj [("kind", "intVal"), ("expr", toJson e)]
   | .var v inner      => mkObj [("kind", "var"), ("var", toJson v), ("inner", termConstraintToJson inner)]
@@ -231,6 +232,7 @@ partial def termConstraintFromJson (j : Json) : Except String TermConstraint := 
       let n ← j.getObjValAs? String "name"
       let ps ← getOptListWith termConstraintFromJson j "params"
       return .param d n ps
+  | "items"   => return .items (← (← j.getObjValAs? (List Json) "params").mapM termConstraintFromJson)
   | "listOf"  =>
       let e ← termConstraintFromJson (← j.getObjVal? "elem")
       let len? ← getOptOption j "len"
@@ -1199,23 +1201,29 @@ private partial def sourceJson (s : TypeSource) : Json :=
   match s with
   | .literal t => mkObj [("term", toJson t)]
   | .input v => mkObj [("var", toJson v)]
-  | .make d n args => mkObj [("ctor", mkObj [
+  | .make .list args => mkObj [("list", toJson (args.map sourceJson))]
+  | .make (.ctor d n) args => mkObj [("ctor", mkObj [
       ("dialect", toJson d), ("name", toJson n), ("params", toJson (args.map sourceJson))])]
-  | .field d n i base => mkObj [("field", mkObj [
+  | .field .list i base => mkObj [("item", mkObj [("index", toJson i), ("of", sourceJson base)])]
+  | .field (.ctor d n) i base => mkObj [("field", mkObj [
       ("dialect", toJson d), ("name", toJson n), ("index", toJson i), ("of", sourceJson base)])]
 
 instance : ToJson TypeSource := ⟨sourceJson⟩
 
 private partial def parseSource (j : Json) : Except String TypeSource := do
-  unless (["term", "var", "ctor", "field"].filter fun k => (j.getObjVal? k).isOk).length == 1 do
+  unless (["term", "var", "ctor", "field", "list", "item"].filter fun k => (j.getObjVal? k).isOk).length == 1 do
     throw "Expected one term source"
   if let .ok t := j.getObjVal? "term" then return .literal (← fromJson? t)
   if let .ok v := j.getObjVal? "var" then return .input (← fromJson? v)
+  if let .ok xs := j.getObjVal? "list" then
+    return .make .list (← (← fromJson? (α := List Json) xs).mapM parseSource)
+  if let .ok f := j.getObjVal? "item" then
+    return .field .list (← f.getObjValAs? Nat "index") (← parseSource (← f.getObjVal? "of"))
   if let .ok c := j.getObjVal? "ctor" then
-    return .make (← c.getObjValAs? String "dialect") (← c.getObjValAs? String "name")
+    return .make (.ctor (← c.getObjValAs? String "dialect") (← c.getObjValAs? String "name"))
       (← (← c.getObjValAs? (List Json) "params").mapM parseSource)
   let f ← j.getObjVal? "field"
-  return .field (← f.getObjValAs? String "dialect") (← f.getObjValAs? String "name")
+  return .field (.ctor (← f.getObjValAs? String "dialect") (← f.getObjValAs? String "name"))
     (← f.getObjValAs? Nat "index") (← parseSource (← f.getObjVal? "of"))
 
 instance : FromJson TypeSource := ⟨parseSource⟩

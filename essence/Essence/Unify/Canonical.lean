@@ -21,7 +21,7 @@ namespace Essence
 mutual
 private def tcHasVar : TermConstraint → Bool
   | .var _ _ => true
-  | .param _ _ pcs => tcHasVarList pcs
+  | .product _ pcs => tcHasVarList pcs
   | .listOf e _ => tcHasVar e
   | .allOf cs => tcHasVarList cs
   | .anyOf cs => tcHasVarList cs
@@ -71,7 +71,7 @@ def refineTermCWithDoms (doms : VarId → TermConstraint) : TermConstraint → O
   | .base d n => some (.base d n)
   | .test g => some (.test g)
   | .intVal e => some (.intVal e)
-  | .param d n pcs => (refineTermCParams doms pcs).map (.param d n)
+  | .product k pcs => (refineTermCParams doms pcs).map (.product k)
   | .listOf e len? =>
       match refineTermCWithDoms doms e with
       | some e' => some (.listOf e' len?)
@@ -119,18 +119,11 @@ private theorem refineTermCWithDoms_imp (doms : VarId → TermConstraint) (ρ : 
       simp only [refineTermCWithDoms, Option.some.injEq] at h; subst h; exact hsat
   | .intVal e, c', h, t, hsat => by
       simp only [refineTermCWithDoms, Option.some.injEq] at h; subst h; exact hsat
-  | .param d n pcs, c', h, t, hsat => by
-      simp only [refineTermCWithDoms] at h
-      cases hp : refineTermCParams doms pcs with
-      | none => simp [hp] at h
-      | some pcs' =>
-          simp only [hp, Option.map_some, Option.some.injEq] at h
-          subst h
-          cases t with
-          | ctor d' n' ts =>
-              simp only [satTermC] at hsat ⊢
-              exact ⟨hsat.1, hsat.2.1, refineTermCParams_imp doms ρ pcs pcs' hp ts hsat.2.2⟩
-          | _ => simp [satTermC] at hsat
+  | .product k pcs, c', h, t, hsat => by
+      rw [refineTermCWithDoms] at h
+      obtain ⟨ps, hp, rfl⟩ := Option.map_eq_some_iff.mp h
+      obtain ⟨ts, rfl, sat⟩ := (satTermC_product ..).mp hsat
+      exact (satTermC_product ..).mpr ⟨ts, rfl, refineTermCParams_imp doms ρ pcs ps hp ts sat⟩
   | .listOf e len?, c', h, t, hsat => by
       simp only [refineTermCWithDoms] at h
       cases he : refineTermCWithDoms doms e with
@@ -275,20 +268,13 @@ private theorem refineTermCWithDoms_complete (doms : VarId → TermConstraint) (
   | .eqConst t₀, _, hsat => by simpa [refineTermCWithDoms] using hsat
   | .base _ _, _, hsat | .test _, _, hsat => by simpa [refineTermCWithDoms] using hsat
   | .intVal e, _, hsat => by simpa [refineTermCWithDoms] using hsat
-  | .param d n pcs, t, hsat => by
-      cases t with
-      | ctor d' n' ts =>
-          simp only [satTermC] at hsat
-          rcases hsat with ⟨rfl, rfl, hps⟩
-          have hp := refineTermCParams_complete doms ρ hdom pcs ts hps
-          simp only [refineTermCWithDoms]
-          cases h : refineTermCParams doms pcs with
-          | none => rw [h] at hp; exact hp
-          | some pcs' =>
-              simp only [h] at hp
-              simp only [Option.map_some, satTermC]
-              exact ⟨trivial, trivial, hp⟩
-      | _ => simp [satTermC] at hsat
+  | .product k pcs, t, hsat => by
+      obtain ⟨ts, rfl, sat⟩ := (satTermC_product ..).mp hsat
+      have hp := refineTermCParams_complete doms ρ hdom pcs ts sat
+      simp only [refineTermCWithDoms]
+      cases h : refineTermCParams doms pcs with
+      | none => simp [h] at hp
+      | some _ => simpa [h, satTermC] using hp
   | .listOf e len?, t, hsat => by
       cases t with
       | list ts =>

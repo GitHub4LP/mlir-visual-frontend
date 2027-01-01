@@ -3,6 +3,7 @@
 import unittest
 
 from ods_to_essence import EssenceKernel, tc_any, tc_eq_const, tc_param, tc_var, term_ctor, term_int
+from term_json import tc_items
 from test_boundary import declaration, graph, node
 
 
@@ -50,6 +51,27 @@ class TestTypeSources(unittest.TestCase):
             types = dict(result["valueTypes"])
             self.assertIn(term_ctor("trial", "Box", [value]), types.values())
             self.assertEqual(types["%v1"], term_ctor("trial", "Pair", [value, tag]))
+
+    def test_ordered_fields_share_bindings_through_reuse(self):
+        tag = term_int(3)
+        pack = schema(sat("o", box(tc_items([tc_var("i"), tc_eq_const(tag), tc_var("i")]))))
+        unpack = schema(sat("i", box(tc_items([tc_var("o"), tc_eq_const(tag), tc_var("o")]))))
+        first = self.kernel.derive(chain("packet", pack))
+        self.assertEqual(first["resultTypeSources"][0]["ctor"]["params"],
+                         [{"list": [{"var": "a0"}, {"term": tag}, {"var": "a0"}]}])
+        both = self.kernel.derive(chain("both", first["schema"], unpack))
+        self.assertEqual(both["resultTypeSources"], [{"var": "a0"}])
+
+        read = self.kernel.derive(chain("read", unpack))
+        path = read["resultTypeSources"][0]["item"]
+        self.assertEqual(path["of"]["field"]["name"], "Box")
+        value = term_int(8)
+        for fields, valid in [([value, tag, value], True), ([tag, value, value], False),
+                              ([value, tag, tag], False), ([value, tag], False)]:
+            t = term_ctor("trial", "Box", [dict(kind="list", elems=fields)])
+            host = chain("used", read["schema"])
+            host["boundary"]["inputTypes"] = [["%v0", t]]
+            self.assertEqual(self.kernel.derive(host)["unsat"], not valid)
 
     def test_only_forced_fields_can_supply_a_result(self):
         t = term_int(16)

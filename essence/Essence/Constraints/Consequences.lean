@@ -45,7 +45,8 @@ theorem against_first {p : GroupRelation} {x : Term} {xs : List Term}
   | first => exact (p.first_iff s _ _).mp h
 
 def unshaped (p : GroupRelation) : TermConstraint → Bool
-  | .base d n | .param d n _ => (fields p.layouts (.ctor d n [])).isNone
+  | .product k _ => (fields p.layouts (k.pack [])).isNone
+  | .base d n => (fields p.layouts (.ctor d n [])).isNone
   | .eqConst t => (fields p.layouts t).isNone
   | _ => false
 
@@ -55,10 +56,11 @@ private theorem unshaped_sound {p : GroupRelation} {ρ : Env} {t : Term} {d : Te
   | base d n =>
     obtain ⟨ps, rfl⟩ := (show ∃ ps, t = .ctor d n ps by simpa [satTermC] using sat)
     simpa [unshaped, fields] using ok
-  | param d n ps =>
-    cases t <;> simp [satTermC] at sat
-    obtain ⟨rfl,rfl,_⟩ := sat
-    simpa [unshaped, fields] using ok
+  | product k ps =>
+    obtain ⟨_, rfl, _⟩ := (satTermC_product ..).mp sat
+    cases k with
+    | list => rfl
+    | ctor => simpa [unshaped, TermHead.pack, fields] using ok
   | eqConst u =>
     simp only [satTermC] at sat
     simpa [sat, unshaped] using ok

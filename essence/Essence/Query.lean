@@ -30,13 +30,18 @@ def termCSubsumes (c₁ c₂ : TermConstraint) : Bool :=
       if c₁ == c₂ then true
       else match c₁, c₂ with
       | .eqConst t, .test g => g.eval t
-      | .base d n, .test g | .param d n _, .test g => g.eval (.ctor d n [])
-      | .param d₁ n₁ _, .base d₂ n₂ => d₁ == d₂ && n₁ == n₂
-      | .param d₁ n₁ ps₁, .param d₂ n₂ ps₂ =>
-          d₁ == d₂ && n₁ == n₂ && termCSubsumesParams ps₁ ps₂
+      | .base d n, .test g => g.eval (.ctor d n [])
+      | .product k ps, .test g => g.product k ps.length
+      | .product k _, .base d n => k == .ctor d n
+      | .product k ps₁, .product l ps₂ =>
+          k == l && termCSubsumesParams ps₁ ps₂
       | .eqConst (.ctor d₁ n₁ _), .base d₂ n₂ => d₁ == d₂ && n₁ == n₂
-      | .eqConst (.ctor d₁ n₁ ts), .param d₂ n₂ ps =>
-          d₁ == d₂ && n₁ == n₂ && termSatParamsConst ts ps
+      | .eqConst v, .product k ps =>
+          match hv : k.unpack v with
+          | some ts =>
+            have := TermHead.sizeOf_unpack hv
+            termSatParamsConst ts ps
+          | none => false
       | .eqConst (.atom (.int k₁)), .intVal (.const k₂) => k₁ == k₂
       | .listOf e₁ l₁?, .listOf e₂ l₂? =>
           termCSubsumes e₁ e₂ && (l₂?.isNone || l₁? == l₂?)
@@ -102,7 +107,7 @@ theorem termCSubsumes_sound (ρ : Env) (t : Term) (sub sup : TermConstraint)
             cases tc with
             | atom a => cases a <;> cases hsub
             | ctor _ _ _ | list _ | dict _ | affine _ | intSet _ => cases hsub
-        | any | test _ | base _ _ | param _ _ _ | listOf _ _ | intVal _ | var _ _ =>
+        | any | test _ | base _ _ | product _ _ | listOf _ _ | intVal _ | var _ _ =>
             cases hsub
   | base d₂ n₂ =>
       unfold termCSubsumes at hsub
@@ -110,15 +115,11 @@ theorem termCSubsumes_sound (ρ : Env) (t : Term) (sub sup : TermConstraint)
       · have h := _root_.beq_iff_eq.mp heq; subst h; exact hsat
       · simp only [heq, Bool.false_eq_true, ↓reduceIte] at hsub
         cases sub with
-        | param d₁ n₁ ps =>
-            simp only [Bool.and_eq_true, _root_.beq_iff_eq] at hsub
-            rcases hsub with ⟨rfl, rfl⟩
-            cases t with
-            | ctor d' n' ts =>
-                simp only [satTermC] at hsat ⊢
-                rcases hsat with ⟨rfl, rfl, _⟩
-                exact ⟨ts, rfl⟩
-            | atom _ | list _ | dict _ | affine _ | intSet _ => simp [satTermC] at hsat
+        | product k ps =>
+            have eq : k = TermHead.ctor d₂ n₂ := beq_iff_eq.mp hsub
+            obtain ⟨ts, rfl, _⟩ := (satTermC_product ..).mp hsat
+            rw [satTermC, eq]
+            exact ⟨ts, rfl⟩
         | eqConst tc =>
             cases tc with
             | ctor d₁ n₁ ts =>
@@ -135,38 +136,33 @@ theorem termCSubsumes_sound (ρ : Env) (t : Term) (sub sup : TermConstraint)
             simp only [satTermC] at hsat
             exact termCSubsumesAnyLeft_sound ρ t cs (.base d₂ n₂) hsub hsat
         | any | test _ | base _ _ | listOf _ _ | intVal _ | var _ _ => cases hsub
-  | param d₂ n₂ ps₂ =>
+  | product k ps₂ =>
       unfold termCSubsumes at hsub
-      by_cases heq : sub == .param d₂ n₂ ps₂
+      by_cases heq : sub == .product k ps₂
       · have h := _root_.beq_iff_eq.mp heq; subst h; exact hsat
       · simp only [heq, Bool.false_eq_true, ↓reduceIte] at hsub
         cases sub with
-        | param d₁ n₁ ps₁ =>
-            simp only [Bool.and_eq_true, _root_.beq_iff_eq] at hsub
-            rcases hsub with ⟨⟨rfl, rfl⟩, hps⟩
-            cases t with
-            | ctor d' n' ts =>
-                simp only [satTermC] at hsat ⊢
-                rcases hsat with ⟨rfl, rfl, hsatp⟩
-                exact ⟨rfl, rfl, termCSubsumesParams_sound ρ ts ps₁ ps₂ hps hsatp⟩
-            | atom _ | list _ | dict _ | affine _ | intSet _ => simp [satTermC] at hsat
-        | eqConst tc =>
-            cases tc with
-            | ctor d₁ n₁ ts =>
-                simp only [Bool.and_eq_true, _root_.beq_iff_eq] at hsub
-                rcases hsub with ⟨⟨rfl, rfl⟩, hps⟩
-                simp only [satTermC] at hsat
-                subst hsat
-                simp only [satTermC]
-                exact ⟨trivial, trivial, termSatParamsConst_sound ρ ts ps₂ hps⟩
-            | atom a => cases a <;> cases hsub
-            | list _ | dict _ | affine _ | intSet _ => cases hsub
+        | product l ps₁ =>
+            simp only [Bool.and_eq_true, beq_iff_eq] at hsub
+            obtain ⟨rfl, hps⟩ := hsub
+            obtain ⟨ts, rfl, ok⟩ := (satTermC_product ..).mp hsat
+            exact (satTermC_product ..).mpr ⟨_, rfl, termCSubsumesParams_sound ρ ts ps₁ ps₂ hps ok⟩
+        | eqConst v =>
+            rw [satTermC] at hsat
+            subst t
+            simp only at hsub
+            split at hsub
+            · rename_i ts hv
+              have := TermHead.sizeOf_unpack hv
+              exact (satTermC_product ..).mpr ⟨ts, TermHead.unpack_iff.mp hv,
+                termSatParamsConst_sound ρ ts ps₂ hsub⟩
+            · contradiction
         | anyOf cs =>
             simp only [satTermC] at hsat
-            exact termCSubsumesAllLeft_sound ρ t cs (.param d₂ n₂ ps₂) hsub hsat
+            exact termCSubsumesAllLeft_sound ρ t cs (.product k ps₂) hsub hsat
         | allOf cs =>
             simp only [satTermC] at hsat
-            exact termCSubsumesAnyLeft_sound ρ t cs (.param d₂ n₂ ps₂) hsub hsat
+            exact termCSubsumesAnyLeft_sound ρ t cs (.product k ps₂) hsub hsat
         | any | test _ | base _ _ | listOf _ _ | intVal _ | var _ _ => cases hsub
   | listOf e₂ l₂ =>
       unfold termCSubsumes at hsub
@@ -205,7 +201,7 @@ theorem termCSubsumes_sound (ρ : Env) (t : Term) (sub sup : TermConstraint)
             cases tc with
             | atom a => cases a <;> cases hsub
             | ctor _ _ _ | list _ | dict _ | affine _ | intSet _ => cases hsub
-        | any | test _ | base _ _ | param _ _ _ | intVal _ | var _ _ => cases hsub
+        | any | test _ | base _ _ | product _ _ | intVal _ | var _ _ => cases hsub
   | intVal e₂ =>
       unfold termCSubsumes at hsub
       by_cases heq : sub == .intVal e₂
@@ -233,7 +229,7 @@ theorem termCSubsumes_sound (ρ : Env) (t : Term) (sub sup : TermConstraint)
         | allOf cs =>
             simp only [satTermC] at hsat
             exact termCSubsumesAnyLeft_sound ρ t cs (.intVal e₂) hsub hsat
-        | any | test _ | base _ _ | param _ _ _ | listOf _ _ | intVal _ | var _ _ => cases hsub
+        | any | test _ | base _ _ | product _ _ | listOf _ _ | intVal _ | var _ _ => cases hsub
   | test g =>
       unfold termCSubsumes at hsub
       by_cases eq : sub == .test g
@@ -249,10 +245,8 @@ theorem termCSubsumes_sound (ρ : Env) (t : Term) (sub sup : TermConstraint)
           obtain ⟨_, rfl⟩ := (show ∃ ps, t = .ctor d n ps by simpa [satTermC] using hsat)
           rw [satTermC, TermTest.eval_ctor]
           exact hsub
-      | param d n ps =>
-          cases t <;> simp [satTermC] at hsat
-          obtain ⟨rfl, rfl, _⟩ := hsat
-          rw [satTermC, TermTest.eval_ctor]
+      | product k ps =>
+          rw [satTermC, g.product_eq hsat]
           exact hsub
       | _ => cases hsub
   | var v₂ inner₂ =>
@@ -271,7 +265,7 @@ theorem termCSubsumes_sound (ρ : Env) (t : Term) (sub sup : TermConstraint)
             cases tc with
             | atom a => cases a <;> cases hsub
             | ctor _ _ _ | list _ | dict _ | affine _ | intSet _ => cases hsub
-        | any | test _ | base _ _ | param _ _ _ | listOf _ _ | intVal _ | var _ _ => cases hsub
+        | any | test _ | base _ _ | product _ _ | listOf _ _ | intVal _ | var _ _ => cases hsub
   | allOf cs₂ =>
       unfold termCSubsumes at hsub
       by_cases heq : sub == .allOf cs₂
@@ -286,7 +280,7 @@ theorem termCSubsumes_sound (ρ : Env) (t : Term) (sub sup : TermConstraint)
             | atom a => cases a <;> (simp only [satTermC]; exact termCSubsumesAllRight_sound ρ t _ cs₂ hsub hsat)
             | ctor _ _ _ | list _ | dict _ | affine _ | intSet _ =>
                 simp only [satTermC]; exact termCSubsumesAllRight_sound ρ t _ cs₂ hsub hsat
-        | any | test _ | base _ _ | param _ _ _ | listOf _ _ | intVal _ | var _ _ | allOf _ =>
+        | any | test _ | base _ _ | product _ _ | listOf _ _ | intVal _ | var _ _ | allOf _ =>
             simp only [satTermC]
             exact termCSubsumesAllRight_sound ρ t _ cs₂ hsub hsat
   | anyOf cs₂ =>
@@ -303,10 +297,11 @@ theorem termCSubsumes_sound (ρ : Env) (t : Term) (sub sup : TermConstraint)
             | atom a => cases a <;> (simp only [satTermC]; exact termCSubsumesAnyRight_sound ρ t _ cs₂ hsub hsat)
             | ctor _ _ _ | list _ | dict _ | affine _ | intSet _ =>
                 simp only [satTermC]; exact termCSubsumesAnyRight_sound ρ t _ cs₂ hsub hsat
-        | any | test _ | base _ _ | param _ _ _ | listOf _ _ | intVal _ | var _ _ | allOf _ =>
+        | any | test _ | base _ _ | product _ _ | listOf _ _ | intVal _ | var _ _ | allOf _ =>
             simp only [satTermC]
             exact termCSubsumesAnyRight_sound ρ t _ cs₂ hsub hsat
 termination_by sizeOf sub + sizeOf sup
+decreasing_by all_goals first | decreasing_tactic | (subst_vars; simp; omega)
 
 theorem termCSubsumesParams_sound (ρ : Env) (ts : List Term) (ps₁ ps₂ : List TermConstraint)
     (h : termCSubsumesParams ps₁ ps₂ = true) (hsat : satTermCParams ρ ts ps₁) :
@@ -757,19 +752,23 @@ private theorem intBoundsContained_sound (uB dB : Option Int × Option Int) (x :
         simp only [hu, decide_eq_true_eq] at hhi
         have := huhi uh hu; omega
 
-private def tcCtorKey : TermConstraint → Option (DialectName × CtorName)
-  | .base d n => some (d, n)
-  | .param d n _ => some (d, n)
-  | .eqConst (.ctor d n _) => some (d, n)
+private def tcCtorKey : TermConstraint → Option TermHead
+  | .base d n | .eqConst (.ctor d n _) => some (.ctor d n)
+  | .product k _ => some k
+  | .listOf .. | .eqConst (.list _) => some .list
   | _ => none
 
 private def proposeIntWitnessesTerms : List Term → List TermConstraint → List (VarId × IntExpr)
   | [], [] => []
   | .atom (.int k) :: ts, .intVal (.var vd) :: ps =>
       (vd, .const k) :: proposeIntWitnessesTerms ts ps
-  | .ctor d₁ n₁ args₁ :: ts, .param d₂ n₂ ps₂ :: ps =>
-      (if d₁ == d₂ && n₁ == n₂ then proposeIntWitnessesTerms args₁ ps₂ else []) ++
-        proposeIntWitnessesTerms ts ps
+  | t :: ts, .product k ps₂ :: ps =>
+      let here := match h : k.unpack t with
+        | some xs =>
+          have := TermHead.sizeOf_unpack h
+          proposeIntWitnessesTerms xs ps₂
+        | none => []
+      here ++ proposeIntWitnessesTerms ts ps
   | .list es :: ts, .listOf _ (some (.var vd)) :: ps =>
       (vd, .const (Int.ofNat es.length)) :: proposeIntWitnessesTerms ts ps
   | _ :: ts, _ :: ps => proposeIntWitnessesTerms ts ps
@@ -781,13 +780,12 @@ mutual
 private def proposeIntWitnesses : TermConstraint → TermConstraint → List (VarId × IntExpr)
   | .intVal eu, .intVal (.var vd) => if eu == .var vd then [] else [(vd, eu)]
   | .eqConst (.atom (.int k)), .intVal (.var vd) => [(vd, .const k)]
-  | .eqConst (.ctor d₁ n₁ args₁), .param d₂ n₂ ps₂ =>
-      if d₁ == d₂ && n₁ == n₂ then proposeIntWitnessesTerms args₁ ps₂ else []
+  | .eqConst v, .product k ps => (k.unpack v).toList.flatMap (proposeIntWitnessesTerms · ps)
   | .listOf e₁ (some eu), .listOf e₂ (some (.var vd)) =>
       (if eu == .var vd then [] else [(vd, eu)]) ++ proposeIntWitnesses e₁ e₂
   | .listOf e₁ _, .listOf e₂ _ => proposeIntWitnesses e₁ e₂
-  | .param d₁ n₁ ps₁, .param d₂ n₂ ps₂ =>
-      if d₁ == d₂ && n₁ == n₂ then proposeIntWitnessesList ps₁ ps₂ else []
+  | .product k ps₁, .product l ps₂ =>
+      if k == l then proposeIntWitnessesList ps₁ ps₂ else []
   -- Try positional witnesses first. A Cartesian product can bind a shared
   -- variable to the first conjunct of only one constructor alternative.
   | .allOf cs₁, .allOf cs₂ =>
@@ -818,7 +816,7 @@ private def proposeIntWitnessesAllRight (sub : TermConstraint) : List TermConstr
   | c :: cs => proposeIntWitnesses sub c ++ proposeIntWitnessesAllRight sub cs
 termination_by cs => sizeOf sub + sizeOf cs
 
-private def proposeIntWitnessesFindCtor (c₁ : TermConstraint) (k : DialectName × CtorName) :
+private def proposeIntWitnessesFindCtor (c₁ : TermConstraint) (k : TermHead) :
     List TermConstraint → List (VarId × IntExpr)
   | [] => []
   | c₂ :: rest =>
@@ -1056,7 +1054,7 @@ def substTMapTermC (σT : List (VarId × VarId)) : TermConstraint → TermConstr
   | .any => .any
   | .base d n => .base d n
   | .test g => .test g
-  | .param d n ps => .param d n (substTMapTermCList σT ps)
+  | .product k ps => .product k (substTMapTermCList σT ps)
   | .listOf e len? => .listOf (substTMapTermC σT e) len?
   | .intVal e => .intVal e
   | .eqConst t => .eqConst t
@@ -1106,14 +1104,8 @@ theorem satTermC_substTMapTermC (ρ : Env) (σT : List (VarId × VarId)) :
   | .base _ _, _ | .test _, _ => by simp [substTMapTermC, satTermC]
   | .intVal _, _ => by simp [substTMapTermC, satTermC, applyTermWitnessEnv]
   | .eqConst _, _ => by simp [substTMapTermC, satTermC]
-  | .param d n ps, t => by
-      cases t with
-      | ctor d' n' ts =>
-          simp only [substTMapTermC, satTermC]
-          exact and_congr_right fun _ => and_congr_right fun _ =>
-            satTermCParams_substTMapTermC ρ σT ps ts
-      | atom _ | list _ | dict _ | affine _ | intSet _ =>
-          simp [substTMapTermC, satTermC]
+  | .product k ps, t => by
+      simp only [substTMapTermC, satTermC_product, satTermCParams_substTMapTermC ρ σT ps]
   | .listOf e len?, t => by
       cases t with
       | list es =>
@@ -1185,8 +1177,8 @@ mutual
 private def proposeTermVarWitnesses : TermConstraint → TermConstraint → List (VarId × VarId)
   | .var vu c₁, .var vd c₂ =>
       (if vu == vd then [] else [(vd, vu)]) ++ proposeTermVarWitnesses c₁ c₂
-  | .param d₁ n₁ ps₁, .param d₂ n₂ ps₂ =>
-      if d₁ == d₂ && n₁ == n₂ then proposeTermVarWitnessesList ps₁ ps₂ else []
+  | .product k ps₁, .product l ps₂ =>
+      if k == l then proposeTermVarWitnessesList ps₁ ps₂ else []
   | .listOf e₁ _, .listOf e₂ _ => proposeTermVarWitnesses e₁ e₂
   | .allOf cs₁, .allOf cs₂ =>
       proposeTermVarWitnessesList cs₁ cs₂ ++ proposeTermVarWitnessesAllLeft cs₁ (.allOf cs₂)
@@ -1216,7 +1208,7 @@ private def proposeTermVarWitnessesAllRight (sub : TermConstraint) : List TermCo
   | c :: cs => proposeTermVarWitnesses sub c ++ proposeTermVarWitnessesAllRight sub cs
 termination_by cs => sizeOf sub + sizeOf cs
 
-private def proposeTermVarWitnessesFindCtor (c₁ : TermConstraint) (k : DialectName × CtorName) :
+private def proposeTermVarWitnessesFindCtor (c₁ : TermConstraint) (k : TermHead) :
     List TermConstraint → List (VarId × VarId)
   | [] => []
   | .anyOf subCs :: rest =>

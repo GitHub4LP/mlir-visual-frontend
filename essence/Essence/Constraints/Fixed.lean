@@ -15,7 +15,7 @@ mutual
 def fixed? : TermConstraint → Option Term
   | .eqConst t => some t
   | .intVal (.const i) => some (.atom (.int i))
-  | .param d n ps => (fixedParams? ps).map (.ctor d n)
+  | .product k ps => (fixedParams? ps).map k.pack
   | .var _ inner => fixed? inner
   | _ => none
 
@@ -34,10 +34,9 @@ theorem fixed_sound (ρ : Env) : ∀ (c : TermConstraint) (t u : Term),
     cases i <;> try contradiction
     simp only [satTermC, IntExpr.eval] at h
     exact Eq.trans h (Option.some.inj e)
-  | .param d n ps, t, _, h, e => by
+  | .product k ps, t, _, h, e => by
     obtain ⟨ts, ok, rfl⟩ := Option.map_eq_some_iff.mp e
-    cases t <;> simp [satTermC] at h
-    obtain ⟨rfl, rfl, sat⟩ := h
+    obtain ⟨_, rfl, sat⟩ := (satTermC_product ..).mp h
     rw [fixedParams_sound ρ ps _ _ sat ok]
   | .var _ inner, t, u, h, e => by
     rw [satTermC] at h

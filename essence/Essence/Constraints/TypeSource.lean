@@ -13,8 +13,8 @@ namespace Essence
 inductive TypeSource where
   | literal (value : Term)
   | input (name : VarId)
-  | make (dialect name : String) (args : List TypeSource)
-  | field (dialect name : String) (index : Nat) (base : TypeSource)
+  | make (head : TermHead) (args : List TypeSource)
+  | field (head : TermHead) (index : Nat) (base : TypeSource)
   deriving Repr
 
 namespace TypeSource
@@ -26,10 +26,9 @@ mutual
 def eval (read : Inputs) : TypeSource → Option Term
   | .literal t => some t
   | .input v => read v
-  | .make d n xs => (evalArgs read xs).map (.ctor d n)
-  | .field d n i x => do
-    let .ctor d' n' ts ← x.eval read | none
-    guard (d == d' && n == n')
+  | .make k xs => (evalArgs read xs).map k.pack
+  | .field k i x => do
+    let ts ← k.unpack (← x.eval read)
     ts[i]?
 
 def evalArgs (read : Inputs) : List TypeSource → Option (List Term)
@@ -56,7 +55,7 @@ theorem valid_append {xs ys : Table} :
 mutual
 def build (tab : Table) : TermConstraint → Option TypeSource
   | .var v inner => (tab.lookup v).orElse fun _ => build tab inner
-  | .param d n ps => (args tab ps).map (.make d n)
+  | .product k ps => (args tab ps).map (.make k)
   | .allOf cs => firstKnown tab cs
   | c => c.fixed?.map .literal
 
@@ -87,11 +86,10 @@ theorem build_sound (ok : Valid ρ read tab) : ∀ (d : TermConstraint) (t : Ter
       simp [build, he] at e
       subst src
       exact (ok.get he).trans (congrArg some h.1)
-  | .param d n ps, t, src, h, e => by
+  | .product k ps, t, src, h, e => by
     obtain ⟨es, found, rfl⟩ := Option.map_eq_some_iff.mp e
-    cases t <;> simp [satTermC] at h
-    obtain ⟨rfl, rfl, valid⟩ := h
-    simp [eval, args_sound ok ps _ es valid found]
+    obtain ⟨_, rfl, sat⟩ := (satTermC_product ..).mp h
+    simp [eval, args_sound ok ps _ es sat found]
   | .allOf cs, t, src, h, e => by
     rw [satTermC] at h
     exact firstKnown_sound ok cs t src h e

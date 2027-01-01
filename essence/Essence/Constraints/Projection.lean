@@ -84,9 +84,9 @@ private theorem params_iff (ρ : Env) (ts : List Term) (l r : List TermConstrain
 
 /-- Select a constructor field. The surrounding predicates fix its position,
     check the other fields and enforce the exact constructor arity. -/
-def field (dialect name : String) (before after : List TermConstraint) : TermProjection where
+def component (k : TermHead) (before after : List TermConstraint) : TermProjection where
   tVars := TermConstraint.tVarsList before ++ TermConstraint.tVarsList after
-  reads ρ t u := ∃ xs ys, t = .ctor dialect name (xs ++ u :: ys) ∧
+  reads ρ t u := ∃ xs ys, t = k.pack (xs ++ u :: ys) ∧
     satTermCParams ρ xs before ∧ satTermCParams ρ ys after
   stable := by
     intro ρ v x fresh t u
@@ -97,10 +97,18 @@ def field (dialect name : String) (before after : List TermConstraint) : TermPro
         (fun _ _ => rfl)
     · exact satTermCParams_congr after ys (fun i h => eq.1 i (List.mem_append_right _ h))
         (fun _ _ => rfl)
-  pull p := .param dialect name (before ++ p :: after)
+  pull p := .product k (before ++ p :: after)
   spec := by
     intro ρ t p
-    cases t <;> simp [satTermC, params_iff, and_assoc, exists_and_left, ← exists_and_right]
+    rw [satTermC_product]
+    constructor
+    · rintro ⟨ts, rfl, h⟩
+      obtain ⟨u, xs, ys, rfl, left, right, ok⟩ := (params_iff ..).mp h
+      exact ⟨u, ⟨xs, ys, rfl, left, right⟩, ok⟩
+    · rintro ⟨u, ⟨xs, ys, rfl, left, right⟩, ok⟩
+      exact ⟨_, rfl, (params_iff ..).mpr ⟨u, xs, ys, rfl, left, right, ok⟩⟩
+
+abbrev field (dialect name : String) := component (.ctor dialect name)
 
 def comp (q r : TermProjection) : TermProjection where
   tVars := q.tVars ++ r.tVars

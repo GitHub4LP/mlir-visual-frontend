@@ -79,6 +79,8 @@ Each(P,B)    ⇔ ∀ i. ∃ u. πᵢ(tᵢ,u) ∧ P(u)
 Same(B)      ⇔ ∃ u. ∀ i. πᵢ(tᵢ,u)
 ```
 
+An [ordered product](../essence/Essence/Constraints/Product.lean) fixes a carrier and one constraint per position. Constructor parameters and list items share construction, projection and unification. In `[A, tag, A]` both reads of `A` share a witness. `listOf(P)` instead ranges over a variable number of items satisfying `P`.
+
 [`ContainerType`][types] guards the element read. `TypeOrValueSemanticsContainer` supplies the choice in `Like`. Instantiating `P` with `AnyFloat` gives `FloatLike`. Even `AnyType` excludes tokens. [ODS predicate combiners][pred] include source substitution and concatenation. Interpret the resulting predicate only when its meaning and bindings are known.
 
 Moving the binder for `u` outside the group changes independent tests into agreement. For functional reads, `Same` expresses the comparison in [`verifySameOperandsAndResultElementType`][verification] using [`getElementTypeOrSelf`][compatibility]. Require at least one operand and one result separately. Pairwise overlap of multivalued reads may lack a common witness. [Ordered comparisons](../essence/Essence/Term/Relation.lean) can instead select all pairs or a designated reference.

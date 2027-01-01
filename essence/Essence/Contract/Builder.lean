@@ -20,9 +20,9 @@ def buildTerm : (d : TermConstraint) → Option (Builder Term (fun ρ t => satTe
       intro ρ h
       rw [satTermC]
       exact ⟨rfl, h (.termSat v d) (by simp)⟩⟩
-  | .param d n ps => do
+  | .product k ps => do
     let b ← buildParams ps
-    return ⟨b.needs, fun ρ => .ctor d n (b.make ρ), fun ρ h => by
+    return ⟨b.needs, fun ρ => k.pack (b.make ρ), fun ρ h => by
       simpa [satTermC] using b.sound ρ h⟩
   | _ => none
 

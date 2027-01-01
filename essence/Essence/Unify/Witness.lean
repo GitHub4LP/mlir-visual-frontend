@@ -41,11 +41,11 @@ private def term (ρ : Env) (t : Term) : (c : TermConstraint) → Decidable (sat
   | .eqConst _ | .intVal _ | .test _ => by simp only [satTermC]; infer_instance
   | .base d n => by
     cases t <;> simp [satTermC] <;> infer_instance
-  | .param d n ps => by
-    cases t <;> simp only [satTermC] <;> try infer_instance
-    rename_i _ _ ts
-    letI := params ρ ts ps
-    infer_instance
+  | .product k ps => by
+    rw [satTermC]
+    cases k.unpack t with
+    | none => exact isFalse id
+    | some ts => exact params ρ ts ps
   | .var _ inner => by
     letI := term ρ t inner
     simp only [satTermC]; infer_instance
@@ -138,7 +138,7 @@ private def inhabit (pick : Choice) (iv : VarId → Int) : TermConstraint → Te
   | .eqConst t => t
   | .intVal e => .atom (.int (e.eval iv))
   | .base d n => .ctor d n []
-  | .param d n ps => .ctor d n (ps.map (inhabit pick iv))
+  | .product k ps => k.pack (ps.map (inhabit pick iv))
   | .anyOf (c :: d :: _) => if pick == .nextBranch then inhabit pick iv d else inhabit pick iv c
   | .allOf (c :: _) | .anyOf [c] | .var _ c => inhabit pick iv c
   | .listOf _ _ => .list []

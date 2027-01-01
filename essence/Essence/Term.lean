@@ -1,6 +1,7 @@
 module
 
 public import Essence.Term.Relation
+public import Essence.Term.Product
 
 public section
 
@@ -164,13 +165,19 @@ inductive TermConstraint where
   | eqConst (t : Term)
   | base    (dialect : DialectName) (name : CtorName)
   | test    (g : TermTest)
-  | param   (dialect : DialectName) (name : CtorName) (params : List TermConstraint)
+  | product (head : TermHead) (params : List TermConstraint)
   | listOf  (elem : TermConstraint) (len : Option IntExpr)
   | intVal  (e : IntExpr)
   | var     (v : VarId) (inner : TermConstraint)
   | allOf   (cs : List TermConstraint)
   | anyOf   (cs : List TermConstraint)
   deriving Repr
+
+@[match_pattern] abbrev TermConstraint.param (d n : String) (ps : List TermConstraint) :=
+  TermConstraint.product (.ctor d n) ps
+
+@[match_pattern] abbrev TermConstraint.items (ps : List TermConstraint) :=
+  TermConstraint.product .list ps
 
 @[match_pattern] abbrev TermConstraint.outside (heads : List (DialectName × CtorName)) :
     TermConstraint := .test (.outside heads)
@@ -236,10 +243,10 @@ def satTermC (ρ : Env) (t : Term) : TermConstraint → Prop
   | .eqConst t₀ => t = t₀
   | .base d n => ∃ ps, t = .ctor d n ps
   | .test g => g.eval t = true
-  | .param d n pcs =>
-      match t with
-      | .ctor d' n' ts => d' = d ∧ n' = n ∧ satTermCParams ρ ts pcs
-      | _ => False
+  | .product k pcs =>
+      match k.unpack t with
+      | some ts => satTermCParams ρ ts pcs
+      | none => False
   | .listOf elemC len? =>
       match t with
       | .list ts =>
@@ -270,6 +277,14 @@ def satTermCAny (ρ : Env) (t : Term) : List TermConstraint → Prop
   | [] => False
   | c :: cs => satTermC ρ t c ∨ satTermCAny ρ t cs
 end
+
+theorem satTermC_product (ρ : Env) (t : Term) (k : TermHead) (cs : List TermConstraint) :
+    satTermC ρ t (.product k cs) ↔ ∃ ts, t = k.pack ts ∧ satTermCParams ρ ts cs := by
+  rw [satTermC]
+  simp only [← TermHead.unpack_iff]
+  cases k.unpack t <;> simp
+
+#print axioms satTermC_product
 
 mutual
 def satRangeC (ρ : Env) (ts : List Term) : RangeConstraint → Prop
@@ -430,7 +445,7 @@ theorem Formula.append_rejects_iff (𝒪 : ExtOracle) (ρ : Env) (f₁ f₂ : Fo
 mutual
 def TermConstraint.tVars : TermConstraint → List VarId
   | .var v inner => v :: inner.tVars
-  | .param _ _ pcs => TermConstraint.tVarsList pcs
+  | .product _ pcs => TermConstraint.tVarsList pcs
   | .listOf elemC _ => elemC.tVars
   | .allOf cs => TermConstraint.tVarsList cs
   | .anyOf cs => TermConstraint.tVarsList cs
@@ -443,7 +458,7 @@ end
 
 mutual
 def TermConstraint.iVars : TermConstraint → List VarId
-  | .param _ _ pcs => TermConstraint.iVarsList pcs
+  | .product _ pcs => TermConstraint.iVarsList pcs
   | .listOf elemC len? => elemC.iVars ++ (len?.map IntExpr.vars).getD []
   | .intVal e => e.vars
   | .var _ inner => inner.iVars
@@ -529,7 +544,7 @@ def TermConstraint.substT (src dst : VarId) : TermConstraint → TermConstraint
   | .eqConst t => .eqConst t
   | .base d n => .base d n
   | .test g => .test g
-  | .param d n pcs => .param d n (TermConstraint.substTList src dst pcs)
+  | .product k pcs => .product k (TermConstraint.substTList src dst pcs)
   | .listOf e len? => .listOf (e.substT src dst) len?
   | .intVal e => .intVal e
   | .var v inner => .var (if v == src then dst else v) (inner.substT src dst)
@@ -547,7 +562,7 @@ def TermConstraint.substI (src : VarId) (repl : IntExpr) : TermConstraint → Te
   | .eqConst t => .eqConst t
   | .base d n => .base d n
   | .test g => .test g
-  | .param d n pcs => .param d n (TermConstraint.substIList src repl pcs)
+  | .product k pcs => .product k (TermConstraint.substIList src repl pcs)
   | .listOf e len? => .listOf (e.substI src repl) (len?.map (fun le => le.substVar src repl))
   | .intVal e => .intVal (e.substVar src repl)
   | .var v inner => .var v (inner.substI src repl)
@@ -644,13 +659,9 @@ theorem satTermC_congr {ρ₁ ρ₂ : Env} :
   | .any, _, _, _ => by simp [satTermC]
   | .eqConst _, _, _, _ => by simp [satTermC]
   | .base _ _, _, _, _ | .test _, _, _, _ => by simp [satTermC]
-  | .param d n pcs, t, ht, hi => by
-      cases t with
-      | ctor d' n' ts =>
-          simp only [satTermC]
-          exact and_congr_right fun _ => and_congr_right fun _ =>
-            satTermCParams_congr pcs ts ht hi
-      | _ => simp [satTermC]
+  | .product k pcs, t, ht, hi => by
+      rw [satTermC_product, satTermC_product]
+      exact exists_congr fun ts => and_congr Iff.rfl (satTermCParams_congr pcs ts ht hi)
   | .listOf e len?, t, ht, hi => by
       cases t with
       | list ts =>
@@ -836,13 +847,8 @@ theorem satTermC_substT (src dst : VarId) (ρ : Env) :
   | .any, _ => by simp [TermConstraint.substT, satTermC]
   | .eqConst _, _ => by simp [TermConstraint.substT, satTermC]
   | .base _ _, _ | .test _, _ => by simp [TermConstraint.substT, satTermC]
-  | .param d n pcs, t => by
-      cases t with
-      | ctor d' n' ts =>
-          simp only [TermConstraint.substT, satTermC]
-          exact and_congr_right fun _ => and_congr_right fun _ =>
-            satTermCParams_substT src dst ρ pcs ts
-      | _ => simp [TermConstraint.substT, satTermC]
+  | .product k pcs, t => by
+      simp only [TermConstraint.substT, satTermC_product, satTermCParams_substT src dst ρ pcs]
   | .listOf e len?, t => by
       cases t with
       | list ts =>
@@ -963,13 +969,8 @@ theorem satTermC_substI (src : VarId) (repl : IntExpr) (ρ : Env) :
   | .any, _ => by simp [TermConstraint.substI, satTermC]
   | .eqConst _, _ => by simp [TermConstraint.substI, satTermC]
   | .base _ _, _ | .test _, _ => by simp [TermConstraint.substI, satTermC]
-  | .param d n pcs, t => by
-      cases t with
-      | ctor d' n' ts =>
-          simp only [TermConstraint.substI, satTermC]
-          exact and_congr_right fun _ => and_congr_right fun _ =>
-            satTermCParams_substI src repl ρ pcs ts
-      | _ => simp [TermConstraint.substI, satTermC]
+  | .product k pcs, t => by
+      simp only [TermConstraint.substI, satTermC_product, satTermCParams_substI src repl ρ pcs]
   | .listOf e len?, t => by
       cases t with
       | list ts =>
@@ -1280,8 +1281,7 @@ def TermConstraint.beq : TermConstraint → TermConstraint → Bool
   | .eqConst t₁, .eqConst t₂ => t₁ == t₂
   | .base d₁ n₁, .base d₂ n₂ => d₁ == d₂ && n₁ == n₂
   | .test xs, .test ys => xs == ys
-  | .param d₁ n₁ ps₁, .param d₂ n₂ ps₂ =>
-      d₁ == d₂ && n₁ == n₂ && TermConstraint.beqList ps₁ ps₂
+  | .product k ps₁, .product l ps₂ => k == l && TermConstraint.beqList ps₁ ps₂
   | .listOf e₁ l₁, .listOf e₂ l₂ => e₁.beq e₂ && l₁ == l₂
   | .intVal e₁, .intVal e₂ => e₁ == e₂
   | .var v₁ c₁, .var v₂ c₂ => v₁ == v₂ && c₁.beq c₂
@@ -1311,7 +1311,7 @@ theorem TermConstraint.beq_eq_true : ∀ (a b : TermConstraint), a.beq b = true 
       | rw [h.1, h.2]
       | rw [TermConstraint.beq_eq_true _ _ h.1, h.2]
       | rw [h.1, TermConstraint.beq_eq_true _ _ h.2]
-      | rw [h.1.1, h.1.2, TermConstraint.beqList_eq_true _ _ h.2]
+      | rw [h.1, TermConstraint.beqList_eq_true _ _ h.2]
 
 theorem TermConstraint.beqList_eq_true :
     ∀ (xs ys : List TermConstraint), TermConstraint.beqList xs ys = true → xs = ys
@@ -1327,7 +1327,7 @@ theorem TermConstraint.beq_refl : ∀ (a : TermConstraint), a.beq a = true
   | .any => rfl
   | .eqConst t => by simp [TermConstraint.beq]
   | .base d n | .test _ => by simp [TermConstraint.beq]
-  | .param d n ps => by simp [TermConstraint.beq, TermConstraint.beqList_refl ps]
+  | .product k ps => by simp [TermConstraint.beq, TermConstraint.beqList_refl ps]
   | .listOf e l => by simp [TermConstraint.beq, TermConstraint.beq_refl e]
   | .intVal e => by simp [TermConstraint.beq]
   | .var v c => by simp [TermConstraint.beq, TermConstraint.beq_refl c]

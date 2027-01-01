@@ -31,6 +31,10 @@ def tc_any_of(cs: List[Dict[str, Any]]) -> Dict[str, Any]:
     return {"kind": "anyOf", "constraints": cs}
 
 
+def tc_items(params: List[Dict[str, Any]]) -> Dict[str, Any]:
+    return dict(kind="items", params=params)
+
+
 def tc_list_of(elem: Dict[str, Any], length: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     return {"kind": "listOf", "elem": elem, "len": length}
 

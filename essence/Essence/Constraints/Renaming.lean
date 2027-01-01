@@ -24,7 +24,7 @@ def TermConstraint.mapVars (f : VarId → VarId) : TermConstraint → TermConstr
   | .eqConst t => .eqConst t
   | .base d n => .base d n
   | .test g => .test g
-  | .param d n pcs => .param d n (TermConstraint.mapVarsList f pcs)
+  | .product k pcs => .product k (TermConstraint.mapVarsList f pcs)
   | .listOf e len? => .listOf (e.mapVars f) (len?.map (IntExpr.mapVars f))
   | .intVal e => .intVal (e.mapVars f)
   | .var v inner => .var (f v) (inner.mapVars f)
@@ -80,7 +80,7 @@ mutual
   | .var _ c => by simp [mapVars, mapVars_id c]
   | .listOf c len => by cases len <;> simp [mapVars, mapVars_id c]
   | .intVal _ => by simp [mapVars]
-  | .param _ _ cs | .allOf cs | .anyOf cs => by simp [mapVars, mapVarsList_id cs]
+  | .product _ cs | .allOf cs | .anyOf cs => by simp [mapVars, mapVarsList_id cs]
 
 @[simp] theorem TermConstraint.mapVarsList_id : ∀ cs : List TermConstraint, mapVarsList id cs = cs
   | [] => rfl
@@ -98,8 +98,8 @@ mutual
 theorem term_mapVars (p : VarId → VarId) (ρ : Env) : ∀ (c : TermConstraint) (t : Term),
     satTermC ρ t (c.mapVars p) ↔ satTermC (ρ.pull p) t c
   | .any, _ | .eqConst _, _ | .base .., _ | .test _, _ => by simp only [TermConstraint.mapVars, satTermC]
-  | .param d n cs, t => by
-    cases t <;> simp only [TermConstraint.mapVars, satTermC, params_mapVars p ρ cs]
+  | .product k cs, t => by
+      simp only [TermConstraint.mapVars, satTermC_product, params_mapVars p ρ cs]
   | .listOf c len, t => by
     cases t <;> cases len <;>
       simp only [TermConstraint.mapVars, satTermC, Option.map, list_mapVars p ρ c, int_mapVars]

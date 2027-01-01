@@ -12,13 +12,13 @@ namespace Essence.TypeSource
 mutual
 def extract (base : TypeSource) : TermConstraint → Table
   | .var v inner => (v, base) :: extract base inner
-  | .param d n ps => extractParams base d n 0 ps
+  | .product k ps => extractParams base k 0 ps
   | .allOf cs => extractAll base cs
   | _ => []
 
-def extractParams (base : TypeSource) (d n : String) (i : Nat) : List TermConstraint → Table
+def extractParams (base : TypeSource) (k : TermHead) (i : Nat) : List TermConstraint → Table
   | [] => []
-  | c :: cs => extract (.field d n i base) c ++ extractParams base d n (i+1) cs
+  | c :: cs => extract (.field k i base) c ++ extractParams base k (i+1) cs
 
 def extractAll (base : TypeSource) : List TermConstraint → Table
   | [] => []
@@ -37,10 +37,9 @@ theorem extract_sound : ∀ (c : TermConstraint) (t : Term) (base : TypeSource),
     · cases same
       exact eq.trans (congrArg some h.1.symm)
     · exact extract_sound inner t base h.2 eq w src mem
-  | .param d n ps, t, base, h, eq => by
-    cases t <;> simp [satTermC] at h
-    obtain ⟨rfl, rfl, sat⟩ := h
-    exact extractParams_sound ps _ base _ _ [] sat eq
+  | .product k ps, t, base, h, eq => by
+    obtain ⟨_, rfl, sat⟩ := (satTermC_product ..).mp h
+    exact extractParams_sound ps _ base k [] sat eq
   | .allOf cs, t, base, h, eq => by
     rw [satTermC] at h
     exact extractAll_sound cs t base h eq
@@ -48,17 +47,17 @@ theorem extract_sound : ∀ (c : TermConstraint) (t : Term) (base : TypeSource),
   | .test .., _, _, _, _ | .listOf .., _, _, _, _ | .intVal .., _, _, _, _
   | .anyOf .., _, _, _, _ => by simp [extract, Valid]
 
-theorem extractParams_sound : ∀ cs ts (base : TypeSource) d n (pre : List Term),
-    satTermCParams ρ ts cs → base.eval read = some (.ctor d n (pre ++ ts)) →
-    Valid ρ read (extractParams base d n pre.length cs)
-  | [], _, _, _, _, _, _, _ => by simp [extractParams, Valid]
-  | _ :: _, [], _, _, _, _, h, _ => by simp [satTermCParams] at h
-  | c :: cs, t :: ts, base, d, n, pre, h, eq => by
+theorem extractParams_sound : ∀ cs ts (base : TypeSource) (k : TermHead) (pre : List Term),
+    satTermCParams ρ ts cs → base.eval read = some (k.pack (pre ++ ts)) →
+    Valid ρ read (extractParams base k pre.length cs)
+  | [], _, _, _, _, _, _ => by simp [extractParams, Valid]
+  | _ :: _, [], _, _, _, h, _ => by simp [satTermCParams] at h
+  | c :: cs, t :: ts, base, k, pre, h, eq => by
     rw [satTermCParams] at h
     rw [extractParams, valid_append]
     refine ⟨extract_sound c t _ h.1 ?_, ?_⟩
-    · simp [eval, eq, guard]
-    · simpa using extractParams_sound cs ts base d n (pre ++ [t]) h.2 (by simpa using eq)
+    · simp [eval, eq]
+    · simpa using extractParams_sound cs ts base k (pre ++ [t]) h.2 (by simpa using eq)
 
 theorem extractAll_sound : ∀ cs t (base : TypeSource),
     satTermCAll ρ t cs → base.eval read = some t → Valid ρ read (extractAll base cs)

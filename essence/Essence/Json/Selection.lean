@@ -43,6 +43,9 @@ partial def projectionFromJson (decode : Json → Except String TermConstraint) 
   match ← j.getObjValAs? String "kind" with
   | "self" => return .self
   | "project" => return (← fieldFromJson decode j).project
+  | "item" =>
+    let around (key : String) := do (← j.getObjValAs? (List Json) key).mapM decode
+    return .component .list (← around "before") (← around "after")
   | "fieldsOrSelf" =>
     let fs ← j.getObjValAs? (List Json) "fields"
     return .fieldsOrSelf (← fs.mapM (fieldFromJson decode))
