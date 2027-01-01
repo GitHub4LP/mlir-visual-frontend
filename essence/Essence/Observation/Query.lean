@@ -1,4 +1,6 @@
 import Essence.Observation.Publication
+import Essence.Observation.Declaration
+import Essence.Observation.Permutation
 
 /-! JSON for observation queries. All derivation and binding live in Lean. -/
 
@@ -53,7 +55,14 @@ private def setup (j : Json) : Except String (Env × Laws signature) := do
   for decl in ← j.getObjValAs? (List Json) "declarations" do
     let s ← decl.getObjValAs? OpSchema "schema"
     lib ← (lib.declare s (Symbol.ofSchema s)).mapError reprStr
-    for raw in ← decl.getObjValAs? (List Json) "actions" do
+    let algebra := s.mechanisms.algebraic
+    if algebra.commutative then laws := laws.permute (dataPositions s)
+    let extra ← (decl.getObjVal? "equations").toOption.mapM (fromJson? (α := List EquationSpec))
+    for equation in algebra.equations ++ extra.getD [] do
+      let some rule := compile s equation | throw s!"Invalid equation for {s.fullName}"
+      laws := rule.register laws
+    let actions ← (decl.getObjVal? "actions").toOption.mapM (fromJson? (α := List Json))
+    for raw in actions.getD [] do
       let a ← action raw
       let some next := a.register s laws | throw s!"Invalid action for {s.fullName}"
       laws := next

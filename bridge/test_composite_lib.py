@@ -27,8 +27,7 @@ class TestCompositeLibrary(unittest.TestCase):
 
     def test_function_publishes_only_supported_equations(self):
         lib = CompositeLibrary(self.schemas, self.kernel)
-        swap = dict(inputs=[1, 1], outputs=[1], arguments=[1, 0], results=[0])
-        lib.declare_observation("arith.andi", [swap])
+        lib.declare_observation("arith.andi")
         op = lib.define_from_mlir("""
             module {
               func.func @mixed(%a: i32, %b: i32) -> (i32, i32) {

@@ -33,6 +33,7 @@ class OpDef:
     derived_report: Optional[Dict[str, Any]] = None
     value_types: Optional[Dict[str, Dict[str, Any]]] = None
     actions: Optional[List[dict]] = None
+    equations: Optional[List[dict]] = None
 
     @property
     def contract(self) -> Optional[dict]:
@@ -79,12 +80,13 @@ class CompositeLibrary:
             raise KeyError(f"Unknown op {full_name!r}")
         return self.ops[full_name]
 
-    def declare_observation(self, name: str, actions=()) -> None:
+    def declare_observation(self, name: str, actions=(), *, equations=()) -> None:
         """Assume total observations for a primitive. Supplying new laws replaces the old ones."""
         op = self.get(name)
         if op.impl is not None or op.contract is not None:
             raise CompositeError(f"Observation of {name} must follow from its definition")
         op.actions = copy.deepcopy(list(actions))
+        op.equations = copy.deepcopy(list(equations))
 
     def _bindings(self, names):
         """Ship only referenced contracts and the primitive declarations they use."""
@@ -102,7 +104,7 @@ class CompositeLibrary:
                 key = _name(source)
                 model = self.ops.get(key)
                 if model is not None and model.actions is not None:
-                    decls[key] = dict(schema=model.schema, actions=model.actions)
+                    decls[key] = dict(schema=model.schema, actions=model.actions, equations=model.equations or [])
         return dict(declarations=list(decls.values()), contracts=contracts)
 
     def observe(self, name: str, arguments: list[int], *, replacement: Optional[str] = None,

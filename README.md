@@ -41,13 +41,20 @@ Keep the optional `supports` vector alongside `effects` when saving a schema. Ea
 
 In a `CompositeLibrary`, call `declare_observation(name, actions)` for each primitive you model. `define_composite` publishes the ordinary schema together with any derived symbolic contract. Use `library.observe(name, arguments, replacement=...)` to query stored definitions under the current laws. [Registration examples](bridge/test_registration.py) include withdrawing a law and checking dependencies.
 
-Use `EssenceKernel.observe(declarations, graph, arguments, definitions=...)` or `essence_cli observe` to compare outputs after rewiring the inputs. Each declaration supplies a `schema` and an `actions` list. Listing a primitive assumes its observed results are total functions in the fixed environment. An empty list assumes no extra equations.
+Use `EssenceKernel.observe(declarations, graph, arguments, definitions=...)` or `essence_cli observe` to compare outputs after rewiring the inputs. Each declaration supplies a `schema` and optional `actions` or `equations`. Listing a primitive assumes total functions in the fixed environment. The kernel then uses its declared algebraic laws. Imported flags alone cannot grant totality.
 
 Pass definitions in dependency order. A node can use `"use": ["dialect", "name"]` in place of its schema. To reuse a result in a fresh process, pass `contracts=[result["contract"]]` and the same primitive schemas, including dependencies of hidden results. The caller supplies the laws again. [Examples](bridge/test_observation.py) cover repeated export and withdrawal of a premise.
 
 A contract carries the grouped schema and outputs for one dataflow block, including functions with a matching return. Each output is a term or a list of `pending` providers. An unmodeled result can vary independently at every occurrence. A caller can still use other results. Loading checks bindings and group sizes. Externally supplied contracts are trusted declarations. The round-trip guarantee covers unmodified kernel exports. Keep the body for inlining.
 
 An action specifies operand and result group sizes in `inputs` and `outputs`. Given `arguments = σ` and `results = ρ`, it promises `F(x ∘ σ)[i] = F(x)[ρ[i]]`. Optional `conditions` pair predicate names with argument indices. Count flattened operands first, then property variables in declaration order (payload and any declared storage type). Rewiring keeps fields fixed. [Examples](bridge/test_observation_fields.py) show how a caller supplies an open field or a fixed term.
+
+An equation starts with `count` variables numbered from zero. Each row of `calls` reads earlier positions and appends all the results. `lhs` must select an application that binds every variable. For example, [this law](bridge/test_equations.py) states `m(x,m(x,y)) = m(x,y)`.
+
+```python
+law = dict(inputs=[1, 1], outputs=[1], count=2, calls=[[0, 1], [0, 2]], lhs=3, rhs=2)
+library.declare_observation("trial.m", equations=[law])
+```
 
 Pass `replacement` to compare a candidate graph with the original. By default the candidate is the graph itself. Each entry of `arguments` or `results` selects an original flattened position for a candidate position. The result map defaults to identity for equal arities.
 

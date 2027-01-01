@@ -62,6 +62,8 @@ For total symbolic functions in one interpretation, substitute along SSA edges t
 
 Field arguments use the same [sources](../essence/Essence/Constraints/Derive.lean) as result inference. [Substitution](../essence/Essence/Constraints/Substitution.lean) carries constants, public variables, constructors and projections through each call. A [common assignment](../essence/Essence/Observation/Joint.lean) supplies these arguments to both the static transfer and the equations.
 
+A [local equation](../essence/Essence/Observation/Declaration.lean) relates two results of wiring the same primitive. For instance, `g(x,x)=x` shares a variable and `f(f(x))=x` nests a term. [Matching](../essence/Essence/Observation/Pattern.lean) recovers one substitution and checks the entire left side. [Adjacent swaps](../essence/Essence/Observation/Permutation.lean) generate moves on selected positions while fixing the other arguments.
+
 Substitute actuals into each [premise](../essence/Essence/Observation/Equations.lean). Conjoin steps of one derivation and disjoin alternatives. [Export](../essence/Essence/Observation/Export.lean) the equation with this sufficient condition and the binding of its output symbols. A caller can now substitute again. See the [symmetry test](MODEL_AUDIT.md#what-must-survive-composition).
 
 ## How official mechanisms enter the model

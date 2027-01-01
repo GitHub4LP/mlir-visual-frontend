@@ -311,10 +311,23 @@ structure SegmentMech where
   alignments                 : List (List (List Nat)) := []
   deriving DecidableEq, Repr
 
+/-- A local equation on a finite tuple of variables. Each application
+    reads earlier positions and appends all its results in order. -/
+structure EquationSpec where
+  inputs : List Nat
+  outputs : List Nat
+  count : Nat
+  calls : List (List Nat)
+  lhs : Nat
+  rhs : Nat
+  conditions : List (String × List Nat) := []
+  deriving DecidableEq, Repr
+
 -- Family 6: Algebraic & Inference Properties
 structure AlgebraicMech where
   /-- Native relation identities, independent of the exact type equality below. -/
   declaredRelations : List String := []
+  equations : List EquationSpec := []
   sameOperandsAndResultType : Bool := false
   inferableResultSlots      : List Nat := []
   commutative               : Bool := false

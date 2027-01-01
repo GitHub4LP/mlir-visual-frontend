@@ -54,6 +54,8 @@ The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind t
 
 [`TypeSource.compose`](../essence/Essence/Constraints/Substitution.lean) preserves partial evaluation. [`Summary.admits_body`](../essence/Essence/Observation/Body.lean) binds interpreted SSA values to the same public assignment as the schema. [`Rewire.joint_assignment`](../essence/Essence/Observation/Joint.lean) uses one target witness for formula transfer and selected results under the stated laws and premises.
 
+[`Pattern.match_iff`](../essence/Essence/Observation/Pattern.lean) characterizes exact instances when the left side binds all variables. [`compile_iff`](../essence/Essence/Observation/Declaration.lean) relates each clause to evaluating its declared calls. [`Clause.apply_sound`](../essence/Essence/Observation/Equations.lean) substitutes into both the equation and its premises.
+
 ## Proof-Depth Legend
 
 | Tag | Meaning |

@@ -24,7 +24,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 import eudsl_tblgen as et
 
 if __package__:
-    from .native_relations import inferred_copies, native_relations
+    from .native_relations import inferred_copies, native_equations, native_relations
     from .element_layout import BUILTINS, ElementLayout, extend_layouts
     from .type_predicates import TypePredicates, attribute_type, def_list as _get_def_list
     from .term_json import (
@@ -35,7 +35,7 @@ if __package__:
         tc_container_like,
     )
 else:
-    from native_relations import inferred_copies, native_relations
+    from native_relations import inferred_copies, native_equations, native_relations
     from element_layout import BUILTINS, ElementLayout, extend_layouts
     from type_predicates import TypePredicates, attribute_type, def_list as _get_def_list
     from term_json import (
@@ -423,6 +423,11 @@ def _source_slots(rec: et.Record) -> Dict[str, list]:
     return slots
 
 
+def _observation_laws(algebraic):
+    return [bool(algebraic.get("commutative")),
+            json.dumps(algebraic.get("equations", []), sort_keys=True, separators=(",", ":"))]
+
+
 def _selection_keys(core: list) -> list[str]:
     """Record structural declarations independently of the mutable JSON objects."""
     return [sha256(json.dumps(c, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -618,6 +623,7 @@ def operator_to_essence_schema(
     }
     algebraic = {
         "declaredRelations": [],
+        "equations": [],
         "sameOperandsAndResultType": False,
         "inferableResultSlots": [],
         "commutative": False,
@@ -689,6 +695,7 @@ def operator_to_essence_schema(
             core.append({"kind": "termSat", "var": ev, "constraint": rk_tc})
 
     relations = native_relations(operand_slots, result_slots, layouts)
+    equations = native_equations(operands, results)
 
     def standard(tr):
         return tr.is_sub_class_of("NativeOpTrait") and _get_str(tr, "cppNamespace").strip(":") == "mlir::OpTrait"
@@ -1040,10 +1047,12 @@ def operator_to_essence_schema(
                 share([target for side in sides for target in side], element_view)
                 for side in sides:
                     core.append({"kind": "atLeast", "count": 1, "select": side})
-            elif tname == "IsCommutative":
+            elif standard(tr) and tname == "IsCommutative":
                 algebraic["commutative"] = True
-            elif tname == "IsIdempotent":
-                algebraic["idempotent"] = True
+            elif standard(tr) and tname in equations:
+                algebraic["equations"].append(equations[tname])
+                if tname == "IsIdempotent":
+                    algebraic["idempotent"] = True
             elif tname == "ConstantLike":
                 algebraic["constantLike"] = True
             elif tname in ("InferTypeOpInterface::Trait", "InferTypeOpAdaptor"):
@@ -1240,6 +1249,7 @@ def operator_to_essence_schema(
         "opaqueBindings": [_opaque_key(pred) for pred in opaques],
         "selectionBindings": _selection_keys(core),
         "declaredRelations": list(algebraic["declaredRelations"]),
+        "observationLaws": _observation_laws(algebraic),
         "sourceInexactTypeConstraints": src_inexact_type_constraints,
         "emittedTypeOpaques": emitted_type_opaques,
         "sourceInexactAttrConstraints": src_inexact_attr_constraints,
@@ -1405,7 +1415,11 @@ def _extract_schema_audit_inputs(
                 if want is None or got is None or any(got.get(k) != v for k, v in want.items()):
                     events.append({"kind": "inventory.slot", "detail": f"{source}.{group}[{i}] {want} -> {got}"})
                     silent_drops += 1
-        relations = schema.get("mechanisms", {}).get("algebraic", {}).get("declaredRelations", [])
+        algebraic = schema.get("mechanisms", {}).get("algebraic", {})
+        if "observationLaws" in inv and _observation_laws(algebraic) != inv["observationLaws"]:
+            events.append({"kind": "inventory.binding", "detail": f"{source} observation laws changed"})
+            silent_drops += 1
+        relations = algebraic.get("declaredRelations", [])
         if relations != inv.get("declaredRelations", []):
             events.append({"kind": "inventory.binding", "detail": f"{source} relation declarations changed"})
             silent_drops += 1

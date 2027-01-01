@@ -33,6 +33,19 @@ def native_relations(inputs, outputs, layouts):
     }
 
 
+def native_equations(inputs, outputs):
+    """Local equations from OpDefinition.h. Field arguments remain fixed."""
+    if len(outputs) != 1 or any(p["variadicity"] != "single" for p in inputs + outputs):
+        return {}
+    forms = {
+        1: {"IsIdempotent": ([[0], [1]], 2, 1), "IsInvolution": ([[0], [1]], 2, 0)},
+        2: {"IsIdempotent": ([[0, 0]], 1, 0)},
+    }
+    return {trait: dict(inputs=[1] * len(inputs), outputs=[1], count=1, calls=calls,
+                        lhs=lhs, rhs=rhs, conditions=[])
+            for trait, (calls, lhs, rhs) in forms.get(len(inputs), {}).items()}
+
+
 def inferred_copies(op, operands, results):
     """Read the generated identity map. Operand access uses a flat index."""
     for i, slot in enumerate(results):

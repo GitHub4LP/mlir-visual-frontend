@@ -59,6 +59,14 @@ def fitsGroups (slots : List PortSlot) (sizes : List Nat) : Bool :=
   slots.length == sizes.length &&
     (slots.zip sizes).all fun (p, n) => p.variadicity.validCount n
 
+def premises (s : OpSchema) (arity : Nat) (conditions : List (String × List Nat)) :
+    Option (List (Premise signature (Fin arity))) :=
+  conditions.mapM fun (label, args) => do
+    let some select := selection args.length arity args | none
+    let pred : signature.Relations args.length := label
+    return (⟨s.fullName ++ "." ++ label,
+      FirstOrder.Language.Relations.formula pred fun i => .var (select i)⟩ : Premise signature (Fin arity))
+
 namespace Action
 
 /-- Extend a positional substitution by identity on the declared parameters. -/
@@ -83,11 +91,7 @@ def register (a : Action) (s : OpSchema) (laws : Laws signature) : Option (Laws 
   let some σ := selection n n a.arguments | none
   let some ρ := selection m m a.results | none
   let k := (fields s).length
-  let guards ← a.conditions.mapM fun (label, args) => do
-    let some select := selection args.length (n + k) args | none
-    let pred : signature.Relations args.length := label
-    return (⟨s.fullName ++ "." ++ label,
-      FirstOrder.Language.Relations.formula pred fun i => .var (select i)⟩ : Premise signature (Fin (n + k)))
+  let guards ← premises s (n + k) a.conditions
   let symbols := Symbol.ofSchema s a.inputs a.outputs
   return laws.transport symbols (withFields σ k) ρ guards
 

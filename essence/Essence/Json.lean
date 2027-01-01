@@ -767,9 +767,19 @@ instance : FromJson SegmentMech where
         observed?                  := ← getOptOption j "observed"
         alignments                 := ← getOpt j "alignments" [] }
 
+deriving instance ToJson for EquationSpec
+
+instance : FromJson EquationSpec where
+  fromJson? j := do
+    return { inputs := ← j.getObjValAs? _ "inputs", outputs := ← j.getObjValAs? _ "outputs"
+             count := ← j.getObjValAs? _ "count", calls := ← j.getObjValAs? _ "calls"
+             lhs := ← j.getObjValAs? _ "lhs", rhs := ← j.getObjValAs? _ "rhs"
+             conditions := ← getOpt j "conditions" [] }
+
 instance : ToJson AlgebraicMech where
   toJson m := mkObj
     [ ("declaredRelations", toJson m.declaredRelations)
+    , ("equations", toJson m.equations)
     , ("sameOperandsAndResultType", toJson m.sameOperandsAndResultType)
     , ("inferableResultSlots", toJson m.inferableResultSlots)
     , ("commutative", toJson m.commutative)
@@ -780,6 +790,7 @@ instance : FromJson AlgebraicMech where
   fromJson? j := do
     return
       { declaredRelations := ← getOpt j "declaredRelations" []
+        equations := ← getOpt j "equations" []
         sameOperandsAndResultType := ← getOpt j "sameOperandsAndResultType" false
         inferableResultSlots      := ← getOpt j "inferableResultSlots" []
         commutative               := ← getOpt j "commutative" false
