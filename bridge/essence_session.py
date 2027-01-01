@@ -174,8 +174,7 @@ class EssenceSession:
         verify_cpp: bool = True,
     ) -> str:
         """Hygienically inline nested composite ops to native MLIR and optionally C++ verify."""
-        inlined, inlined_types = self.library.inline_to_native(comp, val_types)
-        mlir_out = composite_to_mlir_generic(inlined, inlined_types)
+        mlir_out = self.library.emit_native_mlir(comp, val_types)
         if verify_cpp:
             verify_mlir_cpp(mlir_out)
         return mlir_out

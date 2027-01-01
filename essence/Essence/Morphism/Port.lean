@@ -189,7 +189,12 @@ private theorem binding (h : satCore ρ (equalities σ)) (n : IRNode) (s : List 
         (fun _ => rfl) (typed h) (fun _ => rfl)
       rw [List.map_id, List.map_flatten] at eq
       exact eq
-    simp only [IRNode.bindingFormula, List.map_append, branches h, arguments h, routed h, calls]
+    have rows : (node σ n).regions.map IRRegion.bodyRows = (n.regions.map IRRegion.bodyRows).map
+        (fun r => (r.1, r.2.map (List.map (redirected σ)))) := by
+      simp only [node, listRegions, List.map_map, Function.comp_def, IRRegion.bodyRows, returnRows]
+      simp only [substValsRegion, blocks, List.head?_map, Option.map_map, Function.comp_def, block]
+    simp only [IRNode.bindingFormula, List.map_append, branches h, arguments h, routed h, calls, rows,
+      attachBody_redirect ρ _ _ _ (typed h)]
     have idEq : (node σ n).id = n.id := rfl
     simp only [idEq, opPorts h]
     rfl
@@ -320,7 +325,7 @@ private theorem outputs (h : satCore ρ (equalities σ)) (c : CompositeDef) :
 private theorem returns (h : satCore ρ (equalities σ)) (results : List ValueId) (r : IRRegion) :
     (returnBindings (results.map (redirected σ)) (substValsRegion σ r).returnRows).map (satConstraint ρ) =
       (returnBindings results r.returnRows).map (satConstraint ρ) := by
-  simp only [returnRows, returnBindings, List.flatMap_map, List.map_flatMap, List.length_map]
+  simp only [returnRows, returnBindings, bindRows, List.flatMap_map, List.map_flatMap, List.length_map]
   congr 1
   funext row
   split

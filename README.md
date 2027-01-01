@@ -76,16 +76,19 @@ Use [`CompositeLibrary.compose`](bridge/test_assembly.py) to build and register 
 
 ```python
 from composite_lib import CompositeLibrary
-from ods_to_essence import load_upstream_dialects
+from ods_to_essence import load_upstream_dialects, term_int
 
-lib = CompositeLibrary(load_upstream_dialects(["arith"]))
+lib = CompositeLibrary(load_upstream_dialects(["builtin", "func", "arith"]))
 ops = {"m": "arith.muli", "a": "arith.addi"}
 links = [(("m", 0, 0), ("a", 0, 0))]
 first = lib.compose("mixed", ops, links, [("a", 0, 0)])
 again = lib.compose("reuse", {"p": "custom.mixed"}, [], [("p", 0, 0)])
+text = lib.emit_native_mlir(again, [term_int(32)] * 3)
 ```
 
 Free operand positions become inputs in declaration order. Pass `inputs` as a partition of those positions to reorder or share arguments. Outputs may repeat. The report's `assembly.chosenWidths` lists instances whose topology needed a witness. Supply `sizes={id: (operand_lengths, result_lengths)}` to select another layout. Search choices never pin types in the generated graph.
+
+[`native_report`](bridge/test_program.py) takes input types in port order or a partial SSA type map. Lean builds a module using the selected `table`, `owner` and `exit` declarations. Keep `pathVerdict`, `wfReport`, `constraintVerdict` and `pending` with the candidate. An unresolved verifier can remain even when the emitted text verifies natively.
 
 `EssenceSession.define_op` registers a polymorphic schema and its graph. Lean binds every return by position, unions possible aliases and requires a common source for exact forwarding. Inlining joins CFG exits through a continuation. The [multi-block proof](spec/MODEL_AUDIT.md) separates the inserted branches’ constraints from the retained graph. It checks the actual host in both directions before returning it.
 

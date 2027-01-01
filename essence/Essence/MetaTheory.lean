@@ -358,14 +358,8 @@ theorem forwardingEq_iff (ρ : Env) (xs ys : List ValueId) :
 theorem returnBindings_iff (ρ : Env) (results : List ValueId) (rows : List (List ValueId)) :
     satCore ρ (returnBindings results rows) ↔ ∀ row ∈ rows,
       row.map (ρ.tVal ∘ valTVar) = results.map (ρ.tVal ∘ valTVar) := by
-  induction rows with
-  | nil => simp [returnBindings, satCore]
-  | cons row rows ih =>
-    rw [returnBindings, List.flatMap_cons, satCore_append, List.forall_mem_cons]
-    refine and_congr ?_ ih
-    rw [← forwardingEq_iff]
-    split <;> simp_all only [satCore, List.forall_mem_singleton, satConstraint, IntCmp.eval,
-      IntExpr.eval, Int.ofNat_inj, true_and, false_and]
+  exact bindRows_iff ρ forwardingEq (ρ.tVal ∘ valTVar)
+    (by simp [forwardingEq, satConstraint]) results rows
 
 /-- A result demand follows the position to every exit in the same
     assignment, even when the representative tuple repeats one value. -/

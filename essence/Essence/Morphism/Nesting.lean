@@ -96,11 +96,13 @@ def frame (c : RegionContext) (s : List String) (ns : List IRNode) : Formula :=
 
 private theorem frame_eq (c : RegionContext) {xs ys : List IRNode} (s : List String)
     (h : SameDefinitions xs ys) (edges : (c.block.focus xs).forwarded = (c.block.focus ys).forwarded)
-    (flow : (c.block.plug xs).body.flowBindings = (c.block.plug ys).body.flowBindings) :
+    (flow : (c.block.plug xs).body.flowBindings = (c.block.plug ys).body.flowBindings)
+    (rows : (c.block.plug xs).body.bodyRows = (c.block.plug ys).body.bodyRows) :
     c.frame s xs = c.frame s ys := by
   have own : (c.plug xs).bindingFormula s = (c.plug ys).bindingFormula s := by
     apply IRNode.bindingFormula_regions
     simp only [List.map_append, List.map_cons, flow]
+    simp only [List.map_append, List.map_cons, rows]
   simp only [frame, own, c.block.bindings_eq h, IRRegion.forwardingFormula, successorEdges, c.block.forwarding_eq xs ys edges]
 
 private theorem split_formula (c : RegionContext) (s : List String) (ns : List IRNode) (o : ExtOracle) (ρ : Env) :
@@ -125,6 +127,7 @@ private theorem split_formula (c : RegionContext) (s : List String) (ns : List I
 structure Stable (c : RegionContext) (xs ys : List IRNode) : Prop where
   edges : (c.block.focus xs).forwarded = (c.block.focus ys).forwarded
   flow : (c.block.plug xs).body.flowBindings = (c.block.plug ys).body.flowBindings
+  rows : (c.block.plug xs).body.bodyRows = (c.block.plug ys).body.bodyRows
 
 /-- The conclusion is another local rule, so the same proof applies at each
     enclosing level and feeds directly into block substitution. -/
@@ -137,7 +140,7 @@ theorem lift (c : RegionContext) {xs ys : List IRNode} {ts rs us vs : List VarId
   obtain ⟨σ, eq, step⟩ := rule.formula.frame fresh ρ
   refine ⟨σ, eq, fun o => ?_⟩
   have left := c.split_formula s xs o ρ
-  rw [c.frame_eq s rule.defs stable.edges stable.flow] at left
+  rw [c.frame_eq s rule.defs stable.edges stable.flow stable.rows] at left
   have right := c.split_formula s ys o σ
   exact ⟨right.1.mpr ∘ (step o).1 ∘ left.1.mp, left.2.mpr ∘ (step o).2 ∘ right.2.mp⟩
 

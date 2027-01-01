@@ -174,6 +174,8 @@ structure SymbolUseSpec where
 structure CallableSpec where
   regionIdx      : Nat := 0
   fnTypePropVar? : Option VarId := none
+  /-- Additional convention, independent of callability or registration. -/
+  exactBody : Bool := false
   deriving DecidableEq, Repr
 
 structure SymbolMech where

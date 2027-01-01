@@ -587,13 +587,15 @@ instance : FromJson SymbolUseSpec where
 instance : ToJson CallableSpec where
   toJson c := mkObj
     [ ("regionIdx", toJson c.regionIdx)
-    , ("fnTypePropVar", optJson c.fnTypePropVar?) ]
+    , ("fnTypePropVar", optJson c.fnTypePropVar?)
+    , ("exactBody", toJson c.exactBody) ]
 
 instance : FromJson CallableSpec where
   fromJson? j := do
     return
       { regionIdx      := ← getOpt j "regionIdx" 0
-        fnTypePropVar? := ← getOptOption j "fnTypePropVar" }
+        fnTypePropVar? := ← getOptOption j "fnTypePropVar"
+        exactBody     := ← getOpt j "exactBody" false }
 
 instance : ToJson SymbolMech where
   toJson m := mkObj <|

@@ -1,7 +1,7 @@
 module
 
 public import Essence.Constraints.Witness
-public import Essence.IR.Invocation
+public import Essence.IR.BodySignature
 public import Essence.IR.Definitions
 public import Essence.IR.Layout
 public import Essence.IR.BoundaryTypes
@@ -203,7 +203,7 @@ def checkNodeRegionSlots_L3 (n : IRNode) : Bool :=
   let singleBlkOk :=
     (n.schema.regions.zip n.regions).all fun (rslot, reg) =>
       !rslot.singleBlock || reg.blocks.length ≤ 1
-  regCountOk && singleBlkOk
+  regCountOk && singleBlkOk && n.validBodyBinding
 
 def checkNodeSegments_L3 (n : IRNode) : Bool :=
   n.schema.inputLayout.accepts (n.operandVals.map List.length) &&
@@ -618,6 +618,8 @@ def IRRegion.yields (r : IRRegion) : List (List ValueId) :=
 
 def IRRegion.flowBindings (r : IRRegion) := (r.blocks.head?.map (·.args), r.yields)
 
+def IRRegion.bodyRows (r : IRRegion) : BodyRows := (r.blocks.head?.map (·.args), r.returnRows)
+
 def IRNode.transferTable (n : IRNode) : TransferTable ValueId ValueId :=
   .ofBindings n.operandVals.flatten n.resultVals.flatten (n.regions.map IRRegion.flowBindings)
 
@@ -982,22 +984,21 @@ def IRNode.bindingFormula (n : IRNode) (scope : List String) : Formula :=
   let resCs := (n.schema.results.zip n.resultVals).foldl
     (fun acc (s, vs) => acc ++ bindPortSlot n.id s vs) []
   let propCs := bindNodeProps n
-  let rbCs := bindNodeRegionBranches n ++ bindNodeSuccessors n ++ n.regionEqualities
+  let rbCs := bindNodeRegionBranches n ++ bindNodeSuccessors n ++ n.regionEqualities ++
+    attachBody n.bodySignature? (n.regions.map IRRegion.bodyRows)
   let symUseCs := bindNodeSymUses n scope ++ n.callBindings
   ⟨opCs ++ resCs ++ propCs ++ rbCs ++ symUseCs, pendingBindings n⟩
 
 /-- Outside the child formulas, region substitution can affect the parent's
     constraints only through grouping, entry arguments and exit values. -/
 theorem IRNode.bindingFormula_regions (n : IRNode) (s : List String) {xs ys : List IRRegion}
-    (h : xs.map IRRegion.flowBindings = ys.map IRRegion.flowBindings) :
+    (h : xs.map IRRegion.flowBindings = ys.map IRRegion.flowBindings)
+    (rows : xs.map IRRegion.bodyRows = ys.map IRRegion.bodyRows) :
     ({ n with regions := xs } : IRNode).bindingFormula s = ({ n with regions := ys } : IRNode).bindingFormula s := by
   have len : xs.length = ys.length := by simpa using congrArg List.length h
   simp only [bindingFormula, bindNodeRegionBranches, pendingBindings, fixedRegions, regionEqualities,
-    regionOrigins, transferTable, List.isEmpty_iff_length_eq_zero, len, h]
+    regionOrigins, transferTable, List.isEmpty_iff_length_eq_zero, len, h, rows]
   rfl
-
-def forwardingEq (edge : ValueId × ValueId) : Constraint :=
-  .termEq (valTVar edge.2) (valTVar edge.1)
 
 /-- Keep the two sides separate until the actual SSA bindings are known. -/
 structure SuccessorCheck where
@@ -1298,13 +1299,6 @@ def boundaryBindings (b : CompositeBoundary) : List Constraint :=
   let bindSide (pairs : List (PortSlot × List ValueId)) : List Constraint :=
     pairs.foldl (fun acc (slot, vals) => acc ++ slot.bind id vals) []
   bindSide b.operands ++ bindSide b.results ++ b.pinConstraints
-
-/-- The same positional equations as a branch to a common continuation.
-    A zip alone would silently truncate an ill-sized return. -/
-def returnBindings (results : List ValueId) (rows : List (List ValueId)) : List Constraint :=
-  rows.flatMap fun row =>
-    if results.length = row.length then (results.zip row).map forwardingEq
-    else [.intRel .eq (.const results.length) (.const row.length)]
 
 def CompositeDef.bindingFormula (c : CompositeDef) : Formula :=
   let symDefCs := bindSymbolTableDefs c.boundary.isSymbolTable c.body

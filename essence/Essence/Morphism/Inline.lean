@@ -1,6 +1,7 @@
 import Essence.Morphism.Continuation
 import Essence.Morphism.Properties
 import Essence.Morphism.Legality
+import Essence.Morphism.Schedule
 
 /-! Inlining a graph-defined operation. A definition may carry the concrete SSA
 types of its defining instance. They never restrict its polymorphic schema. -/
@@ -9,6 +10,31 @@ namespace Essence.Inline
 
 abbrev Types := List (ValueId × Term)
 abbrev Registry := List (CompositeDef × Types)
+
+def sequence (args : List ValueId) (ns : List IRNode) : Except Failure (List IRNode) :=
+  match Schedule.linearize args ns with
+  | some out => .ok out
+  | none => .error (.unknown, "no SSA order respects dependencies and effect or speculation restrictions")
+
+theorem sequence_preserves {args ns out} (ok : sequence args ns = .ok out)
+    (scope strict o ρ) :
+    Schedule.Realizes args ns out ∧
+    (Holds strict o ρ (nodesFormula ns scope) ↔ Holds strict o ρ (nodesFormula out scope)) := by
+  unfold sequence at ok
+  split at ok <;> try contradiction
+  cases ok
+  rename_i found
+  have valid := Schedule.linearize_sound found
+  refine ⟨valid, ?_⟩
+  have perm := valid.1
+  clear valid found
+  induction perm with
+  | nil => rfl
+  | cons n p ih => simp only [nodesFormula, Holds.append, ih]
+  | swap x y xs => simp only [nodesFormula, Holds.append]; tauto
+  | trans _ _ a b => exact a.trans b
+
+#print axioms sequence_preserves
 
 private structure Trace where
   types : Types
@@ -99,7 +125,10 @@ private def splice (branch : Option OpSchema) (base : String) (dest : RegionKind
   let instanceDef := { d with boundary := b.pinInputs pins }
   if single then
     let nodes ← liftM (trim instanceDef entry.nodes)
-    return { d.body with blocks := [{ id := tag, nodes := remapNodesHygienic bindings pfx nodes }] }
+    let nodes ← if d.body.kind == .graphRegion && dest == .ssaCFG then
+        liftM (sequence b.entryValues nodes)
+      else pure nodes
+    return { d.body with kind := dest, blocks := [{ id := tag, nodes := remapNodesHygienic bindings pfx nodes }] }
   if dest != .ssaCFG || d.body.kind != .ssaCFG then
     throw (.unknown, s!"CFG inlining requires an SSACFG region for {name}")
   let some br := branch | throw (.unknown, s!"missing branch schema for {name}")

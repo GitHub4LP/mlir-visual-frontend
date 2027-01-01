@@ -140,7 +140,9 @@ theorem Renaming.flat_formula (h : Renaming m p ns ρ η) (flat : ∀ n ∈ ns, 
       have none : n.regionEqualities = [] := by simp [IRNode.regionEqualities, flat.1.regions]
       have none' : (rename m p n).regionEqualities = [] := by
         simp [IRNode.regionEqualities, rename, flat.1.regions, remapRegionsHygienic]
-      simp only [IRNode.bindingFormula, none, none', List.append_nil, satCore_append, props priv, successors priv h.values, edges, calls]
+      have regions : (rename m p n).regions = [] := by simp [rename, flat.1.regions, remapRegionsHygienic]
+      simp only [IRNode.bindingFormula, none, none', regions, flat.1.regions, List.map_nil, attachBody_empty,
+        List.append_nil, satCore_append, props priv, successors priv h.values, edges, calls]
       simp only [rename, List.zip_map_right, List.foldl_map, bindNodeSymUses, flat.1.uses,
         List.flatMap_nil, satCore_foldBindings, Prod.map, id, port priv h.values,
         show satCore ρ [] ↔ satCore η [] by simp [satCore]]

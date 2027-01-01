@@ -318,7 +318,7 @@ def mlir_attr_to_term(attr: ir.Attribute) -> Dict[str, Any]:
 def term_to_mlir_type_str(term: Dict[str, Any]) -> str:
     """Render an Essence `Term` representing a builtin MLIR Type back to MLIR assembly."""
     if term.get("kind") != "ctor":
-        return "index"
+        raise ValueError("expected a concrete MLIR type constructor")
     d, n, ps = term.get("dialect", ""), term.get("name", ""), term.get("params", [])
     if d == "builtin":
         if n == "index":
@@ -1023,9 +1023,19 @@ def composite_to_mlir_generic(
     comp: Dict[str, Any],
     val_types: Dict[str, Dict[str, Any]],
     *,
-    require_types: bool = False,
+    require_types: bool = True,
 ) -> str:
-    """Emit a single-region Essence `CompositeDef` as valid MLIR generic assembly."""
+    """Serialize a concrete candidate, including deliberately invalid oracle inputs."""
+    def pending(reg):
+        return any(n.get("signatureDomains") is not None or any(map(pending, n.get("regions", ())))
+                   for b in reg["blocks"] for n in b["nodes"])
+
+    if pending(comp["body"]):
+        report = EssenceKernel().specialize(comp, val_types)
+        if "error" in report:
+            raise ValueError(report["error"])
+        comp = report["host"]
+
     def vtype(vid: str) -> str:
         if require_types and vid not in val_types:
             raise ValueError(f"missing concrete type for {vid}")
@@ -1054,32 +1064,9 @@ def composite_to_mlir_generic(
 
                 prop_parts = []
                 attr_parts = []
-                # For Callable definitions (e.g. `func.func`) with a non-empty body region,
-                # derive live `function_type` from current entry block args & ReturnLike operands
-                # so module-level signature conversion emits exact updated MLIR function types.
-                live_fn_ty: Optional[str] = None
-                if sc["mechanisms"]["symbol"].get("callable") is not None and node.get("regions"):
-                    cal_ridx = int(sc["mechanisms"]["symbol"]["callable"].get("regionIdx", 0))
-                    if cal_ridx < len(node["regions"]) and node["regions"][cal_ridx].get("blocks"):
-                        cal_blks = node["regions"][cal_ridx]["blocks"]
-                        cal_in = ", ".join(vtype(a) for a in cal_blks[0].get("args", []))
-                        cal_ret_vs: List[str] = []
-                        for cb in cal_blks:
-                            if cb.get("nodes"):
-                                clast = cb["nodes"][-1]
-                                if clast["schema"]["mechanisms"]["placement"].get("returnLike"):
-                                    cal_ret_vs = [v for grp in clast["operandVals"] for v in grp]
-                                    break
-                        cal_out = ", ".join(vtype(v) for v in cal_ret_vs)
-                        live_fn_ty = f"({cal_in}) -> ({cal_out})"
-
-                if node.get("signatureDomains") is not None and live_fn_ty is None:
-                    raise ValueError(f"unresolved callable signature on {node['id']}")
                 prop_types = dict(node.get("propTypes", []))
                 for p in node.get("propTerms", []):
-                    if p["name"] == "function_type" and live_fn_ty is not None:
-                        prop_parts.append(f"function_type = {live_fn_ty}")
-                    elif p.get("term") is not None:
+                    if p.get("term") is not None:
                         aty = (term_to_mlir_type_str(prop_types[p["name"]]) if p["name"] in prop_types
                                else val_types.get(f"__attr_type__:{node['id']}:{p['name']}"))
                         if (
@@ -1130,6 +1117,9 @@ def composite_to_mlir_generic(
 
     if comp["boundary"].get("isSymbolTable"):
         body_lines = emit_region(comp["body"], "  ")
+        owner = comp["boundary"].get("enclosingOp")
+        if owner and comp["boundary"].get("bindsOwner"):
+            return "\n".join([f'"{owner}"() ({{', *body_lines, "}) : () -> ()"]) + "\n"
         return "\n".join(["module {", *body_lines, "}"]) + "\n"
 
     in_tys = ", ".join(vtype(v) for group in comp["boundary"]["operands"] for v in group["vals"])

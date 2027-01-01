@@ -514,7 +514,12 @@ theorem segments (n : IRNode) : checkNodeSegments_L3 (node σ n) = checkNodeSegm
 theorem slots (n : IRNode) : checkNodeRegionSlots_L3 (node σ n) = checkNodeRegionSlots_L3 n := by
   have he (rs : List IRRegion) : substValsRegions σ rs = rs.map (substValsRegion σ) := by
     induction rs <;> simp [substValsRegions, *]
-  simp [checkNodeRegionSlots_L3, node, he, zip_map, substValsRegion, blocks, Function.comp_def]
+  have kind (r : Option IRRegion) :
+      (r.map (substValsRegion σ)).any (·.kind == .ssaCFG) = r.any (·.kind == .ssaCFG) := by
+    cases r <;> simp [substValsRegion]
+  have binding : (node σ n).bodySignature? = n.bodySignature? := rfl
+  simp only [checkNodeRegionSlots_L3, IRNode.validBodyBinding, binding]
+  simp [node, he, zip_map, substValsRegion, blocks, Function.comp_def, List.getElem?_map, kind]
 
 private theorem mid (ns : List IRNode) :
     checkNoMidBlockTerminators_L4 (substValsNodes σ ns) = checkNoMidBlockTerminators_L4 ns := by

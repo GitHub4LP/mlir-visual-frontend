@@ -1,7 +1,11 @@
-import Essence.IR
+module
+
+public import Essence.IR
+import all Essence.IR
 
 /-! Shared invariants for sequences of IR nodes. -/
 
+@[expose] public section
 namespace Essence
 
 /-- Effective recursive purity of an `IRNode` (including `RecursiveMemoryEffects` and

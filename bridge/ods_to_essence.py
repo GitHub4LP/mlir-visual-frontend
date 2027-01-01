@@ -1655,16 +1655,23 @@ class EssenceKernel:
         definitions: List[Any],
         branch: Optional[Dict[str, Any]],
         value_types: Optional[Dict[str, Any]] = None,
+        *,
+        program: Optional[dict] = None,
     ) -> Dict[str, Any]:
-        return self._call(["inline"], {
+        return self._call(["program" if program is not None else "inline"], {
             "host": host,
             "definitions": definitions,
             "branch": branch,
             "valueTypes": None if value_types is None else list(value_types.items()),
+            **(program or {}),
         })
 
     def check_wf(self, composite: Dict[str, Any]) -> bool:
         return bool(self._call(["check-wf"], composite)["wellFormed"])
+
+    def specialize(self, host: dict, value_types: dict) -> dict:
+        """Resolve pending fields with the evidence supplied for this instance."""
+        return self._call(["specialize"], dict(host=host, valueTypes=list(value_types.items())))
 
     def instantiate(self, schema: dict, example: Optional[dict] = None, *,
                     terms: Optional[dict] = None, ranges: Optional[dict] = None,

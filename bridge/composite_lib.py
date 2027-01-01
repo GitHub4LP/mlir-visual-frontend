@@ -216,6 +216,8 @@ class CompositeLibrary:
         self,
         comp: Dict[str, Any],
         val_types: Optional[Dict[str, Dict[str, Any]]] = None,
+        *,
+        program: Optional[dict] = None,
     ) -> Dict[str, Any]:
         """Expand through Lean. Omit types for a symbolic graph, supply them for emission."""
         definitions = [
@@ -223,7 +225,8 @@ class CompositeLibrary:
             for op in self.ops.values() if op.impl is not None
         ]
         branch = self.ops.get("cf.br")
-        return self.kernel.inline(comp, definitions, branch.schema if branch else None, val_types)
+        return self.kernel.inline(comp, definitions, branch.schema if branch else None, val_types,
+                                  program=program)
 
     def inline_to_native(
         self,
@@ -236,14 +239,32 @@ class CompositeLibrary:
             raise CompositeError(report["error"], details=report)
         return report["host"], dict(report["valueTypes"])
 
+    def native_report(self, comp: OpDef | dict, val_types: dict | list | tuple = (), *,
+                      owner="func.func", exit="func.return",
+                      table="builtin.module", sizes=None) -> dict:
+        """Select the exact entry/return convention. Lean builds and checks the program."""
+        if isinstance(comp, OpDef):
+            if comp.impl is None:
+                raise CompositeError("Expected a definition with a body")
+            comp = comp.impl
+        if not isinstance(val_types, dict):
+            args = (v for g in comp["boundary"]["operands"] for v in g["vals"])
+            val_types = dict(zip(args, val_types, strict=True)) if val_types else {}
+        convention = dict(owner=self.get(owner).schema, exit=self.get(exit).schema, sizes=sizes)
+        program = dict(convention=convention, table=self.get(table).schema)
+        return self.inline_report(comp, val_types, program=program)
+
     def emit_native_mlir(
         self,
-        comp: Dict[str, Any],
-        val_types: Dict[str, Dict[str, Any]],
+        comp: OpDef | dict,
+        val_types: dict | list | tuple = (),
+        **options,
     ) -> str:
-        """Inline all nested composite ops and emit verifiable native MLIR generic assembly."""
-        inlined, updated_types = self.inline_to_native(comp, val_types)
-        return composite_to_mlir_generic(inlined, updated_types)
+        """Emit the checked candidate. Consult native_report for pending requirements."""
+        report = self.native_report(comp, val_types, **options)
+        if "error" in report:
+            raise CompositeError(report["error"], details=report)
+        return composite_to_mlir_generic(report["host"], dict(report["valueTypes"]))
 
     def apply_certified_rewrite(
         self,
