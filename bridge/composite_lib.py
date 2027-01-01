@@ -32,6 +32,15 @@ class OpDef:
     impl: Optional[Dict[str, Any]] = None
     derived_report: Optional[Dict[str, Any]] = None
     value_types: Optional[Dict[str, Dict[str, Any]]] = None
+    actions: Optional[List[dict]] = None
+
+    @property
+    def contract(self) -> Optional[dict]:
+        return (self.derived_report or {}).get("contract")
+
+
+def _name(schema):
+    return ".".join(filter(None, (schema["dialect"], schema["name"])))
 
 
 class CompositeError(ValueError):
@@ -70,6 +79,46 @@ class CompositeLibrary:
             raise KeyError(f"Unknown op {full_name!r}")
         return self.ops[full_name]
 
+    def declare_observation(self, name: str, actions=()) -> None:
+        """Assume total observations for a primitive. Supplying new laws replaces the old ones."""
+        op = self.get(name)
+        if op.impl is not None or op.contract is not None:
+            raise CompositeError(f"Observation of {name} must follow from its definition")
+        op.actions = copy.deepcopy(list(actions))
+
+    def _bindings(self, names):
+        """Ship only referenced contracts and the primitive declarations they use."""
+        decls, contracts = {}, []
+        for name in dict.fromkeys(names):
+            op = self.ops.get(name)
+            if op is None:
+                continue
+            if op.contract is not None:
+                contracts.append(op.contract)
+                sources = op.contract["requires"]
+            else:
+                sources = [op.schema]
+            for source in sources:
+                key = _name(source)
+                model = self.ops.get(key)
+                if model is not None and model.actions is not None:
+                    decls[key] = dict(schema=model.schema, actions=model.actions)
+        return dict(declarations=list(decls.values()), contracts=contracts)
+
+    def observe(self, name: str, arguments: list[int], *, replacement: Optional[str] = None,
+                results: Optional[list[int]] = None, depth: int = 2) -> dict:
+        """Compare published definitions using the current primitive laws."""
+        def reference(key):
+            op = self.get(key)
+            if op.contract is None:
+                raise CompositeError(f"No symbolic contract for {key}",
+                                     details=(op.derived_report or {}).get("observationIssue"))
+            return dict(use=[op.schema["dialect"], op.schema["name"]])
+
+        return self.kernel.observe(graph=reference(name), arguments=arguments, depth=depth,
+                                   results=results, replacement=reference(replacement) if replacement else None,
+                                   **self._bindings([name, replacement] if replacement else [name]))
+
     def define_composite(
         self,
         comp: Dict[str, Any],
@@ -79,7 +128,18 @@ class CompositeLibrary:
         rounds: int = 8,
     ) -> OpDef:
         """Derive, validate, and register a composite op via Lean 4 `deriveComposite`."""
-        derived = self.kernel.derive(comp, rounds=rounds)
+        comp = copy.deepcopy(comp)
+        names = []
+        for block in comp["body"].get("blocks", ()):
+            for n in block.get("nodes", ()):
+                if "use" in n:
+                    if "schema" in n:
+                        raise CompositeError("Specify either use or schema")
+                    dialect, name = n.pop("use")
+                    source = self.get(f"{dialect}.{name}" if dialect else name)
+                    n["schema"] = copy.deepcopy(source.schema)
+                names.append(_name(n["schema"]))
+        derived = self.kernel.derive(comp, rounds=rounds, **self._bindings(names))
         if not derived["wellFormed"]:
             raise CompositeError(
                 f"Composite '{comp['dialect']}.{comp['name']}' failed Lean 4 well-formedness",
@@ -98,8 +158,8 @@ class CompositeLibrary:
                     f"Claimed schema for '{comp['dialect']}.{comp['name']}' does not refine derived schema",
                     details=ref["violations"],
                 )
-        full = f"{schema['dialect']}.{schema['name']}" if schema["dialect"] else schema["name"]
-        od = OpDef(schema=schema, impl=copy.deepcopy(comp), derived_report=derived,
+        full = _name(schema)
+        od = OpDef(schema=schema, impl=comp, derived_report=derived,
                    value_types=copy.deepcopy(value_types))
         self.ops[full] = od
         return od

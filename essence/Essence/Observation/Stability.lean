@@ -53,7 +53,7 @@ theorem derive (c : CompositeDef) (k : Nat) {summary}
     (same : PreservesOn r s (c.body.blocks.flatMap IRBlock.nodes))
     (ok : Summary.derive r c k = some summary) :
     Summary.derive s c k = some summary := by
-  simp only [Summary.derive, guard, Option.bind_eq_bind] at ok ⊢
+  simp only [Summary.derive, Summary.elaborate, Summary.attach, guard, Option.bind_eq_bind] at ok ⊢
   split at ok <;> simp_all
   split at ok <;> simp_all
   split at ok

@@ -5,6 +5,7 @@ import Essence.Constraints.Sources
 import Essence.IR
 import Essence.Formation
 import Essence.Unify
+import Essence.Unify.Publication
 import Essence.Query
 import Essence.Morphism
 
@@ -1202,7 +1203,7 @@ private def resultSourcesJson (s : OpSchema) : Json :=
 
 instance : ToJson DerivedComposite where
   toJson d := mkObj
-    [ ("schema", toJson d.schema)
+    [ ("schema", toJson d.publicSchema)
     , ("unsat", toJson d.unsat)
     , ("wellFormed", toJson d.wellFormed)
     , ("wfVerdict", toJson d.wfVerdict)

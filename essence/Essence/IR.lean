@@ -1327,13 +1327,15 @@ def bindValues (r : VarId) (vs : List ValueId) : List Constraint :=
   .rangeLenEq r (.const vs.length) ::
     vs.zipIdx.map fun (v, i) => .rangeAt r (.const i) (valTVar v)
 
-/-- Bind an operand or result group and its optional single-element variable. -/
-def bindPortSlot (pfx : String) (slot : PortSlot) (vals : List ValueId) : List Constraint :=
+/-- One positional binding for both public ports and individual uses. -/
+def PortSlot.bind (slot : PortSlot) (rename : VarId → VarId) (vals : List ValueId) : List Constraint :=
   let singleC :=
     match slot.elemVar?, vals with
-    | some ev, [vid] => [Constraint.termEq (nsVar pfx ev) (valTVar vid)]
-    | _, _           => []
-  bindValues (nsVar pfx slot.rangeVar) vals ++ singleC
+    | some ev, [vid] => [Constraint.termEq (rename ev) (valTVar vid)]
+    | _, _ => []
+  bindValues (rename slot.rangeVar) vals ++ singleC
+
+def bindPortSlot (pfx : String) (slot : PortSlot) := slot.bind (nsVar pfx)
 
 def bindNodeProps (n : IRNode) : List Constraint :=
   (n.propertyBindings.prefixVars n.id).core
@@ -1681,26 +1683,28 @@ def BoundaryOutputReport.calls (r : BoundaryOutputReport) (c : CompositeDef) : L
   [⟨s!"boundary.visibility:{c.dialect.length}:{c.dialect}{c.name}",
     r.pending.map valTVar, affected, results.map (·.1.rangeVar)⟩]
 
+def CompositeBoundary.validPorts (b : CompositeBoundary) :=
+  (b.operands ++ b.results).all fun (p, xs) => p.variadicity.validCount xs.length
+
 def CompositeDef.delegation (c : CompositeDef) : BoundaryDelegation :=
   let d := BoundaryDelegation.resolve c.boundary c.body
-  { d with formula := d.formula.append ⟨[], (checkBoundaryOutputs c).calls c⟩ }
+  { d with
+    formula := d.formula.append ⟨[], (checkBoundaryOutputs c).calls c⟩
+    errors := if c.boundary.validPorts then d.errors
+              else "operand or result group does not fit its declared size" :: d.errors }
 
 theorem CompositeDef.delegation_empty (c : CompositeDef) (hp : c.boundary.properties = [])
     (hr : c.boundary.regions = []) (hs : c.boundary.successors = [])
-    (visible : (checkBoundaryOutputs c).unresolved = false) : c.delegation = {} := by
+    (visible : (checkBoundaryOutputs c).unresolved = false)
+    (sizes : c.boundary.validPorts) : c.delegation = {} := by
   simp [BoundaryOutputReport.unresolved] at visible
-  simp [delegation, BoundaryDelegation.resolve, BoundaryOutputReport.calls, visible, hp, hr, hs,
+  simp [delegation, BoundaryDelegation.resolve, BoundaryOutputReport.calls, visible, sizes, hp, hr, hs,
     Formula.append, Formula.empty]
 
 /-- Bind value ports and concrete input types. -/
 def boundaryBindings (b : CompositeBoundary) : List Constraint :=
   let bindSide (pairs : List (PortSlot × List ValueId)) : List Constraint :=
-    pairs.foldl (fun acc (slot, vals) =>
-      let singleC :=
-        match slot.elemVar?, vals with
-        | some ev, [vid] => [Constraint.termEq ev (valTVar vid)]
-        | _, _           => []
-      acc ++ (bindValues slot.rangeVar vals ++ singleC)) []
+    pairs.foldl (fun acc (slot, vals) => acc ++ slot.bind id vals) []
   let inputs := b.operands.flatMap Prod.snd
   let typed := b.inputTypes.filterMap fun (v, t) =>
     if inputs.contains v then some (Constraint.termSat (valTVar v) (.eqConst t)) else none

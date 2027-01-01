@@ -1,6 +1,6 @@
 import Essence.Observation.Wiring
 import Essence.Constraints.Ports
-import Essence.Unify.Canonical
+import Essence.Unify.Publication
 
 /-! Pair the ordinary derived schema with reusable observations of a dataflow graph. -/
 
@@ -43,7 +43,7 @@ def primitive (schema : OpSchema) (inputs outputs : List Nat)
 def instantiate (s : Summary L) : Resolver L := fun n => do
   guard (n.schema == s.schema && checkNodeSegments_L3 n)
   guard (n.propTerms.isEmpty && n.propTypes.isEmpty && n.regions.isEmpty &&
-    n.successors.isEmpty && n.discardableAttrs.isEmpty)
+    n.successors.isEmpty && n.discardableAttrs.isEmpty && n.signatureDomains?.isNone)
   if h : n.operandVals.map List.length = s.inputs ∧ n.resultVals.map List.length = s.outputs then
     return cast (by rw [List.length_flatten, List.length_flatten, h.1, h.2]) s.observations
   else none
@@ -51,9 +51,8 @@ def instantiate (s : Summary L) : Resolver L := fun n => do
 /-- Interpret a single dataflow block in dependency order. All uses require an
     explicit contract at this site. Guard evaluation, effects and environment
     requirements remain obligations of the ordinary schema. -/
-def derive (resolve : Resolver L) (c : CompositeDef) (rounds : Nat := 8) :
+def attach (resolve : Resolver L) (c : CompositeDef) (d : DerivedComposite) :
     Option (Summary L) := do
-  let d := deriveComposite c rounds
   guard (d.wellFormed && !d.unsat)
   guard (c.boundary.properties.isEmpty && c.boundary.regions.isEmpty &&
     c.boundary.successors.isEmpty && c.boundary.inputTypes.isEmpty)
@@ -64,8 +63,16 @@ def derive (resolve : Resolver L) (c : CompositeDef) (rounds : Nat := 8) :
   let result ← Wiring.bind resolve block.nodes ins.flatten outs.flatten
   -- Canonicalization can redirect a singleton read to an equal variable.
   -- Expose the same scalar/range laws as any declaration at the public boundary.
-  return ⟨d.schema.withPortLaws, ins.map List.length, outs.map List.length,
+  return ⟨d.publicSchema, ins.map List.length, outs.map List.length,
     cast (by rw [List.length_flatten, List.length_flatten]) result⟩
+
+/-- Derive once. A missing observation cannot erase the static contract. -/
+def elaborate (resolve : Resolver L) (c : CompositeDef) (rounds : Nat) :=
+  let d := deriveComposite c rounds
+  (d, attach resolve c d)
+
+def derive (resolve : Resolver L) (c : CompositeDef) (rounds : Nat := 8) :=
+  (elaborate resolve c rounds).2
 
 /-- Reuse transports only position indices. The actual term tuple is unchanged. -/
 theorem instantiate_preserves {s : Summary L} {node : IRNode} {actual}
@@ -81,11 +88,12 @@ theorem instantiate_preserves {s : Summary L} {node : IRNode} {actual}
     observation for each result position in the source graph. -/
 theorem derive_sound {resolve : Resolver L} {c : CompositeDef} {rounds : Nat} {s : Summary L}
     (ok : derive resolve c rounds = some s) :
-    s.schema = (deriveComposite c rounds).schema.withPortLaws ∧
+    s.schema = (deriveComposite c rounds).publicSchema ∧
+    ((diagnoseCompositeWF c).wellFormed ∧ (deriveComposite c rounds).unsat = false) ∧
     ∃ block terms, c.body.blocks = [block] ∧
       Wiring.bind resolve block.nodes (c.boundary.operands.map Prod.snd).flatten
         (c.boundary.results.map Prod.snd).flatten = some terms ∧ HEq s.observations terms := by
-  unfold derive at ok
+  simp only [derive, elaborate, attach] at ok
   simp only [guard, Option.bind_eq_bind] at ok
   split at ok <;> simp at ok
   split at ok <;> simp at ok
@@ -94,8 +102,31 @@ theorem derive_sound {resolve : Resolver L} {c : CompositeDef} {rounds : Nat} {s
     split at ok <;> simp at ok
     obtain ⟨terms, bound, eq⟩ := Option.bind_eq_some_iff.mp ok
     cases Option.some.inj eq
-    exact ⟨rfl, block, terms, hblock, bound, cast_heq _ _⟩
+    refine ⟨rfl, ?_, block, terms, hblock, bound, cast_heq _ _⟩
+    change ((deriveComposite c rounds).wellFormed ∧ _)
+    grind
   · contradiction
+
+/-- The same public entry recovers constraints and formation at any site. -/
+theorem recover {resolve : Resolver L} {c : CompositeDef} {rounds : Nat} {s : Summary L}
+    (ok : derive resolve c rounds = some s) :
+    Formula.ExtEquiv c.extVars (compositeInlinedFormula c) s.schema.formula ∧
+    ∀ e, s.schema.formationAt e = (diagnoseDefinitionWF c true e).verdict := by
+  obtain ⟨decl, ⟨wf, _⟩, _⟩ := derive_sound ok
+  rw [decl]
+  refine ⟨derive_public_formula c rounds wf, fun e => ?_⟩
+  have intrinsic : (diagnoseDefinitionWF c).wellFormed = true := by
+    have admissible : (diagnoseCompositeWF c).verdict ≠ .reject := by
+      intro bad
+      rw [diagnoseCompositeWF_verdict_reject_iff, wf] at bad
+      contradiction
+    unfold diagnoseCompositeWF at admissible
+    rw [derive_formation c rounds] at admissible
+    split at admissible <;> first | assumption | contradiction
+  rw [derive_formation c rounds e, ite_eq_left intrinsic]
+  rfl
+
+#print axioms recover
 
 end Summary
 end Essence.Observation

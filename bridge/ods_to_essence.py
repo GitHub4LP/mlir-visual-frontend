@@ -1597,7 +1597,12 @@ class EssenceKernel:
     def audit_import(self, payload: Any) -> Any:
         return self._call(["audit-import"], payload)
 
-    def derive(self, composite: Dict[str, Any], rounds: int = 8) -> Dict[str, Any]:
+    def derive(self, composite: Dict[str, Any], rounds: int = 8, *,
+               declarations: Optional[Sequence[dict]] = None,
+               contracts: Sequence[dict] = ()) -> Dict[str, Any]:
+        """Request symbolic observations by supplying an explicit binding environment."""
+        if declarations is not None or contracts:
+            composite = dict(composite, observations=dict(declarations=declarations or [], contracts=contracts))
         return self._call(["derive", "--rounds", str(rounds)], composite)
 
     def observe(self, declarations: list, graph: dict, arguments: list[int], *,

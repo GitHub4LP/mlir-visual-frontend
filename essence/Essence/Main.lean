@@ -34,22 +34,6 @@ def runSelftest : IO UInt32 := do
     IO.eprintln s!"{failed}/{checks.length} WALKTHROUGHS FAILED."
     return 1
 
-def runDerive (rounds : Nat := 8) : IO UInt32 := do
-  let raw ← readAllStdin
-  match Json.parse raw with
-  | .error e =>
-      IO.eprintln s!"JSON parse error: {e}"
-      return 1
-  | .ok j =>
-      match (fromJson? j : Except String CompositeDef) with
-      | .error e =>
-          IO.eprintln s!"CompositeDef decode error: {e}"
-          return 1
-      | .ok comp =>
-          let derived := deriveComposite comp rounds
-          IO.println (toJson derived).compress
-          return 0
-
 private def runRequest (name : String) (decode : Json → Except String Json) : IO UInt32 := do
   match Json.parse (← readAllStdin) >>= decode with
   | .error e =>
@@ -334,10 +318,10 @@ def main (args : List String) : IO UInt32 := do
       | .ok j => IO.println j.compress; return 0
       | .error msg => IO.eprintln s!"Observation query: {msg}"; return 1
   | [] | ["selftest"] => runSelftest
-  | ["derive"] => runDerive 8
+  | ["derive"] => runRequest "derive" (Observation.Query.derive 8)
   | ["derive", "--rounds", nStr] =>
       match nStr.toNat? with
-      | some n => runDerive n
+      | some n => runRequest "derive" (Observation.Query.derive n)
       | none =>
           IO.eprintln s!"Invalid --rounds argument: {nStr}"
           return 2

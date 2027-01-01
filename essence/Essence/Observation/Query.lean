@@ -47,8 +47,7 @@ private def graph (lib : Env) (j : Json) : Except String CompositeDef := do
     return block.setObjVal! "nodes" (toJson uses)
   fromJson? (j.setObjVal! "body" (body.setObjVal! "blocks" (toJson bound)))
 
-/-- Rows follow the transformed outputs, columns the original outputs. -/
-def run (j : Json) : Except String Json := do
+private def setup (j : Json) : Except String (Env × Laws signature) := do
   let mut lib : Env := .empty
   let mut laws : Laws signature := .empty
   for decl in ← j.getObjValAs? (List Json) "declarations" do
@@ -62,22 +61,56 @@ def run (j : Json) : Except String Json := do
   if let .ok contracts := j.getObjVal? "contracts" then
     for raw in ← (fromJson? contracts : Except String (List Json)) do
       lib ← Publication.load raw primitives lib
+  return (lib, laws)
+
+private def issue : Issue → Json
+  | .unbound n s => Json.mkObj [("kind", toJson "unbound"), ("node", toJson n), ("name", toJson s)]
+  | .incompatible n s => Json.mkObj [("kind", toJson "incompatible"), ("node", toJson n), ("name", toJson s)]
+  | .unsupported s => Json.mkObj [("kind", toJson "unsupported"), ("name", toJson s)]
+  | .duplicate s => Json.mkObj [("kind", toJson "duplicate"), ("name", toJson s)]
+
+/-- Optional observations decorate the ordinary derivation. Failure to
+    supply a model never turns into a symbolic primitive by default. -/
+def derive (rounds : Nat) (j : Json) : Except String Json := do
+  let .ok data := j.getObjVal? "observations" | return toJson (deriveComposite (← fromJson? j) rounds)
+  let (lib, _) ← setup data
+  let c ← fromJson? (α := CompositeDef) j
+  let (d, result) := Summary.elaborate lib.resolve c rounds
+  let report := toJson d
+  if !d.wellFormed || d.unsat then return report
+  let some s := result | return report.setObjVal! "observationIssue" (issue (lib.diagnose c))
+  let p : Publication := ⟨s, lib.dependencies c⟩
+  return report.setObjVal! "contract" (← p.publish)
+
+private def select (lib : Env) (j : Json) :
+    Except String (Env × Publication × Array (String × WFReport)) := do
+  if let .ok key := j.getObjVal? "use" then
+    if (j.getObjVal? "body").isOk then throw "Specify either use or body"
+    let (d, n) ← (fromJson? key : Except String (String × String))
+    let some (s, deps) := lib.published d n | throw s!"Unknown published definition {d}.{n}"
+    return (lib, ⟨s, deps⟩, #[])
+  let c ← graph lib j
+  let (next, s) ← (lib.define c).mapError reprStr
+  return (next, ⟨s, lib.dependencies c⟩, #[(s.schema.fullName, diagnoseCompositeWF c)])
+
+/-- Rows follow the transformed outputs, columns the original outputs. -/
+def run (j : Json) : Except String Json := do
+  let (initial, laws) ← setup j
+  let mut lib := initial
   let mut checks := #[]
   for raw in ← j.getObjValAs? (List Json) "definitions" do
     let c ← graph lib raw
     let (next, entry) ← (lib.define c).mapError reprStr
     checks := checks.push (entry.schema.fullName, diagnoseCompositeWF c)
     lib := next
-  let source ← graph lib (← j.getObjVal? "graph")
-  let (env, a) ← (lib.define source).mapError reprStr
-  let contract : Publication := ⟨a, lib.dependencies source⟩
-  checks := checks.push (a.schema.fullName, diagnoseCompositeWF source)
+  let (env, contract, srcChecks) ← select lib (← j.getObjVal? "graph")
+  checks := checks ++ srcChecks
+  let a := contract.entry
   let mut b := a
   if let .ok raw := j.getObjVal? "replacement" then
-    let candidate ← graph env raw
-    let (_, entry) ← (env.define candidate).mapError reprStr
-    b := entry
-    checks := checks.push (b.schema.fullName, diagnoseCompositeWF candidate)
+    let (_, candidate, dstChecks) ← select env raw
+    b := candidate.entry
+    checks := checks ++ dstChecks
   let some σ := selection b.inputs.sum a.inputs.sum (← j.getObjValAs? _ "arguments")
     | throw "Invalid input wiring"
   let outputs ← match j.getObjVal? "results" with

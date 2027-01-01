@@ -78,7 +78,7 @@ private theorem values (h : satCore ρ (equalities σ)) (r : VarId) (vs : List V
 private theorem port (h : satCore ρ (equalities σ)) (x) (p : PortSlot) (vs : List ValueId) :
     (bindPortSlot x p (vs.map (redirected σ))).map (satConstraint ρ) =
       (bindPortSlot x p vs).map (satConstraint ρ) := by
-  simp only [bindPortSlot, List.map_append, values h]
+  simp only [bindPortSlot, PortSlot.bind, List.map_append, values h]
   match vs, p.elemVar? with
   | [], _ | _ :: _ :: _, _ | [_], none => simp_all only [List.map_cons, List.map_nil]
   | [_], some _ => simp_all only [List.map_cons, List.map_nil, satConstraint, typed h]
@@ -291,7 +291,7 @@ variable {σ}
 private theorem outputs (h : satCore ρ (equalities σ)) (c : CompositeDef) :
     (boundaryBindings (redirectResults c σ).boundary).map (satConstraint ρ) =
       (boundaryBindings c.boundary).map (satConstraint ρ) := by
-  simp only [boundary, boundaryBindings, List.foldl_map, List.map_append, Prod.map, id]
+  simp only [boundary, boundaryBindings, PortSlot.bind, List.foldl_map, List.map_append, Prod.map, id]
   congr 2
   apply fold ρ _ _ _ _ rfl
   rintro ⟨p, vs⟩

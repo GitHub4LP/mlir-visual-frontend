@@ -10,10 +10,21 @@ variable {L : Language}
 
 /-- Select by declaration identity. The chosen provider checks the use,
     including its schema and segment lengths. -/
-private structure Provider (L : Language) where
-  schema : OpSchema
-  atUse : Resolver L
-  requires : List OpSchema
+private inductive Provider (L : Language) where
+  | primitive (schema : OpSchema) (atUse : Resolver L)
+  | definition (entry : Summary L) (deps : List OpSchema)
+
+private def Provider.schema : Provider L → OpSchema
+  | .primitive s _ => s
+  | .definition s _ => s.schema
+
+private def Provider.atUse : Provider L → Resolver L
+  | .primitive _ f => f
+  | .definition s _ => s.instantiate
+
+private def Provider.requires : Provider L → List OpSchema
+  | .primitive s _ => [s]
+  | .definition _ deps => deps
 
 structure Library (L : Language) where
   private mk ::
@@ -32,6 +43,12 @@ def empty : Library L := ⟨.empty⟩
 
 def lookup (lib : Library L) (dialect name : String) : Option OpSchema :=
   (lib.entries.lookup? dialect name).map (·.schema)
+
+/-- Query exactly the definition used by the resolver, without replaying its body. -/
+def published (lib : Library L) (dialect name : String) :
+    Option (Summary L × List OpSchema) := do
+  let .definition s deps ← lib.entries.lookup? dialect name | none
+  return (s, deps)
 
 def resolve (lib : Library L) : Resolver L := fun n => do
   let provider ← lib.entries.lookup? n.schema.dialect n.schema.name
@@ -57,24 +74,23 @@ theorem binding_congr {a b : Library L} (c : CompositeDef) (k : Nat)
     congr 2
     exact List.map_congr_left fun n hn => congrArg Prod.snd (agree n hn)
 
-private def insert (lib : Library L) (s : OpSchema) (deps : List OpSchema) (apply : Resolver L) :
-    Except Issue (Library L) :=
-  if (lib.entries.lookup? s.dialect s.name).isSome then .error (.duplicate s.fullName)
-  else .ok ⟨lib.entries.registerExtension s.dialect s.name ⟨s, apply, deps⟩⟩
+private def insert (lib : Library L) (p : Provider L) : Except Issue (Library L) :=
+  if (lib.entries.lookup? p.schema.dialect p.schema.name).isSome then .error (.duplicate p.schema.fullName)
+  else .ok ⟨lib.entries.registerExtension p.schema.dialect p.schema.name p⟩
 
 /-- Give the whole family of specializations a model at declaration time.
     Supplying one assumes total observations under the declaration's premises. -/
 def declare (lib : Library L) (s : OpSchema)
     (symbols : ∀ (ins outs : List Nat), Fin outs.sum → L.Functions ins.sum) :
     Except Issue (Library L) :=
-  lib.insert s [s] fun n =>
+  lib.insert <| .primitive s fun n =>
     let ins := n.operandVals.map List.length
     let outs := n.resultVals.map List.length
     (Summary.primitive s ins outs (symbols ins outs)).instantiate n
 
 /-- Report the first use lacking evidence. A failed symbolic derivation does
     not refute the graph's static requirements. -/
-private def diagnose (lib : Library L) (c : CompositeDef) : Issue := Id.run do
+def diagnose (lib : Library L) (c : CompositeDef) : Issue := Id.run do
   for b in c.body.blocks do
     for n in b.nodes do
       if (lib.lookup n.schema.dialect n.schema.name).isNone then
@@ -85,7 +101,7 @@ private def diagnose (lib : Library L) (c : CompositeDef) : Issue := Id.run do
 /-- Bind the public contract alone. External declarations are assumptions.
     A local definition obtains the same contract by derivation. -/
 def provide (lib : Library L) (s : Summary L) (deps : List OpSchema) : Except Issue (Library L) :=
-  lib.insert s.schema deps s.instantiate
+  lib.insert (.definition s deps)
 
 /-- No body is retained by the resolver. -/
 def define (lib : Library L) (c : CompositeDef) (rounds : Nat := 8) :
@@ -94,15 +110,15 @@ def define (lib : Library L) (c : CompositeDef) (rounds : Nat := 8) :
   let next ← lib.provide s (lib.dependencies c)
   return (next, s)
 
-private theorem insert_preserves {lib next : Library L} {s : OpSchema} {deps} {apply : Resolver L}
-    (ok : lib.insert s deps apply = .ok next) : Preserves lib.resolve next.resolve := by
+private theorem insert_preserves {lib next : Library L} {p : Provider L}
+    (ok : lib.insert p = .ok next) : Preserves lib.resolve next.resolve := by
   unfold insert at ok
   split at ok
   · contradiction
   · rename_i fresh
     cases ok
     intro n f found
-    by_cases same : (s.dialect == n.schema.dialect && s.name == n.schema.name) = true
+    by_cases same : (p.schema.dialect == n.schema.dialect && p.schema.name == n.schema.name) = true
     · simp only [Bool.and_eq_true, beq_iff_eq] at same
       have absent := Option.not_isSome_iff_eq_none.mp fresh
       simp [resolve, ← same.1, ← same.2, absent] at found
@@ -120,7 +136,19 @@ theorem binding_provide {lib next : Library L} {s : Summary L} {deps}
   · contradiction
   · cases ok
     by_cases h : (s.schema.dialect == n.schema.dialect && s.schema.name == n.schema.name) = true <;>
-      simp [binding, needs, resolve, InterfaceRegistry.registerExtension, InterfaceRegistry.lookup?, h]
+      simp [binding, needs, resolve, InterfaceRegistry.registerExtension, InterfaceRegistry.lookup?,
+        Provider.schema, Provider.atUse, Provider.requires, h]
+
+theorem published_provide {lib next : Library L} {s : Summary L} {deps}
+    (ok : lib.provide s deps = .ok next) :
+    next.published s.schema.dialect s.schema.name = some (s, deps) := by
+  unfold provide insert at ok
+  split at ok
+  · contradiction
+  · cases ok
+    simp [published, InterfaceRegistry.registerExtension, InterfaceRegistry.lookup?, Provider.schema]
+
+#print axioms published_provide
 
 theorem declare_preserves {lib next : Library L} {s : OpSchema} {symbols}
     (ok : lib.declare s symbols = .ok next) : Preserves lib.resolve next.resolve :=

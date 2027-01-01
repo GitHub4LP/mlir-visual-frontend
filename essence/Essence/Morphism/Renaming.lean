@@ -62,7 +62,7 @@ private theorem port {q r : String} {f : ValueId → ValueId}
     (s : PortSlot) (vs : List ValueId) :
     satCore ρ (bindPortSlot q s (vs.map f)) ↔ satCore η (bindPortSlot r s vs) := by
   have t (v) : ρ.tVal (nsVar q v) = η.tVal (nsVar r v) := congrArg (fun e => e.tVal v) priv
-  simp only [bindPortSlot, satCore_append]
+  simp only [bindPortSlot, PortSlot.bind, satCore_append]
   apply and_congr (range priv vals _ _)
   match vs, s.elemVar? with
   | [], _ | _ :: _ :: _, _ | [_], none => simp [satCore]

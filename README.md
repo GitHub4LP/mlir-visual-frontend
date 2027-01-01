@@ -39,6 +39,8 @@ Keep the optional `supports` vector alongside `effects` when saving a schema. Ea
 
 ## Symbolic observations
 
+In a `CompositeLibrary`, call `declare_observation(name, actions)` for each primitive you model. `define_composite` publishes the ordinary schema together with any derived symbolic contract. Use `library.observe(name, arguments, replacement=...)` to query stored definitions under the current laws. [Registration examples](bridge/test_registration.py) include withdrawing a law and checking dependencies.
+
 Use `EssenceKernel.observe(declarations, graph, arguments, definitions=...)` or `essence_cli observe` to compare outputs after rewiring the inputs. Each declaration supplies a `schema` and an `actions` list. Listing a primitive assumes its observed results are total functions in the fixed environment. An empty list assumes no extra equations.
 
 Pass definitions in dependency order. A node can use `"use": ["dialect", "name"]` in place of its schema. To reuse a result in a fresh process, pass `contracts=[result["contract"]]` and the same primitive schemas, including dependencies of hidden results. The caller supplies the laws again. [Examples](bridge/test_observation.py) cover repeated export and withdrawal of a premise.

@@ -55,7 +55,7 @@ private theorem values {r : VarId} {vs : List ValueId} (h : ρ.rVal r = vs.map (
 theorem Ports.boundary {b : CompositeBoundary} (generic : b.inputTypes = [])
     (fits : ∀ s ∈ b.operands ++ b.results, Fits η s) : satCore η (boundaryBindings b) := by
   rw [List.forall_mem_append] at fits
-  simp only [boundaryBindings, generic, List.filterMap_nil, List.append_nil, satCore_append, satCore_foldBindings]
+  simp only [boundaryBindings, PortSlot.bind, generic, List.filterMap_nil, List.append_nil, satCore_append, satCore_foldBindings]
   refine ⟨⟨by simp [satCore], fun s hs => ⟨values (fits.1 s hs).1, ?_⟩⟩,
     by simp [satCore], fun s hs => ⟨values (fits.2 s hs).1, ?_⟩⟩
   all_goals
@@ -76,7 +76,7 @@ private theorem site {gs : List Group} {vs : List (List ValueId)} (names : ρ.un
     | nil => simp
     | cons xs vs =>
       simp only [List.map_cons, List.cons.injEq, List.forall_mem_cons] at types fits
-      simp only [List.map_cons, List.zip_cons_cons, List.forall_mem_cons, bindPortSlot, satCore_append] at *
+      simp only [List.map_cons, List.zip_cons_cons, List.forall_mem_cons, bindPortSlot, PortSlot.bind, satCore_append] at *
       refine ⟨⟨values ?_, ?_⟩, ih types.2 fits.2⟩
       · exact (congrArg (fun e => e.rVal s.1.rangeVar) names).trans (fits.1.1.trans types.1.symm)
       · split

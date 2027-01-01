@@ -36,7 +36,7 @@ theorem PortSlot.laws_of_binding (p : PortSlot) (pfx : String) (xs : List ValueI
   | single =>
     obtain ⟨x, rfl⟩ := List.length_eq_one_iff.mp (by simpa [h, PortVariadicity.validCount] using size)
     cases v : p.elemVar? <;>
-      simp [laws, h, v, bindPortSlot, bindValues, satCore, satConstraint,
+      simp [laws, h, v, bindPortSlot, PortSlot.bind, bindValues, satCore, satConstraint,
         Constraint.prefixVars, IntExpr.prefixVars, IntExpr.eval] at bind ⊢ <;> grind
   | _ => simp [laws, h, satCore]
 

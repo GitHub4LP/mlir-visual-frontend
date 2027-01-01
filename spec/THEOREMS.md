@@ -48,6 +48,8 @@ The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind t
 
 [`derive_formation`](../essence/Essence/Formation.lean) recovers formation from intrinsic validity and a schema under any site environment. [`derive_providers`](../essence/Essence/Unify/Providers.lean) preserves the ordered calls' providers. [`OpaquePred.witness_iff`](../essence/Essence/Constraints/Realization.lean) quantifies typed arguments without changing existing reads.
 
+[`derive_public_core`](../essence/Essence/Unify/Publication.lean) proves that publishing port laws preserves every core assignment for well-formed definitions. [`Summary.recover`](../essence/Essence/Observation/Summary.lean) recovers the original external formula semantics and site verdict from an observation entry.
+
 ## Proof-Depth Legend
 
 | Tag | Meaning |

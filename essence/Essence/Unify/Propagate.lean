@@ -370,6 +370,13 @@ theorem satCore_append (ρ : Env) (a b : List Constraint) :
   · intro h; exact ⟨fun c hc => h c (Or.inl hc), fun c hc => h c (Or.inr hc)⟩
   · rintro ⟨h1, h2⟩ c (hc | hc); exact h1 c hc; exact h2 c hc
 
+theorem satCore_foldBindings {α : Type} (ρ : Env) (f : α → List Constraint) (xs : List α)
+    (a : List Constraint) : satCore ρ (xs.foldl (fun cs x => cs ++ f x) a) ↔
+      satCore ρ a ∧ ∀ x ∈ xs, satCore ρ (f x) := by
+  induction xs generalizing a with
+  | nil => simp
+  | cons x xs ih => simp only [List.foldl_cons, ih, satCore_append, List.forall_mem_cons, and_assoc]
+
 theorem satCore_unpackCore (ρ : Env) (cs : List Constraint) :
     satCore ρ (unpackCore cs) ↔ satCore ρ cs := by
   rw [unpackCore, RelationEvidence.exposeRows_iff]
