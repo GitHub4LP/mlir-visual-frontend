@@ -219,6 +219,8 @@ class TestInvocation(unittest.TestCase):
         # A different arity in the enclosing table detects accidental capture.
         outer, call = definition(2), invocation()
         call["propTerms"][0]["term"] = term_atom("symRef", path=["box", "f"])
+        self.assertEqual(self.kernel.derive(host([outer, box, call]))["wfVerdict"], "unknown")
+        box["propTerms"] = [dict(name="sym_name", term=term_atom("str", value="box"))]
         for vis in ("public", "private"):
             inner["propTerms"] = definition()["propTerms"] + [
                 dict(name="sym_visibility", term=term_atom("str", value=vis))]

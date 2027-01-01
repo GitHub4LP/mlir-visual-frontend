@@ -5,18 +5,6 @@ import Essence.Composition.ProgramCheck
 
 namespace Essence.Enclose
 
-private def container (s : OpSchema) (kind : RegionKind) : Build Unit := do
-  unless s.operands.isEmpty && s.results.isEmpty && s.successors.isEmpty do
-    throw (.unknown, s!"{s.fullName} needs additional SSA or successor bindings")
-  let [r] := s.regions | throw (.unknown, s!"{s.fullName} needs a single region binding")
-  unless r.variadicity == .single && r.kind == kind do
-    throw (.reject, s!"incompatible region on {s.fullName}")
-
-private def field (s : OpSchema) (role : Option VarId) : Build String := do
-  let [p] := s.properties.filter (some ·.termVar == role)
-    | throw (.unknown, s!"missing or ambiguous field role on {s.fullName}")
-  return p.name
-
 def Convention.declare (p : Convention) (id : NodeId) (c : CompositeDef) : Build IRNode := do
   let s := p.owner
   container s .ssaCFG
@@ -28,7 +16,7 @@ def Convention.declare (p : Convention) (id : NodeId) (c : CompositeDef) : Build
   let ty ← field s cal.fnTypePropVar?
   if name == ty then throw (.reject, "name and signature must be distinct fields")
   let schema := { s with mechanisms.symbol.callable? := some { cal with exactBody := true } }
-  return { id, schema, regions := [c.body], propTerms :=
+  return { id, schema, propTerms :=
     [(name, some (.atom (.str c.name))), (ty, none)] }
 
 /-- Every definition uses ordinary field bindings. Reading that definition
@@ -48,11 +36,6 @@ theorem bound_iff (n c types) : bound n c types ↔
         (c.boundary.resultValues :: c.body.returnRows) := by
   cases h : extractNodeSymbolDef? n <;>
     simp [bound, h, Option.any_eq_true, FunctionSig.fromBoundary_iff]
-
-def tableBody (table : OpSchema) (env : UseEnvironment) (d name : String) (r : IRRegion) : CompositeDef :=
-  { dialect := d, name, body := r
-    boundary := { environment := env, regionKind := .graphRegion, isSymbolTable := true,
-                  enclosingOp? := some table.fullName, bindsOwner := true } }
 
 structure Member where
   localBody : CompositeDef
@@ -74,13 +57,14 @@ theorem rename_injective (m : Member) : Function.Injective m.rename := by
       (by simpa [rename, e] using same)
 
 def wrap (m : Member) (r : IRRegion) :=
-  { m.frame with regions := [m.tag.elim r fun p => remapRegionHygienic [] p r] }
+  attach m.frame m.frame.id (m.tag.elim r fun p => remapRegionHygienic [] p r)
 
 def evidence (m : Member) (types : Inline.Types) := types.map fun (v,t) => (m.rename v, t)
 
 /-- Only SSA observations cross from a definition into its siblings.
     The private boundary slots stay local, even when their names agree. -/
 def requirements (m : Member) :=
+  if m.localBody.boundary.isSymbolTable then Formula.empty else
   m.localBody.bindingFormula.mapVars fun
     | .value v => valTVar (m.rename v)
     | v => nsVar m.frame.id (.occurrence "boundary" v)
@@ -102,6 +86,8 @@ def finish (defs : Inline.Registry) (branch : Option OpSchema) (types : Inline.T
     (m : Member) : Build (IRNode × Inline.Types × Verdict) := do
   let pins := m.pins ++ (m.read types).filter (fun kv => (m.pins.lookup kv.1).isNone)
   let r ← Inline.run m.localBody defs branch (some pins)
+  if m.localBody.boundary.isSymbolTable then
+    return (m.wrap r.host.body, m.evidence r.valueTypes, r.pathVerdict)
   let some sig := FunctionSig.fromBoundary? (r.valueTypes.lookup ·) r.host.boundary r.host.body
     | throw (.reject, s!"{r.host.name} has no common signature at the entry and returns")
   let fn := setNodeProp (m.wrap r.host.body) m.frame.signatureKey (encodeFunctionSig sig)
@@ -113,25 +99,36 @@ def finish (defs : Inline.Registry) (branch : Option OpSchema) (types : Inline.T
 
 end Member
 
+structure Destination where
+  table : OpSchema
+  name : Option String
+  reuse : Bool
+
 private def prepare (sources : Inline.Registry) (defs : Inline.Registry) (branch : Option OpSchema)
-    (p : Convention) (table : OpSchema) (site : UseEnvironment) :
+    (p : Option Convention) (dest : Destination) (site : UseEnvironment) :
     Build (CompositeDef × Inline.Types × Verdict) := do
-  container table .graphRegion
-  unless table.mechanisms.symbol.isSymbolTable && table.mechanisms.placement.noTerminator do
-    throw (.reject, s!"{table.fullName} cannot host an unterminated symbol table")
+  let table := dest.table
   if let [(g, types)] := sources then
-    if g.boundary.isSymbolTable then
-      if g.boundary.enclosingOp? != some table.fullName || !g.boundary.bindsOwner then
-        throw (.unknown, "the selected table must own the module body")
+    if g.boundary.isSymbolTable && dest.reuse then
+      let n ← retainedTable table g
+      unless n.schema.fullName == table.fullName && dest.name.isNone do
+        throw (.reject, "cannot replace the retained table during replay")
       let r ← Inline.run g defs branch (some types)
       return (r.host, r.valueTypes, r.pathVerdict)
+  let outer ← tableFrame table dest.name
   let env := { site with scope := {}, closed := true }
+  let inner := env.enter outer.childScope
   let members ← sources.zipIdx.mapM fun ((g, types), i) => do
-    let body ← p.place (env.enter { owners := [table.fullName] }) g
-    let frame ← p.declare (freshPrefix g "owner" ++ "_function" ++ toString i) body
+    let id := freshPrefix g "owner" ++ "_member" ++ toString i
     let tag := if sources.length == 1 then none else some ("m" ++ toString i)
+    if g.boundary.isSymbolTable then
+      let frame ← retainedTable table g
+      return Member.mk { g with boundary.environment := inner } { frame with id } tag types
+    let some p := p | throw (.unknown, "missing callable or return declaration")
+    let body ← p.place inner g
+    let frame ← p.declare id body
     return Member.mk body frame tag types
-  let assemble := fun ns => tableBody table env table.dialect table.name
+  let assemble := fun ns => tableBody outer env
     ⟨"members", .graphRegion, [⟨"members", [], ns⟩]⟩
   let sketch := assemble (members.map fun m => m.wrap m.localBody.body)
   let wf := diagnoseCompositeWF sketch
@@ -148,12 +145,12 @@ private def prepare (sources : Inline.Registry) (defs : Inline.Registry) (branch
   return (assemble (bodies.map Prod.fst), bodies.flatMap (·.2.1), Verdict.all (bodies.map (·.2.2)))
 
 def run (sources defs : Inline.Registry) (branch : Option OpSchema)
-    (p : Convention) (table : OpSchema) (site : UseEnvironment) : Build Report := do
-  let (host, types, path) ← prepare sources defs branch p table site
-  check table host types path
+    (p : Option Convention) (dest : Destination) (site : UseEnvironment) : Build Report := do
+  let (host, types, path) ← prepare sources defs branch p dest site
+  check dest.table host types path
 
-theorem run_checked {sources defs branch p table site r}
-    (ok : run sources defs branch p table site = .ok r) : r.Checked table := by
+theorem run_checked {sources defs branch p dest site r}
+    (ok : run sources defs branch p dest site = .ok r) : r.Checked dest.table := by
   simp only [run, bind, Except.bind] at ok
   split at ok <;> try contradiction
   exact check_sound ok

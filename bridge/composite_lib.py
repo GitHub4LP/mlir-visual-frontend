@@ -252,19 +252,27 @@ class CompositeLibrary:
         args = (v for g in comp["boundary"]["operands"] for v in g["vals"])
         return comp, list(zip(args, val_types, strict=True)) if val_types else []
 
-    def module_report(self, members, *, owner="func.func", exit="func.return", table="builtin.module",
-                      branch="cf.br", sizes=None, environment=None) -> dict:
-        """Solve the supplied (definition, types) pairs together in one destination scope."""
+    def _program(self, members, *, reuse, owner="func.func", exit="func.return", table="builtin.module",
+                 branch="cf.br", sizes=None, environment=None, name=None) -> dict:
         sources = [self._source(g, types) for g, types in members]
-        convention = dict(owner=self.get(owner).schema, exit=self.get(exit).schema, sizes=sizes)
-        return self.kernel.program(sources, *self._registry(branch), convention,
-                                   self.get(table).schema, environment or {})
+        convention = None
+        if owner in self.ops and exit in self.ops:
+            convention = dict(owner=self.get(owner).schema, exit=self.get(exit).schema, sizes=sizes)
+        destination = dict(table=self.get(table).schema, name=name, reuse=reuse)
+        return self.kernel.program(sources, *self._registry(branch), convention, destination, environment or {})
+
+    def module_report(self, members, **options) -> dict:
+        """Solve (definition, types) pairs together. Each retained table keeps its own scope."""
+        return self._program(members, reuse=False, **options)
 
     def native_report(self, comp: OpDef | dict, val_types: dict | list | tuple = (), **options) -> dict:
         """Select the exact entry/return convention. Lean builds and checks the program."""
         body = comp.impl if isinstance(comp, OpDef) else comp
-        options.setdefault("environment", (body or {}).get("boundary", {}).get("environment"))
-        return self.module_report([(comp, val_types)], **options)
+        boundary = (body or {}).get("boundary", {})
+        options.setdefault("environment", boundary.get("environment"))
+        if boundary.get("isSymbolTable") and boundary.get("enclosingOp"):
+            options.setdefault("table", boundary["enclosingOp"])
+        return self._program([(comp, val_types)], reuse=True, **options)
 
     @staticmethod
     def _emit(report):

@@ -11,7 +11,7 @@ open Lean (Json toJson FromJson ToJson)
 
 deriving instance FromJson for Wiring.Reference, Wiring.Request
 deriving instance ToJson for Wiring.Endpoint
-deriving instance FromJson for Enclose.Convention
+deriving instance FromJson for Enclose.Convention, Enclose.Destination
 
 def specializeJson (j : Json) : Except String Json := do
   let host ← j.getObjValAs? CompositeDef "host"
@@ -25,9 +25,9 @@ def programJson (j : Json) : Except String Json := do
   let defs ← j.getObjValAs? Inline.Registry "definitions"
   let branch ← j.getObjValAs? (Option OpSchema) "branch"
   let env ← j.getObjValAs? UseEnvironment "environment"
-  let p ← j.getObjValAs? Enclose.Convention "convention"
-  let table ← j.getObjValAs? OpSchema "table"
-  match Enclose.run sources defs branch p table env with
+  let p ← j.getObjValAs? (Option Enclose.Convention) "convention"
+  let dest ← j.getObjValAs? Enclose.Destination "destination"
+  match Enclose.run sources defs branch p dest env with
   | .error (v, msg) => return Json.mkObj [("verdict", toJson v), ("error", toJson msg)]
   | .ok r =>
     return Json.mkObj [("host", toJson r.host), ("valueTypes", toJson r.types),

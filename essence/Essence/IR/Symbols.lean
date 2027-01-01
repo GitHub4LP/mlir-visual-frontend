@@ -30,6 +30,11 @@ def OpSchema.propertyKey (s : OpSchema) (v : Option VarId) (fallback : String) :
 def IRNode.signatureKey (n : IRNode) :=
   n.schema.propertyKey (n.schema.mechanisms.symbol.callable?.bind (·.fnTypePropVar?)) "function_type"
 
+def IRNode.fieldPayload (n : IRNode) (key : String) : Option Term :=
+  match n.schema.properties.find? (·.name == key) with
+  | some p => p.payload n.propTerms
+  | none => (n.propTerms.lookup key).join
+
 def IRNode.signatureField? (n : IRNode) : Option PropertySlot := do
   let v ← n.schema.mechanisms.symbol.callable?.bind (·.fnTypePropVar?)
   let [p] := n.schema.properties.filter (·.termVar == v) | none
@@ -44,21 +49,14 @@ def IRNode.symbolVisibility (n : IRNode) (fallback : Visibility) : Visibility :=
   | some (.atom (.str "public")) => .pub
   | _ => fallback
 
-def extractNodeSymbolDef? (n : IRNode) : Option SymbolEntry :=
+def extractNodeSymbolDef? (n : IRNode) : Option SymbolEntry := do
   let m := n.schema.mechanisms.symbol
-  match m.symbolDef? with
-  | none => none
-  | some vis =>
-      let key := n.schema.propertyKey m.symbolNameVar "sym_name"
-      let name := match (n.propTerms.lookup key).join with
-        | some (.atom (.str s)) => s
-        | _ => n.id
-      let field := n.signatureField?
-      let signature := (field.bind (·.payload n.propTerms)).orElse fun _ =>
-        (n.propTerms.lookup n.signatureKey).join
-      some { owner := n.id, name, vis := n.symbolVisibility vis, opName := n.schema.fullName,
-             fnSig? := signature, field? := field.map (nsVar n.id ·.termVar)
-             signatureDomains? := n.signatureDomains? }
+  let vis ← m.symbolDef?
+  let key := n.schema.propertyKey m.symbolNameVar "sym_name"
+  let .atom (.str name) ← n.fieldPayload key | none
+  return { owner := n.id, name, vis := n.symbolVisibility vis, opName := n.schema.fullName,
+           fnSig? := n.fieldPayload n.signatureKey, field? := n.signatureField?.map (nsVar n.id ·.termVar)
+           signatureDomains? := n.signatureDomains? }
 
 def collectSymbolTableEntries (r : IRRegion) : List SymbolEntry :=
   r.blocks.foldl (fun acc b =>
@@ -229,10 +227,7 @@ def FieldSource.capture (n : IRNode) (key : String) : FieldSource → FieldSourc
 def IRNode.readField? (n : IRNode) (key : String) : FieldSource → Option Term
   | .unavailable => none
   | .term v => readTerm? (n.schema.formula.core ++ n.propertyBindings.core) v
-  | .localKey =>
-    match n.schema.properties.find? (·.name == key) with
-    | some p => p.payload n.propTerms
-    | none => (n.propTerms.lookup key).join
+  | .localKey => n.fieldPayload key
 
 theorem IRNode.readField_sound {n : IRNode} {key v t ρ}
     (schema : satCore ρ n.schema.formula.core) (actual : satCore ρ n.propertyBindings.core)

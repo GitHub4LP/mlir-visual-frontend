@@ -1,4 +1,5 @@
 import Essence.Composition.Link
+import Essence.Composition.Owner
 import Essence.Unify.Feasibility
 import Essence.Morphism.SignatureInstance
 
@@ -25,7 +26,7 @@ def Report.verdict (r : Report) :=
     (if r.host.symbolRequirements.isEmpty then .accept else .unknown)))
 
 def enclose (table : OpSchema) (host : CompositeDef) : CompositeDef :=
-  let root : IRNode := { id := freshPrefix host "owner" ++ "_table", schema := table, regions := [host.body] }
+  let root := attach (retained table host) (freshPrefix host "owner" ++ "_table") host.body
   { host with
     boundary := { regionKind := .graphRegion, environment := host.boundary.environment }
     body := ⟨"program", .graphRegion, [⟨"root", [], [root]⟩]⟩ }

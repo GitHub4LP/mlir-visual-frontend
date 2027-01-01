@@ -1663,9 +1663,9 @@ class EssenceKernel:
             "valueTypes": None if value_types is None else list(value_types.items()),
         })
 
-    def program(self, sources, definitions, branch, convention, table, environment):
+    def program(self, sources, definitions, branch, convention, destination, environment):
         return self._call(["program"], dict(sources=sources, definitions=definitions,
-            branch=branch, convention=convention, table=table, environment=environment))
+            branch=branch, convention=convention, destination=destination, environment=environment))
 
     def check_wf(self, composite: Dict[str, Any]) -> bool:
         return bool(self._call(["check-wf"], composite)["wellFormed"])

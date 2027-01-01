@@ -121,7 +121,8 @@ class BindingTest(unittest.TestCase):
         self.assertEqual(hook["intDeps"], [use["expectedSig"]["expr"]])
         for value in (9, 10):
             target = dict(dialect="decl", name="Def", mechanisms=dict(symbol=dict(symbolDef="pub")))
-            item = dict(id="f", schema=target, propTerms=[
+            item = dict(id="provider", schema=target, propTerms=[
+                dict(name="sym_name", term=term_atom("str", value="f")),
                 dict(name="function_type", term=term_atom("int", value=value))])
             site = graph("resolve", [item, node("q", s, "a", "b")], ["a"], ["b"])
             site["boundary"]["isSymbolTable"] = True

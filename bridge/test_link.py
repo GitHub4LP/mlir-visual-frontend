@@ -97,3 +97,52 @@ class TestLink(unittest.TestCase):
                 m = ir.Module.parse(text)
                 self.assertTrue(m.operation.verify())
                 self.assertEqual([str(op.type) for op in m.body.operations], ["(i32, i32, i32) -> i32"] * 2)
+
+    def test_nested_tables_keep_private_names_and_lookups(self):
+        def scope(width, name):
+            pairs = [(self.twice, [term_int(width)]), (self.step, [])]
+            return self.lib.module_report(pairs, name=name)["host"]
+
+        for x, y in ((None, None), ("left", "right")):
+            children = [(scope(8, x), []), (scope(16, y), [])]
+            outer = [(self.step, [term_int(32)]), (self.twice, [])]
+            r = self.lib.module_report(children + outer, name="root")
+            self.assertEqual(r["scopedUses"], [])
+            with ir.Context():
+                module = ir.Module.parse(self.lib.emit_native_mlir(r["host"]))
+                self.assertTrue(module.operation.verify())
+                a, b, step, _ = module.body.operations
+                self.assertEqual(str(step.type), "(i32) -> i32")
+                for inner, width in ((a, 8), (b, 16)):
+                    self.assertEqual("sym_name" in inner.attributes, x is not None)
+                    for fn in inner.regions[0].blocks[0].operations:
+                        self.assertEqual(str(fn.type), f"(i{width}) -> i{width}")
+        self.assertEqual(self.lib.module_report([children[0]] * 2)["verdict"], "reject")
+        rule = dict(split(), mode="full", legalDialects=["func", "arith", "builtin"])
+        result = self.lib.kernel.dialect_convert(r["host"], rule, [],
+                                                self.schemas["builtin.unrealized_conversion_cast"])
+        self.assertEqual(result["coConversion"]["callSiteVerdict"], "accept")
+        with ir.Context():
+            text = composite_to_mlir_generic(result["host"], dict(r["valueTypes"] + result["generatedTypes"]))
+            module = ir.Module.parse(text)
+            self.assertTrue(module.operation.verify())
+            self.assertEqual(str(module.operation.attributes["sym_name"]), '"root"')
+            inner = [op.regions[0].blocks[0].operations[0] for op in list(module.body.operations)[:2]]
+            self.assertEqual([str(f.type) for f in inner], ["(i16, i32) -> (i16, i32)", "(i16) -> i16"])
+        # The same name in the enclosing table cannot supply a missing local definition.
+        children[0][0]["body"]["blocks"][0]["nodes"].pop()
+        failed = self.lib.module_report(children + outer)
+        self.assertEqual(failed["verdict"], "reject")
+        self.assertIn("missing invocation target", failed["error"])
+
+    def test_retain_imported_owner_fields(self):
+        text = 'module @kept attributes {trial.mode = "checked"} {func.func private @ext(i8)}'
+        host, types = parse_mlir_module(text, self.schemas)
+        nested = self.lib.module_report([(host, types)], name="shell")
+        with ir.Context():
+            module = ir.Module.parse(self.lib.emit_native_mlir(nested["host"]))
+            self.assertTrue(module.operation.verify())
+            inner, = module.body.operations
+            self.assertEqual(str(module.operation.attributes["sym_name"]), '"shell"')
+            self.assertEqual(str(inner.attributes["sym_name"]), '"kept"')
+            self.assertEqual(str(inner.attributes["trial.mode"]), '"checked"')

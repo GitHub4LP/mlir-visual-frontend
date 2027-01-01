@@ -548,6 +548,8 @@ structure CompositeBoundary where
   enclosingOp?  : Option OpName                    := none
   /-- A retained owner binds the body. A placement supplied by a client stays free. -/
   bindsOwner    : Bool                             := false
+  /-- The operation with its body removed. Its fields survive reattachment. -/
+  owner?        : Option IRNode                    := none
   deriving Repr
 
 structure CompositeDef where

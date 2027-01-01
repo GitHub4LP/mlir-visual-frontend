@@ -1145,8 +1145,9 @@ class TestBoundary(unittest.TestCase):
             use = dict(id=f"use{i}", schema=sc, operandVals=[], resultVals=[])
             for width in (8, 16):
                 target = dict(dialect="decl", name="Def", mechanisms=dict(symbol=dict(symbolDef="pub")))
-                item = dict(id="item", schema=target, operandVals=[], resultVals=[],
-                            propTerms=[dict(name="function_type", term=term_int(width))])
+                item = dict(id="provider", schema=target, operandVals=[], resultVals=[],
+                            propTerms=[dict(name="sym_name", term=term_atom("str", value="item")),
+                                       dict(name="function_type", term=term_int(width))])
                 host = graph("host", [item, use], [], [])
                 host["boundary"]["isSymbolTable"] = True
                 self.assertEqual(self.kernel.derive(host)["unsat"], width != 8, (i, width))

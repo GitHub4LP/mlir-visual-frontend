@@ -576,11 +576,20 @@ class _IRLowerer:
             })
         return {"id": rid, "kind": kind, "blocks": out_blocks}
 
-    def lower_op(self, op_view: Any, block_ids: Dict[ir.Block, str]) -> Dict[str, Any]:
+    def lower_owner(self, op: ir.Operation):
+        self.partitions = read_partitions(op.regions[0], self.schemas, EssenceKernel(), _downcast_ir,
+                                          owner=op)
+        frame = self.lower_op(op, {}, owner=True)
+        body, = frame["regions"]
+        frame["regions"] = []
+        return frame, body
+
+    def lower_op(self, op_view: Any, block_ids: Dict[ir.Block, str], *, owner=False) -> Dict[str, Any]:
         op = op_view.operation
         op_name = op.name
-        nid = f"n{self.node_counter}"
-        self.node_counter += 1
+        nid = "boundary" if owner else f"n{self.node_counter}"
+        if not owner:
+            self.node_counter += 1
 
         schema = self.schemas.get(op_name)
         flat_opnds = [self.val_id(v) for v in op.operands]
@@ -824,9 +833,14 @@ def mlir_module_to_composite(
     name: str = "module_comp",
 ) -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]]]:
     """Translate an entire `builtin.module` into an Essence `SymbolTable` `CompositeDef`."""
-    op = module_op.operation
+    comp, lowerer = _module_body(module_op.operation, schemas, name)
+    return comp, lowerer.val_types
+
+
+def _module_body(op, schemas, name):
     lowerer = _IRLowerer(schemas)
-    body_reg = lowerer.lower_region(op.regions[0], kind="graphRegion")
+    frame, body_reg = lowerer.lower_owner(op)
+    body_reg["kind"] = "graphRegion"
     comp = {
         "dialect": "user",
         "name": name,
@@ -834,12 +848,13 @@ def mlir_module_to_composite(
             "operands": [],
             "results": [],
             "isSymbolTable": True,
+            "owner": frame,
             **_owning_context(op),
             "regionKind": "graphRegion",
         },
         "body": body_reg,
     }
-    return comp, lowerer.val_types
+    return comp, lowerer
 
 
 def _is_callable_func_op(op: Any, schemas: Dict[str, Dict[str, Any]]) -> bool:
@@ -903,21 +918,7 @@ def parse_mlir_with_status(
         ctx.allow_unregistered_dialects = True
         mod = ir.Module.parse(mlir_src)
         if is_module:
-            op = mod.operation
-            lowerer = _IRLowerer(schemas)
-            body_reg = lowerer.lower_region(op.regions[0], kind="graphRegion")
-            comp = {
-                "dialect": "user",
-                "name": name,
-                "boundary": {
-                    "operands": [],
-                    "results": [],
-                    "isSymbolTable": True,
-                    **_owning_context(op),
-                    "regionKind": "graphRegion",
-                },
-                "body": body_reg,
-            }
+            comp, lowerer = _module_body(mod.operation, schemas, name)
             return comp, lowerer.val_types, lowerer.import_status()
         for op in mod.body.operations:
             if _is_callable_func_op(op, schemas):
@@ -1114,6 +1115,10 @@ def composite_to_mlir_generic(
                 else:
                     lines.append(f'{indent}{lhs}"{full_op}"({opnd_str}){succ_str}{prop_str}{disc_str} : ({in_tys}) -> ({out_tys})')
         return lines
+
+    if frame := comp["boundary"].get("owner"):
+        root = dict(frame, regions=[comp["body"]])
+        return "\n".join(emit_region(dict(blocks=[dict(args=[], nodes=[root])]), "")) + "\n"
 
     if comp["boundary"].get("isSymbolTable"):
         body_lines = emit_region(comp["body"], "  ")

@@ -93,7 +93,7 @@ Free operand positions become inputs in declaration order. Pass `inputs` as a pa
 
 [`native_report`](bridge/test_program.py) takes input types in port order or a partial SSA type map. Lean builds a module using the selected `table`, `owner` and `exit` declarations. Keep `pathVerdict`, `wfReport`, `constraintVerdict` and `pending` with the candidate. An unresolved verifier can remain even when the emitted text verifies natively.
 
-Use [`calls`](bridge/test_link.py) for a retained symbol reference. This selects a direct call forwarding all positions with exact type agreement. `module_report` solves the definitions together under one environment. Pass `[]` to leave a member's types open. The resulting `host` is an ordinary module suitable for reuse and conversion.
+Use [`calls`](bridge/test_link.py) for a retained symbol reference. This selects a direct call forwarding all positions with exact type agreement. `module_report` solves the definitions together under one environment. Pass `[]` to leave a member's types open. Use `name=` for a named table. Pass its `host` as a member to nest it or to `emit_native_mlir` to emit it directly.
 
 `EssenceSession.define_op` registers a polymorphic schema and its graph. Lean binds every return by position, unions possible aliases and requires a common source for exact forwarding. Inlining joins CFG exits through a continuation. The [multi-block proof](spec/MODEL_AUDIT.md) separates the inserted branches’ constraints from the retained graph. It checks the actual host in both directions before returning it.
 

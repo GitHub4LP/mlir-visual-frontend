@@ -23,9 +23,11 @@ def _requests(op, schema, decode):
                    total=len(values), explicit=explicit, sizes=sizes)
 
 
-def read_partitions(region, schemas, kernel, decode):
+def read_partitions(region, schemas, kernel, decode, *, owner=None):
     requests = {op: list(_requests(op, schemas[op.name], decode))
                 for op in _nodes(region) if op.name in schemas}
+    if owner is not None and owner.name in schemas:
+        requests[owner] = list(_requests(owner, schemas[owner.name], decode))
     if not requests:
         return {}
     batch = [req for pair in requests.values() for req in pair]

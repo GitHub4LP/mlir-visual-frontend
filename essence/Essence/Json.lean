@@ -1107,7 +1107,8 @@ instance : ToJson CompositeBoundary where
         | none => Json.null
         | some (vis, nm) => mkObj [("visibility", toJson vis), ("name", toJson nm)])
     , ("regionKind", toJson b.regionKind)
-    , ("enclosingOp", optJson b.enclosingOp?), ("bindsOwner", toJson b.bindsOwner) ]
+    , ("enclosingOp", optJson b.enclosingOp?), ("bindsOwner", toJson b.bindsOwner)
+    , ("owner", optJson b.owner?) ]
 
 instance : FromJson CompositeBoundary where
   fromJson? j := do
@@ -1160,7 +1161,8 @@ instance : FromJson CompositeBoundary where
         symbolDef?    := symbolDef?
         regionKind    := ← getOpt j "regionKind" RegionKind.ssaCFG
         enclosingOp?  := ← getOptOption j "enclosingOp"
-        bindsOwner    := ← getOpt j "bindsOwner" false }
+        bindsOwner    := ← getOpt j "bindsOwner" false
+        owner?        := ← getOptOption j "owner" }
 
 instance : ToJson CompositeDef where
   toJson c := mkObj
