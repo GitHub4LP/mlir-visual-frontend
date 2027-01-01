@@ -1298,14 +1298,20 @@ instance : ToJson RefinementReport where
     , ("verdict", toJson r.verdict)
     , ("violations", toJson r.violations) ]
 
+def connectionJson (c : ConnectabilityReport) (single : Bool) :=
+  let support := (c.mergedDomains.flatMap fun d => d.tVars ++ d.iVars).eraseDups
+  let rename := TermConstraint.mapVars (VarId.exportName support)
+  let domains := if single then ("mergedDomain", toJson (rename c.mergedDomain))
+    else ("mergedDomains", toJson (c.mergedDomains.map rename))
+  let witness := if single then wireJson else boundaryWitnessJson
+  mkObj [("connectable", toJson c.connectable), ("verdict", toJson c.verdict),
+    ("constraintVerdict", toJson c.constraintVerdict), ("issue", optJson c.issue?), domains,
+    ("witness", optJson (c.witness?.map witness)),
+    ("hasOpaques", toJson c.hasOpaques), ("pendingUses", toJson c.pendingUses),
+    ("pendingChecks", toJson c.pendingChecks), ("environmentChecks", checksJson c.environmentChecks)]
+
 instance : ToJson ConnectabilityReport where
-  toJson c := mkObj
-    [ ("connectable", toJson c.connectable)
-    , ("verdict", toJson c.verdict)
-    , ("mergedDomain", toJson c.mergedDomain)
-    , ("witness", optJson (c.witness?.map wireJson))
-    , ("hasOpaques", toJson c.hasOpaques)
-    , ("environmentChecks", checksJson c.environmentChecks) ]
+  toJson c := connectionJson c true
 
 instance : ToJson GraphRewriteReport where
   toJson r := mkObj

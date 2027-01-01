@@ -121,8 +121,8 @@ The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind t
 | 25c | `checkSchemaRefinement_dependencies` | Core Metatheorem | Refinement introduces no new interface or layout requirement. |
 | 26 | `checkSchemaRefinement_iso_sound` | Core Metatheorem | Schema refinement `s₂ ⊑ s₁` preserves or strengthens `IsolatedFromAbove`. |
 | 27 | `checkSchemaRefinement_crossPortEq_sound` | Core Metatheorem | Every cross-port equality required by refined schema `s₂` holds in every model of `s₁`. |
-| 28 | `checkPortConnectable_unsat_sound` | Core Metatheorem | If the shared site permits the requirements, rejecting two single ports rules out a joint type witness. |
-| 29 | `checkPortConnectable_single_to_range_unsat_sound` | Core Metatheorem | With the site consistent, rejecting a single-to-range link rules out a joint type witness at the chosen position. |
+| 28 | `Wiring.models_iff` / `Wiring.models_append` | Core Metatheorem | The formula has exactly the joint solutions of the occurrences and links. Concatenating links retains one assignment per occurrence. |
+| 29 | `Connection.prepared` / `Connection.rejected` | Core Metatheorem | Preparation resolves each endpoint in order and requires one source per operand position. At an admissible site, rejection of a prepared question excludes every joint solution. |
 | 30 | `Formula.verdict_accept_iff` / `Formula.verdict_reject_iff` / `Formula.verdict_append` / `Formula.refines3_of_core_and_opaques` | Core Metatheorem | Exact three-valued `Formula.verdict` characterization and compositional `Verdict.Refines3` refinement from core entailment + opaque containment. |
 | 30a | `Formula.transfer_iff_calls` / `BoundaryContract.entails_iff_calls` | Core Metatheorem | Universal oracle transfer is equivalent to core implication and inclusion of actual requests under the same witness. |
 | 30b | `rangeTuples_sound` / `BoundaryContract.assumptions_iff` / `sameCall_sound` / `compare_open` | Core Metatheorem | Joint assumptions preserve assignments. Reconstructed ranges and proved equal arguments preserve calls. Adding unmatched requests as premises suffices for the proposed transfer. |
@@ -135,11 +135,11 @@ The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind t
 | 31f | `PortSlot.laws_iff` / `laws_of_binding` / `OpSchema.withPortLaws_iff` / `withPortLaws_idem` | Core Metatheorem | Declaration elaboration enforces singleton size and agreement of scalar and range views. Legal wiring entails these equations. Repeating elaboration preserves the schema. |
 | 31f.1 | `PortLayout.split_iff` / `OpSchema.withWidths_iff` / `lengthFacts_sound` | Core Metatheorem | Certified groups preserve order and multiplicity. Width clauses express legal partitions with private integer witnesses. An indexed read implies a strict lower bound on length. |
 | 31g | `SlotGroup.decode` / `checkSchemaRefinement_signature` / `SignatureRefines.trans` | Core Metatheorem | One witness preserves the ordered slot observations and retained signatures through successive refinements. |
-| 32 | `checkPortConnectable_verdict_reject_iff` / `checkPortConnectable_verdict_accept_no_opaques` | Core Metatheorem | Rejection rules out compatibility. Acceptance leaves no opaque predicates. |
-| 32a | `canonicalize_modelVerdict_accept` / `checkPortConnectable_accept_model` | Core Metatheorem | An accepted model check supplies a model of the original formula for every oracle. This includes both schemas and their wire for a connection. |
+| 32 | `checkPortConnectable_verdict_reject_iff` / `checkWiring_accept_no_opaques` | Core Metatheorem | Rejection rules out compatibility. Acceptance leaves no opaque predicates. |
+| 32a | `canonicalize_modelVerdict_accept` / `checkWiring_accept` | Core Metatheorem | An accepted model check supplies a model of the original formula for every oracle. All wire types are witnessed together. |
 | 32b | `incompatibleResidues_sound` | Core Metatheorem | Inconsistent integer residues rule out a model of the equality. |
 | 32b.1 | `Formula.extEquiv_iff_realizes` / `published_realizes` | Core Metatheorem | Conditional instances characterize formula observations and survive publication, including deferred reads. |
-| 32b.2 | `constructible_witness` / `checkPortConnectable_witness` / `OpSchema.instantiate_witness` | Core Metatheorem | A reported example extends to one common model under its stated requests. |
+| 32b.2 | `constructible_witness` / `Connection.witness_models` / `OpSchema.instantiate_witness` | Core Metatheorem | A reported example extends to one common model under its stated requests. |
 | 32b.3 | `BoundaryContract.counterexample_sound` / `solve_reject` | Core Metatheorem | A checked source observation refutes refinement when no assignment of the target can realize all the same public values. |
 | 32c | `checkPortConnectable_environment` | Core Metatheorem | Both endpoints of an accepted connection satisfy their static requirements in one environment. |
 

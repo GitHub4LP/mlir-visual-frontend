@@ -25,6 +25,8 @@ Use `kernel.instantiate(schema, terms={...}, ranges={...})` to fix any public va
 
 Use `verdict` for decisions. In a connection query, `accept` certifies at least one common instance. The compatibility bit `connectable` stays true until a conflict is proved. Opaque predicates or an inconclusive model search give `unknown`.
 
+For [partial wiring](bridge/test_wiring.py), `kernel.wiring(instances, links, bindings=...)` takes an ID-to-schema map and result-to-operand pairs. Each endpoint is `(id, slot, member)` with zero-based indices. Bindings can fix terms and ranges per ID. Read the joint types in link order from `witness.terms`. The single-wire query selects member zero. Check dominance, region structure and effects on the assembled graph.
+
 For refinement, `constraintVerdict` reports boundary implication separately from structural checks. A checked source model with no matching target disproves implication. An incomplete proof can prevent generic scheduling while leaving the verdict `unknown`. Single-site and greedy rewrites check the actual host after substitution. An accepted path preserves boundary acceptance under the same external assignment and oracle. Signature requirements follow symbols across reordering and deletion. A pending lookup with a `scope` belongs to its original table.
 
 For a structurally checked definition, `kernel.formation(schema, environment=...)` rechecks its [formation requirements](bridge/test_formation.py) without the body. It returns scoped lookups, external calls and site checks. Check `unsat` and actual port bindings separately.

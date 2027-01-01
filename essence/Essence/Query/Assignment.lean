@@ -57,14 +57,16 @@ theorem solve_witness {b : BoundaryContract} {a rounds w}
 
 end BoundaryContract
 
+def OpSchema.pendingSymbols (s : OpSchema) :=
+  !s.mechanisms.symbol.symbolUses.isEmpty || s.mechanisms.symbol.invocation?.isSome
+
 /-- The result describes a declaration's boundary. Concrete placements
     and attached regions or callees may impose further obligations. -/
 def OpSchema.instantiate (s : OpSchema) (a : Assignment) (site : UseEnvironment)
     (rounds : Nat := 8) : Feasibility :=
   let b := s.withPortLaws.withWidths.contract
   let c := b.solve a rounds
-  let pending := !s.mechanisms.symbol.symbolUses.isEmpty || s.mechanisms.symbol.invocation?.isSome
-  c.formula.assess (b.visible.mapVars Assignment.original) c.unsat (site.check s.requirements) pending
+  c.formula.assess (b.visible.mapVars Assignment.original) c.unsat (site.check s.requirements) s.pendingSymbols
 
 theorem OpSchema.instantiate_witness {s : OpSchema} {a site rounds w}
     (found : (s.instantiate a site rounds).witness? = some w) :

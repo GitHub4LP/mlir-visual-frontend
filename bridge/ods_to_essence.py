@@ -1585,6 +1585,10 @@ def load_upstream_dialects(dialects: Iterable[str] = ("builtin", "arith", "tenso
 # Thin subprocess client for the proved Lean 4 kernel (`essence_cli`)
 # ---------------------------------------------------------------------------
 
+def _assignment(terms=None, ranges=None):
+    return dict(terms=list((terms or {}).items()), ranges=list((ranges or {}).items()))
+
+
 class EssenceKernel:
     """Thin JSON pipe to the compiled Lean 4 `essence_cli` binary."""
 
@@ -1659,7 +1663,7 @@ class EssenceKernel:
         """Fix public variables or replay ordered readings under this declaration."""
         return self._call(["instantiate"], {
             "schema": schema, "environment": environment or {}, "example": example,
-            "bindings": {"terms": list((terms or {}).items()), "ranges": list((ranges or {}).items())},
+            "bindings": _assignment(terms, ranges),
         })
 
     def formation(self, schema: dict, *, environment: Optional[dict] = None) -> dict:
@@ -1671,6 +1675,22 @@ class EssenceKernel:
 
     def refine(self, user_schema: Dict[str, Any], derived_schema: Dict[str, Any]) -> Dict[str, Any]:
         return self._call(["refine"], {"user": user_schema, "derived": derived_schema})
+
+    def wiring(self, instances: Dict[str, dict], links: Sequence, *,
+               bindings: Optional[dict] = None, environment: Optional[dict] = None) -> dict:
+        """Check all result-to-operand links at (instance, slot, member) positions."""
+        bindings = bindings or {}
+        if bindings.keys() - instances.keys():
+            raise ValueError("Bindings refer to an unknown instance")
+
+        def endpoint(key):
+            node, slot, member = key
+            return dict(node=node, slot=slot, member=member)
+
+        nodes = [dict(id=name, schema=schema, bindings=_assignment(**bindings.get(name, {})))
+                 for name, schema in instances.items()]
+        edges = [[endpoint(a), endpoint(b)] for a, b in links]
+        return self._call(["wiring"], dict(nodes=nodes, links=edges, environment=environment or {}))
 
     def connectable(
         self,

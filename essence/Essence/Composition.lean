@@ -1,4 +1,6 @@
 import Essence.Composition.Inference
+import Essence.Composition.Wiring
+import Essence.Composition.WiringLaws
 
 /-! Composition of static assignments and guarantees. -/
 
@@ -10,6 +12,32 @@ namespace Essence
 #print axioms Formula.derived_joint
 #print axioms Formula.commit_of_determined
 #print axioms derived_inference_commit
+
+namespace Wiring
+
+def aligned (a : NodeId → Env) (t : Term) (e : Edge) :=
+  e.1.read a = some t ∧ e.2.read a = some t
+
+theorem aligned_models (ns xs strict o a ts) :
+    Models ns xs strict o a ts ↔
+      (∀ n ∈ ns, n.bindings.Holds (a n.id) ∧ Holds strict o (a n.id) n.contract.formula) ∧
+        List.Forall₂ (aligned a) ts xs :=
+  and_congr Iff.rfl (aligned_iff (R := aligned a))
+
+/-- Combining two sets of wires keeps one fixed assignment per declaration. -/
+theorem models_append (ns xs ys strict o a ts) :
+    Models ns (xs ++ ys) strict o a ts ↔
+      ∃ us vs, ts = us ++ vs ∧ Models ns xs strict o a us ∧ Models ns ys strict o a vs := by
+  simp only [aligned_models, aligned_append]
+  constructor
+  · rintro ⟨ok, us, vs, rfl, left, right⟩
+    exact ⟨us, vs, rfl, ⟨ok, left⟩, ok, right⟩
+  · rintro ⟨us, vs, rfl, ⟨ok, left⟩, _, right⟩
+    exact ⟨ok, us, vs, rfl, left, right⟩
+
+#print axioms models_append
+
+end Wiring
 
 namespace Composition
 

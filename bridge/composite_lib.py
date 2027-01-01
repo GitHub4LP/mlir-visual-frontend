@@ -179,6 +179,11 @@ class CompositeLibrary:
         comp["dialect"] = dialect
         return self.define_composite(comp, value_types=types, claimed_schema=claimed_schema, rounds=rounds)
 
+    def wiring(self, instances: Dict[str, str], links, **options) -> dict:
+        """Each key denotes one use of a native or published declaration."""
+        return self.kernel.wiring({key: self.get(name).schema for key, name in instances.items()},
+                                  links, **options)
+
     def can_connect(
         self,
         src_op: str,

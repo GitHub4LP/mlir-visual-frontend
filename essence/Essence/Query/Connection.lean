@@ -1,199 +1,144 @@
-import Essence.Unify.Feasibility
-import Essence.Constraints.Widths
+import Essence.Query.Wiring
 
-/-! Design-time connection of two independently scoped declarations. -/
+/-! A partial wiring query retains the type at every requested position.
+    All declaration occurrences share the same use-site environment. -/
 
 namespace Essence
 
 structure ConnectabilityReport where
-  connectable  : Bool
-  verdict      : Verdict := .accept
-  mergedDomain : TermConstraint
-  hasOpaques   : Bool
+  verdict : Verdict
+  constraintVerdict : Verdict := .unknown
+  mergedDomains : List TermConstraint := []
+  hasOpaques : Bool := false
+  pendingUses : List (NodeId × SymbolMech) := []
+  pendingChecks : List (NodeId × List OpaquePred) := []
   witness? : Option BoundaryWitness := none
   environmentChecks : List (EnvironmentUse × Verdict) := []
+  issue? : Option String := none
   deriving Repr
 
-/-- Element-level wiring. The two declarations have separate variable scopes,
-    and the shared port (or the first element of a range) is explicit. -/
-structure Connection where
-  formula : Formula
-  ext : ExtVars
-  port : VarId
+def ConnectabilityReport.connectable (r : ConnectabilityReport) := r.verdict != .reject
+def ConnectabilityReport.mergedDomain (r : ConnectabilityReport) := r.mergedDomains.headD .any
 
-def connection? (src : OpSchema) (i : Nat) (dst : OpSchema) (j : Nat) : Option Connection := do
-  let s ← src.results[i]?
-  let d ← dst.operands[j]?
-  let both := Formula.append (src.withWidths.formula.prefixVars "src") (dst.withWidths.formula.prefixVars "dst")
-  let problem (v : VarId) (ts rs : List VarId) (links : List Constraint) : Connection :=
-    ⟨Formula.append both ⟨links, []⟩, ⟨ts, [], rs⟩, v⟩
-  let sr := nsVar "src" s.rangeVar
-  let dr := nsVar "dst" d.rangeVar
-  return match s.elemVar?, d.elemVar? with
-  | some x, some y =>
-    let a := nsVar "src" x
-    let b := nsVar "dst" y
-    problem a [a, b] [] [.termEq a b]
-  | some x, none =>
-    let a := nsVar "src" x
-    problem a [a] [dr] [.rangeAt dr (.const 0) a]
-  | none, some y =>
-    let b := nsVar "dst" y
-    problem b [b] [sr] [.rangeAt sr (.const 0) b]
-  | none, none =>
-    problem "$conn" ["$conn"] [sr, dr] [.rangeAt sr (.const 0) "$conn", .rangeAt dr (.const 0) "$conn"]
+namespace Connection
 
-/-- The compatibility bit rules out proved conflicts. -/
-def Connection.check (p : Connection) (rounds : Nat) (env : UseEnvironment)
-    (uses : List EnvironmentUse) (symbolsPending : Bool) : ConnectabilityReport :=
+def check (p : Connection) (rounds : Nat) (env : UseEnvironment) : ConnectabilityReport :=
   let c := canonicalize p.ext p.formula rounds
-  let evidence := env.check uses
-  let result := c.formula.assess p.ext c.unsat evidence symbolsPending
-  { connectable := !c.unsat && evidence != .reject, verdict := result.verdict,
-    witness? := result.witness?,
-    mergedDomain := lookupPortDomain c.formula.core p.port, hasOpaques := !c.formula.opaques.isEmpty,
-    environmentChecks := uses.map fun q => (q, q.resolve env) }
+  let result := c.formula.assess p.ext c.unsat (env.check p.requirements) p.pending
+  { verdict := result.verdict, constraintVerdict := result.constraints, witness? := result.witness?,
+    mergedDomains := p.ext.tVars.map (lookupPortDomain c.formula.core),
+    hasOpaques := !c.formula.opaques.isEmpty,
+    pendingUses := p.nodes.filterMap fun n =>
+      if n.schema.pendingSymbols then some (n.id, n.schema.mechanisms.symbol) else none,
+    pendingChecks := if result.witness?.isSome then [] else
+      p.nodes.filterMap fun n =>
+        if n.schema.formula.opaques.isEmpty then none else some (n.id, n.schema.formula.opaques),
+    environmentChecks := p.requirements.map fun q => (q, q.resolve env) }
 
+variable {p : Connection} {rounds : Nat} {env : UseEnvironment} {w : BoundaryWitness}
+
+theorem witness (found : (p.check rounds env).witness? = some w) :
+    p.formula.Realizes p.ext w :=
+  canonicalize_witness p.ext p.formula rounds (Formula.assess_witness found)
+
+/-- Every wire observation belongs to a single simultaneous assignment.
+    Even an open certificate fixes that assignment before consulting hooks. -/
+theorem witness_models (found : (p.check rounds env).witness? = some w) :
+    ∃ a, ∀ o, w.approved o → Wiring.Models p.nodes p.edges true o a w.values.1 := by
+  obtain ⟨ρ, obs, ok⟩ := Formula.realizes_iff.mp (witness found)
+  refine ⟨Wiring.localEnv ρ, fun o yes => ?_⟩
+  have eq : Wiring.readings ρ p.edges = w.values.1 := congrArg Prod.fst obs
+  rw [← eq]
+  exact Wiring.extract (strict := true) (ok o yes)
+
+theorem accepted (ok : (p.check rounds env).verdict = .accept) :
+    (∀ q ∈ p.requirements, q.resolve env = .accept) ∧ p.pending = false ∧
+    ∃ w, (p.check rounds env).witness? = some w ∧ w.requests = [] ∧
+      ∃ a, ∀ o, Wiring.Models p.nodes p.edges true o a w.values.1 := by
+  obtain ⟨checked, pending, w, hw, empty⟩ := Formula.assess_accept ok
+  obtain ⟨a, all⟩ := witness_models (p := p) (rounds := rounds) (env := env) hw
+  exact ⟨(UseEnvironment.check_accept_iff ..).mp checked, pending, w, hw, empty, a,
+    fun o => all o (by simp [BoundaryWitness.approved, empty])⟩
+
+/-- Rejection at a compatible site rules out even a still-possible joint
+    assignment. This covers any arity and any mixture of slot kinds. -/
+theorem rejected (no : (p.check rounds env).verdict = .reject)
+    (site : env.check p.requirements ≠ .reject) :
+    ∀ strict o a ts, ¬Wiring.Models p.nodes p.edges strict o a ts := by
+  have conflict : (canonicalize p.ext p.formula rounds).unsat := by
+    simp only [check, Formula.assess_eq, Formula.feasibility, Verdict.and_reject_iff] at no
+    grind
+  intro strict o a ts model
+  have core := model.assemble.1.core
+  let ρ := Wiring.assemble a ts
+  let oracle := OracleCall.permit (p.formula.calls ρ)
+  exact canonicalize_unsat_orig_no_accept _ _ _ conflict oracle ρ
+    ((p.formula.permit_iff ..).mpr ⟨core, List.Subset.refl _⟩)
+
+#print axioms witness_models
+#print axioms accepted
+#print axioms rejected
+
+end Connection
+
+open Wiring
+
+def checkWiring (ns : List Occurrence) (ls : List Link) (rounds : Nat := 8) (env : UseEnvironment := {}) :
+    ConnectabilityReport :=
+  match Connection.prepare ns ls with
+  | .ok p => p.check rounds env
+  | .error reason => { verdict := .reject, issue? := some reason }
+
+def pair (src dst : OpSchema) : List Occurrence :=
+  [⟨"src", src, {}⟩, ⟨"dst", dst, {}⟩]
+
+def firstLink (i j : Nat) : Link := (⟨"src", i, 0⟩, ⟨"dst", j, 0⟩)
+
+/-- The original query asks for the first element of the two given groups. -/
 def checkPortConnectable (src : OpSchema) (i : Nat) (dst : OpSchema) (j : Nat)
     (rounds : Nat := 8) (env : UseEnvironment := {}) : ConnectabilityReport :=
-  match connection? src i dst j with
-  | some p => p.check rounds env (src.requirements ++ dst.requirements)
-      (!src.mechanisms.symbol.symbolUses.isEmpty || !dst.mechanisms.symbol.symbolUses.isEmpty ||
-        src.mechanisms.symbol.invocation?.isSome || dst.mechanisms.symbol.invocation?.isSome)
-  | none => { connectable := false, verdict := .reject, mergedDomain := .any, hasOpaques := false }
+  checkWiring (pair src dst) [firstLink i j] rounds env
+
+theorem checkWiring_accept {ns ls rounds env} (ok : (checkWiring ns ls rounds env).verdict = .accept) :
+    ∃ p, Connection.prepare ns ls = .ok p ∧
+      p.nodes = ns ∧ (∀ q ∈ p.requirements, q.resolve env = .accept) ∧
+      ∃ w, (checkWiring ns ls rounds env).witness? = some w ∧ w.requests = [] ∧
+        ∃ a, ∀ o, Wiring.Models ns p.edges true o a w.values.1 := by
+  unfold checkWiring at ok ⊢
+  split at ok <;> try contradiction
+  rename_i p prepare
+  have same := (Connection.prepared prepare).1
+  obtain ⟨site, _, w, hw, closed, models⟩ := Connection.accepted ok
+  rw [prepare]
+  exact ⟨p, rfl, same, site, w, hw, closed, by rw [← same]; exact models⟩
+
+theorem checkWiring_accept_no_opaques {ns ls rounds env}
+    (ok : (checkWiring ns ls rounds env).verdict = .accept) :
+    (checkWiring ns ls rounds env).hasOpaques = false := by
+  unfold checkWiring at ok ⊢
+  split at ok <;> try contradiction
+  simp only [Connection.check, Formula.assess_eq, Verdict.and_accept_iff,
+    Formula.feasibility] at ok ⊢
+  have model := ok.1
+  split at model <;> try contradiction
+  split at model <;> simp_all
 
 theorem checkPortConnectable_verdict_reject_iff (src dst : OpSchema) (i j rounds : Nat)
     (env : UseEnvironment := {}) :
     (checkPortConnectable src i dst j rounds env).verdict = .reject ↔
     (checkPortConnectable src i dst j rounds env).connectable = false := by
-  unfold checkPortConnectable
-  split
-  · simp only [Connection.check, Formula.assess_eq, Verdict.and_reject_iff, Formula.feasibility]
-    grind
-  · simp
+  simp [ConnectabilityReport.connectable]
 
-theorem checkPortConnectable_verdict_accept_no_opaques (src dst : OpSchema) (i j rounds : Nat) (env : UseEnvironment := {})
-    (h : (checkPortConnectable src i dst j rounds env).verdict = .accept) :
-    (checkPortConnectable src i dst j rounds env).connectable = true ∧
-    (checkPortConnectable src i dst j rounds env).hasOpaques = false := by
-  unfold checkPortConnectable at *
-  split at * <;> try contradiction
-  simp only [Connection.check, Formula.assess_eq, Verdict.and_accept_iff, Formula.feasibility] at *
-  obtain ⟨model, evidence, _⟩ := h
-  split at model <;> try contradiction
-  split at model <;> simp_all
-
-theorem checkPortConnectable_witness {src dst : OpSchema} {i j rounds env w}
-    (found : (checkPortConnectable src i dst j rounds env).witness? = some w) :
-    ∃ p, connection? src i dst j = some p ∧ p.formula.Realizes p.ext w := by
-  unfold checkPortConnectable at found
-  split at found <;> try contradiction
-  rename_i p hp
-  exact ⟨p, hp, canonicalize_witness p.ext p.formula rounds (Formula.assess_witness found)⟩
-
-theorem checkPortConnectable_accept_witness {src dst : OpSchema} {i j rounds env}
-    (ok : (checkPortConnectable src i dst j rounds env).verdict = .accept) :
-    ∃ w, (checkPortConnectable src i dst j rounds env).witness? = some w ∧ w.requests = [] := by
-  unfold checkPortConnectable at *
-  split at * <;> try contradiction
-  exact (Formula.assess_accept ok).2.2
-
-#print axioms checkPortConnectable_witness
-#print axioms checkPortConnectable_accept_witness
-
-/-- A positive answer supplies a common instance for the original two schemas
-    and the requested wire, independently of the choice of opaque oracle. -/
-theorem checkPortConnectable_accept_model (src dst : OpSchema) (i j rounds : Nat) (env : UseEnvironment := {})
-    (h : (checkPortConnectable src i dst j rounds env).verdict = .accept) :
-    ∃ p, connection? src i dst j = some p ∧ ∀ 𝒪, ∃ ρ, p.formula.Accepts 𝒪 ρ := by
-  unfold checkPortConnectable at h
-  cases hp : connection? src i dst j with
-  | none => simp [hp] at h
-  | some p =>
-    simp only [hp, Connection.check, Formula.assess_eq, Verdict.and_accept_iff] at h
-    exact ⟨p, rfl, canonicalize_modelVerdict_accept p.ext p.formula rounds h.1⟩
-
-/-- Every requirement on either side was discharged by the same environment. -/
 theorem checkPortConnectable_environment (src dst : OpSchema) (i j rounds : Nat) (env : UseEnvironment)
     (h : (checkPortConnectable src i dst j rounds env).verdict = .accept) :
     ∀ q ∈ src.requirements ++ dst.requirements, q.resolve env = .accept := by
-  unfold checkPortConnectable at h
-  split at h <;> try contradiction
-  simp only [Connection.check, Formula.assess_eq, Verdict.and_accept_iff, UseEnvironment.check_accept_iff] at h
-  exact h.2.1
+  obtain ⟨_, _, same, checks, _⟩ := checkWiring_accept h
+  simpa [Connection.requirements, same, pair] using checks
 
-/-- Once the site is consistent, rejection of single ports rules out a type witness. -/
-theorem checkPortConnectable_unsat_sound (srcSchema dstSchema : OpSchema)
-    (srcIdx dstIdx : Nat) (sSlot dSlot : PortSlot) (sv dv : VarId) (rounds : Nat)
-    (hs : srcSchema.results[srcIdx]? = some sSlot)
-    (hd : dstSchema.operands[dstIdx]? = some dSlot)
-    (hsv : sSlot.elemVar? = some sv)
-    (hdv : dSlot.elemVar? = some dv)
-    (env : UseEnvironment)
-    (site : env.check (srcSchema.requirements ++ dstSchema.requirements) ≠ .reject)
-    (hno : (checkPortConnectable srcSchema srcIdx dstSchema dstIdx rounds env).connectable = false)
-    (ρ : Env) :
-    ¬ (satCore ρ (srcSchema.withWidths.formula.prefixVars "src").core ∧
-       satCore ρ (dstSchema.withWidths.formula.prefixVars "dst").core ∧
-       ρ.tVal (nsVar "src" sv) = ρ.tVal (nsVar "dst" dv)) := by
-  simp [checkPortConnectable, connection?, Connection.check, hs, hd, hsv, hdv, site] at hno
-  intro ⟨h1, h2, heq⟩
-  let sVar := nsVar "src" sv
-  let dVar := nsVar "dst" dv
-  let combined := Formula.append (Formula.append (srcSchema.withWidths.formula.prefixVars "src")
-                    (dstSchema.withWidths.formula.prefixVars "dst")) ⟨[.termEq sVar dVar], []⟩
-  let ext : ExtVars := { tVars := [sVar, dVar], iVars := [], rVars := [] }
-  have hsat : satCore ρ combined.core := by
-    simp only [combined, Formula.append, satCore_append]
-    refine ⟨⟨h1, h2⟩, ?_⟩
-    simp only [satCore, List.mem_singleton, forall_eq, satConstraint]
-    exact heq
-  have hop : evalOpaques (fun _ _ _ _ => some true) ρ combined.opaques = some true := by
-    induction combined.opaques with
-    | nil => rfl
-    | cons _ _ ih => simp [evalOpaques, OpaquePred.eval, ih]
-  exact canonicalize_unsat_orig_no_accept ext combined rounds hno (fun _ _ _ _ => some true) ρ
-    ⟨hsat, hop⟩
-
-/-- Once the site is consistent, rejection of a single result and an operand range rules out a type witness. -/
-theorem checkPortConnectable_single_to_range_unsat_sound (srcSchema dstSchema : OpSchema)
-    (srcIdx dstIdx : Nat) (sSlot dSlot : PortSlot) (sv : VarId) (rounds : Nat)
-    (hs : srcSchema.results[srcIdx]? = some sSlot)
-    (hd : dstSchema.operands[dstIdx]? = some dSlot)
-    (hsv : sSlot.elemVar? = some sv)
-    (hdv : dSlot.elemVar? = none)
-    (env : UseEnvironment)
-    (site : env.check (srcSchema.requirements ++ dstSchema.requirements) ≠ .reject)
-    (hno : (checkPortConnectable srcSchema srcIdx dstSchema dstIdx rounds env).connectable = false)
-    (ρ : Env) :
-    ¬ (satCore ρ (srcSchema.withWidths.formula.prefixVars "src").core ∧
-       satCore ρ (dstSchema.withWidths.formula.prefixVars "dst").core ∧
-       (ρ.rVal (nsVar "dst" dSlot.rangeVar))[0]? = some (ρ.tVal (nsVar "src" sv))) := by
-  simp [checkPortConnectable, connection?, Connection.check, hs, hd, hsv, hdv, site] at hno
-  intro ⟨h1, h2, hidx⟩
-  let sVar := nsVar "src" sv
-  let dR := nsVar "dst" dSlot.rangeVar
-  let combined := Formula.append (Formula.append (srcSchema.withWidths.formula.prefixVars "src")
-                    (dstSchema.withWidths.formula.prefixVars "dst")) ⟨[.rangeAt dR (.const 0) sVar], []⟩
-  let ext : ExtVars := { tVars := [sVar], iVars := [], rVars := [dR] }
-  have hsat : satCore ρ combined.core := by
-    simp only [combined, Formula.append, satCore_append]
-    refine ⟨⟨h1, h2⟩, ?_⟩
-    simp only [satCore, List.mem_singleton, forall_eq, satConstraint, IntExpr.eval]
-    exact ⟨by decide, hidx⟩
-  have hop : evalOpaques (fun _ _ _ _ => some true) ρ combined.opaques = some true := by
-    induction combined.opaques with
-    | nil => rfl
-    | cons _ _ ih => simp [evalOpaques, OpaquePred.eval, ih]
-  exact canonicalize_unsat_orig_no_accept ext combined rounds hno (fun _ _ _ _ => some true) ρ
-    ⟨hsat, hop⟩
-
-#print axioms checkPortConnectable_unsat_sound
+#print axioms checkWiring_accept
+#print axioms checkWiring_accept_no_opaques
 #print axioms checkPortConnectable_verdict_reject_iff
-#print axioms checkPortConnectable_verdict_accept_no_opaques
-#print axioms canonicalize_modelVerdict_accept
-#print axioms checkPortConnectable_accept_model
 #print axioms checkPortConnectable_environment
-#print axioms checkPortConnectable_single_to_range_unsat_sound
+#print axioms canonicalize_modelVerdict_accept
 
 end Essence

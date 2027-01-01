@@ -31,4 +31,12 @@ def instantiateJson (j : Json) : Except String Json := do
     ("symbolUses", toJson s.mechanisms.symbol.symbolUses),
     ("invocation", toJson s.mechanisms.symbol.invocation?)]
 
+deriving instance FromJson for Wiring.Endpoint, Wiring.Occurrence
+
+def wiringJson (j : Json) : Except String Json := do
+  let ns ← j.getObjValAs? (List Wiring.Occurrence) "nodes"
+  let ls ← j.getObjValAs? (List Wiring.Link) "links"
+  let site ← j.getObjValAs? UseEnvironment "environment"
+  return connectionJson (checkWiring ns ls 8 site) false
+
 end Essence.JsonCodec
