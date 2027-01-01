@@ -110,7 +110,7 @@ The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind t
 
 | # | Theorem | Depth | What It Proves (Model-Internal) |
 | --- | --- | --- | --- |
-| 20 | `termCSubsumes_sound` | Core Metatheorem | Structural `TermConstraint` subsumption is semantically sound under all environments `ρ`. |
+| 20 | `termCSubsumes_sound` / `termCSubsumes_fixed_iff` | Core Metatheorem | Inclusion holds in every environment. The check is complete for an inhabited source with a recovered fixed value and a closed target. |
 | 21 | `portDomainRefines_sound` | Core Metatheorem | Witness-producing `portDomainRefines` implies semantic domain containment under all models of `core`. |
 | 22 | `portDomainRefines_termWitness_sound` | Core Metatheorem | Term-variable witness substitution in `portDomainRefines` preserves `satTermC` for all models. |
 | 22a | `jointPortCheck_sound` | Core Metatheorem | One environment satisfies every successful port check simultaneously and respects the certified integer bounds. |

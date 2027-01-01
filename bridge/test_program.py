@@ -10,6 +10,7 @@ from mlir_ir_bridge import composite_to_mlir_generic, parse_mlir_module
 from ods_to_essence import load_upstream_dialects, tc_base, term_int
 from test_assembly import at
 from test_boundary import declaration
+from test_invocation import split
 
 
 def region(name, kind):
@@ -140,3 +141,23 @@ class TestProgram(unittest.TestCase):
         fn["signatureDomains"][1] = [tc_base("builtin", "float")]
         with self.assertRaisesRegex(ValueError, "returns"):
             composite_to_mlir_generic(g, types)
+
+    def test_same_conversion_after_construction_and_import(self):
+        lib = CompositeLibrary(self.schemas)
+        g = lib.compose("mixed", {"m": "arith.muli", "a": "arith.addi"},
+                        [(at("m"), at("a"))], [at("a")])
+        args = [term_int(8)] * 3
+        built = lib.native_report(g, args)
+        imported = parse_mlir_module(lib.emit_native_mlir(g, args), self.schemas)
+        rule = dict(split(), mode="full", legalDialects=["func", "arith", "builtin"])
+        cast = self.schemas["builtin.unrealized_conversion_cast"]
+        for host, types in [(built["host"], dict(built["valueTypes"])), imported]:
+            result = lib.kernel.dialect_convert(host, rule, [], cast)
+            self.assertIn("structural:module_sig", result["appliedMorphisms"])
+            self.assertEqual(result["signatureVerdict"], "accept")
+            types.update(result["generatedTypes"])
+            with ir.Context():
+                module = ir.Module.parse(composite_to_mlir_generic(result["host"], types))
+                self.assertTrue(module.operation.verify())
+                self.assertEqual(str(module.body.operations[0].type),
+                                 "(i16, i32, i16, i32, i16, i32) -> (i16, i32)")

@@ -1,3 +1,4 @@
+import Essence.Constraints.Membership
 import Essence.Unify.Canonical
 
 /-! Executable model witnesses shared by queries and concrete rewrites. -/
@@ -26,60 +27,6 @@ def lookupDiffVarBounds (edges : List DiffEdge) (v : VarId) : Option Int × Opti
       else (lo?, hi?)) (none, none)
 
 namespace Concrete
-
-private def listDec (ρ : Env) (c : TermConstraint) (sub : ∀ t, Decidable (satTermC ρ t c)) :
-    (ts : List Term) → Decidable (satTermCListOf ρ ts c)
-  | [] => by simp only [satTermCListOf]; infer_instance
-  | t :: ts => by
-    letI := sub t
-    letI := listDec ρ c sub ts
-    simp only [satTermCListOf]; infer_instance
-
-mutual
-private def term (ρ : Env) (t : Term) : (c : TermConstraint) → Decidable (satTermC ρ t c)
-  | .any => by simp only [satTermC]; infer_instance
-  | .eqConst _ | .intVal _ | .test _ => by simp only [satTermC]; infer_instance
-  | .base d n => by
-    cases t <;> simp [satTermC] <;> infer_instance
-  | .product k ps => by
-    rw [satTermC]
-    cases k.unpack t with
-    | none => exact isFalse id
-    | some ts => exact params ρ ts ps
-  | .var _ inner => by
-    letI := term ρ t inner
-    simp only [satTermC]; infer_instance
-  | .listOf e len => by
-    cases t with
-    | list ts =>
-      letI := listDec ρ e (fun x => term ρ x e) ts
-      cases len <;> simp only [satTermC] <;> infer_instance
-    | _ => simp only [satTermC]; infer_instance
-  | .allOf cs => by simp only [satTermC]; exact all ρ t cs
-  | .anyOf cs => by simp only [satTermC]; exact any ρ t cs
-
-private def params (ρ : Env) : (ts : List Term) → (cs : List TermConstraint) →
-    Decidable (satTermCParams ρ ts cs)
-  | t :: ts, c :: cs => by
-    letI := term ρ t c
-    letI := params ρ ts cs
-    simp only [satTermCParams]; infer_instance
-  | [], [] | _ :: _, [] | [], _ :: _ => by simp only [satTermCParams]; infer_instance
-
-private def all (ρ : Env) (t : Term) : (cs : List TermConstraint) → Decidable (satTermCAll ρ t cs)
-  | [] => by simp only [satTermCAll]; infer_instance
-  | c :: cs => by
-    letI := term ρ t c
-    letI := all ρ t cs
-    simp only [satTermCAll]; infer_instance
-
-private def any (ρ : Env) (t : Term) : (cs : List TermConstraint) → Decidable (satTermCAny ρ t cs)
-  | [] => by simp only [satTermCAny]; infer_instance
-  | c :: cs => by
-    letI := term ρ t c
-    letI := any ρ t cs
-    simp only [satTermCAny]; infer_instance
-end
 
 private def rangeHolds (ρ : Env) (ts : List Term) : RangeConstraint → Bool
   | .anyRange => true

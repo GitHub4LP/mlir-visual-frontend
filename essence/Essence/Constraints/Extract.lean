@@ -1,6 +1,6 @@
 module
 
-public import Essence.Constraints.TypeSource
+public import Essence.Constraints.Fixed
 import all Essence.Term
 
 /-! Read the same constructor constraints in the opposite direction. -/

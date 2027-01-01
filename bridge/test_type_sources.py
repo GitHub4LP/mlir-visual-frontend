@@ -3,7 +3,7 @@
 import unittest
 
 from ods_to_essence import EssenceKernel, tc_any, tc_eq_const, tc_param, tc_var, term_ctor, term_int
-from term_json import tc_items
+from term_json import tc_all_of, tc_any_of, tc_base, tc_items
 from test_boundary import declaration, graph, node
 
 
@@ -26,6 +26,30 @@ def chain(name, *schemas):
 
 class TestTypeSources(unittest.TestCase):
     kernel = EssenceKernel()
+
+    def test_common_source_preserves_branch_guards(self):
+        domain = tc_any_of([tc_var("i", tc_base("trial", k)) for k in ("A", "B")])
+        g = chain("choice", schema(sat("o", domain)))
+        public = self.kernel.derive(g)["schema"]
+        reused = chain("again", public)
+        self.assertEqual(self.kernel.derive(reused)["resultTypeSources"], [{"var": "a0"}])
+        for name in ("A", "B", "C"):
+            t = term_ctor("trial", name, [])
+            result = self.kernel.inline(reused, [(g, [])], None, {"%v0": t})
+            if name == "C":
+                self.assertEqual(result["pathVerdict"], "reject")
+            else:
+                self.assertEqual(dict(result["valueTypes"])["%v1"], t)
+
+    def test_uniform_value_across_distinct_expressions(self):
+        tag = term_int(51)
+        packet = term_ctor("trial", "Box", [dict(kind="list", elems=[tag, tag])])
+        structure = box(tc_items([tc_eq_const(tag)] * 2))
+        for other, expected in [(packet, {"term": packet}), (tag, None)]:
+            choices = tc_any_of([tc_eq_const(other), structure])
+            domain = tc_all_of([tc_var("private"), choices])
+            body = chain("packet", schema(sat("o", domain)))
+            self.assertEqual(self.kernel.derive(body)["resultTypeSources"], [expected])
 
     def test_nested_construction_and_extraction(self):
         tag = term_int(32)
