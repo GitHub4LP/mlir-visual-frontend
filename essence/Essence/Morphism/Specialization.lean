@@ -64,12 +64,8 @@ private theorem Specialization.pins (s : Specialization ctx call bare d out k) :
     call.attachment [] =
       (bare.attachment []).append ((propertyPins call).prefixVars bare.id) := by
   rw [s.original.binding, s.specialized.binding]
-  have pins (n : IRNode) : bindNodeProps n = ((propertyPins n).prefixVars n.id).core := by
-    simp [bindNodeProps, propertyPins, PropertySlot.pins, Formula.prefixVars, List.map_map,
-      Function.comp_def, Constraint.prefixVars, TermConstraint.prefixVars]
-  have hooks (n : IRNode) : PropertySlot.pending n.schema.properties n.propTerms n.propTypes =
-      (propertyPins n).opaques := rfl
-  simp only [pins, hooks, s.name, s.operands, s.results, s.ins, s.outs, s.unpinned,
+  have empty : bare.propertyBindings = .empty := s.unpinned
+  simp only [bindNodeProps, propertyPins, s.name, s.operands, s.results, s.ins, s.outs, empty,
     Formula.append, Formula.empty, Formula.prefixVars, List.map_nil, List.append_nil, List.nil_append]
 
 private theorem splitUse (ctx : BlockContext) (n : IRNode) (e : ExtVars) :

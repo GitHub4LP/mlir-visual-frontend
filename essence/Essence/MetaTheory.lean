@@ -3,6 +3,7 @@ import Essence.IR
 import Essence.Environment.Completion
 import Essence.Effects.Visibility
 import Essence.Unify
+import Essence.Formation
 
 /-!
 # MLIR Essence Metamodel — Universal Metatheorems (`MetaTheory.lean`)

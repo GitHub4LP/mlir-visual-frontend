@@ -46,6 +46,8 @@ The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind t
 
 [`Exposure.compose`](../essence/Essence/Effects/Exposure.lean) composes finite reachability relations. [`CompositeDef.reuse_visibility`](../essence/Essence/Effects/Visibility.lean) equates a query on exported positions with reaching the local target from those positions. Ownership needs separate agreement across exits.
 
+[`derive_formation`](../essence/Essence/Formation.lean) recovers formation from intrinsic validity and a schema under any site environment. [`derive_providers`](../essence/Essence/Unify/Providers.lean) preserves the ordered calls' providers. [`OpaquePred.witness_iff`](../essence/Essence/Constraints/Realization.lean) quantifies typed arguments without changing existing reads.
+
 ## Proof-Depth Legend
 
 | Tag | Meaning |
@@ -221,7 +223,7 @@ The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind t
 | 88 | `context_plug_refines_mechanisms` | Core Metatheorem | **Unified outer-context refinement composition**: combines Theorems 86 & 87 for arbitrary outer contexts `C[LHS] ↦ C[RHS]`. |
 | 89 | `context_plug_derive_accepts_mono` | Core Metatheorem | Local formula implication preserves accepted boundary assignments when the splice preserves terminators, symbol definitions, delegated links and external variables. |
 | 89a | `Formula.congr_support` / `BoundaryContract.Entails.frame` | Core Metatheorem | A replacement witness can use fresh names while preserving all frame reads, including opaque arguments, under every oracle. |
-| 89b | `CompositeDef.delegation_empty` / `BlockContext.forwarding_eq` / `.split_formula` | Structural Helper | Closed boundaries have no delegated links. A fixed forwarding list preserves CFG pairs. The host formula factors into the hole and frame for both decisions. |
+| 89b | `CompositeDef.delegation_empty` / `BlockContext.forwarding_eq` / `.split_formula` | Structural Helper | Closed boundaries with resolved outputs have no delegated links. A fixed forwarding list preserves CFG pairs. The host formula factors into the hole and frame for both decisions. |
 | 89c | `BlockContext.captures_mono` / `.lookup_eq` / `.symbols_mono` | Core Metatheorem | Retaining bindings used by siblings bounds captures. Equal ordered entries, nested lookups and qualified signatures allow body edits while preserving symbol resolution. |
 | 89d | `BlockContext.context_refines` / `CompositeDef.ContextRefines.derived` | Core Metatheorem | Local instantiated implication lifts through a hygienic block splice. Both directions of evidence survive independent canonicalization rounds. |
 | 89e | `BlockContext.escapes_mono` / `.effects_mono` | Core Metatheorem | Local path coverage bounds host escape from arbitrary seeds. With raw effect inclusion, stable projections, retained allocations and speculation refinement, the host passes the effect guard. |

@@ -171,9 +171,15 @@ private theorem checked (c : CompositeDef) (strict : Bool) :
   · exact iff_of_false (fun bad => h (diagnoseCompositeWF_sound _ bad.1).1) (fun bad => h bad.1)
 
 private theorem pending_subst (σ : SSAMap) (r : IRRegion) : regionHasOpaques (substValsRegion σ r) = regionHasOpaques r := by
-  rw [regionHasOpaques, regionHasOpaques, substValsRegion, blocks, List.any_map]
+  rw [regionHasOpaques, regionHasOpaques]
+  have checks : (substValsRegion σ r).forwardingFormula.opaques.isEmpty =
+      r.forwardingFormula.opaques.isEmpty := by
+    simp [IRRegion.forwardingFormula, SSA.successorChecks]
+  rw [checks]
+  apply congrArg (fun t => _ || t)
+  rw [substValsRegion, blocks, List.any_map]
   have eq (n : IRNode) : (node σ n).hasPendingChecks = n.hasPendingChecks :=
-    IRNode.hasPendingChecks_congr rfl rfl rfl rfl rfl (by simp [node, listRegions]) (by simp [node, SuccessorArgs.map, Function.comp_def, List.map_map])
+    IRNode.hasPendingChecks_congr rfl rfl rfl rfl rfl (by simp [node, listRegions]) (by simp [node])
   rw [Bool.eq_iff_iff]
   simp only [Function.comp_def, block, nodes, List.any_map, eq, List.any_eq_true, Bool.or_eq_true]
   apply exists_congr; intro b
@@ -197,9 +203,13 @@ decreasing_by
 def resolved (ns : List IRNode) : Prop := ∀ n ∈ ns, n.hasPendingChecks = false ∧
     ∀ r ∈ n.regions, regionHasOpaques r = false
 
-private theorem resolved_plug (ctx : BlockContext) (xs ys : List IRNode) (site : resolved ys)
+private theorem resolved_plug (ctx : BlockContext) (xs ys : List IRNode)
+    (same : (ctx.focus xs).forwarded = (ctx.focus ys).forwarded) (site : resolved ys)
     (old : regionHasOpaques (ctx.plug xs).body = false) : regionHasOpaques (ctx.plug ys).body = false := by
-  rw [regionHasOpaques] at old ⊢
+  rw [regionHasOpaques, Bool.or_eq_false_iff] at old ⊢
+  refine ⟨?_, ?_⟩
+  · simpa only [IRRegion.forwardingFormula, ctx.forwarding_eq xs ys same] using old.1
+  replace old := old.2
   unfold resolved at site
   simp only [plug, List.any_append, List.any_cons, List.any_nil, Bool.or_eq_false_iff,
     List.any_eq_false] at old ⊢
@@ -233,7 +243,7 @@ theorem WellPlaced.diagnose (wf : ctx.WellPlaced xs ys σ) (defs : SameDefinitio
   · intro hs
     obtain ⟨hr, hp, hen, hl⟩ := pending hs
     rw [body, pending_subst, ← links]
-    refine ⟨resolved_plug _ _ _ (hooks hs) hr, ?_, ?_, hl⟩
+    refine ⟨resolved_plug _ _ _ wf.forwarding (hooks hs) hr, ?_, ?_, hl⟩
     · rw [CompositeDef.hasPendingSymbols, List.any_eq_false] at hp ⊢
       exact fun u hu => hp u (uses' hu)
     · unfold CompositeDef.environmentVerdict
@@ -301,14 +311,14 @@ theorem Wiring.of_dead {n : IRNode} (dead : isDeadPureEligible n ctx.frameReads 
     simpa [hv] using List.all_eq_true.mp unused v h
   simp [nodesDirectResults, absent]
 
-private theorem eraseMiddle (xs : List IRNode) (n t : IRNode) (ys : List IRNode)
-    (h : checkNoMidBlockTerminators_L4 (xs ++ n :: t :: ys) = true) :
-    checkNoMidBlockTerminators_L4 (xs ++ t :: ys) = true := by
+private theorem eraseMiddle (xs : List IRNode) (n : IRNode) (ys : List IRNode)
+    (h : checkNoMidBlockTerminators_L4 (xs ++ n :: ys) = true) :
+    checkNoMidBlockTerminators_L4 (xs ++ ys) = true := by
   induction xs with
-  | nil => exact (Bool.and_eq_true_iff.mp h).2
+  | nil => cases ys <;> simp_all [checkNoMidBlockTerminators_L4]
   | cons x xs ih =>
-    cases xs <;> simp only [List.cons_append, List.nil_append, checkNoMidBlockTerminators_L4,
-      Bool.and_eq_true] at h ⊢ <;> grind
+    cases xs <;> cases ys <;> simp only [List.cons_append, List.nil_append,
+      checkNoMidBlockTerminators_L4, Bool.and_eq_true] at h ⊢ <;> grind
 
 /-- Evidence for bypassing a pure node, including the empty map for DCE.
     The same equations cover every reader, even repeated exports. -/
@@ -359,30 +369,30 @@ theorem bypass {n : IRNode} (ok : ctx.canBypass n σ = true)
       rfl
     · simp [NoNewAliases, collectEscapeEdgesNodes]
   have source := (diagnoseCompositeWF_sound _ src).1
+  obtain ⟨_, _, _, l4, _⟩ := wellformedness_implies_L1_L3_L4_L5 _ source
+  rw [checkRegionTerminators_L4_deep, Bool.and_eq_true] at l4
+  have top := l4.1
+  rw [checkRegionTerminators_L4] at top
+  have h := List.all_eq_true.mp top (ctx.focus [n]) (by simp [plug, focus])
+  have middle : checkNoMidBlockTerminators_L4 (ctx.focus []).nodes = true := by
+    simpa [focus] using eraseMiddle ctx.preNodes n ctx.postNodes (by
+      simpa [focus] using (Bool.and_eq_true_iff.mp h).1)
   have cfg (hk : ctx.host.body.kind = .ssaCFG) :
-      blockTerminator? (ctx.focus [n]) = blockTerminator? (ctx.focus []) ∧
-      checkNoMidBlockTerminators_L4 (ctx.focus []).nodes = true := by
-    obtain ⟨_, _, _, l4, _⟩ := wellformedness_implies_L1_L3_L4_L5 _ source
-    rw [checkRegionTerminators_L4_deep, Bool.and_eq_true] at l4
-    have top := l4.1
-    rw [checkRegionTerminators_L4, show (ctx.plug [n]).boundary.regionKind = .ssaCFG from kind.trans hk,
-      show (ctx.plug [n]).body.kind = .ssaCFG from hk] at top
-    have h := List.all_eq_true.mp top (ctx.focus [n]) (by simp [plug, focus])
+      blockTerminator? (ctx.focus [n]) = blockTerminator? (ctx.focus []) := by
+    rw [show (ctx.plug [n]).boundary.regionKind = .ssaCFG from kind.trans hk,
+      show (ctx.plug [n]).body.kind = .ssaCFG from hk] at h
     cases hs : ctx.postNodes with
-    | nil => simp [focus, hs, nt] at h
-    | cons t ts =>
-      constructor
-      · simp [blockTerminator?, focus, hs, List.getLast?_append]
-      · simpa [focus, hs] using eraseMiddle ctx.preNodes n t ts (by simpa [focus, hs] using (Bool.and_eq_true_iff.mp h).1)
+    | nil => simp [IRBlock.endValid, blockTerminator?, focus, hs, nt] at h
+    | cons t ts => simp [blockTerminator?, focus, hs, List.getLast?_append]
   have wf : ctx.WellPlaced [n] [] σ := by
     refine ⟨?_, by rw [checkNodesSegments_L3_deep], by simp [checkNodesPlacement_deep],
       by rw [checkNodesTermChildren_L4], by rw [checkNodesSymbols_L5_deep],
       by simp [FreshDefinitions, nodesAllDefined, List.Disjoint], wire, ?_,
-      fun hk => (cfg hk).1, fun hk => (cfg hk).2⟩
+      cfg, middle⟩
     · cases ctx.host.body.kind <;> simp [substValsNodes, checkNodesDominanceL1, checkNodesChildrenL1]
     · cases hk : ctx.host.body.kind with
       | graphRegion => exact edges hk
-      | ssaCFG => rw [IRBlock.forwarded, IRBlock.forwarded, (cfg hk).1]
+      | ssaCFG => rw [IRBlock.forwarded, IRBlock.forwarded, cfg hk]
   apply redirected_substitution rule effects wf (by simp [nodeChecks, diagNodesStruct]) links stable
     _ paths ports (by simp [resolved]) src
   change BoundaryContract.Hygienic ⟨f.support.tVars, f.support.rVars, f⟩ _ _ _

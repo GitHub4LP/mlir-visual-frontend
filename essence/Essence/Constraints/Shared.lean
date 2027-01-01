@@ -9,23 +9,6 @@ public import Essence.Constraints.Selection
 
 namespace Essence
 
-/-- A namespace disjoint from the supplied names, even after adding any suffix. -/
-def VarId.freshPrefix (vs : List VarId) : VarId :=
-  let n := (0 :: vs.map String.length).max (by simp)
-  String.ofList (List.replicate (n + 1) '_')
-
-theorem VarId.freshPrefix_not_mem (vs : List VarId) (suffix : String) :
-    VarId.freshPrefix vs ++ suffix ∉ vs := by
-  intro h
-  let n := (0 :: vs.map String.length).max (by simp)
-  have le : (VarId.freshPrefix vs ++ suffix).length ≤ n :=
-    List.le_max_of_mem (List.mem_cons_of_mem _ (List.mem_map_of_mem h))
-  rw [String.length_append, show (VarId.freshPrefix vs).length = n + 1 by
-      simp [freshPrefix, n]] at le
-  omega
-
-#print axioms VarId.freshPrefix_not_mem
-
 namespace Formula
 
 def witness (f : Formula) (reserved : List VarId) (xs : List Selection) : VarId :=
@@ -87,11 +70,6 @@ namespace OpSchema
 
 def requireEach (s : OpSchema) (xs : List Selection) (p : TermConstraint) : OpSchema :=
   { s with formula := s.formula.append (Selection.each xs p) }
-
-/-- Include dependencies that appear only when instantiating a symbol use. -/
-def reservedTerms (s : OpSchema) : List VarId :=
-  s.contract.terms ++ s.mechanisms.symbol.symbolUses.flatMap fun use =>
-    use.expectedSig.toList.flatMap TermConstraint.tVars
 
 def share (s : OpSchema) (xs : List Selection) : OpSchema :=
   { s with formula := s.formula.sharing s.reservedTerms xs }

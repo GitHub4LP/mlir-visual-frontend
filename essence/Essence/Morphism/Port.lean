@@ -193,17 +193,21 @@ private theorem binding (h : satCore ρ (equalities σ)) (n : IRNode) (s : List 
     simp only [IRNode.bindingFormula, pendingBindings, regs, succ]
     rfl
 
-private theorem forwarding (h : satCore ρ (equalities σ)) (r : IRRegion) :
-    Same ρ (substValsRegion σ r).forwardingFormula r.forwardingFormula := by
+theorem successorChecks (σ : SSAMap) (r : IRRegion) :
+    successorFacts (substValsRegion σ r) SuccessorFlow.checks =
+      (successorFacts r SuccessorFlow.checks).map (·.map id (redirected σ)) := by
   have checks (s : SuccessorFlow) (args : List ValueId) :
       (s.map (redirected σ)).checks args = (s.checks args).map (·.map id (redirected σ)) := by
     simpa using s.checks_map args id (redirected σ)
-  have eq : successorFacts (substValsRegion σ r) SuccessorFlow.checks =
-      (successorFacts r SuccessorFlow.checks).map (·.map id (redirected σ)) := by
-    simp only [successorFacts, substValsRegion, blocks, List.flatMap_map, forwarded, List.map_flatMap,
+  simp only [successorFacts, substValsRegion, blocks, List.flatMap_map, forwarded, List.map_flatMap,
       List.find?_map, Function.comp_def, Option.map_map, checks]
-    rfl
-  simp [Same, IRRegion.forwardingFormula, successors, eq, SuccessorCheck.pred, SuccessorCheck.map,
+  rfl
+
+#print axioms successorChecks
+
+private theorem forwarding (h : satCore ρ (equalities σ)) (r : IRRegion) :
+    Same ρ (substValsRegion σ r).forwardingFormula r.forwardingFormula := by
+  simp [Same, IRRegion.forwardingFormula, successors, successorChecks, SuccessorCheck.pred, SuccessorCheck.map,
     OpaquePred.eval, forwardingEq, Function.comp_def, satConstraint, typed h]
 
 -- One traversal handles the structural signature bindings and the constraints

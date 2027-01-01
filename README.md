@@ -23,6 +23,8 @@ Use `verdict` for decisions. In a connection query, `accept` certifies at least 
 
 For refinement, `constraintVerdict` reports boundary implication separately from structural checks. A checked source model with no matching target disproves implication. An incomplete proof can prevent generic scheduling while leaving the verdict `unknown`. Single-site and greedy rewrites check the actual host after substitution. An accepted path preserves boundary acceptance under the same external assignment and oracle. Signature requirements follow symbols across reordering and deletion. A pending lookup with a `scope` belongs to its original table.
 
+For a structurally checked definition, `kernel.formation(schema, environment=...)` rechecks its [formation requirements](bridge/test_formation.py) without the body. It returns scoped lookups, external calls and site checks. Check `unsat` and actual port bindings separately.
+
 Set `environment.owners` from nearest to outermost. Set `ownersComplete` when the chain ends there. A boundary's `enclosingOp` comes before this chain. Set `bindsOwner` only when the definition retains that owner. Otherwise the caller must satisfy its placement requirements again. [Examples](bridge/test_scope.py) cover binding, relocation and joint checks.
 
 Rewriting and conversion reject rules with conflicting requirements on either complete graph before matching. A viable rule may have extra `sitePremises`. If its placement fails in the actual host, both drivers try the remaining candidates. Success under these premises stays conditional.

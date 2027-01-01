@@ -50,10 +50,10 @@ def runDerive (rounds : Nat := 8) : IO UInt32 := do
           IO.println (toJson derived).compress
           return 0
 
-def runInline : IO UInt32 := do
-  match Json.parse (← readAllStdin) >>= inlineJson with
+private def runRequest (name : String) (decode : Json → Except String Json) : IO UInt32 := do
+  match Json.parse (← readAllStdin) >>= decode with
   | .error e =>
-    IO.eprintln s!"inline request decode error: {e}"
+    IO.eprintln s!"{name} request decode error: {e}"
     return 1
   | .ok rep =>
     IO.println rep.compress
@@ -341,7 +341,8 @@ def main (args : List String) : IO UInt32 := do
       | none =>
           IO.eprintln s!"Invalid --rounds argument: {nStr}"
           return 2
-  | ["inline"] => runInline
+  | ["inline"] => runRequest "inline" inlineJson
+  | ["formation"] => runRequest "formation" formationJson
   | ["check-wf"] => runCheckWF
   | ["inspect-schemas"] => runInspectSchemas
   | ["refine"] => runRefine
@@ -353,5 +354,5 @@ def main (args : List String) : IO UInt32 := do
   | ["dialect-convert"] => runDialectConvertCLI
   | ["audit-import"] => runAuditImport
   | _ =>
-      IO.eprintln "Usage: essence_cli [selftest | derive [--rounds N] | observe | inline | check-wf | inspect-schemas | refine | connectable | check-rewrite | check-morphism | apply-rewrite | greedy-rewrite | dialect-convert | audit-import]"
+      IO.eprintln "Usage: essence_cli [selftest | derive [--rounds N] | observe | inline | formation | check-wf | inspect-schemas | refine | connectable | check-rewrite | check-morphism | apply-rewrite | greedy-rewrite | dialect-convert | audit-import]"
       return 2

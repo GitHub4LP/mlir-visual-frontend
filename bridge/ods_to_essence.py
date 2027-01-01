@@ -1629,6 +1629,10 @@ class EssenceKernel:
     def check_wf(self, composite: Dict[str, Any]) -> bool:
         return bool(self._call(["check-wf"], composite)["wellFormed"])
 
+    def formation(self, schema: dict, *, environment: Optional[dict] = None) -> dict:
+        """Recheck a published definition's formation requirements at a new site."""
+        return self._call(["formation"], {"schema": schema, "environment": environment or {}})
+
     def diagnose_wf(self, composite: Dict[str, Any]) -> Dict[str, Any]:
         return self._call(["check-wf"], composite)
 

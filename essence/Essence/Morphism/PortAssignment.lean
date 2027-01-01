@@ -108,16 +108,12 @@ theorem Leaf.attach {k} (leaf : Leaf n) (free : propertyPins n = .empty)
   have ops : n.schema.operands = d.boundary.operands.map Prod.fst := by rw [decl]; rfl
   have res : n.schema.results = d.boundary.results.map Prod.fst := by rw [decl]; rfl
   rw [List.forall_mem_append] at fits
-  have pins : bindNodeProps n = ((propertyPins n).prefixVars n.id).core := by
-    simp [bindNodeProps, propertyPins, PropertySlot.pins, Formula.prefixVars, List.map_map,
-      Function.comp_def, Constraint.prefixVars, TermConstraint.prefixVars]
-  rw [leaf.binding, pins, free]
+  change n.propertyBindings = .empty at free
+  rw [leaf.binding, bindNodeProps, free]
   refine ⟨?_, ?_⟩
   · simp only [ops, res, Formula.empty, Formula.prefixVars, List.map_nil, List.append_nil,
       satCore_append, satCore_foldBindings]
     exact ⟨⟨by simp [satCore], site names bound.2.1 fits.1⟩, by simp [satCore], site names bound.2.2 fits.2⟩
-  · have empty := congrArg Formula.opaques free
-    simp [propertyPins, Formula.empty] at empty
-    simp [empty, evalOpaques]
+  · rfl
 
 end Essence.Inline

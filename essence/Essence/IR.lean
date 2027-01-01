@@ -1,531 +1,11 @@
 module
 
-public import Batteries.Data.List.Lemmas
-public import Essence.Term
-public import Essence.Property
-public import Essence.Verdict
-public import Essence.Environment
-public import Essence.Flow.Routing
-public import Essence.Effects.Exposure
+public import Essence.Constraints.Witness
+
+/-! Structural checks, data flow and binding formulas for nested IR. -/
 
 public section
-
-/-!
-# MLIR Essence Metamodel — Complete IR Ontology, Mechanism Families & Interaction Laws (`Essence.IR`)
-
-Formalization of `spec/mlir-essence-v1.md` §3.
-Zero external dependencies beyond `Essence.Term`, 0 `sorry`, 0 warnings.
-
-Covers:
-- All 6 Op slots (`operands`, `results`, `properties`, `discardableAttrs`, `regions`, `successors`);
-- Orthogonal Mechanism families (unified Traits + Interfaces: Placement, Flow, Symbol, Effect, Segment, Algebraic, Interfaces);
-- Full nested IR (`IRNode`, `IRBlock`, `IRRegion` with `ssaCFG | graphRegion`);
-- Exact isomorphism `OpDef = ⟨OpSchema, Option CompositeDef⟩`;
-- Executable + formalized rules for all 8 cross-mechanism interaction laws (L1–L8):
-  - L1: `SSACFG` dominance, entry-block 0-predecessor, `IsolatedFromAbove` & free captures;
-  - L2: `Properties` vs `Discardable Attrs` dependent constraint binding;
-  - L3: Variadic/optional ports & `AttrSized*Segments` / `SameVariadic*Size`;
-  - L4: CFG `Successors`, terminators, `RegionBranch` flow & `RegionBranchTerminator` invariants;
-  - L5: `SymbolTable` uniqueness, visibility (`pub | priv | nested`), non-dominance resolution;
-  - L6: Resource-scoped `MemoryEffect`, `RecursiveMemoryEffect`, aliasing escape closure,
-        local `Alloc` elimination, `Speculatability` lattice, and `Pure = NoMemoryEffect ∧ AlwaysSpeculatable`;
-  - L7: Symbolic dims & `AffineMap`/`IntegerSet` terms;
-  - L8: Recursive graph constraint instantiation (`graphFormula`) for multi-level composite nesting.
--/
-
 namespace Essence
-
-abbrev OpName    := String
-abbrev ValueId   := String
-abbrev NodeId    := String
-abbrev BlockId   := String
-abbrev RegionId  := String
-abbrev Resource  := String
-
--- ============================================================================
--- 1. Op Signature Slots (Operands, Results, Properties, Regions, Successors)
--- ============================================================================
-
-inductive RegionKind where
-  | ssaCFG
-  | graphRegion
-  deriving DecidableEq, Repr
-
-inductive PortVariadicity where
-  | single
-  | optional
-  | variadic
-  deriving DecidableEq, Repr
-
-def PortVariadicity.validCount : PortVariadicity → Nat → Bool
-  | .single,   n => n == 1
-  | .optional, n => n ≤ 1
-  | .variadic, _ => true
-
-structure PortSlot where
-  name        : String
-  variadicity : PortVariadicity := .single
-  rangeVar    : VarId
-  elemVar?    : Option VarId := none   -- convenience single-element TermVar when variadicity = single
-  deriving DecidableEq, Repr
-
-structure RegionSlot where
-  name               : String
-  variadicity        : PortVariadicity := .single
-  kind               : RegionKind := .ssaCFG
-  singleBlock        : Bool := false
-  implicitTerminator : Option OpName := none
-  entryArgRange      : VarId
-  yieldedRange       : VarId
-  deriving DecidableEq, Repr
-
-structure SuccessorSlot where
-  name        : String
-  variadicity : PortVariadicity := .single
-  /-- Types of explicitly forwarded operands, excluding any produced prefix. -/
-  argRange    : VarId
-  deriving DecidableEq, Repr
-
--- ============================================================================
--- 2. Orthogonal Mechanism Families (Unified Traits + Interfaces)
--- ============================================================================
-
--- Family 1: Nesting & Structural Placement
-structure PlacementMech where
-  hasParent         : Option (List OpName) := none
-  hasAncestor       : Option (List OpName) := none
-  isTerminator      : Bool := false
-  returnLike        : Bool := false
-  noTerminator      : Bool := false
-  isolatedFromAbove : Bool := false
-  deriving DecidableEq, Repr
-
--- Family 2: Region & CFG Control/Data Flow
-inductive RegionBranchPoint where
-  | parent
-  | regionTerm (regionIdx : Nat) (termOp? : Option OpName)
-  deriving DecidableEq, Repr
-
-inductive RegionBranchTarget where
-  | regionEntry (regionIdx : Nat)
-  | parentExit
-  deriving DecidableEq, Repr
-
-inductive CompatMode where
-  | exact
-  | compatShape
-  deriving DecidableEq, Repr
-
-structure RegionBranchEdge where
-  src          : RegionBranchPoint
-  dst          : RegionBranchTarget
-  srcRangeVar  : VarId
-  dstRangeVar  : VarId
-  compatMode   : CompatMode := .exact
-  deriving DecidableEq, Repr
-
-structure InvocationBounds where
-  lower : Nat := 0
-  upper : Option Nat := none
-  deriving DecidableEq, Repr
-
-def InvocationBounds.isValid (b : InvocationBounds) : Bool :=
-  match b.upper with
-  | none   => true
-  | some u => b.lower ≤ u
-
-def InvocationBounds.add (a b : InvocationBounds) : InvocationBounds :=
-  { lower := a.lower + b.lower
-    upper := match a.upper, b.upper with
-             | some x, some y => some (x + y)
-             | _, _           => none }
-
-def InvocationBounds.mul (a b : InvocationBounds) : InvocationBounds :=
-  { lower := a.lower * b.lower
-    upper := match a.upper, b.upper with
-             | some x, some y => some (x * y)
-             | _, _           => none }
-
-structure FlowMech where
-  routing                  : RegionRouting := .positional
-  isRegionBranchTerminator : Bool := false
-  regionBranches           : List RegionBranchEdge := []
-  invocationBounds         : List InvocationBounds := []
-  deriving DecidableEq, Repr
-
--- Family 3: Symbol Scoping & Call Graph
-inductive Visibility where
-  | pub
-  | priv
-  | nested
-  deriving DecidableEq, Repr
-
-structure SymbolUseSpec where
-  propVar     : VarId
-  symName?    : Option (List String) := none
-  sigVar?     : Option VarId := none
-  expectedOp? : Option OpName := none
-  expectedSig : Option TermConstraint := none
-  /-- A pending lookup owned by an inner table cannot fall back to an outer one. -/
-  scope?      : Option (List String) := none
-  deriving DecidableEq, Repr
-
-structure CallableSpec where
-  regionIdx      : Nat := 0
-  fnTypePropVar? : Option VarId := none
-  deriving DecidableEq, Repr
-
-structure SymbolMech where
-  isSymbolTable : Bool := false
-  symbolDef?    : Option Visibility := none
-  symbolNameVar : Option VarId := none
-  symbolUses    : List SymbolUseSpec := []
-  callable?     : Option CallableSpec := none
-  deriving DecidableEq, Repr
-
--- Family 4: Resource-Scoped Effects, Aliasing & Speculatability
-inductive EffectKind where
-  | read | write | alloc | free
-  deriving DecidableEq, Repr
-
-inductive EffectTarget where
-  | operandSlot (idx : Nat)
-  | resultSlot  (idx : Nat)
-  | val         (v : ValueId)
-  | symRef      (path : List String)
-  | global
-  | supported (e : Exposure)
-  | through (possible certain : List ValueId)
-  deriving DecidableEq, Repr
-
-def EffectTarget.isThrough : EffectTarget → Bool
-  | .through .. => true
-  | _ => false
-
-structure EffectInstance where
-  kind     : EffectKind
-  resource : Resource := "DefaultResource"
-  target   : EffectTarget := .global
-  deriving DecidableEq, Repr
-
-inductive EffectSet where
-  | known   (effects : List EffectInstance)
-  | unknown
-  deriving DecidableEq, Repr
-
-namespace EffectSet
-
-def empty : EffectSet := .known []
-
-@[expose] def union : EffectSet → EffectSet → EffectSet
-  | .unknown, _ => .unknown
-  | _, .unknown => .unknown
-  | .known a, .known b => .known (a ++ b.filter (fun x => !a.contains x))
-
-def isEmpty : EffectSet → Bool
-  | .known [] => true
-  | _         => false
-
-theorem union_unknown_left (e : EffectSet) : union .unknown e = .unknown := rfl
-
-theorem union_unknown_right (e : EffectSet) : union e .unknown = .unknown := by
-  cases e <;> rfl
-
-theorem union_known_subset_left {a b : List EffectInstance} {x : EffectInstance}
-    (hx : x ∈ a) :
-    ∀ es, union (.known a) (.known b) = .known es → x ∈ es := by
-  intro es h
-  simp only [union, EffectSet.known.injEq] at h
-  subst h
-  exact List.mem_append_left _ hx
-
-theorem union_known_subset_right {a b : List EffectInstance} {x : EffectInstance}
-    (hx : x ∈ b) :
-    ∀ es, union (.known a) (.known b) = .known es → x ∈ es := by
-  intro es h
-  simp only [union, EffectSet.known.injEq] at h
-  subst h
-  by_cases ha : x ∈ a
-  · exact List.mem_append_left _ ha
-  · apply List.mem_append_right
-    simp only [List.mem_filter, Bool.not_eq_true']
-    refine ⟨hx, ?_⟩
-    cases hc : a.contains x
-    · rfl
-    · exfalso; exact ha (List.contains_iff_mem.mp hc)
-
-end EffectSet
-
-inductive Speculatability where
-  | always
-  | conditional
-  | recursive
-  | never
-  deriving DecidableEq, Repr
-
-namespace Speculatability
-
-/-- Conservative meet over resolved speculatability (`always > conditional > never`). -/
-def meet : Speculatability → Speculatability → Speculatability
-  | .always, s          => s
-  | s, .always          => s
-  | .never, _           => .never
-  | _, .never           => .never
-  | .conditional, _     => .conditional
-  | _, .conditional     => .conditional
-  | .recursive, .recursive => .recursive
-
-theorem meet_comm (a b : Speculatability) : meet a b = meet b a := by
-  cases a <;> cases b <;> rfl
-
-theorem meet_always_left (s : Speculatability) : meet .always s = s := by
-  cases s <;> rfl
-
-theorem meet_never_left (s : Speculatability) : meet .never s = .never := by
-  cases s <;> rfl
-
-theorem meet_eq_always_iff (a b : Speculatability) :
-    meet a b = .always ↔ a = .always ∧ b = .always := by
-  cases a <;> cases b <;> simp [meet]
-
-end Speculatability
-
-structure AliasingEdge where
-  resultSlot  : Nat
-  operandSlot : Nat
-  deriving DecidableEq, Repr
-
-/-- For a fixed partition, the ordinary slot relations can be specialized to
-    individual values in operand and result order. -/
-structure ElementBindings where
-  operands : List Nat
-  results : List Nat
-  aliasing : List AliasingEdge
-  forwarding : List AliasingEdge
-  deriving DecidableEq, Repr
-
-structure EffectMech where
-  effects                : EffectSet := .unknown
-  recursiveMemoryEffects : Bool := false
-  aliasing               : List AliasingEdge := []
-  /-- Single results bound directly to an input SSA value, a subset of aliasing. -/
-  forwarding             : List AliasingEdge := []
-  elements               : Option ElementBindings := none
-  speculatability        : Speculatability := .never
-  deriving DecidableEq, Repr
-
-def EffectMech.isPure (e : EffectMech) : Bool :=
-  e.effects.isEmpty && e.speculatability == .always
-
--- Family 5: Variadic & Segment Layout
-structure SegmentMech where
-  nestedOperandSegments      : Bool := false
-  attrSizedOperandSegments   : Bool := false
-  attrSizedResultSegments    : Bool := false
-  attrSizedRegionSegments    : Bool := false
-  attrSizedSuccessorSegments : Bool := false
-  sameVariadicOperandSize    : Bool := false
-  sameVariadicResultSize     : Bool := false
-  /-- Grouping used by observed position selectors. -/
-  observed?                  : Option (List Nat × List Nat) := none
-  alignments                 : List (List (List Nat)) := []
-  deriving DecidableEq, Repr
-
--- Family 6: Algebraic & Inference Properties
-structure AlgebraicMech where
-  /-- Native relation identities, independent of the exact type equality below. -/
-  declaredRelations : List String := []
-  sameOperandsAndResultType : Bool := false
-  inferableResultSlots      : List Nat := []
-  commutative               : Bool := false
-  idempotent                : Bool := false
-  constantLike              : Bool := false
-  deriving DecidableEq, Repr
-
-/-- Facts derived from a graph, independent of any interface registration. -/
-structure CompositeFacts where
-  trailingTypesEqual : Bool
-  noExternalEffects : Bool
-  allResultsInferable : Bool
-  deriving DecidableEq, Repr
-
-/-- Family 7: Core Mid/High-Level MLIR OpInterface Metadata
-    (`DestinationStyle`, `Bufferizable`, `ViewLike`, `OffsetSizeAndStride`,
-     `LoopLike`, `Branch`, `InferShapedType`, `ValueBounds`, `DataLayout`). -/
-structure InterfaceMech where
-  /-- Qualified ODS interface and method names, independent of synthesis flags. -/
-  models               : List InterfaceDecl := []
-  isDestinationStyle   : Bool := false
-  isBufferizable       : Bool := false
-  isViewLike           : Bool := false
-  isOffsetSizeStride   : Bool := false
-  isLoopLike           : Bool := false
-  isBranchOp           : Bool := false
-  isInferShapedType    : Bool := false
-  isValueBounds        : Bool := false
-  isDataLayout         : Bool := false
-  /-- For derived schemas the three synthesis flags are compatibility views. -/
-  derivedFacts?        : Option CompositeFacts := none
-  deriving DecidableEq, Repr
-
-def InterfaceMech.withFacts (m : InterfaceMech) (facts : CompositeFacts) : InterfaceMech :=
-  { m with derivedFacts? := some facts
-           isDestinationStyle := facts.trailingTypesEqual
-           isBufferizable := facts.noExternalEffects
-           isInferShapedType := facts.allResultsInferable }
-
-/-- Positive declaration evidence only. An external model can still supply
-    an implementation when declaration evidence is missing. -/
-def InterfaceMech.declarations (m : InterfaceMech) : List (String × Verdict) :=
-  let evidence := fun (id : String) (legacy : Bool) =>
-    let declared := if m.models.isEmpty then legacy else m.models.any (·.id == id)
-    if m.derivedFacts?.isNone && declared then Verdict.accept else .unknown
-  [("DestinationStyleOpInterface", evidence "mlir::DestinationStyleOpInterface" m.isDestinationStyle),
-   ("BufferizableOpInterface", evidence "mlir::bufferization::BufferizableOpInterface" m.isBufferizable),
-   ("InferShapedTypeOpInterface", evidence "mlir::InferShapedTypeOpInterface" m.isInferShapedType)]
-
-/-- Unified 7-family mechanism bundle (replaces C++ Traits + Interfaces). -/
-structure Mechanisms where
-  placement  : PlacementMech := {}
-  flow       : FlowMech      := {}
-  symbol     : SymbolMech    := {}
-  effect     : EffectMech    := {}
-  segment    : SegmentMech   := {}
-  algebraic  : AlgebraicMech := {}
-  interfaces : InterfaceMech := {}
-  deriving DecidableEq, Repr
-
-def Mechanisms.isPure (m : Mechanisms) : Bool := m.effect.isPure
-
--- ============================================================================
--- 3. Unified OpSchema & Nested IR (`Op = ⟨Schema, Impl?⟩`)
--- ============================================================================
-
-structure OpSchema where
-  dialect    : DialectName
-  name       : OpName
-  operands   : List PortSlot      := []
-  results    : List PortSlot      := []
-  properties : List PropertySlot  := []
-  regions    : List RegionSlot    := []
-  successors : List SuccessorSlot := []
-  formula    : Formula            := Formula.empty
-  mechanisms : Mechanisms         := {}
-  dependencies : List EnvironmentUse := []
-  deriving DecidableEq, Repr
-
-def OpSchema.fullName (s : OpSchema) : String :=
-  if s.dialect.isEmpty then s.name else s.dialect ++ "." ++ s.name
-
-def PlacementMech.tests (p : PlacementMech) : List (PathTest String) :=
-  (p.hasParent.toList.map (PathTest.mk true)) ++ (p.hasAncestor.toList.map (PathTest.mk false))
-
-/-- The same context requirements feed formation, connection and replacement.
-    A composite inherits them through its dependencies, with local scopes bound. -/
-def OpSchema.requirements (s : OpSchema) : List EnvironmentUse :=
-  s.dependencies ++ s.mechanisms.placement.tests.map fun q => .owner s.fullName q []
-
-/-- Register only explicitly selected declarations, never synthesized flags. -/
-def UseEnvironment.registerSchema (env : UseEnvironment) (s : OpSchema) : UseEnvironment :=
-  let reg := s.mechanisms.interfaces.models.foldl
-    (fun r m => r.registerExtension s.dialect s.name (.declared, m)) env.interfaces
-  { env with interfaces := reg }
-
-abbrev SignatureDomains := List TermConstraint × List TermConstraint
-
-/-- A native branch may produce a prefix itself. Only explicit forwarding
-    supplies SSA identities, and only the default type rule implies equality. -/
-inductive SuccessorMode where
-  | exact | compatible | unresolved
-  deriving DecidableEq, Repr
-
-structure SuccessorArgs where
-  values : List ValueId := []
-  produced : Nat := 0
-  mode : SuccessorMode := .exact
-  /-- Start in the flattened operand list, when supplied by the interface. -/
-  operandStart? : Option Nat := none
-  deriving Repr
-
-def SuccessorArgs.map (s : SuccessorArgs) (f : ValueId → ValueId) : SuccessorArgs :=
-  { s with values := s.values.map f }
-
-def SuccessorArgs.fits (s : SuccessorArgs) (arity : Nat) : Bool :=
-  s.mode == .unresolved || s.produced + s.values.length == arity
-
-mutual
-structure IRNode where
-  id               : NodeId
-  schema           : OpSchema
-  operandVals      : List (List ValueId)               := []
-  resultVals       : List (List ValueId)               := []
-  propTerms        : List (String × Option Term)       := []
-  /-- Storage types for properties whose term carries just the payload. -/
-  propTypes        : List (String × Term)              := []
-  /-- Converted callable slots awaiting concrete type evidence. -/
-  signatureDomains? : Option SignatureDomains := none
-  regions          : List IRRegion                     := []
-  successors       : List (BlockId × SuccessorArgs)     := []
-  discardableAttrs : List (String × Term)              := []
-  /-- Stable layout binding supplied by the host, independent of hygienic SSA names. -/
-  layoutScope?     : Option String := none
-  deriving Repr
-
-structure IRBlock where
-  id    : BlockId
-  args  : List ValueId := []
-  nodes : List IRNode  := []
-  deriving Repr
-
-structure IRRegion where
-  id     : RegionId
-  kind   : RegionKind := .ssaCFG
-  blocks : List IRBlock := []
-  deriving Repr
-end
-
-@[simp] theorem IRRegion.sizeOf_blocks_lt (r : IRRegion) : sizeOf r.blocks < sizeOf r := by
-  cases r; simp; omega
-
-@[simp] theorem IRBlock.sizeOf_nodes_lt (b : IRBlock) : sizeOf b.nodes < sizeOf b := by
-  cases b; simp; omega
-
-@[simp] theorem IRNode.sizeOf_regions_lt (n : IRNode) : sizeOf n.regions < sizeOf n := by
-  cases n; simp; omega
-
-/-- Explicit boundary interface of a composite Op. -/
-structure CompositeBoundary where
-  environment   : UseEnvironment := {}
-  /-- Optional type evidence for concrete invocations. Generic signatures leave it empty. -/
-  inputTypes    : List (ValueId × Term) := []
-  operands      : List (PortSlot × List ValueId)   := []
-  results       : List (PortSlot × List ValueId)   := []
-  properties    : List (PropertySlot × Option (NodeId × String)) := []
-  regions       : List (RegionSlot × Option RegionId) := []
-  successors    : List SuccessorSlot               := []
-  /-- Exported index ↦ (owner node, declared successor slot name). -/
-  successorBindings : List (Nat × NodeId × String) := []
-  isSymbolTable : Bool                             := false
-  symbolDef?    : Option (Visibility × String)     := none
-  regionKind    : RegionKind                       := .ssaCFG
-  enclosingOp?  : Option OpName                    := none
-  /-- A retained owner binds the body. A placement supplied by a client stays free. -/
-  bindsOwner    : Bool                             := false
-  deriving Repr
-
-structure CompositeDef where
-  dialect  : DialectName
-  name     : OpName
-  boundary : CompositeBoundary
-  body     : IRRegion
-  deriving Repr
-
-/-- Exact isomorphism: native Ops (`impl? = none`) and composite Ops (`impl? = some c`)
-    share the exact same `OpSchema`. -/
-structure OpDef where
-  schema : OpSchema
-  impl?  : Option CompositeDef := none
-  deriving Repr
 
 -- ============================================================================
 -- 4. L1–L6 Executable Well-Formedness Checkers & Structural Laws
@@ -843,29 +323,35 @@ def checkRegionBranchTerminator_L4 (n : IRNode) : Bool :=
     n.successors.isEmpty
   else true
 
-def checkBlockSuccessors_L4 (r : IRRegion) (last : IRNode) : Bool :=
-  last.successors.all fun (targetBid, passArgs) =>
+def checkSuccessors (r : IRRegion) (edges : List (BlockId × SuccessorArgs)) : Bool :=
+  edges.all fun (targetBid, passArgs) =>
     match r.blocks.find? (fun b => b.id == targetBid) with
     | none => false
     | some targetBlk => passArgs.fits targetBlk.args.length
 
+def checkBlockSuccessors_L4 (r : IRRegion) (last : IRNode) := checkSuccessors r last.successors
+
+def IRBlock.transfers (b : IRBlock) :=
+  ((blockTerminator? b).map (·.successors)).getD []
+
 def checkNoMidBlockTerminators_L4 : List IRNode → Bool
   | [] => true
   | [_] => true
-  | n :: ns => !n.schema.mechanisms.placement.isTerminator && checkNoMidBlockTerminators_L4 ns
+  | n :: ns => (!n.schema.mechanisms.placement.isTerminator && n.successors.isEmpty) &&
+      checkNoMidBlockTerminators_L4 ns
+
+/-- Every edge must belong to the block's last operation, regardless of
+    registration. Only an SSA CFG needs the additional terminator checks. -/
+def IRBlock.endValid (b : IRBlock) (k : RegionKind) (optional : Bool) :=
+  k == .graphRegion || match blockTerminator? b with
+  | none => optional
+  | some n => (optional || n.schema.mechanisms.placement.isTerminator) &&
+      checkRegionBranchTerminator_L4 n
 
 def checkRegionTerminators_L4 (noTermAllowed : Bool) (r : IRRegion) : Bool :=
-  match r.kind with
-  | .graphRegion => true
-  | .ssaCFG =>
-      r.blocks.all fun b =>
-        checkNoMidBlockTerminators_L4 b.nodes &&
-        match b.nodes.getLast? with
-        | none => noTermAllowed
-        | some last =>
-            (noTermAllowed || last.schema.mechanisms.placement.isTerminator) &&
-            checkRegionBranchTerminator_L4 last &&
-            checkBlockSuccessors_L4 r last
+  r.blocks.all fun b =>
+    checkNoMidBlockTerminators_L4 b.nodes &&
+    (b.endValid r.kind noTermAllowed && checkSuccessors r b.transfers)
 
 mutual
 /-- Deep recursive L4 check across a region and all nested child regions. -/
@@ -1206,6 +692,18 @@ def IRBlock.forwarded (b : IRBlock) : List (BlockId × SuccessorFlow) :=
       | .compatible => s!"ir.BranchOpInterface.areTypesCompatible:{t.schema.fullName}"
       | .unresolved => s!"ir.BranchOpInterface.getSuccessorOperands:{t.schema.fullName}#{i}"
     (bid, ⟨s, if s.mode == .unresolved || s.produced != 0 then t.operandVals.flatten else [], hook⟩)
+
+theorem IRBlock.transfers_forwarded (b : IRBlock) :
+    b.transfers = b.forwarded.map (fun (target, flow) => (target, flow.toSuccessorArgs)) := by
+  unfold transfers forwarded
+  cases blockTerminator? b with
+  | none => rfl
+  | some n =>
+    have idx (xs : List (BlockId × SuccessorArgs)) (i : Nat) :
+        (xs.zipIdx i).map Prod.fst = xs := by induction xs generalizing i <;> simp [*]
+    simp [Function.comp_def, idx]
+
+#print axioms IRBlock.transfers_forwarded
 
 theorem blockSuccIds_forwarded (b : IRBlock) : blockSuccIds b = b.forwarded.map Prod.fst := by
   unfold blockSuccIds IRBlock.forwarded
@@ -1838,7 +1336,7 @@ def bindPortSlot (pfx : String) (slot : PortSlot) (vals : List ValueId) : List C
   bindValues (nsVar pfx slot.rangeVar) vals ++ singleC
 
 def bindNodeProps (n : IRNode) : List Constraint :=
-  PropertySlot.pins n.schema.properties n.propTerms n.propTypes (nsVar n.id)
+  (n.propertyBindings.prefixVars n.id).core
 
 def fixedRegions (n : IRNode) : Bool :=
   n.schema.regions.length == n.regions.length && n.schema.regions.all (·.variadicity == .single)
@@ -1879,7 +1377,7 @@ def pendingBindings (n : IRNode) : List OpaquePred :=
       (n.schema.regions.flatMap fun r => [r.entryArgRange, r.yieldedRange])]
   let successors := if fixedSuccessors n then [] else
     [OpaquePred.mk "flow.successorGroups" [] [] (n.schema.successors.map fun s => s.argRange)]
-  let properties := PropertySlot.pending n.schema.properties n.propTerms n.propTypes
+  let properties := n.propertyBindings.opaques
   let routing := n.schema.mechanisms.flow.routing
   let routes := if n.schema.regions.isEmpty || !routing.needsEvidence then [] else
     [OpaquePred.mk s!"flow.routes:{n.schema.fullName}"
@@ -1970,6 +1468,84 @@ def regionsFormula (scope : List String) (table : Option NodeId) : List IRRegion
       (Formula.append ⟨defs, []⟩ (regionFormula r localScope)).append (regionsFormula scope table rs)
 termination_by rs => sizeOf rs
 end
+
+structure WFDiagnostic where
+  law     : String
+  nodeId  : Option NodeId := none
+  blockId : Option BlockId := none
+  message : String
+  deriving DecidableEq, Repr
+
+/-- A block in `r` is an exit block iff it has no outgoing CFG successor edges. -/
+def isExitBlock (b : IRBlock) : Bool :=
+  (blockSuccIds b).isEmpty
+
+/-- All exit blocks of `r`. -/
+def exitBlocks (r : IRRegion) : List IRBlock :=
+  r.blocks.filter isExitBlock
+
+/-- Executable three-valued check for boundary output visibility across all exits:
+    - `.unknown` when `r` has NO exit block (nothing yields the boundary output);
+    - `.accept` when `r` has at least one exit block, `defBlk` exists in `r`, and
+      `defBlk` dominates every exit (trivially in `graphRegion`, via `computeDominators`
+      in `ssaCFG`);
+    - `.reject` otherwise. -/
+def checkBoundaryOutputVisibility (r : IRRegion) (defBlk : BlockId) : Verdict :=
+  let exits := exitBlocks r
+  match exits with
+  | [] => .unknown
+  | _ :: _ =>
+      let hasDef := r.blocks.any (fun b => b.id == defBlk)
+      let doms := computeDominators r
+      let domOk := match r.kind with
+        | .ssaCFG      => exits.all (fun eb => blockDominates doms defBlk eb.id)
+        | .graphRegion => true
+      if hasDef && domOk then .accept else .reject
+
+/-- True iff block `b` terminates with an explicit boundary-yielding terminator
+    (`ReturnLike` or `RegionBranchTerminator`) whose operand count matches `expectedArity`.
+    In a multi-exit CFG where every exit yields its own branch values (e.g. `func.return`
+    or `scf.yield`), each exit's operands are already dominance-checked at that exit by L1
+    rather than requiring a single cross-exit dominating SSA definition. -/
+def blockYieldsBoundary (b : IRBlock) (expectedArity : Nat) : Bool :=
+  match blockTerminator? b with
+  | some t =>
+      (t.schema.mechanisms.placement.returnLike ||
+       t.schema.mechanisms.flow.isRegionBranchTerminator) &&
+      (nodeAllOperands t).length == expectedArity
+  | none => false
+
+structure BoundaryOutputReport where
+  diagnostics : List WFDiagnostic := []
+  pending : List ValueId := []
+
+def BoundaryOutputReport.unresolved (r : BoundaryOutputReport) := !r.pending.isEmpty
+
+/-- Every output must name a boundary input or a top-level definition.
+    Per-exit yields need only local dominance, already checked by L1. -/
+def checkBoundaryOutputs (c : CompositeDef) : BoundaryOutputReport :=
+  let outputs := c.boundary.results.flatMap Prod.snd
+  if outputs.isEmpty then {} else
+  let inputs := c.boundary.operands.flatMap Prod.snd
+  let exits := exitBlocks c.body
+  let yielded := !exits.isEmpty && exits.all (fun b => blockYieldsBoundary b outputs.length)
+  outputs.foldr (fun v acc =>
+    if inputs.contains v then acc else
+    match findDefInRegion c.body v with
+    | none =>
+      let diag : WFDiagnostic :=
+        { law := "L1", message := s!"undefined boundary output '{v}'" }
+      { acc with diagnostics := diag :: acc.diagnostics }
+    | some (defBlk, _) =>
+      if yielded then acc else
+      match checkBoundaryOutputVisibility c.body defBlk with
+      | .accept => acc
+      | .unknown => { acc with pending := v :: acc.pending }
+      | .reject =>
+        let diag : WFDiagnostic :=
+          { law := "L1", blockId := some defBlk,
+            message := s!"boundary output '{v}' defined in '{defBlk}' does not dominate all exit blocks" }
+        { acc with diagnostics := diag :: acc.diagnostics }) {}
 
 /-- External links and the control flow that they expose. A missing binding
     is an open obligation. An explicit but dangling binding is a WF error. -/
@@ -2095,12 +1671,26 @@ private def resolve (b : CompositeBoundary) (body : IRRegion) : BoundaryDelegati
 
 end BoundaryDelegation
 
+/-- A definition's private visibility judgment depends on the public positions.
+    Keep every affected occurrence, even when the same value is exported twice. -/
+def BoundaryOutputReport.calls (r : BoundaryOutputReport) (c : CompositeDef) : List OpaquePred :=
+  if r.pending.isEmpty then [] else
+  let results := c.boundary.results
+  let affected := (results.flatMap Prod.snd).zipIdx.filterMap fun (v, i) =>
+    if r.pending.contains v then some (IntExpr.const (Int.ofNat i)) else none
+  [⟨s!"boundary.visibility:{c.dialect.length}:{c.dialect}{c.name}",
+    r.pending.map valTVar, affected, results.map (·.1.rangeVar)⟩]
+
 def CompositeDef.delegation (c : CompositeDef) : BoundaryDelegation :=
-  BoundaryDelegation.resolve c.boundary c.body
+  let d := BoundaryDelegation.resolve c.boundary c.body
+  { d with formula := d.formula.append ⟨[], (checkBoundaryOutputs c).calls c⟩ }
 
 theorem CompositeDef.delegation_empty (c : CompositeDef) (hp : c.boundary.properties = [])
-    (hr : c.boundary.regions = []) (hs : c.boundary.successors = []) : c.delegation = {} := by
-  simp [delegation, BoundaryDelegation.resolve, hp, hr, hs]
+    (hr : c.boundary.regions = []) (hs : c.boundary.successors = [])
+    (visible : (checkBoundaryOutputs c).unresolved = false) : c.delegation = {} := by
+  simp [BoundaryOutputReport.unresolved] at visible
+  simp [delegation, BoundaryDelegation.resolve, BoundaryOutputReport.calls, visible, hp, hr, hs,
+    Formula.append, Formula.empty]
 
 /-- Bind value ports and concrete input types. -/
 def boundaryBindings (b : CompositeBoundary) : List Constraint :=
@@ -2133,13 +1723,6 @@ def CompositeDef.bindingFormula (c : CompositeDef) : Formula :=
 def compositeInlinedFormula (c : CompositeDef) : Formula :=
   (regionFormula c.body).append c.bindingFormula
 
-/-- External (boundary) variable sets of a composite definition. -/
-structure ExtVars where
-  tVars : List VarId
-  iVars : List VarId
-  rVars : List VarId
-  deriving Repr
-
 def CompositeBoundary.extVars (b : CompositeBoundary) : ExtVars :=
   let opT := b.operands.filterMap (fun p => p.1.elemVar?)
   let resT := b.results.filterMap (fun p => p.1.elemVar?)
@@ -2161,13 +1744,6 @@ def CompositeDef.extVars (c : CompositeDef) : ExtVars :=
 -- ============================================================================
 -- 6. Structured Well-Formedness Diagnostics & Deep Intrinsic Checker
 -- ============================================================================
-
-structure WFDiagnostic where
-  law     : String
-  nodeId  : Option NodeId := none
-  blockId : Option BlockId := none
-  message : String
-  deriving DecidableEq, Repr
 
 structure WFReport where
   wellFormed  : Bool
@@ -2415,31 +1991,23 @@ def diagRegionStruct (parent? : Option OpName) (ancestors : List OpName)
       wfGuard (checkSymbolTableUnique_L5 r) "L5" none none
         s!"duplicate symbol definition in SymbolTable region '{r.id}'"
     else []
-  let l4 :=
-    match r.kind with
-    | .graphRegion => []
-    | .ssaCFG =>
-        r.blocks.foldl (fun acc b =>
-          let midDiags :=
-            if checkNoMidBlockTerminators_L4 b.nodes then []
-            else [{ law := "L4", nodeId := none, blockId := some b.id,
-                    message := s!"terminator op appears before end of block '{b.id}'" }]
-          let endDiags :=
-            match b.nodes.getLast? with
-            | none =>
-                wfGuard noTermAllowed "L4" none (some b.id)
-                  s!"empty block '{b.id}' missing required terminator"
-            | some last =>
-                wfGuard (noTermAllowed || last.schema.mechanisms.placement.isTerminator)
-                  "L4" (some last.id) (some b.id)
-                  s!"last op '{last.schema.fullName}' in block '{b.id}' is not a terminator" ++
-                wfGuard (checkRegionBranchTerminator_L4 last)
-                  "L4" (some last.id) (some b.id)
-                  s!"RegionBranchTerminator '{last.schema.fullName}' violates L4 (must be terminator with 0 results & 0 successors)" ++
-                wfGuard (checkBlockSuccessors_L4 r last)
-                  "L4" (some last.id) (some b.id)
-                  s!"terminator '{last.schema.fullName}' has invalid successor target or mismatched block-arg count"
-          acc ++ midDiags ++ endDiags) []
+  let l4 := r.blocks.foldl (fun acc b =>
+    let middle := wfGuard (checkNoMidBlockTerminators_L4 b.nodes) "L4" none (some b.id)
+      s!"terminator or operation with successors appears before the end of block '{b.id}'"
+    let ending := match r.kind, blockTerminator? b with
+      | .graphRegion, _ => []
+      | .ssaCFG, none => wfGuard noTermAllowed "L4" none (some b.id)
+          s!"empty block '{b.id}' missing required terminator"
+      | .ssaCFG, some last =>
+          wfGuard (noTermAllowed || last.schema.mechanisms.placement.isTerminator)
+            "L4" (some last.id) (some b.id)
+            s!"last op '{last.schema.fullName}' in block '{b.id}' is not a terminator" ++
+          wfGuard (checkRegionBranchTerminator_L4 last)
+            "L4" (some last.id) (some b.id)
+            s!"RegionBranchTerminator '{last.schema.fullName}' must terminate with no results or successors"
+    let edges := wfGuard (checkSuccessors r b.transfers) "L4" ((blockTerminator? b).map (·.id)) (some b.id)
+      s!"invalid successor target or mismatched block-arg count in block '{b.id}'"
+    acc ++ middle ++ (ending ++ edges)) []
   l5 ++ l4 ++ diagBlocksStruct parent? ancestors activeSymTab r.blocks
 termination_by sizeOf r
 
@@ -2522,15 +2090,10 @@ theorem diagRegionStruct_iff (p anc nt sym tab r) :
   apply and_congr
   · cases sym <;> simp [wfGuard_empty]
   apply and_congr_left'
-  rw [checkRegionTerminators_L4]
-  cases r.kind with
-  | graphRegion => simp
-  | ssaCFG =>
-    rw [foldDiagnostics, and_iff_right rfl, List.all_eq_true]
-    apply forall_congr'; intro b; apply forall_congr'; intro _
-    cases h : b.nodes.getLast? <;> cases hm : checkNoMidBlockTerminators_L4 b.nodes <;>
-      simp only [wfGuard_empty, List.append_eq_nil_iff, Bool.and_eq_true, ↓reduceIte, Bool.false_eq_true,
-        true_and, false_and, List.cons_ne_nil]
+  rw [checkRegionTerminators_L4, foldDiagnostics, and_iff_right rfl, List.all_eq_true]
+  apply forall_congr'; intro b; apply forall_congr'; intro _
+  cases r.kind <;> cases h : blockTerminator? b <;>
+    simp [wfGuard_empty, IRBlock.endValid, h, and_assoc]
 
 /-- Value IDs denote IR identities throughout a graph, including nested
     regions. Boundary uses do not introduce new definitions. -/
@@ -2551,61 +2114,22 @@ def checkCompositeWF (c : CompositeDef) : Bool :=
   let l5 := checkRegionSymbols_L5_deep c.boundary.isSymbolTable c.body
   c.uniqueSSA && l1 && l3 && pl && l4 && l5
 
-/-- A block in `r` is an exit block iff it has no outgoing CFG successor edges. -/
-def isExitBlock (b : IRBlock) : Bool :=
-  (blockSuccIds b).isEmpty
-
-/-- All exit blocks of `r`. -/
-def exitBlocks (r : IRRegion) : List IRBlock :=
-  r.blocks.filter isExitBlock
-
-/-- Executable three-valued check for boundary output visibility across all exits:
-    - `.unknown` when `r` has NO exit block (nothing yields the boundary output);
-    - `.accept` when `r` has at least one exit block, `defBlk` exists in `r`, and
-      `defBlk` dominates every exit (trivially in `graphRegion`, via `computeDominators`
-      in `ssaCFG`);
-    - `.reject` otherwise. -/
-def checkBoundaryOutputVisibility (r : IRRegion) (defBlk : BlockId) : Verdict :=
-  let exits := exitBlocks r
-  match exits with
-  | [] => .unknown
-  | _ :: _ =>
-      let hasDef := r.blocks.any (fun b => b.id == defBlk)
-      let doms := computeDominators r
-      let domOk := match r.kind with
-        | .ssaCFG      => exits.all (fun eb => blockDominates doms defBlk eb.id)
-        | .graphRegion => true
-      if hasDef && domOk then .accept else .reject
-
-/-- True iff block `b` terminates with an explicit boundary-yielding terminator
-    (`ReturnLike` or `RegionBranchTerminator`) whose operand count matches `expectedArity`.
-    In a multi-exit CFG where every exit yields its own branch values (e.g. `func.return`
-    or `scf.yield`), each exit's operands are already dominance-checked at that exit by L1
-    rather than requiring a single cross-exit dominating SSA definition. -/
-def blockYieldsBoundary (b : IRBlock) (expectedArity : Nat) : Bool :=
-  match blockTerminator? b with
-  | some t =>
-      (t.schema.mechanisms.placement.returnLike ||
-       t.schema.mechanisms.flow.isRegionBranchTerminator) &&
-      (nodeAllOperands t).length == expectedArity
-  | none => false
-
 def IRNode.hasPendingChecks (n : IRNode) : Bool :=
-  n.signatureDomains?.isSome || !n.schema.formula.opaques.isEmpty || !(pendingBindings n).isEmpty ||
-    !(n.successors.map (·.2.mode)).all (· == .exact)
+  !n.schema.formula.opaques.isEmpty || !(pendingBindings n).isEmpty
 
 theorem IRNode.hasPendingChecks_congr {a b : IRNode} (id : a.id = b.id) (schema : a.schema = b.schema)
     (terms : a.propTerms = b.propTerms) (types : a.propTypes = b.propTypes)
     (sig : a.signatureDomains? = b.signatureDomains?) (regs : a.regions.length = b.regions.length)
-    (succ : a.successors.map (·.2.mode) = b.successors.map (·.2.mode)) :
+    (succ : a.successors.length = b.successors.length) :
     a.hasPendingChecks = b.hasPendingChecks := by
-  have len : a.successors.length = b.successors.length := by simpa using congrArg List.length succ
-  simp only [hasPendingChecks, pendingBindings, fixedRegions, fixedSuccessors, id, schema, terms, types, sig, regs, succ, len]
+  simp only [hasPendingChecks, pendingBindings, propertyBindings, fixedRegions, fixedSuccessors,
+    id, schema, terms, types, sig, regs, succ]
   rfl
 
-/-- Find opaque predicates or unresolved callable signatures, including in nested regions. -/
+/-- A branch requires a compatibility check only on values actually forwarded.
+    Use the same calls as the formula, including in nested regions. -/
 def regionHasOpaques (r : IRRegion) : Bool :=
-  r.blocks.any fun b => b.nodes.any fun n =>
+  !r.forwardingFormula.opaques.isEmpty || r.blocks.any fun b => b.nodes.any fun n =>
     n.hasPendingChecks ||
       n.regions.any fun child => regionHasOpaques child
 termination_by sizeOf r
@@ -2650,36 +2174,6 @@ def CompositeBoundary.site (b : CompositeBoundary) : UseEnvironment :=
 def CompositeDef.environmentVerdict (c : CompositeDef) :=
   c.boundary.site.check c.environmentUses
 
-structure BoundaryOutputReport where
-  diagnostics : List WFDiagnostic := []
-  unresolved  : Bool := false
-
-/-- Every output must name a boundary input or a top-level definition.
-    Per-exit yields need only local dominance, already checked by L1. -/
-def checkBoundaryOutputs (c : CompositeDef) : BoundaryOutputReport :=
-  let outputs := c.boundary.results.flatMap Prod.snd
-  if outputs.isEmpty then {} else
-  let inputs := c.boundary.operands.flatMap Prod.snd
-  let exits := exitBlocks c.body
-  let yielded := !exits.isEmpty && exits.all (fun b => blockYieldsBoundary b outputs.length)
-  outputs.foldr (fun v acc =>
-    if inputs.contains v then acc else
-    match findDefInRegion c.body v with
-    | none =>
-      let diag : WFDiagnostic :=
-        { law := "L1", message := s!"undefined boundary output '{v}'" }
-      { acc with diagnostics := diag :: acc.diagnostics }
-    | some (defBlk, _) =>
-      if yielded then acc else
-      match checkBoundaryOutputVisibility c.body defBlk with
-      | .accept => acc
-      | .unknown => { acc with unresolved := true }
-      | .reject =>
-        let diag : WFDiagnostic :=
-          { law := "L1", blockId := some defBlk,
-            message := s!"boundary output '{v}' defined in '{defBlk}' does not dominate all exit blocks" }
-        { acc with diagnostics := diag :: acc.diagnostics }) {}
-
 def diagBoundaryOutputExits (c : CompositeDef) : List WFDiagnostic :=
   (checkBoundaryOutputs c).diagnostics
 
@@ -2697,17 +2191,18 @@ private def diagSSA (c : CompositeDef) : List WFDiagnostic :=
 
 /-- Check a definition before substitution. Its caller supplies the scoped
     checks only after the graph has been placed in the host. -/
-def diagnoseDefinitionWF (c : CompositeDef) (atSite := false) : WFReport :=
+def diagnoseDefinitionWF (c : CompositeDef) (atSite := false)
+    (site : UseEnvironment := c.boundary.site) : WFReport :=
   let boundInputs := c.boundary.operands.flatMap Prod.snd
   let initAnc := match c.boundary.enclosingOp? with | some p => [p] | none => []
   let boundary := checkBoundaryOutputs c
   let links := c.delegation
-  let checks := if atSite then c.environmentUses.map fun q => (q, q.resolve c.boundary.site) else []
-  let evidence := if atSite then c.environmentVerdict else Verdict.accept
+  let checks := if atSite then c.environmentUses.map fun q => (q, q.resolve site) else []
+  let evidence := if atSite then site.check c.environmentUses else Verdict.accept
   let structural := checkCompositeWF c
   let diags :=
     wfGuard (evidence != .reject) "Environment" none none
-      (if c.boundary.site.consistent c.environmentUses then "incompatible use-site environment"
+      (if site.consistent c.environmentUses then "incompatible use-site environment"
        else "the required roles have no common immediate owner") ++
     (if structural then [] else diagSSA c) ++
     diagRegionL1 boundInputs c.body ++ boundary.diagnostics ++

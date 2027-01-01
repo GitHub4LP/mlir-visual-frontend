@@ -93,14 +93,20 @@ theorem evalOpaques_prefix (p : String) (ρ : Env) (o : ExtOracle) (ps : List Op
       rfl
     simp only [List.map_cons, evalOpaques, eq, ih]
 
-theorem Formula.prefixVars_spec (p : String) (ρ : Env) (o : ExtOracle) (f : Formula) :
-    ((f.prefixVars p).Accepts o ρ ↔ f.Accepts o (ρ.under p)) ∧
-    ((f.prefixVars p).Rejects o ρ ↔ f.Rejects o (ρ.under p)) := by
+theorem Formula.satCore_prefix (p : String) (ρ : Env) (f : Formula) :
+    satCore ρ (f.prefixVars p).core ↔ satCore (ρ.under p) f.core := by
   have core (c : Constraint) : satConstraint ρ (c.prefixVars p) ↔ satConstraint (ρ.under p) c := by
     cases c <;> simp only [Constraint.prefixVars, satConstraint, term_prefix, range_prefix,
       int_prefix, BindingRef.rename_values] <;> rfl
-  simp only [Formula.Accepts, Formula.Rejects, Formula.prefixVars, satCore, List.forall_mem_map,
-    core, evalOpaques_prefix, iff_self, and_self]
+  simp only [Formula.prefixVars, satCore, List.forall_mem_map, core]
+
+#print axioms Formula.satCore_prefix
+
+theorem Formula.prefixVars_spec (p : String) (ρ : Env) (o : ExtOracle) (f : Formula) :
+    ((f.prefixVars p).Accepts o ρ ↔ f.Accepts o (ρ.under p)) ∧
+    ((f.prefixVars p).Rejects o ρ ↔ f.Rejects o (ρ.under p)) := by
+  simp only [Formula.Accepts, Formula.Rejects, Formula.satCore_prefix]
+  simp only [Formula.prefixVars, evalOpaques_prefix, iff_self, and_self]
 
 namespace BoundaryContract
 

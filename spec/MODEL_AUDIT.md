@@ -9,7 +9,7 @@
 | Same task | Current evidence | Required construction |
 |---|---|---|
 | Apply an unfamiliar constraint to an ordered group | [Local predicates](../bridge/type_predicates.py) and [Lean selections](../essence/Essence/Json/Selection.lean) handle known reads and layouts. [Method positions](../bridge/roles.py) are available for selected providers. Other C++ queries remain open. | Obtain positions from a declared selector or instance query. Generate tests by projection and quantification. |
-| Reuse a definition in another scope | [Derivation](../essence/Essence/Unify/Canonical.lean) exports scoped requirements. [Registration](../bridge/composite_lib.py) still exposes the schema alone. | Recheck free requirements at the destination. Other unresolved formation evidence can still disappear. |
+| Reuse a definition in another scope | [Formation](../essence/Essence/Formation.lean) on a published schema recovers the definition's verdict at any site after intrinsic checks pass. | Recheck free dependencies. A new instance still needs actual bindings and its own structural checks. |
 | Infer a behavior through several uses | [Symbolic substitution](../essence/Essence/Observation/Wiring.lean) can distinguish wiring that the static relation forgets. [Summary](../essence/Essence/Observation/Summary.lean) excludes attached properties, regions and successors. | Instantiate conditional laws and static requirements with one substitution. Preserve common symbols and private choices. |
 | Derive observations from dependencies | A joint relation captures shared choices. A recursive equation alone can also admit unsupported facts. | State the selection rule. [Monotone feedback](DERIVATIONS.md#feedback) supports independent export given a least-closure interpretation. The MLIR instantiation is open. |
 
@@ -26,7 +26,7 @@ Using anonymous [graph constructors](../bridge/test_boundary.py), compare direct
 | Construction | Observed difference | Consequence |
 |---|---|---|
 | [Place and reuse](../bridge/test_scope.py) a restricted declaration in different owners. | The former export lost the restriction. Now transparent uses recheck it and retained owners bind it. Pairwise feasible sites may have no common owner. | Use one shared path. Keep outer dependencies open. Physical expansion still needs destination checks. |
-| In a CFG, define a value in the entry block, branch to a self-loop with no exit and export the value. | [Output visibility](../essence/Essence/IR.lean) is unresolved. A caller exporting the result reports accepted WF without resolving it. | Separate local WF from certification of the definition. A pending obligation must survive reuse or block the stronger claim. |
+| [Export an internal value twice from a CFG with no exit](../bridge/test_formation.py), then hide both results. | Formerly the caller silently accepted. Visibility now stays open at the original positions. A forwarded input needs no such check. | Keep formation obligations through hiding. Termination and the owner's transfer semantics remain open. |
 | [Export one allocation twice](../bridge/test_exposure.py), reorder or discard the results, then reuse. | The old global target lost conditional visibility. A caller now hides the event precisely when no supporting result escapes. | Possible reachability preserves visibility. Transferring an access to that allocation requires a definite owner across exits. |
 
 ### Replacement criterion

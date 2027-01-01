@@ -3,6 +3,7 @@ import Essence.Term
 import Essence.Json.Selection
 import Essence.Constraints.Sources
 import Essence.IR
+import Essence.Formation
 import Essence.Unify
 import Essence.Query
 import Essence.Morphism
@@ -1164,6 +1165,14 @@ instance : ToJson WFDiagnostic where
     , ("nodeId", optJson d.nodeId)
     , ("blockId", optJson d.blockId)
     , ("message", toJson d.message) ]
+
+def formationJson (j : Json) : Except String Json := do
+  let s ← j.getObjValAs? OpSchema "schema"
+  let site ← getOpt j "environment" ({} : UseEnvironment)
+  return mkObj [("verdict", toJson (s.formationAt site)),
+    ("environmentChecks", checksJson (s.requirements.map fun q => (q, q.resolve site))),
+    ("opaques", toJson s.formula.opaques),
+    ("scopedUses", toJson (s.mechanisms.symbol.symbolUses.filter (·.scope?.isSome)))]
 
 instance : ToJson WFReport where
   toJson r := mkObj

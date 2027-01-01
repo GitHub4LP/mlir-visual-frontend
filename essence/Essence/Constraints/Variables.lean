@@ -1,0 +1,62 @@
+module
+
+public import Essence.IR.Model
+
+/-! Public variables, private support and fresh names for binding. -/
+
+@[expose] public section
+namespace Essence
+
+/-- External (boundary) variable sets of a composite definition. -/
+structure ExtVars where
+  tVars : List VarId
+  iVars : List VarId
+  rVars : List VarId
+  deriving Repr
+
+/-- All variables read by a formula, including the arguments supplied to hooks. -/
+def Formula.support (f : Formula) : ExtVars :=
+  ⟨f.core.flatMap Constraint.tVars ++ f.opaques.flatMap (·.termDeps),
+   f.core.flatMap Constraint.iVars ++ f.opaques.flatMap (·.iVars),
+   f.core.flatMap Constraint.rVars ++ f.opaques.flatMap (·.rangeDeps)⟩
+
+structure BoundaryContract where
+  terms : List VarId
+  ranges : List VarId
+  formula : Formula
+
+/-- Ports are positional. Observe the same named signature variables on both
+    sides of a refinement, including when uses are reordered or removed. -/
+def OpSchema.contractOn (s : OpSchema) (uses : List SymbolUseSpec)
+    (ports : List PortSlot := s.operands ++ s.results) : BoundaryContract :=
+  { terms := ports.filterMap (·.elemVar?) ++ s.properties.flatMap (·.variables) ++
+      uses.filterMap (·.sigVar?)
+    ranges := ports.map (·.rangeVar) ++ s.regions.flatMap (fun r => [r.entryArgRange, r.yieldedRange]) ++
+      s.successors.map (·.argRange)
+    formula := s.formula }
+
+def OpSchema.contract (s : OpSchema) := s.contractOn s.mechanisms.symbol.symbolUses
+
+/-- Include dependencies that appear only when instantiating a symbol use. -/
+def OpSchema.reservedTerms (s : OpSchema) : List VarId :=
+  s.contract.terms ++ s.mechanisms.symbol.symbolUses.flatMap fun use =>
+    use.expectedSig.toList.flatMap TermConstraint.tVars
+
+/-- A namespace disjoint from the supplied names, even after adding any suffix. -/
+def VarId.freshPrefix (vs : List VarId) : VarId :=
+  let n := (0 :: vs.map String.length).max (by simp)
+  String.ofList (List.replicate (n + 1) '_')
+
+theorem VarId.freshPrefix_not_mem (vs : List VarId) (suffix : String) :
+    VarId.freshPrefix vs ++ suffix ∉ vs := by
+  intro h
+  let n := (0 :: vs.map String.length).max (by simp)
+  have le : (VarId.freshPrefix vs ++ suffix).length ≤ n :=
+    List.le_max_of_mem (List.mem_cons_of_mem _ (List.mem_map_of_mem h))
+  rw [String.length_append, show (VarId.freshPrefix vs).length = n + 1 by
+      simp [freshPrefix, n]] at le
+  omega
+
+#print axioms VarId.freshPrefix_not_mem
+
+end Essence

@@ -2055,10 +2055,46 @@ private theorem checkBlocksTermChildren_L4_append (bs₁ bs₂ : List IRBlock) :
       cases b
       simp only [List.cons_append, checkBlocksTermChildren_L4, ih, Bool.and_assoc]
 
-/-- **Core Metatheorem (`context_plug_preserves_L4_deep`)**:
-    Plugging `rhsNodes` with valid child-region terminators, preserved block terminator, and
-    no mid-block terminators into ANY outer `BlockContext` `C[·]` constructively preserves
-    deep recursive L4 (`checkRegionTerminators_L4_deep`) across the entire host region. -/
+/-- All regions preserve transferred positions. SSA regions must also
+    preserve the last operation. -/
+theorem BlockContext.preservesEnds (ctx : BlockContext) (nt : Bool) (xs ys : List IRNode)
+    (old : checkRegionTerminators_L4_deep nt (ctx.plug xs).body = true)
+    (children : checkNodesTermChildren_L4 ys = true)
+    (edges : (ctx.focus xs).transfers = (ctx.focus ys).transfers)
+    (term : ctx.host.body.kind = .ssaCFG → blockTerminator? (ctx.focus xs) = blockTerminator? (ctx.focus ys))
+    (mid : checkNoMidBlockTerminators_L4 (ctx.focus ys).nodes = true) :
+    checkRegionTerminators_L4_deep nt (ctx.plug ys).body = true := by
+  rw [checkRegionTerminators_L4_deep, Bool.and_eq_true] at old ⊢
+  obtain ⟨top, nested⟩ := old
+  constructor
+  · have targets (es) : checkSuccessors (ctx.plug xs).body es = checkSuccessors (ctx.plug ys).body es := by
+      unfold checkSuccessors
+      congr 1
+      funext pair
+      rcases pair with ⟨bid, args⟩
+      simp only [plug, List.find?_append, List.find?_cons]
+      cases ctx.preBlocks.find? (fun b => b.id == bid) with
+      | some _ => rfl
+      | none => cases ctx.blockId == bid <;> rfl
+    have ends : (ctx.focus xs).endValid ctx.host.body.kind nt =
+        (ctx.focus ys).endValid ctx.host.body.kind nt := by
+      unfold IRBlock.endValid
+      cases h : ctx.host.body.kind with
+      | graphRegion => simp
+      | ssaCFG => rw [term h]
+    have blocks (zs) : (ctx.plug zs).body.blocks =
+        ctx.preBlocks ++ [ctx.focus zs] ++ ctx.postBlocks := rfl
+    have kind (zs) : (ctx.plug zs).body.kind = ctx.host.body.kind := rfl
+    simp only [checkRegionTerminators_L4, blocks, kind, List.all_append, List.all_cons,
+      List.all_nil, Bool.and_true, Bool.and_eq_true, targets, edges, ends] at top ⊢
+    exact ⟨⟨top.1.1, mid, top.1.2.2⟩, top.2⟩
+  · simp only [BlockContext.plug, checkBlocksTermChildren_L4_append, checkBlocksTermChildren_L4,
+      checkNodesTermChildren_L4_append, Bool.and_eq_true, Bool.and_true] at nested ⊢
+    rcases nested with ⟨⟨pre, ⟨head, _⟩, tail⟩, post⟩
+    exact ⟨⟨pre, ⟨head, children⟩, tail⟩, post⟩
+
+#print axioms BlockContext.preservesEnds
+
 theorem context_plug_preserves_L4_deep (ctx : BlockContext) (noTermAllowed : Bool)
     (lhsNodes rhsNodes : List IRNode)
     (hlhs : checkRegionTerminators_L4_deep noTermAllowed (ctx.plug lhsNodes).body = true)
@@ -2069,74 +2105,9 @@ theorem context_plug_preserves_L4_deep (ctx : BlockContext) (noTermAllowed : Boo
     (hnoMid :
       checkNoMidBlockTerminators_L4 (ctx.preNodes ++ rhsNodes ++ ctx.postNodes) = true) :
     checkRegionTerminators_L4_deep noTermAllowed (ctx.plug rhsNodes).body = true := by
-  unfold checkRegionTerminators_L4_deep at hlhs ⊢
-  simp only [Bool.and_eq_true] at hlhs ⊢
-  rcases hlhs with ⟨hL4_top, hL4_ch⟩
-  refine ⟨?_, ?_⟩
-  · -- Top-level L4: block list IDs, args, and every block's terminator are unchanged
-    have hsucc_eq : ∀ (last : IRNode),
-        checkBlockSuccessors_L4 (ctx.plug lhsNodes).body last =
-        checkBlockSuccessors_L4 (ctx.plug rhsNodes).body last := by
-      intro last
-      unfold checkBlockSuccessors_L4
-      congr 1
-      funext pair
-      rcases pair with ⟨targetBid, passArgs⟩
-      simp only [BlockContext.plug, List.find?_append, List.find?_cons]
-      cases ctx.preBlocks.find? (fun b => b.id == targetBid) with
-      | some _ => rfl
-      | none =>
-          cases (ctx.blockId == targetBid) <;> rfl
-    let rL := (ctx.plug lhsNodes).body
-    let rR := (ctx.plug rhsNodes).body
-    have hsucc_eq' : ∀ (last : IRNode),
-        checkBlockSuccessors_L4 rL last = checkBlockSuccessors_L4 rR last := hsucc_eq
-    change checkRegionTerminators_L4 noTermAllowed rL = true at hL4_top
-    change checkRegionTerminators_L4 noTermAllowed rR = true
-    unfold checkRegionTerminators_L4 at hL4_top ⊢
-    cases hk : ctx.host.body.kind with
-    | graphRegion =>
-        have hkR : rR.kind = .graphRegion := hk
-        rw [hkR]
-    | ssaCFG =>
-        have hkL : rL.kind = .ssaCFG := hk
-        have hkR : rR.kind = .ssaCFG := hk
-        rw [hkL] at hL4_top
-        rw [hkR]
-        have hblksL : rL.blocks =
-            ctx.preBlocks ++ [⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ lhsNodes ++ ctx.postNodes⟩] ++ ctx.postBlocks := rfl
-        have hblksR : rR.blocks =
-            ctx.preBlocks ++ [⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ rhsNodes ++ ctx.postNodes⟩] ++ ctx.postBlocks := rfl
-        rw [hblksL] at hL4_top
-        rw [hblksR]
-        simp only [List.all_append, List.all_cons, List.all_nil, Bool.and_true, Bool.and_eq_true] at hL4_top ⊢
-        rcases hL4_top with ⟨⟨hpreB, hmid⟩, hpostB⟩
-        refine ⟨⟨?_, ?_⟩, ?_⟩
-        · rw [List.all_eq_true] at hpreB ⊢
-          intro b hb
-          have h := hpreB b hb
-          cases hgl : b.nodes.getLast? with
-          | none => simpa [hgl] using h
-          | some last => simpa [hgl, hsucc_eq' last] using h
-        · refine ⟨hnoMid, ?_⟩
-          have hlast : (ctx.preNodes ++ rhsNodes ++ ctx.postNodes).getLast? =
-                       (ctx.preNodes ++ lhsNodes ++ ctx.postNodes).getLast? := hterm.symm
-          have hm2 := hmid.2
-          rw [hlast]
-          cases hgl : (ctx.preNodes ++ lhsNodes ++ ctx.postNodes).getLast? with
-          | none => rw [hgl] at hm2; exact hm2
-          | some last => rw [hgl] at hm2; simpa [hsucc_eq' last] using hm2
-        · rw [List.all_eq_true] at hpostB ⊢
-          intro b hb
-          have h := hpostB b hb
-          cases hgl : b.nodes.getLast? with
-          | none => simpa [hgl] using h
-          | some last => simpa [hgl, hsucc_eq' last] using h
-  · -- Child regions L4
-    simp only [BlockContext.plug, checkBlocksTermChildren_L4_append, checkBlocksTermChildren_L4,
-      checkNodesTermChildren_L4_append, Bool.and_eq_true, Bool.and_true] at hL4_ch ⊢
-    rcases hL4_ch with ⟨⟨hpreB, ⟨hpreN, _⟩, hpostN⟩, hpostB⟩
-    exact ⟨⟨hpreB, ⟨hpreN, hrhs_child⟩, hpostN⟩, hpostB⟩
+  apply ctx.preservesEnds noTermAllowed lhsNodes rhsNodes hlhs hrhs_child _ (fun _ => hterm) hnoMid
+  unfold IRBlock.transfers BlockContext.focus
+  rw [hterm]
 
 /-- **Combined Constructive Structural WF Theorem (`context_plug_preserves_L3_placement_L4`)**:
     In ANY outer `BlockContext` `C[·]`, substituting locally well-formed `rhsNodes` for
@@ -2659,7 +2630,7 @@ structure BlockContext.WellPlaced (ctx : BlockContext) (xs ys : List IRNode) (σ
   wiring : ctx.Wiring xs ys σ (ctx.host.boundary.operands.flatMap Prod.snd)
   forwarding : (ctx.focus xs).forwarded = (ctx.focus ys).forwarded
   last : ctx.host.body.kind = .ssaCFG → blockTerminator? (ctx.focus xs) = blockTerminator? (ctx.focus ys)
-  middle : ctx.host.body.kind = .ssaCFG → checkNoMidBlockTerminators_L4 (ctx.focus ys).nodes = true
+  middle : checkNoMidBlockTerminators_L4 (ctx.focus ys).nodes = true
 
 theorem boundary_inputs (c : CompositeDef) :
     c.boundary.operands.foldl (fun acc (_, vs) => acc ++ vs) [] = c.boundary.operands.flatMap Prod.snd := by
@@ -2690,15 +2661,8 @@ theorem BlockContext.WellPlaced.redirect {ctx : BlockContext} {lhsNodes rhsNodes
   refine ⟨⟨⟨⟨⟨wf.fresh.redirect ids, wf.wiring.dominance wf.last hL1 wf.dominance⟩, ?_⟩, ?_⟩, ?_⟩, ?_⟩
   · exact context_plug_preserves_L3_deep ctx lhsNodes rhsNodes hL3 wf.segments
   · exact h₂.trans (context_plug_preserves_placement_deep ctx _ _ lhsNodes rhsNodes hPl wf.placement)
-  · cases hk : ctx.host.body.kind with
-    | ssaCFG => exact context_plug_preserves_L4_deep ctx _ lhsNodes rhsNodes hL4 wf.terminators (wf.last hk) (wf.middle hk)
-    | graphRegion =>
-      have children := wf.terminators
-      unfold c
-      simp only [checkRegionTerminators_L4_deep, checkRegionTerminators_L4, BlockContext.plug, hk,
-        checkBlocksTermChildren_L4_append, checkBlocksTermChildren_L4, checkNodesTermChildren_L4_append,
-        Bool.and_eq_true, Bool.and_true] at hL4 ⊢
-      grind
+  · apply ctx.preservesEnds _ lhsNodes rhsNodes hL4 wf.terminators _ wf.last wf.middle
+    rw [IRBlock.transfers_forwarded, IRBlock.transfers_forwarded, wf.forwarding]
   · exact context_plug_preserves_L5_deep ctx _ lhsNodes rhsNodes hL5 wf.symbols hsyms
 
 theorem BlockContext.WellPlaced.preserves {ctx : BlockContext} {xs ys : List IRNode}
@@ -2746,6 +2710,6 @@ theorem context_plug_preserves_checkCompositeWF (ctx : BlockContext)
   rw [boundary_inputs ctx.host] at hrhs_L1
   exact BlockContext.WellPlaced.preserves ⟨by simpa only [SSA.nilNodes, SSA.nilRegion] using hrhs_L1,
     hrhs_L3, hrhs_Pl, hrhs_L4, hrhs_L5, fresh, .of_reads (fun v _ => hdefs v),
-    edges, fun _ => hterm, fun _ => hnoMid⟩ hlhs hsyms
+    edges, fun _ => hterm, hnoMid⟩ hlhs hsyms
 
 end Essence

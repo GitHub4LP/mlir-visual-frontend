@@ -525,7 +525,7 @@ private theorem mid (ns : List IRNode) :
 
 private theorem targets (r : IRRegion) (n : IRNode) :
     checkBlockSuccessors_L4 (substValsRegion σ r) (node σ n) = checkBlockSuccessors_L4 r n := by
-  simp only [checkBlockSuccessors_L4, substValsRegion, node, blocks, List.all_map, Function.comp_def]
+  simp only [checkBlockSuccessors_L4, checkSuccessors, substValsRegion, node, blocks, List.all_map, Function.comp_def]
   congr 1
   funext p
   rcases p with ⟨id, vs⟩
@@ -537,18 +537,18 @@ theorem terminators (noTerm : Bool) (r : IRRegion) :
     checkRegionTerminators_L4 noTerm (substValsRegion σ r) = checkRegionTerminators_L4 noTerm r := by
   have he : (substValsRegion σ r).blocks = r.blocks.map (block σ) := by rw [substValsRegion, blocks]
   have hk : (substValsRegion σ r).kind = r.kind := by rw [substValsRegion]
-  unfold checkRegionTerminators_L4
-  rw [he, hk]
-  cases r.kind with
-  | graphRegion => rfl
-  | ssaCFG =>
-    simp only [List.all_map, Function.comp_def]
-    congr 1
-    funext b
-    simp only [block, mid]
-    rw [nodes, List.getLast?_map]
-    cases b.nodes.getLast? <;> simp only [Option.map_none, Option.map_some, targets] <;>
-      simp [checkRegionBranchTerminator_L4, node]
+  simp only [checkRegionTerminators_L4, he, hk, List.all_map, Function.comp_def]
+  congr 1
+  funext b
+  simp only [block, mid, IRBlock.transfers, IRBlock.endValid, blockTerminator?]
+  rw [nodes, List.getLast?_map]
+  cases b.nodes.getLast? with
+  | none => simp [checkSuccessors]
+  | some n =>
+    have same := targets σ r n
+    unfold checkBlockSuccessors_L4 at same
+    simp only [Option.map_some, Option.getD_some, same]
+    simp [checkRegionBranchTerminator_L4, node]
 
 theorem entries (r : IRRegion) :
     collectSymbolTableEntries (substValsRegion σ r) = collectSymbolTableEntries r := by

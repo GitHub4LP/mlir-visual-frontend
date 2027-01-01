@@ -3,6 +3,7 @@ import Essence.Constraints.Fields
 import Essence.Constraints.Arity
 import Essence.Constraints.Agreement
 import Essence.Constraints.Closure
+import Essence.Constraints.Realization
 import Essence.IR
 import Essence.Verdict
 import Essence.Tau

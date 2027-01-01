@@ -68,12 +68,6 @@ theorem dedupAdd_twice (cs extra : List Constraint) :
   simp [dedupAdd, List.filter_eq_nil_iff]
   grind
 
-/-- All variables read by a formula, including the arguments supplied to hooks. -/
-def Formula.support (f : Formula) : ExtVars :=
-  ⟨f.core.flatMap Constraint.tVars ++ f.opaques.flatMap (·.termDeps),
-   f.core.flatMap Constraint.iVars ++ f.opaques.flatMap (·.iVars),
-   f.core.flatMap Constraint.rVars ++ f.opaques.flatMap (·.rangeDeps)⟩
-
 theorem Formula.agreeOn_append {f g : Formula} {ρ σ : Env} :
     Env.agreeOnExt (f.append g).support ρ σ ↔
       Env.agreeOnExt f.support ρ σ ∧ Env.agreeOnExt g.support ρ σ := by
@@ -117,22 +111,5 @@ theorem Formula.congr_support (f : Formula) (o : ExtOracle) {ρ σ : Env}
     | cons p ps ih =>
       simp only [evalOpaques, args p (by simp), ih (fun q hq => args q (by simp [hq]))]
   simp only [Accepts, Rejects, core, ops, iff_self, and_self]
-
-structure BoundaryContract where
-  terms : List VarId
-  ranges : List VarId
-  formula : Formula
-
-/-- Ports are positional. Observe the same named signature variables on both
-    sides of a refinement, including when uses are reordered or removed. -/
-def OpSchema.contractOn (s : OpSchema) (uses : List SymbolUseSpec)
-    (ports : List PortSlot := s.operands ++ s.results) : BoundaryContract :=
-  { terms := ports.filterMap (·.elemVar?) ++ s.properties.flatMap (·.variables) ++
-      uses.filterMap (·.sigVar?)
-    ranges := ports.map (·.rangeVar) ++ s.regions.flatMap (fun r => [r.entryArgRange, r.yieldedRange]) ++
-      s.successors.map (·.argRange)
-    formula := s.formula }
-
-def OpSchema.contract (s : OpSchema) := s.contractOn s.mechanisms.symbol.symbolUses
 
 end Essence

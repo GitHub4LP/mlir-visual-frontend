@@ -40,10 +40,7 @@ decreasing_by
   have h₃ := List.sizeOf_lt_of_mem child.property
   omega
 
-def propertyPins (call : IRNode) : Formula :=
-  let ps := call.schema.properties
-  ⟨PropertySlot.pins ps call.propTerms call.propTypes id,
-   PropertySlot.pending ps call.propTerms call.propTypes⟩
+abbrev propertyPins := IRNode.propertyBindings
 
 /-- Local observations of the call, before prefixing into the caller. -/
 def propertyInstance (call : IRNode) : Formula :=

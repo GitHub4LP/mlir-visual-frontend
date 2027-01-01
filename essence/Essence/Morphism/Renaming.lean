@@ -21,7 +21,7 @@ theorem Leaf.binding (h : Leaf n) :
       (fun acc (s, vs) => acc ++ bindPortSlot n.id s vs) []) ++
       ((n.schema.results.zip n.resultVals).foldl
       (fun acc (s, vs) => acc ++ bindPortSlot n.id s vs) []) ++ bindNodeProps n,
-       (PropertySlot.pending n.schema.properties n.propTerms n.propTypes).map (OpaquePred.prefixVars n.id)⟩ := by
+       n.propertyBindings.opaques.map (OpaquePred.prefixVars n.id)⟩ := by
   simp [IRNode.attachment, IRNode.bindingFormula, bindNodeSymUses, pendingBindings,
     bindNodeRegionBranches, bindNodeSuccessors, fixedRegions, fixedSuccessors, IRNode.regionEqualities,
     h.regions, h.successors, h.regionSlots, h.successorSlots, h.flow, h.uses,
@@ -70,9 +70,8 @@ private theorem port {q r : String} {f : ValueId → ValueId}
 
 private theorem props (priv : ρ.under (p ++ "_" ++ n.id) = η.under n.id) :
     satCore ρ (bindNodeProps (rename m p n)) ↔ satCore η (bindNodeProps n) := by
-  have t (v) : ρ.tVal (nsVar (p ++ "_" ++ n.id) v) = η.tVal (nsVar n.id v) :=
-    congrArg (fun e => e.tVal v) priv
-  simp only [bindNodeProps, PropertySlot.pins_iff, rename, t]
+  simp only [bindNodeProps, Formula.satCore_prefix, show (rename m p n).id = p ++ "_" ++ n.id from rfl, priv]
+  rfl
 
 /-- The two namespaces in the generated formula correspond to different maps.
     SSA may be many-to-one. The private node prefix is always injective. -/

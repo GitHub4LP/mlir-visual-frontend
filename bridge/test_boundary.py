@@ -1130,6 +1130,9 @@ class TestBoundary(unittest.TestCase):
             pending, = d["schema"]["mechanisms"]["symbol"]["symbolUses"]
             self.assertEqual(pending["symName"], ["item"])
             self.assertTrue(pending["scope"])
+            report = self.kernel.formation(d["schema"])
+            self.assertEqual(report["verdict"], "unknown")
+            self.assertEqual(report["scopedUses"], [pending])
         ref["expectedOp"] = "decl.Other"
         self.assertEqual(self.kernel.derive(module(b, use))["wfVerdict"], "reject")
 

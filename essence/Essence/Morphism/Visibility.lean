@@ -26,7 +26,7 @@ private theorem outputs (c : CompositeDef) (strict : Bool) : (checkBoundaryOutpu
   dsimp only
   split
   · rename_i h
-    simp [List.isEmpty_iff.mp h, BoundaryOutputReport.Valid]
+    simp [List.isEmpty_iff.mp h, BoundaryOutputReport.Valid, BoundaryOutputReport.unresolved]
   · rename_i hne
     clear hne
     generalize h : c.boundary.results.flatMap Prod.snd = vs
@@ -34,7 +34,7 @@ private theorem outputs (c : CompositeDef) (strict : Bool) : (checkBoundaryOutpu
     simp only [visibleOutput, h, hn, yielded, ← first]
     clear h hn
     induction vs with
-    | nil => simp [BoundaryOutputReport.Valid]
+    | nil => simp [BoundaryOutputReport.Valid, BoundaryOutputReport.unresolved]
     | cons v vs ih =>
       rw [List.foldr_cons, List.forall_mem_cons, ← ih]
       generalize List.foldr _ _ vs = acc
@@ -48,7 +48,7 @@ private theorem outputs (c : CompositeDef) (strict : Bool) : (checkBoundaryOutpu
           simp only [Option.map_some, Option.some.injEq, exists_eq_left']
           split
           · simp_all
-          · cases checkBoundaryOutputVisibility c.body bid <;> cases strict <;> simp_all [BoundaryOutputReport.Valid] <;> grind
+          · cases checkBoundaryOutputVisibility c.body bid <;> cases strict <;> simp_all [BoundaryOutputReport.Valid, BoundaryOutputReport.unresolved] <;> grind
 
 private theorem visibility {a b : IRRegion}
     (ids : a.blocks.map (·.id) = b.blocks.map (·.id))
