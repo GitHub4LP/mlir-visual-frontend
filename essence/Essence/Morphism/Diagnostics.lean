@@ -21,14 +21,16 @@ variable {a b : Option IRRegion}
 
 private theorem callSite (same : Tables a b) (n : IRNode) :
     checkCallSiteInSymTable b (node σ n) = checkCallSiteInSymTable a n := by
+  have len : (node σ n).operandVals.flatten.length = n.operandVals.flatten.length := by
+    simp [node, List.length_flatten, Function.comp_def]
+  have key (u) : resolveNodeSymUsePath? (node σ n) u = resolveNodeSymUsePath? n u := rfl
+  simp only [checkCallSiteInSymTable, IRNode.resolveUse?, len, key, show (node σ n).schema = n.schema from rfl,
+    show (node σ n).resultVals = n.resultVals from rfl]
   cases a <;> cases b <;> try solve | rfl | have := same []; contradiction
   rename_i r s
   have look (path) : lookupSymbolPath s path true = lookupSymbolPath r path true :=
     (Option.some.inj (same path)).symm
-  have len : (node σ n).operandVals.flatten.length = n.operandVals.flatten.length := by
-    simp [node, List.length_flatten, Function.comp_def]
-  simp only [checkCallSiteInSymTable, look, len]
-  simp only [node, resolveNodeSymUsePath?, List.foldl_map, List.length_map]
+  simp [look]
 
 mutual
 private theorem diagRegion {a b : Option IRRegion} (same : Tables a b) (r : IRRegion) (p anc nt sym) :
@@ -59,7 +61,9 @@ private theorem diagNodes {a b : Option IRRegion} (same : Tables a b) (ns : List
   | cons n ns =>
     have := n.sizeOf_regions_lt
     rw [nodes, List.map_cons, ← nodes, diagNodesStruct, diagNodesStruct]
-    simp only [List.append_eq_nil_iff, diagNodes same ns p anc bid, callSite σ same, interfaces, slots, segments]
+    have len : (node σ n).operandVals.flatten.length = n.operandVals.flatten.length := by
+      simp [node, List.length_flatten, Function.comp_def]
+    simp only [List.append_eq_nil_iff, diagNodes same ns p anc bid, callSite σ same, interfaces, slots, segments, len]
     simp only [node, checkNodePlacement, fixedSuccessors, checkIndexingMapsDimConsistent, aliasSlotsValid,
       show (substValsRegions σ n.regions).length = n.regions.length by simp [listRegions],
       List.length_map, diagRegions same n.regions (some n.schema.fullName) (n.schema.fullName :: anc)

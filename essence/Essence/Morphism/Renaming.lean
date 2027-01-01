@@ -13,6 +13,7 @@ structure Leaf (n : IRNode) : Prop where
   successorSlots : n.schema.successors = []
   flow : n.schema.mechanisms.flow.regionBranches = []
   uses : n.schema.mechanisms.symbol.symbolUses = []
+  localCall : n.schema.mechanisms.symbol.invocation? = none
 
 variable {n : IRNode} {ns : List IRNode} {m : SSAMap} {p : String} {ρ η : Env}
 
@@ -22,9 +23,11 @@ theorem Leaf.binding (h : Leaf n) :
       ((n.schema.results.zip n.resultVals).foldl
       (fun acc (s, vs) => acc ++ bindPortSlot n.id s vs) []) ++ bindNodeProps n,
        n.propertyBindings.opaques.map (OpaquePred.mapVars (nsVar n.id))⟩ := by
-  simp [IRNode.attachment, IRNode.bindingFormula, bindNodeSymUses, pendingBindings,
+  have empty : n.callBindings = [] := by
+    simp [IRNode.callBindings, SymbolMech.bindArguments, h.localCall]
+  simp [IRNode.attachment, IRNode.bindingFormula, bindNodeSymUses, pendingBindings, empty, OpSchema.callChecks,
     bindNodeRegionBranches, bindNodeSuccessors, fixedRegions, fixedSuccessors, IRNode.regionEqualities,
-    h.regions, h.successors, h.regionSlots, h.successorSlots, h.flow, h.uses,
+    h.regions, h.successors, h.regionSlots, h.successorSlots, h.flow, h.uses, h.localCall,
     regionsFormula, Formula.empty, Formula.append]
 
 /-- With no child graph or symbol reference, even ambiguous successor groups
@@ -124,11 +127,20 @@ theorem Renaming.flat_formula (h : Renaming m p ns ρ η) (flat : ∀ n ∈ ns, 
     have priv := h.locals n (by simp)
     have tail := ih ⟨h.values, fun x hx => h.locals x (List.mem_cons_of_mem _ hx)⟩ flat.2
     obtain ⟨edges, hooks⟩ := flow (m := m) flat.1 priv o
+    have calls : satCore ρ (rename m p n).callBindings ↔ satCore η n.callBindings := by
+      have asList (w : Env) (cs : List Constraint) :
+          satCore w cs ↔ ∀ a ∈ cs.map (satConstraint w), a := by
+        simp only [satCore, List.forall_mem_map]
+      rw [asList, asList]
+      have eq (v) : ρ.tVal (nsVar (p ++ "_" ++ n.id) v) = η.tVal (nsVar n.id v) :=
+        congrArg (fun e => e.tVal v) priv
+      simp only [IRNode.callBindings, rename, ← List.map_flatten,
+        SymbolMech.bindArguments_map _ _ _ _ _ eq h.values h.values]
     have bound : satCore ρ ((rename m p n).bindingFormula []).core ↔ satCore η (n.bindingFormula []).core := by
       have none : n.regionEqualities = [] := by simp [IRNode.regionEqualities, flat.1.regions]
       have none' : (rename m p n).regionEqualities = [] := by
         simp [IRNode.regionEqualities, rename, flat.1.regions, remapRegionsHygienic]
-      simp only [IRNode.bindingFormula, none, none', List.append_nil, satCore_append, props priv, successors priv h.values, edges]
+      simp only [IRNode.bindingFormula, none, none', List.append_nil, satCore_append, props priv, successors priv h.values, edges, calls]
       simp only [rename, List.zip_map_right, List.foldl_map, bindNodeSymUses, flat.1.uses,
         List.flatMap_nil, satCore_foldBindings, Prod.map, id, port priv h.values,
         show satCore ρ [] ↔ satCore η [] by simp [satCore]]

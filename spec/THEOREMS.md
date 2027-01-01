@@ -150,7 +150,8 @@ The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind t
 | 32 | `builtinVector_shaped_roundtrip` | Structural Helper | Builtin `vector` roundtrips cleanly through `ShapedTypeCodec`. |
 | 33 | `shapedRegistry_register_preserves_other` | Structural Helper | Registering a new shaped-type codec does not disturb existing dialect codecs. |
 | 34 | `shapedRegistry_sameElementType_symm` | Core Metatheorem | `sameElementType` across open shaped-type codecs is symmetric. |
-| 35 | `checkCallSiteMatchesCallee_sound` | Core Metatheorem | Valid `CallOpInterface`/`CallableOpInterface` check implies exact signature match and public/reachable visibility. |
+| 35 | `checkCallSiteMatchesCallee_sound` | Core Metatheorem | The exact-type check implies visible lookup and equal types. A call interface alone supplies no type equality. |
+| 35a | `FunctionSig.requires_iff` / `Forwarded.bind_iff` / `SymbolMech.bindArguments_map` | Core Metatheorem | A signature reads the ordered input and output families in one assignment. Type-preserving renaming preserves each selected binding. |
 | 36 | `checkCallSiteMatchesCallee_nested_private_rejected` | Core Metatheorem | Calls to nested private callables are rejected. |
 | 37 | `checkNodeRegionBranchFlow_sound` | Core Metatheorem | The legacy checker covers its declared whole-range edges. See the position-based transfer laws above. |
 | 38 | `checkDestinationStyle_sound` | Core Metatheorem | Valid `DestinationStyleOpInterface` check implies `inits` count matches results. |
@@ -226,7 +227,7 @@ The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind t
 | 79 | `runDialectConversion_wf_preserved` | Driver Guard Theorem | `runDialectConversion` unconditionally preserves global `checkCompositeWF` on success, partial conversion, or rollback. |
 | 80 | `applyPropTransforms_sound` | Core Metatheorem | `PropTransform` list application preserves node-list length and updates only targeted property keys. |
 | 81 | `applyPropTransform_composeAffine_sound` | Core Metatheorem | L7 `composeAffine` property transform produces an `AffineMap` semantically equal to `f ∘ g` on all integer inputs. |
-| 82 | `runDialectConversion_module` / `ModuleSignature.check_iff` | Driver Guard Theorem | A committed module conversion tracks the changed declarations, their exits and the original calls resolved in their table. |
+| 82 | `runDialectConversion_module` / `runDialectConversion_covered` | Driver Guard Theorem | Committed changes preserve definition identity, visibility, exits and the selected positions of direct calls. Every declared use resolving to a changed definition has a direct action or a name-only check. |
 | 83 | [`realized.read_exit` / `matchesBoundary.exports` / `select?_sound`](../essence/Essence/Morphism/SignatureEvidence.lean) | Core Metatheorem | Ordered selections survive expansion and redirection. Each public slice comes from the same source position in a representative row. |
 | 84 | `convertValGroupsManyByRules_groups_len` | Structural Helper | `1:N` value-group conversion preserves the number of operand/result groups. |
 | 85 | `convertOneCfgBlockInList_preserves_blocks_len` | Structural Helper | `1:N` CFG block/branch conversion preserves block count in the enclosing region. |

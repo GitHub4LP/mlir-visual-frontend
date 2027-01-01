@@ -183,7 +183,13 @@ private theorem Same.evidence {a b} (h : Same ρ a b) (o : ExtOracle) :
 private theorem binding (h : satCore ρ (equalities σ)) (n : IRNode) (s : List String) :
     Same ρ ((node σ n).bindingFormula s) (n.bindingFormula s) := by
   constructor
-  · simp only [IRNode.bindingFormula, List.map_append, branches h, arguments h, routed h]
+  · have calls : (node σ n).callBindings.map (satConstraint ρ) = n.callBindings.map (satConstraint ρ) := by
+      have eq := n.schema.mechanisms.symbol.bindArguments_map n.operandVals.flatten n.resultVals.flatten
+        (redirected σ) id (ρ := ρ) (η := ρ) (p := n.id) (q := n.id)
+        (fun _ => rfl) (typed h) (fun _ => rfl)
+      rw [List.map_id, List.map_flatten] at eq
+      exact eq
+    simp only [IRNode.bindingFormula, List.map_append, branches h, arguments h, routed h, calls]
     have idEq : (node σ n).id = n.id := rfl
     simp only [idEq, opPorts h]
     rfl

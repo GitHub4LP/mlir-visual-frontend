@@ -6,6 +6,7 @@ public import Essence.Property
 public import Essence.Verdict
 public import Essence.Environment
 public import Essence.Flow.Routing
+public import Essence.Flow.Invocation
 public import Essence.Effects.Exposure
 
 /-! Declarations, ordered bindings and the nested graph types.
@@ -147,6 +148,8 @@ structure SymbolUseSpec where
   sigVar?     : Option VarId := none
   expectedOp? : Option OpName := none
   expectedSig : Option TermConstraint := none
+  /-- Retain the original call's arity independently of wrapper ports. -/
+  expectedArity? : Option (Nat × Nat) := none
   /-- A pending lookup owned by an inner table cannot fall back to an outer one. -/
   scope?      : Option (List String) := none
   deriving DecidableEq, Repr
@@ -161,6 +164,11 @@ structure SymbolMech where
   symbolDef?    : Option Visibility := none
   symbolNameVar : Option VarId := none
   symbolUses    : List SymbolUseSpec := []
+  invocation?   : Option Invocation := none
+  /-- Additional declaration. CallOpInterface alone does not require equal types. -/
+  sameCallTypes : Bool := false
+  /-- An SSA callee may carry a function type or some other representation. -/
+  calleeTypeIsSignature : Bool := false
   callable?     : Option CallableSpec := none
   deriving DecidableEq, Repr
 

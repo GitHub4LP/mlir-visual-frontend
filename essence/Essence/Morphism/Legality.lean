@@ -1,3 +1,4 @@
+import Essence.Morphism.Call
 import Essence.Morphism.Rewrite
 
 /-!
@@ -938,141 +939,6 @@ def substBoundaryResults (subst : List (ValueId × ValueId)) (b : CompositeBound
 -- Unified Three-Valued Co-Conversion Obligations (Call-Site / Region / Successor)
 -- ============================================================================
 
-/-- **Core Metatheorem (`domainAgreementVerdict_sound`)**:
-    Two-sided semantic soundness of `domainAgreementVerdict`:
-    1. `.accept` → every model of `dSup` satisfies `dExp`;
-    2. `.reject` → `dSup` and `dExp` are semantically disjoint across all models `(ρ, t)`. -/
-theorem domainAgreementVerdict_sound (dSup dExp : TermConstraint) :
-    (domainAgreementVerdict dSup dExp = .accept →
-      ∀ ρ t, satTermC ρ t dSup → satTermC ρ t dExp) ∧
-    (domainAgreementVerdict dSup dExp = .reject →
-      ∀ ρ t, satTermC ρ t dSup → ¬ satTermC ρ t dExp) := by
-  constructor
-  · intro hacc ρ t hsat
-    unfold domainAgreementVerdict at hacc
-    split at hacc
-    · cases hacc
-    · split at hacc
-      · rename_i hcond
-        simp only [Bool.and_eq_true] at hcond
-        exact termCSubsumes_sound ρ t dSup dExp hcond.2 hsat
-      · cases hacc
-  · intro hrej ρ t hsat hexp
-    unfold domainAgreementVerdict at hrej
-    split at hrej
-    · rename_i hnone
-      have hm := (meetTermC_spec ρ t dSup dExp).mp ⟨hsat, hexp⟩
-      cases hmeet : meetTermC dSup dExp with
-      | none => rw [hmeet] at hm; exact hm
-      | some m => rw [hmeet] at hnone; cases hnone
-    · split at hrej <;> cases hrej
-
-/-- Extract `(paramTypes, resultTypes)` from a callee's `fnSig?` term, if present. -/
-def extractFnSigTypes? : Option Term → Option (List Term × List Term)
-  | some (.ctor "builtin" "fn" [.list ins, .list outs]) => some (ins, outs)
-  | some (.ctor "builtin" "function" [.ctor "builtin" "tuple" ins, .ctor "builtin" "tuple" outs]) =>
-      some (ins, outs)
-  | _ => none
-
-/-- A domain is not a concrete signature. Disjoint slots and arity conflicts
-    refute a call, but overlap cannot certify equality with the callee. -/
-private def checkSignatureDomains (entry : SymbolEntry) (valDom : ValueId → TermConstraint)
-    (n : IRNode) : Verdict :=
-  match entry.signatureDomains? with
-  | none => .unknown
-  | some (ins, outs) =>
-    let check (vs : List ValueId) (ds : List TermConstraint) :=
-      vs.length == ds.length && (vs.zip ds).all fun (v, d) =>
-        domainAgreementVerdict (valDom v) d != .reject
-    if check (nodeAllOperands n) ins && check (nodeAllResults n) outs then .unknown else .reject
-
-/-- Check one call-site node's co-conversion obligation against its enclosing symbol table:
-    - No symbol uses → `.accept`;
-    - Symbol use cannot be resolved (no symbol table or external callee) → `.unknown`;
-    - Resolved callee with function signature `(ins, outs)`:
-      - Operand/result arity mismatch → `.reject`;
-      - Pairwise `domainAgreementVerdict (valDom v) (.eqConst expectedT)` across all operands
-        and results. -/
-def callSiteCoConvVerdictNode (symTab? : Option IRRegion)
-    (valDom : ValueId → TermConstraint) (n : IRNode) : Verdict :=
-  Verdict.all (n.schema.mechanisms.symbol.symbolUses.map fun u =>
-    match symTab? with
-    | none => .unknown
-    | some symReg =>
-        match resolveNodeSymUsePath? n u with
-        | none => .unknown
-        | some path =>
-            match lookupSymbolPath symReg path true with
-            | none => .unknown
-            | some entry =>
-                match extractFnSigTypes? entry.fnSig? with
-                | none => checkSignatureDomains entry valDom n
-                | some (ins, outs) =>
-                    let actualIns  := nodeAllOperands n
-                    let actualOuts := nodeAllResults n
-                    if actualIns.length != ins.length || actualOuts.length != outs.length then
-                      .reject
-                    else
-                      let inV := Verdict.all ((actualIns.zip ins).map fun (v, t) =>
-                        domainAgreementVerdict (valDom v) (.eqConst t))
-                      let outV := Verdict.all ((actualOuts.zip outs).map fun (v, t) =>
-                        domainAgreementVerdict (valDom v) (.eqConst t))
-                      Verdict.and inV outV)
-
-/-- **Core Metatheorem (`callSiteCoConvVerdictNode_accept_sound`)**:
-    Whenever `callSiteCoConvVerdictNode (some symReg) valDom n = .accept`, EVERY symbol use
-    `u` of `n` resolves in `symReg` to a callable signature `(ins, outs)` with exact operand
-    and result arity match, and EVERY operand/result value domain semantically refines the
-    callee's declared signature type! -/
-theorem callSiteCoConvVerdictNode_accept_sound (symReg : IRRegion)
-    (valDom : ValueId → TermConstraint) (n : IRNode)
-    (hacc : callSiteCoConvVerdictNode (some symReg) valDom n = .accept) :
-    ∀ u ∈ n.schema.mechanisms.symbol.symbolUses,
-      ∃ path entry ins outs,
-        resolveNodeSymUsePath? n u = some path ∧
-        lookupSymbolPath symReg path true = some entry ∧
-        extractFnSigTypes? entry.fnSig? = some (ins, outs) ∧
-        (nodeAllOperands n).length = ins.length ∧
-        (nodeAllResults n).length = outs.length ∧
-        (∀ p ∈ (nodeAllOperands n).zip ins,
-          ∀ ρ t, satTermC ρ t (valDom p.1) → t = p.2) ∧
-        (∀ p ∈ (nodeAllResults n).zip outs,
-          ∀ ρ t, satTermC ρ t (valDom p.1) → t = p.2) := by
-  intro u hu
-  unfold callSiteCoConvVerdictNode at hacc
-  rw [Verdict.all_accept_iff] at hacc
-  have h1 := hacc _ (List.mem_map.mpr ⟨u, hu, rfl⟩)
-  dsimp only at h1
-  cases hpath : resolveNodeSymUsePath? n u with
-  | none => simp [hpath] at h1
-  | some path =>
-      simp only [hpath] at h1
-      cases hentry : lookupSymbolPath symReg path true with
-      | none => simp [hentry] at h1
-      | some entry =>
-          simp only [hentry] at h1
-          cases hsig : extractFnSigTypes? entry.fnSig? with
-          | none =>
-            simp only [hsig, checkSignatureDomains] at h1
-            split at h1 <;> try contradiction
-            split at h1 <;> contradiction
-          | some sig =>
-              rcases sig with ⟨ins, outs⟩
-              simp only [hsig] at h1
-              split at h1
-              · cases h1
-              · rename_i hlen
-                simp only [Bool.or_eq_true, bne_iff_ne, not_or, Decidable.not_not] at hlen
-                simp only [Verdict.and_accept_iff, Verdict.all_accept_iff] at h1
-                rcases h1 with ⟨hinV, houtV⟩
-                refine ⟨path, entry, ins, outs, rfl, hentry, hsig, hlen.1, hlen.2, ?_, ?_⟩
-                · rintro ⟨v, expT⟩ hp ρ t hsat
-                  have hpV := hinV _ (List.mem_map.mpr ⟨(v, expT), hp, rfl⟩)
-                  simpa [satTermC] using (domainAgreementVerdict_sound (valDom v) (.eqConst expT)).1 hpV ρ t hsat
-                · rintro ⟨v, expT⟩ hp ρ t hsat
-                  have hpV := houtV _ (List.mem_map.mpr ⟨(v, expT), hp, rfl⟩)
-                  simpa [satTermC] using (domainAgreementVerdict_sound (valDom v) (.eqConst expT)).1 hpV ρ t hsat
-
 /-- Check precisely the pairs selected by the routing contract. A custom
     compatibility method does not justify either type equality or rejection. -/
 def regionOpCoConvVerdictNode (valDom : ValueId → TermConstraint) (n : IRNode) : Verdict :=
@@ -1149,40 +1015,10 @@ theorem successorCoConvVerdictBlock_accept_sound (r : IRRegion)
         have hpV := h1 _ (List.mem_map.mpr ⟨p, hp, rfl⟩)
         exact (domainAgreementVerdict_sound (valDom p.1) (valDom p.2)).1 hpV ρ t hsat
 
-mutual
 def callSiteCoConvVerdictRegion (isSymTab : Bool) (symTab? : Option IRRegion)
     (valDom : ValueId → TermConstraint) (r : IRRegion) : Verdict :=
-  let activeSymTab := if isSymTab then some r else symTab?
-  callSiteCoConvVerdictBlocks activeSymTab valDom r.blocks
-termination_by sizeOf r
-
-def callSiteCoConvVerdictBlocks (symTab? : Option IRRegion)
-    (valDom : ValueId → TermConstraint) : List IRBlock → Verdict
-  | [] => .accept
-  | ⟨_, _, nodes⟩ :: bs =>
-      Verdict.and (callSiteCoConvVerdictNodes symTab? valDom nodes)
-                  (callSiteCoConvVerdictBlocks symTab? valDom bs)
-termination_by bs => sizeOf bs
-
-def callSiteCoConvVerdictNodes (symTab? : Option IRRegion)
-    (valDom : ValueId → TermConstraint) : List IRNode → Verdict
-  | [] => .accept
-  | n :: ns =>
-      have := n.sizeOf_regions_lt
-      let childSymTab := n.schema.mechanisms.symbol.isSymbolTable
-      Verdict.and (callSiteCoConvVerdictNode symTab? valDom n)
-        (Verdict.and (callSiteCoConvVerdictRegions childSymTab symTab? valDom n.regions)
-                     (callSiteCoConvVerdictNodes symTab? valDom ns))
-termination_by ns => sizeOf ns
-
-def callSiteCoConvVerdictRegions (isSymTab : Bool) (symTab? : Option IRRegion)
-    (valDom : ValueId → TermConstraint) : List IRRegion → Verdict
-  | [] => .accept
-  | r :: rs =>
-      Verdict.and (callSiteCoConvVerdictRegion isSymTab symTab? valDom r)
-                  (callSiteCoConvVerdictRegions isSymTab symTab? valDom rs)
-termination_by rs => sizeOf rs
-end
+  Verdict.all ((r.symbolSites isSymTab symTab?).map fun s =>
+    callSiteCoConvVerdictNode s.table valDom s.node)
 
 mutual
 def regionOpCoConvVerdictRegion (valDom : ValueId → TermConstraint) (r : IRRegion) : Verdict :=

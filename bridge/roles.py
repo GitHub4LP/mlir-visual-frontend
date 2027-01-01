@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from itertools import product
 
-from successors import read_positions, read_routes
+from successors import read_call, read_positions, read_routes
 
 
 @dataclass(frozen=True)
@@ -27,11 +27,41 @@ ROLES = (
 )
 
 
+def observe_call(op, schema, events, node_id):
+    """Only a unique carrier identifies the property or operand of the call."""
+    symbol = schema["mechanisms"]["symbol"]
+    answer = read_call(op._CAPIPtr) if read_call else None
+    role = "pending"
+    if answer is not None:
+        keys, args, results = answer
+        ports = dict(args=dict(start=args[0], count=args[1]),
+                     results=dict(start=results[0], count=results[1]))
+        if len(keys) == 1:
+            key = keys[0]
+            if isinstance(key, int):
+                role = dict(indirect=dict(operand=key, ports=ports))
+            elif sum(u["propVar"] == key for u in symbol["symbolUses"]) == 1:
+                role = dict(direct=dict(field=key, ports=ports))
+    deps = list(schema.get("dependencies", []))
+    for method in ("getCallableForCallee", "getArgOperands", "getForwardedResults"):
+        interface = "mlir::CallOpInterface"
+        events.append(dict(kind="opaque_interface_body", op=op.name, nodeId=node_id,
+                           hook=f"{interface}.{method}", instanceMapping=role != "pending"))
+        deps.append(dict(kind="interface", dialect=schema["dialect"], name=schema["name"],
+                         id=interface, method=method))
+    return {**schema, "dependencies": deps, "mechanisms": {
+        **schema["mechanisms"], "symbol": {**symbol, "invocation": role}}}
+
+
 def observe_roles(op, schema, operands, results, events, node_id):
     inventory = schema.get("_importInventory", {})
     models = schema.get("mechanisms", {}).get("interfaces", {}).get("models", ())
     selected = [r for r in ROLES if any(m["id"] == r.provider for m in models)]
-    if not selected or inventory.get("sourceName") != op.name:
+    if inventory.get("sourceName") != op.name:
+        return schema
+    if schema.get("mechanisms", {}).get("symbol", {}).get("invocation") == "pending":
+        schema = observe_call(op, schema, events, node_id)
+    if not selected:
         return schema
     answers = read_positions(op._CAPIPtr) if read_positions else {}
     all_results = list(range(len(op.results)))

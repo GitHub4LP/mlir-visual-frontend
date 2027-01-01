@@ -586,7 +586,7 @@ def operator_to_essence_schema(
             continue
         if attr.is_symbol_ref_attr() or attr.get_def_name() in ("FlatSymbolRefAttr", "SymbolRefAttr"):
             sym_ref_prop_names.append(aname)
-        if aname == "function_type" or (attr.is_type_attr() and "function" in (attr.get_summary() or "").lower()):
+        if aname == "function_type":
             fn_type_prop_var = pvar
         if aname == "sym_name" or attr.get_def_name() == "SymbolNameAttr":
             sym_name_prop_var = pvar
@@ -1100,7 +1100,9 @@ def operator_to_essence_schema(
         opaques.append(dict(id=f"ods.interface_verifier:{full_name}:InferTypeOpInterface",
                             termDeps=list(all_term_vars), rangeDeps=list(all_range_vars), intDeps=[]))
 
-    # Symbol uses from symbol-ref properties (e.g. func.call's `callee`)
+    # A symbol reference does not declare a call. Forwarding is an instance query.
+    if any(m["id"] == "mlir::CallOpInterface" for m in interfaces["models"]):
+        symbol["invocation"] = "pending"
     for pname in sym_ref_prop_names:
         symbol["symbolUses"].append({
             "propVar": pname,

@@ -559,13 +559,17 @@ instance : FromJson Visibility where
     | "nested" => return .nested
     | other    => throw s!"Unknown Visibility: {other}"
 
+deriving instance ToJson, FromJson for Span, Forwarded, Invocation
+
 instance : ToJson SymbolUseSpec where
   toJson s := mkObj <|
     [ ("propVar", toJson s.propVar)
     , ("symName", optJson s.symName?)
     , ("sigVar", optJson s.sigVar?)
     , ("expectedOp", optJson s.expectedOp?)
-    , ("expectedSig", optJson s.expectedSig) ] ++ s.scope?.toList.map fun scope => ("scope", toJson scope)
+    , ("expectedSig", optJson s.expectedSig) ] ++
+      (s.expectedArity?.toList.map fun sizes => ("expectedArity", toJson sizes)) ++
+      s.scope?.toList.map fun scope => ("scope", toJson scope)
 
 instance : FromJson SymbolUseSpec where
   fromJson? j := do
@@ -575,6 +579,7 @@ instance : FromJson SymbolUseSpec where
         sigVar?     := ← getOptOption j "sigVar"
         expectedOp? := ← getOptOption j "expectedOp"
         expectedSig := ← getOptOption j "expectedSig"
+        expectedArity? := ← getOptOption j "expectedArity"
         scope?      := ← getOptOption j "scope" }
 
 instance : ToJson CallableSpec where
@@ -589,12 +594,15 @@ instance : FromJson CallableSpec where
         fnTypePropVar? := ← getOptOption j "fnTypePropVar" }
 
 instance : ToJson SymbolMech where
-  toJson m := mkObj
+  toJson m := mkObj <|
     [ ("isSymbolTable", toJson m.isSymbolTable)
     , ("symbolDef", optJson m.symbolDef?)
     , ("symbolNameVar", optJson m.symbolNameVar)
     , ("symbolUses", toJson m.symbolUses)
-    , ("callable", optJson m.callable?) ]
+    , ("callable", optJson m.callable?) ] ++
+      (m.invocation?.toList.map fun role => ("invocation", toJson role)) ++
+      (if m.sameCallTypes then [("sameCallTypes", toJson true)] else []) ++
+      (if m.calleeTypeIsSignature then [("calleeTypeIsSignature", toJson true)] else [])
 
 instance : FromJson SymbolMech where
   fromJson? j := do
@@ -603,6 +611,9 @@ instance : FromJson SymbolMech where
         symbolDef?    := ← getOptOption j "symbolDef"
         symbolNameVar := ← getOptOption j "symbolNameVar"
         symbolUses    := ← getOpt j "symbolUses" []
+        invocation?   := ← getOptOption j "invocation"
+        sameCallTypes := ← getOpt j "sameCallTypes" false
+        calleeTypeIsSignature := ← getOpt j "calleeTypeIsSignature" false
         callable?     := ← getOptOption j "callable" }
 
 instance : ToJson EffectKind where
@@ -1519,6 +1530,8 @@ instance : ToJson CoConversionReport where
     , ("regionVerdict", toJson c.regionVerdict)
     , ("successorVerdict", toJson c.successorVerdict) ]
 
+deriving instance ToJson for ModuleSignature.Pending
+
 instance : ToJson DialectConversionReport where
   toJson r :=
     let defs := r.host.boundary.operands.flatMap Prod.snd ++ regionAllDefined r.host.body
@@ -1530,6 +1543,7 @@ instance : ToJson DialectConversionReport where
     , ("contractVerdict", toJson r.contractVerdict)
     , ("legalityVerdict", toJson r.legalityVerdict)
     , ("signatureVerdict", toJson r.signatureVerdict)
+    , ("pendingSignatureUses", toJson r.pendingSignatureUses)
     , ("coConversion", toJson r.coConversion)
     , ("converted", toJson r.converted)
     , ("fullyLegal", toJson r.fullyLegal)

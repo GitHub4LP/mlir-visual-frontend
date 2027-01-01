@@ -1790,6 +1790,15 @@ theorem refinementVerdict_reject_iff (v o : Bool) :
     refinementVerdict v o = .reject ↔ v = false := by
   cases v <;> cases o <;> simp [refinementVerdict]
 
+/-- The bare schema cannot compare different call attachments by its
+    port constraints alone. A changed attachment needs instance evidence. -/
+def OpSchema.sameCallBinding (a b : OpSchema) :=
+  let x := a.mechanisms.symbol
+  let y := b.mechanisms.symbol
+  x.invocation? == y.invocation? && (x.invocation?.isNone ||
+    (x.sameCallTypes == y.sameCallTypes && x.calleeTypeIsSignature == y.calleeTypeIsSignature &&
+      x.direct? == y.direct? && a.callChecks == b.callChecks))
+
 /-- Keep projected compatibility separate from proof of the complete contract.
     Unresolved projection checks can prevent execution without proving rejection. -/
 def checkSchemaRefinement (user derived : OpSchema) : RefinementReport :=
@@ -1851,13 +1860,15 @@ def checkSchemaRefinement (user derived : OpSchema) : RefinementReport :=
       "algebraic" "user claims non-inferable result slot(s)" ++
     checkCond (!user.validElements || !derived.validElements)
       "alias" "inconsistent element and slot bindings"
+  let binding := checkCond (!user.sameCallBinding derived) "call"
+    "callee or forwarded positions have no common binding"
   let residual := checkCond (!coreOK || constraintVerdict == .reject) "constraints"
     (if constraintVerdict == .reject then "a source model has no target model with the same boundary"
      else "unproved obligations in the complete boundary contract")
   let aliasesOK := aliasesWithin derived.mechanisms.effect user.mechanisms.effect
   let aliasViols := checkCond (!aliasesOK) "alias" "new result-to-operand alias may expose a local allocation"
   let structureOK := structureViols.isEmpty && aliasesOK
-  let allViols := structureViols ++ (portViols ++ residual) ++ (aliasViols ++ relViols)
+  let allViols := structureViols ++ (portViols ++ residual) ++ ((binding ++ aliasViols) ++ relViols)
   { refines := allViols.isEmpty
     structureRefines := structureOK
     structureExceptAliases := structureViols.isEmpty
@@ -1938,7 +1949,15 @@ private theorem checkSchemaRefinement_aliasesWithin (user derived : OpSchema)
     aliasesWithin derived.mechanisms.effect user.mechanisms.effect = true := by
   simp only [checkSchemaRefinement, List.isEmpty_iff, List.append_eq_nil_iff,
     checkCond_eq_nil_iff, Bool.not_eq_false'] at h
-  exact h.2.1
+  exact h.2.1.2
+
+theorem checkSchemaRefinement_calls (a b : OpSchema)
+    (h : (checkSchemaRefinement a b).refines = true) : a.sameCallBinding b := by
+  simp only [checkSchemaRefinement, List.isEmpty_iff, List.append_eq_nil_iff,
+    checkCond_eq_nil_iff, Bool.not_eq_false'] at h
+  exact h.2.1.1
+
+#print axioms checkSchemaRefinement_calls
 
 /-- A reusable replacement can remove possible paths but cannot introduce new ones. -/
 theorem checkSchemaRefinement_aliases (user derived : OpSchema)
@@ -2193,7 +2212,8 @@ def checkPortConnectable (src : OpSchema) (i : Nat) (dst : OpSchema) (j : Nat)
     (rounds : Nat := 8) (env : UseEnvironment := {}) : ConnectabilityReport :=
   match connection? src i dst j with
   | some p => p.check rounds env (src.requirements ++ dst.requirements)
-      (!src.mechanisms.symbol.symbolUses.isEmpty || !dst.mechanisms.symbol.symbolUses.isEmpty)
+      (!src.mechanisms.symbol.symbolUses.isEmpty || !dst.mechanisms.symbol.symbolUses.isEmpty ||
+        src.mechanisms.symbol.invocation?.isSome || dst.mechanisms.symbol.invocation?.isSome)
   | none => { connectable := false, verdict := .reject, mergedDomain := .any, hasOpaques := false }
 
 theorem checkPortConnectable_verdict_reject_iff (src dst : OpSchema) (i j rounds : Nat)

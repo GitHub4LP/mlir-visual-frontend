@@ -1,6 +1,7 @@
 // Read an existing operation through the Python binding's own MLIR runtime.
 #include "mlir-c/Bindings/Python/Interop.h"
 #include "mlir/CAPI/IR.h"
+#include "mlir/Interfaces/CallInterfaces.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Interfaces/DestinationStyleOpInterface.h"
 #include "mlir/Interfaces/LoopLikeInterface.h"
@@ -179,7 +180,54 @@ fail:
   return nullptr;
 }
 
+// A call consumes or produces positions outside the two forwarded ranges.
+// Record all possible carriers of the callee, including aliases. A value
+// does not identify a particular operand occurrence.
+static PyObject *readCall(PyObject *, PyObject *capsule) {
+  auto *op = unwrap(mlirPythonCapsuleToOperation(capsule));
+  if (!op)
+    return nullptr;
+  auto call = mlir::dyn_cast<mlir::CallOpInterface>(op);
+  if (!call)
+    Py_RETURN_NONE;
+  auto args = call.getArgOperands();
+  auto results = call.getForwardedResults();
+  auto callee = call.getCallableForCallee();
+  auto *keys = PyList_New(0);
+  if (!keys)
+    return nullptr;
+  auto append = [&](PyObject *key) {
+    if (!key)
+      return false;
+    auto status = PyList_Append(keys, key);
+    Py_DECREF(key);
+    return status == 0;
+  };
+  if (auto ref = mlir::dyn_cast_if_present<mlir::SymbolRefAttr>(callee)) {
+    for (auto attr : op->getAttrs()) {
+      if (attr.getValue() != ref)
+        continue;
+      auto name = attr.getName().getValue();
+      if (!append(PyUnicode_FromStringAndSize(name.data(), name.size()))) {
+        Py_DECREF(keys);
+        return nullptr;
+      }
+    }
+  } else if (auto value = mlir::dyn_cast_if_present<mlir::Value>(callee)) {
+    for (auto [i, operand] : llvm::enumerate(op->getOperands())) {
+      if (operand == value && !append(PyLong_FromUnsignedLong(i))) {
+        Py_DECREF(keys);
+        return nullptr;
+      }
+    }
+  }
+  return Py_BuildValue("(N(II)(II))", keys,
+                       args.empty() ? 0u : args.getBeginOperandIndex(), unsigned(args.size()),
+                       results.empty() ? 0u : results.front().getResultNumber(), unsigned(results.size()));
+}
+
 static PyMethodDef methods[] = {
+    {"call", readCall, METH_O, nullptr},
     {"read", readEdges, METH_O, nullptr},
     {"positions", readPositions, METH_O, nullptr},
     {"routes", readRoutes, METH_O, nullptr},

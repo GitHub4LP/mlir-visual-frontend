@@ -239,28 +239,6 @@ def isMemRefLayoutAttr : Term → Bool
 -- 2. `CallableOpInterface` & `CallOpInterface` Cross-Symbol Signature Closure (L5)
 -- ============================================================================
 
-/-- Structured function signature extracted from a `builtin.function` type term. -/
-structure FunctionSig where
-  inputs  : List Term
-  outputs : List Term
-  deriving DecidableEq, Repr
-
-/-- Decode `builtin.fn [list ins, list outs]` or `builtin.function [tuple ins, tuple outs]`. -/
-def decodeFunctionSig? : Term → Option FunctionSig
-  | .ctor "builtin" "fn" [.list ins, .list outs] =>
-      some { inputs := ins, outputs := outs }
-  | .ctor "builtin" "function" [.ctor "builtin" "tuple" ins, .ctor "builtin" "tuple" outs] =>
-      some { inputs := ins, outputs := outs }
-  | _ => none
-
-/-- Encode a `FunctionSig` back into a canonical `builtin.fn` term. -/
-def encodeFunctionSig (sig : FunctionSig) : Term :=
-  .ctor "builtin" "fn" [.list sig.inputs, .list sig.outputs]
-
-theorem decode_encode_functionSig (sig : FunctionSig) :
-    decodeFunctionSig? (encodeFunctionSig sig) = some sig := by
-  rfl
-
 /-- Check whether a call-site node's concrete operand/result types match the callee's `FunctionSig`
     resolved via multi-level `lookupSymbolPath` (respecting `priv` / `nested` / `pub` visibility). -/
 def checkCallSiteMatchesCallee (symTabRegion : IRRegion) (isLocal : Bool)

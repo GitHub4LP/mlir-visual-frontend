@@ -1,7 +1,7 @@
 module
 
 public import Essence.Constraints.Witness
-public import Essence.IR.Names
+public import Essence.IR.Invocation
 public import Essence.IR.Definitions
 
 /-! Structural checks, data flow and binding formulas for nested IR. -/
@@ -353,135 +353,6 @@ def checkRegionsTermChildren_L4 (noTerm : Bool) : List IRRegion → Bool
   | r :: rs =>
       checkRegionTerminators_L4_deep (noTerm || r.kind == .graphRegion) r &&
       checkRegionsTermChildren_L4 noTerm rs
-termination_by rs => sizeOf rs
-end
-
--- ---- L5: SymbolTable Uniqueness & Visibility-Aware Resolution ----
-
-structure SymbolEntry where
-  name   : String
-  vis    : Visibility
-  opName : OpName
-  fnSig? : Option Term := none
-  signatureDomains? : Option SignatureDomains := none
-  deriving Repr
-
-def extractNodeSymbolDef? (n : IRNode) : Option SymbolEntry :=
-  match n.schema.mechanisms.symbol.symbolDef? with
-  | none => none
-  | some vis =>
-      let symName :=
-        match n.propTerms.find? (fun p => p.1 == "sym_name") with
-        | some (_, some (.atom (.str s))) => s
-        | _ => n.id
-      let fnSig? :=
-        match n.propTerms.find? (fun p => p.1 == "function_type") with
-        | some (_, t?) => t?
-        | none => none
-      some { name := symName, vis := vis, opName := n.schema.fullName, fnSig?,
-             signatureDomains? := n.signatureDomains? }
-
-def collectSymbolTableEntries (r : IRRegion) : List SymbolEntry :=
-  r.blocks.foldl (fun acc b =>
-    acc ++ b.nodes.filterMap extractNodeSymbolDef?) []
-
-def hasNoDupStrings : List String → Bool
-  | [] => true
-  | x :: xs => !xs.contains x && hasNoDupStrings xs
-
-def checkSymbolTableUnique_L5 (r : IRRegion) : Bool :=
-  hasNoDupStrings ((collectSymbolTableEntries r).map (·.name))
-
-/-- Visibility check when looking up `name` in table `entries`:
-    `isLocalTable = true` allows all visibilities;
-    `isLocalTable = false` (external lookup) hides `priv` symbols! -/
-def lookupSymbolInTable (entries : List SymbolEntry) (name : String) (isLocalTable : Bool) :
-    Option SymbolEntry :=
-  match entries.find? (fun e => e.name == name) with
-  | none => none
-  | some e =>
-      match e.vis with
-      | .pub    => some e
-      | .nested => some e
-      | .priv   => if isLocalTable then some e else none
-
-theorem lookupSymbol_private_hidden_outside (entries : List SymbolEntry) (name : String)
-    (e : SymbolEntry) (hfind : entries.find? (fun x => x.name == name) = some e)
-    (hpriv : e.vis = .priv) :
-    lookupSymbolInTable entries name false = none := by
-  simp [lookupSymbolInTable, hfind, hpriv]
-
-theorem lookupSymbol_public_visible_anywhere (entries : List SymbolEntry) (name : String)
-    (e : SymbolEntry) (hfind : entries.find? (fun x => x.name == name) = some e)
-    (hpub : e.vis = .pub) (loc : Bool) :
-    lookupSymbolInTable entries name loc = some e := by
-  simp [lookupSymbolInTable, hfind, hpub]
-
-def IRNode.definesTable (name : String) (isLocal : Bool) (n : IRNode) : Bool :=
-  if n.schema.mechanisms.symbol.isSymbolTable then
-    match extractNodeSymbolDef? n with
-    | some e =>
-        e.name == name &&
-        (match e.vis with
-         | .priv => isLocal
-         | .pub | .nested => true)
-    | none => false
-  else false
-
-/-- Find a nested `SymbolTable` child node defining symbol `name` inside region `r`,
-    respecting MLIR visibility (`priv` hidden when `isLocal = false`). -/
-def findNestedSymbolTableNode? (r : IRRegion) (name : String) (isLocal : Bool) : Option IRNode :=
-  r.blocks.findSome? fun b =>
-    b.nodes.find? (IRNode.definesTable name isLocal)
-
-/-- L5: Multi-level nested symbol-path resolution (`@mod::@sub::@fn`).
-    Top-level lookup uses `isLocal = true`; crossing into a nested `SymbolTable`
-    switches to `isLocal = false` so nested `priv` symbols stay strictly hidden! -/
-def lookupSymbolPath (r : IRRegion) : List String → Bool → Option SymbolEntry
-  | [], _ => none
-  | [name], isLocal => lookupSymbolInTable (collectSymbolTableEntries r) name isLocal
-  | head :: tail, isLocal =>
-      match findNestedSymbolTableNode? r head isLocal with
-      | none => none
-      | some subNode =>
-          match subNode.regions.head? with
-          | none => none
-          | some subReg => lookupSymbolPath subReg tail false
-termination_by path _ => path.length
-
-theorem lookupSymbolPath_nested_private_hidden (r : IRRegion) (head name : String)
-    (subNode : IRNode) (subReg : IRRegion) (e : SymbolEntry)
-    (hsub : findNestedSymbolTableNode? r head true = some subNode)
-    (hreg : subNode.regions.head? = some subReg)
-    (hfind : (collectSymbolTableEntries subReg).find? (fun x => x.name == name) = some e)
-    (hpriv : e.vis = .priv) :
-    lookupSymbolPath r [head, name] true = none := by
-  simp [lookupSymbolPath, hsub, hreg, lookupSymbolInTable, hfind, hpriv]
-
-mutual
-/-- Deep recursive L5 check across a region and all nested `SymbolTable` child ops. -/
-def checkRegionSymbols_L5_deep (isSymTab : Bool) (r : IRRegion) : Bool :=
-  (if isSymTab then checkSymbolTableUnique_L5 r else true) &&
-  checkBlocksSymbols_L5_deep r.blocks
-termination_by sizeOf r
-
-def checkBlocksSymbols_L5_deep : List IRBlock → Bool
-  | [] => true
-  | ⟨_, _, nodes⟩ :: bs => checkNodesSymbols_L5_deep nodes && checkBlocksSymbols_L5_deep bs
-termination_by bs => sizeOf bs
-
-def checkNodesSymbols_L5_deep : List IRNode → Bool
-  | [] => true
-  | n :: ns =>
-      have := n.sizeOf_regions_lt
-      checkRegionsSymbols_L5_deep n.schema.mechanisms.symbol.isSymbolTable n.regions &&
-      checkNodesSymbols_L5_deep ns
-termination_by ns => sizeOf ns
-
-def checkRegionsSymbols_L5_deep (isSymTab : Bool) : List IRRegion → Bool
-  | [] => true
-  | r :: rs =>
-      checkRegionSymbols_L5_deep isSymTab r && checkRegionsSymbols_L5_deep isSymTab rs
 termination_by rs => sizeOf rs
 end
 
@@ -1096,133 +967,6 @@ theorem eliminateLocalEffects_all_local_pure (es : List EffectInstance)
 -- 5. Recursive Graph Constraint Instantiation (`graphFormula`: Inlined Semantics)
 -- ============================================================================
 
-def childScope (scope : List String) (table : Option NodeId) (r : IRRegion) :=
-  match table with
-  | none => scope
-  | some id => id :: r.id :: scope
-
-/-- A use from a nested table belongs to that table even after abstraction. -/
-def resolveNodeSymUsePath? (n : IRNode) (u : SymbolUseSpec) : Option (List String) :=
-  if u.scope?.isSome then none else
-  match u.symName? with
-  | some p => some p
-  | none =>
-      match n.propTerms.find? (fun kv => kv.1 == u.propVar) with
-      | some (_, some (.atom (.symRef p))) => some p
-      | some (_, some (.atom (.str s)))    => some [s]
-      | _ => none
-
-def SymbolUseSpec.atTable? (u : SymbolUseSpec) (r : IRRegion) (scope : List String) : Option SymbolUseSpec :=
-  if u.scope?.isSome then some u else
-  let entry := u.symName?.bind fun p => lookupSymbolPath r p true
-  if entry.any (fun e => e.fnSig?.isSome || (u.sigVar?.isNone && u.expectedSig.isNone)) then none
-  else some { u with scope? := some scope }
-
--- Bind `SymbolTable` definitions (including nested `SymbolTable` qualified paths
--- for non-private symbols) to their canonical `symSigVar path` variables (L5).
-mutual
-def collectQualifiedSymDefsRegion (pfx : List String) (isLocal : Bool) (r : IRRegion) :
-    List (List String × Term) :=
-  let own := (collectSymbolTableEntries r).filterMap fun entry =>
-    let visible := match entry.vis with | .priv => isLocal | .pub | .nested => true
-    if visible then
-      entry.fnSig?.map fun sigTerm => (pfx ++ [entry.name], sigTerm)
-    else none
-  own ++ collectQualifiedSymDefsBlocks pfx isLocal r.blocks
-termination_by sizeOf r
-
-def collectQualifiedSymDefsBlocks (pfx : List String) (isLocal : Bool) :
-    List IRBlock → List (List String × Term)
-  | [] => []
-  | ⟨_, _, nodes⟩ :: bs =>
-      collectQualifiedSymDefsNodes pfx isLocal nodes ++
-      collectQualifiedSymDefsBlocks pfx isLocal bs
-termination_by bs => sizeOf bs
-
-def collectQualifiedSymDefsNodes (pfx : List String) (isLocal : Bool) :
-    List IRNode → List (List String × Term)
-  | [] => []
-  | n :: ns =>
-      have := n.sizeOf_regions_lt
-      let nested :=
-        if n.schema.mechanisms.symbol.isSymbolTable then
-          match extractNodeSymbolDef? n with
-          | some e =>
-              let visible := match e.vis with | .priv => isLocal | .pub | .nested => true
-              if visible then
-                collectQualifiedSymDefsRegions (pfx ++ [e.name]) false n.regions
-              else []
-          | none => []
-        else []
-      nested ++ collectQualifiedSymDefsNodes pfx isLocal ns
-termination_by ns => sizeOf ns
-
-def collectQualifiedSymDefsRegions (pfx : List String) (isLocal : Bool) :
-    List IRRegion → List (List String × Term)
-  | [] => []
-  | r :: rs =>
-      collectQualifiedSymDefsRegion pfx isLocal r ++
-      collectQualifiedSymDefsRegions pfx isLocal rs
-termination_by rs => sizeOf rs
-end
-
-def bindSymbolTableDefs (isSymTab : Bool) (r : IRRegion) (scope : List String := []) : List Constraint :=
-  if isSymTab then
-    (collectQualifiedSymDefsRegion [] true r).map fun (path, sigTerm) =>
-      Constraint.termSat (symSigVar path scope) (.eqConst sigTerm)
-  else []
-
-private def instantiateSymbolUse (n : IRNode) (scope : List String) (u : SymbolUseSpec) : SymbolUseSpec :=
-  let localUse := { u with sigVar? := u.sigVar?.map (nsVar n.id)
-                           expectedSig := u.expectedSig.map (·.mapVars (nsVar n.id)) }
-  if let some inner := u.scope? then
-    { localUse with scope? := some (n.id :: inner ++ scope) }
-  else
-    match resolveNodeSymUsePath? n u with
-    | none => localUse
-    | some p =>
-      -- An expected signature can mention internal variables even when the
-      -- declaration has no explicit signature slot. Preserve that link on reuse.
-      let sig := if u.sigVar?.isSome || u.expectedSig.isSome then some (symSigVar p scope) else none
-      { localUse with symName? := some p, sigVar? := sig }
-
--- Carry the same lexical scope through symbol lookup and constraint generation.
-mutual
-def collectUnresolvedSymUsesRegion (isSymTab : Bool) (r : IRRegion) (scope : List String := []) : List SymbolUseSpec :=
-  let raw := collectUnresolvedSymUsesBlocks scope r.blocks
-  if isSymTab then raw.filterMap (·.atTable? r scope) else raw
-termination_by sizeOf r
-
-def collectUnresolvedSymUsesBlocks (scope : List String) : List IRBlock → List SymbolUseSpec
-  | [] => []
-  | ⟨_, _, nodes⟩ :: bs => collectUnresolvedSymUsesNodes scope nodes ++ collectUnresolvedSymUsesBlocks scope bs
-termination_by bs => sizeOf bs
-
-def collectUnresolvedSymUsesNodes (scope : List String) : List IRNode → List SymbolUseSpec
-  | [] => []
-  | n :: ns =>
-      have := n.sizeOf_regions_lt
-      let own := n.schema.mechanisms.symbol.symbolUses.map (instantiateSymbolUse n scope)
-      let table := if n.schema.mechanisms.symbol.isSymbolTable then some n.id else none
-      own ++ collectUnresolvedSymUsesRegions scope table n.regions ++ collectUnresolvedSymUsesNodes scope ns
-termination_by ns => sizeOf ns
-
-def collectUnresolvedSymUsesRegions (scope : List String) (table : Option NodeId) : List IRRegion → List SymbolUseSpec
-  | [] => []
-  | r :: rs => collectUnresolvedSymUsesRegion table.isSome r (childScope scope table r) ++
-      collectUnresolvedSymUsesRegions scope table rs
-termination_by rs => sizeOf rs
-end
-
-def bindNodeSymUses (n : IRNode) (scope : List String) : List Constraint :=
-  n.schema.mechanisms.symbol.symbolUses.flatMap fun u =>
-    match resolveNodeSymUsePath? n u with
-    | none => []
-    | some path =>
-      let v := symSigVar path scope
-      (u.sigVar?.toList.map fun sv => Constraint.termEq (nsVar n.id sv) v) ++
-        (u.expectedSig.toList.map fun c => Constraint.termSat v (c.mapVars (nsVar n.id)))
-
 def bindValues (r : VarId) (vs : List ValueId) : List Constraint :=
   .rangeLenEq r (.const vs.length) ::
     vs.zipIdx.map fun (v, i) => .rangeAt r (.const i) (valTVar v)
@@ -1286,7 +1030,7 @@ def pendingBindings (n : IRNode) : List OpaquePred :=
       (n.schema.properties.flatMap PropertySlot.variables) (routing.indices.map fun i => .const (Int.ofNat i))
       ((n.schema.operands ++ n.schema.results).map PortSlot.rangeVar ++
         n.schema.regions.flatMap fun r => [r.entryArgRange, r.yieldedRange])]
-  (compat ++ regions ++ successors ++ properties ++ routes).map (OpaquePred.mapVars (nsVar n.id))
+  (compat ++ regions ++ successors ++ properties ++ routes ++ n.schema.callChecks).map (OpaquePred.mapVars (nsVar n.id))
 
 /-- Constraints contributed by the actual bindings, separate from the reusable schema. -/
 def IRNode.bindingFormula (n : IRNode) (scope : List String) : Formula :=
@@ -1296,7 +1040,7 @@ def IRNode.bindingFormula (n : IRNode) (scope : List String) : Formula :=
     (fun acc (s, vs) => acc ++ bindPortSlot n.id s vs) []
   let propCs := bindNodeProps n
   let rbCs := bindNodeRegionBranches n ++ bindNodeSuccessors n ++ n.regionEqualities
-  let symUseCs := bindNodeSymUses n scope
+  let symUseCs := bindNodeSymUses n scope ++ n.callBindings
   ⟨opCs ++ resCs ++ propCs ++ rbCs ++ symUseCs, pendingBindings n⟩
 
 /-- Outside the child formulas, region substitution can affect the parent's
@@ -1861,30 +1605,6 @@ def checkNodeInterfacesWF (bid : BlockId) (n : IRNode) : List WFDiagnostic :=
         s!"OffsetSizeAndStrideOp '{fn}' has mismatched static_offsets/sizes/strides or missing source operand"
   positions ++ loopDiags ++ branchDiags ++ ossDiags
 
-def checkCallSiteInSymTable (symTab? : Option IRRegion) (n : IRNode) : Bool :=
-  match symTab? with
-  | none => true
-  | some symReg =>
-      n.schema.mechanisms.symbol.symbolUses.all fun u =>
-        match resolveNodeSymUsePath? n u with
-        | none => true
-        | some path =>
-            match lookupSymbolPath symReg path true with
-            | none => true
-            | some entry =>
-                if u.expectedOp?.any (· != entry.opName) then false else
-                match entry.fnSig? with
-                | some (.ctor "builtin" "fn" [.list ins, .list outs])
-                | some (.ctor "builtin" "function" [.ctor "builtin" "tuple" ins, .ctor "builtin" "tuple" outs]) =>
-                    let actualIns := n.operandVals.foldl (fun a g => a + g.length) 0
-                    let actualOuts := n.resultVals.foldl (fun a g => a + g.length) 0
-                    actualIns == ins.length && actualOuts == outs.length
-                | _ =>
-                    match entry.signatureDomains? with
-                    | none => true
-                    | some (ins, outs) =>
-                      n.operandVals.flatten.length == ins.length && n.resultVals.flatten.length == outs.length
-
 mutual
 def diagRegionStruct (parent? : Option OpName) (ancestors : List OpName)
     (noTermAllowed : Bool) (isSymTab : Bool) (symTab? : Option IRRegion) (r : IRRegion) :
@@ -1947,7 +1667,9 @@ def diagNodesStruct (parent? : Option OpName) (ancestors : List OpName)
           s!"op '{fn}' has out-of-bounds RegionBranch edge or invalid InvocationBounds"
       let callDiags :=
         wfGuard (checkCallSiteInSymTable symTab? n) "L5" (some n.id) (some bid)
-          s!"symbol use in '{fn}' has an unexpected target or mismatched callee arity"
+          (if n.schema.mechanisms.symbol.layoutOK n.operandVals.flatten.length n.resultVals.flatten.length then
+            s!"symbol use in '{fn}' has an unexpected target or mismatched callee arity"
+           else s!"invalid callee or forwarded positions in '{fn}'")
       let successorDiags :=
         wfGuard (n.schema.successors.isEmpty || !n.schema.successors.all (·.variadicity == .single) ||
           fixedSuccessors n) "L4" (some n.id) (some bid)

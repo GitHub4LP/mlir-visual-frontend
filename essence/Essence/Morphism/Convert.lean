@@ -272,6 +272,7 @@ structure DialectConversionReport where
   constraintVerdict   : Verdict
   contractVerdict     : Verdict
   signatureVerdict    : Option Verdict          := none
+  pendingSignatureUses : List ModuleSignature.Pending := []
   legalityVerdict     : Verdict                 := .unknown
   coConversion        : CoConversionReport      := {}
   converted           : Bool
@@ -657,14 +658,18 @@ def runDialectConversion (host : CompositeDef) (targetSpec : ConversionTargetSpe
     let r := checkGraphMorphism (bindTargetTypeConverter targetSpec gm)
     !r.schedulable)).map (·.name)
   let initWF    := diagnoseCompositeWF host
-  if !initWF.wellFormed || !host.passesConstraints types then
+  let invalid := !initWF.wellFormed || !host.passesConstraints types
+  let pending := ModuleSignature.pending targetSpec host
+  if invalid || !pending.isEmpty then
     let initPair := targetForHost targetSpec host
     let initTgt  := initPair.1
     let initDom  := initPair.2
     { status := .blocked,
-      pathVerdict := .reject,
+      pathVerdict := if invalid then .reject else .unknown,
       constraintVerdict := (canonicalize host.retainedVars (compositeInlinedFormula host)).modelVerdict,
-      contractVerdict := .reject,
+      contractVerdict := if invalid then .reject else .unknown,
+      signatureVerdict := if pending.isEmpty then none else some .unknown,
+      pendingSignatureUses := pending,
       legalityVerdict := targetSpec.regionLegalityVerdict initDom host.body,
       coConversion := checkCoConversionObligations host initDom,
       converted := false, fullyLegal := initTgt.isRegionFullyLegal host.body,
@@ -893,6 +898,26 @@ theorem runDialectConversion_module (host : CompositeDef) (spec : ConversionTarg
   simpa only [signatureVerdict, skip, requested, active, table, Bool.not_false, Bool.and_self,
     ↓reduceIte, Option.getD_some] using ok
 
+theorem runDialectConversion_covered (host : CompositeDef) (spec : ConversionTargetSpec)
+    (rules : List GraphMorphism) (cast : OpSchema) (fuel : Nat) (types : List (ValueId × Term))
+    (table : host.boundary.isSymbolTable) (requested : spec.convertSignature)
+    (active : spec.typeConversions.isEmpty = false)
+    (ok : (runDialectConversion host spec rules cast fuel types).converted) :
+    let plans := ModuleSignature.changes host spec.typeConverter (inferHostValueDomains host)
+      (freshPrefix host "mod" true)
+    ∀ s ∈ ModuleSignature.sites host, ∀ u ∈ s.node.schema.mechanisms.symbol.symbolUses,
+      ∀ x, ModuleSignature.action? plans s u = some x → ModuleSignature.covered s.node u := by
+  apply (ModuleSignature.gaps_empty_iff ..).mp
+  unfold runDialectConversion at ok
+  dsimp only at ok
+  split at ok
+  · contradiction
+  · rename_i valid
+    simp only [Bool.or_eq_true, not_or] at valid
+    have empty := valid.2
+    simpa [ModuleSignature.pending, table, requested, active] using empty
+
+#print axioms runDialectConversion_covered
 #print axioms runDialectConversion_module
 
 /-- **Theorem 17 (`runDialectConversion` Transactional Atomicity Soundness)**:
