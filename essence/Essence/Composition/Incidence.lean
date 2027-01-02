@@ -2,6 +2,7 @@ module
 
 public import Essence.Composition.Shape
 public import Essence.Term.Partition
+public import Essence.IR.BoundaryTypes
 
 /-! A graph is determined by the origin of every operand occurrence and
     an ordered selection of exposed results. Input fibers group all uses

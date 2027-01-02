@@ -1,7 +1,7 @@
 module
 
 public import Essence.Observation.Rewire
-public import Essence.Json
+public import Essence.Json.Report
 import Batteries.Data.Except
 
 /-! A reusable grouped signature and symbolic tuple. Laws stay in the caller's theory. -/

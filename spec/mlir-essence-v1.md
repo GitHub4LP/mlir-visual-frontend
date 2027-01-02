@@ -368,58 +368,9 @@ Before writing a single line of Lean 4, we stress-test the model against the 4 n
 
 ### 7.1 Lean 4 kernel layout
 
-```text
-essence/
-├── lakefile.toml
-├── Essence/
-│   ├── Term.lean        -- §1-§2: Atom, IntExpr, AffineMapTerm, Term, 3-sort Constraints, exact & 3-valued semantics
-│   ├── IR.lean          -- §3: Port/Property/Region/Successor slots, 7 Mechanism families, IR graph, WF (L1-L8)
-│   ├── Unify/           -- Modularized certified principal-signature canonicalizer:
-│   │   ├── Meet.lean    -- Boundary ExtEquiv, simplifyTC, certified lattice meetTermC
-│   │   ├── Propagate.lean -- implicationsOfTermC, unpackCore, mergeTermSats, propagateDerived
-│   │   ├── DiffLogic.lean -- IntVar difference-logic closure, contradiction check, exact elimination
-│   │   └── Canonical.lean -- Contextual refineCoreWithDoms, canonicalize, projections, deriveComposite
-│   ├── Unify.lean       -- Thin umbrella re-export
-│   ├── MetaTheory.lean  -- Derivation, diagnostics and mechanism laws
-│   ├── Dominance.lean   -- CFG path dominance and Mathlib lattice laws
-│   ├── Contract.lean    -- Boundary observations and formula witnesses
-│   ├── Query.lean       -- Schema refinement and port connectability
-│   ├── Environment.lean -- Contextual interface lookup and scoped layout entries
-│   ├── Interface.lean   -- Shaped types, callable, loop, destination and bufferization contracts
-│   ├── Affine.lean      -- L7 AffineMap & IntegerSet evaluation, composition, rank consistency
-│   ├── Morphism/        -- Graph morphisms and executable engines
-│   │   ├── SSA.lean     -- Simultaneous use redirection and dominance
-│   │   ├── Core.lean    -- Graph morphisms, block contexts and SSA wiring
-│   │   ├── Port.lean    -- Formula transport under SSA equations
-│   │   ├── Aliasing.lean -- Instantiated aliases at SSA positions
-│   │   ├── Redirect.lean -- Effect targets and escape paths
-│   │   ├── Visibility.lean -- Boundary outputs across CFG exits
-│   │   ├── Diagnostics.lean -- Diagnostic preservation and dead node deletion
-│   │   ├── Instance.lean -- Concrete type evidence
-│   │   ├── DRR.lean     -- Declarative rewrite rules
-│   │   ├── Binding.lean -- Ordered inputs and final result providers
-│   │   ├── Renaming.lean -- Private type witnesses
-│   │   ├── Exit.lean    -- Joint recovery of removed return constraints
-│   │   ├── Continuation.lean -- CFG splitting and positional forwarding
-│   │   ├── CFGSplice.lean -- Caller frame, dominance and escape paths
-│   │   ├── CFGEquiv.lean -- Multi-block formula equivalence
-│   │   ├── CFGEscape.lean -- Visible paths and caller aliases
-│   │   ├── Splice.lean  -- Single-block formula equivalence
-│   │   ├── Inline.lean  -- Hygienic graph expansion
-│   │   ├── Context.lean -- Host refinement, symbol lookup and local witnesses
-│   │   ├── Instantiation.lean -- Schema refinement at actual bindings
-│   │   ├── Abstraction.lean -- Caller and definition witnesses at a use
-│   │   ├── Substitution.lean -- Structural, contextual and effect preservation
-│   │   ├── Nesting.lean -- Lift local evidence through an enclosing operation
-│   │   ├── Rewrite.lean -- Hygienic remapping, nested-region/DAG matcher, WF-backtracking runGreedyRewrites + DCE
-│   │   ├── Legality.lean-- SSA value-domain inference, DynamicallyLegal, unified materializeBoundaryCast, candidate-enumerating cast cancellation & splicing
-│   │   └── Convert.lean -- 1:1/1:N function/module/scf/cf conversion & WF-backtracking transactional runDialectConversion
-│   ├── Morphism.lean    -- Thin umbrella re-export and axiom audit
-│   ├── Examples.lean    -- 8 executable cross-mechanism walkthroughs
-│   ├── Json.lean        -- Thin Lean.Data.Json wire codec (outside the proof kernel)
-│   └── Main.lean        -- Native CLI (`essence_cli`) for thin importers & external callers
-└── Essence.lean
-```
+Use the [source map](../README.md#where-to-start) for entry points. The [kernel](../essence/Essence/) separates declarations and their semantics from algorithms and proofs. Terms and IR supply the inputs. Composition and unification derive reusable contracts. Queries and transformations consume those contracts. JSON codecs connect the CLI to the kernel.
+
+Import a declaration from the module that defines it. Aggregate modules expose the library and collect axiom checks. See [verification](../README.md#quick-verification) for the focused and full builds.
 
 ### 7.2 Direct Mapping from `eudsl-tblgen` (`mlir::tblgen::*`) → `Essence`
 

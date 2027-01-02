@@ -2,6 +2,7 @@ module
 
 public import Essence.Morphism.Abstraction
 public import Essence.Morphism.Rewrite
+public import Essence.Morphism.Block.Formula
 import all Essence.Morphism.Rewrite
 import Essence.Term.Append
 

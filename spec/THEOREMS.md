@@ -28,7 +28,7 @@ The [symbolic observation audit](../essence/Essence/Observation.lean) covers sub
 
 [`fieldsOrSelf_iff`](../essence/Essence/Constraints/Fields.lean) specifies the open identity branch. [`atLeast_iff`](../essence/Essence/Constraints/Arity.lean) characterizes a minimum count after hiding the length variables.
 
-[`TermTest.compare_iff`](../essence/Essence/Term/Constraint.lean) specifies a local measurement. [`satTermC_intersectAll`](../essence/Essence/Unify/Conjunction.lean) and [`normalize_iff`](../essence/Essence/Unify/Canonical.lean) preserve satisfaction inside a branch. A [builder](../essence/Essence/Contract/Builder.lean) reconstructs hidden terms under retained field requirements. [`pickDom_iff`](../essence/Essence/Morphism/Legality.lean) combines requirements on one value.
+[`TermTest.compare_iff`](../essence/Essence/Term/Constraint.lean) specifies a local measurement. [`satTermC_intersectAll`](../essence/Essence/Unify/Conjunction.lean) and [`normalize_iff`](../essence/Essence/Unify/Refine.lean) preserve satisfaction inside a branch. A [builder](../essence/Essence/Contract/Builder.lean) reconstructs hidden terms under retained field requirements. [`pickDom_iff`](../essence/Essence/Morphism/Legality.lean) combines requirements on one value.
 
 [`PropertySlot.links_iff` and `pins_iff`](../essence/Essence/Property.lean) describe delegation and concrete field bindings. [`source_sound`](../essence/Essence/Constraints/Sources.lean) justifies result expressions over the supplied bindings. [`commit_inferredTerms`](../essence/Essence/Composition/Inference.lean) allows that result tuple to be fixed before composition.
 
@@ -44,7 +44,7 @@ The [axiom audit](../essence/Essence/Composition.lean) lists the proofs behind t
 
 [Region transfers](../essence/Essence/Flow/Routing.lean) preserve arity and commute with separate maps on uses and definitions. [`expand_read` and `expand_sound`](../essence/Essence/Flow/Expansion.lean) transport selections through ordered splits with equal widths per pair. [`routed_types` and `routed_domains`](../essence/Essence/Morphism/Routing.lean) relate precise edges to type equations and domain inclusion. Native route discovery remains a separate assumption.
 
-[`checkGraphRewrite_site_viable`](../essence/Essence/Morphism/Core.lean) requires both complete graphs to pass formation without a detected contradiction before a rule can carry placement premises. [`sitePremises_sound`](../essence/Essence/Morphism/Template.lean) checks refinement under those premises.
+[`checkGraphRewrite_site_viable`](../essence/Essence/Morphism/RewriteContract.lean) requires both complete graphs to pass formation without a detected contradiction before a rule can carry placement premises. [`sitePremises_sound`](../essence/Essence/Morphism/Template.lean) checks refinement under those premises.
 
 [`Exposure.compose`](../essence/Essence/Effects/Exposure.lean) composes finite reachability relations. [`CompositeDef.reuse_visibility`](../essence/Essence/Effects/Visibility.lean) equates a query on exported positions with reaching the local target from those positions. Ownership needs separate agreement across exits.
 

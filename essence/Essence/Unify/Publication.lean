@@ -1,8 +1,10 @@
 module
 
-public import Essence.MetaTheory
 public import Essence.Constraints.Ports
+public import Essence.Unify.Canonical
 import all Essence.IR.Delegation
+import Essence.MetaTheory.Principal
+import Essence.MetaTheory.Scope
 
 /-! Publishing the explicit scalar and range laws is conservative. Every
     assignment of the canonical core already satisfies them. -/

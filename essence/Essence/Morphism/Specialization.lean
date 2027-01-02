@@ -6,6 +6,7 @@ public import Essence.Morphism.Splice
 import all Essence.Morphism.Properties
 import all Essence.Morphism.Instantiation
 import Essence.Term.Append
+import Essence.MetaTheory.Principal
 
 /-! Bind fixed fields and forward public fields through a single-block expansion. -/
 

@@ -1,7 +1,6 @@
 module
 
 public import Essence.Unify.Providers
-import all Essence.Unify.Canonical
 import all Essence.IR.Delegation
 import all Essence.IR.Verify
 

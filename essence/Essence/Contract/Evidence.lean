@@ -1,8 +1,9 @@
 module
 
-public import Essence.Unify
 public import Essence.Constraints.Calls
 public import Essence.Constraints.Tuples
+public import Essence.Unify.Projection
+public import Essence.Unify.Refine
 
 /-! Equality evidence for observations, under one source assignment. -/
 

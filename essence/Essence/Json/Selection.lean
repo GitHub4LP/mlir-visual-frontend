@@ -2,13 +2,13 @@ module
 
 public import Essence.Constraints.Subdivision
 public import Essence.Constraints.Access
-public import Lean.Data.Json
+public import Essence.Json.Value
 public import Essence.Term.Partition
 public import Essence.Constraints.Fields
 public import Essence.Constraints.Arity
 public import Essence.Constraints.Ports
 public import Essence.Constraints.Positions
-public import Essence.Unify.Canonical
+public import Essence.Unify.Refine
 
 /-! Read declarations against the schema's ordered slots. Encoding a derived
     schema writes only the resulting kernel formula. -/
@@ -18,12 +18,6 @@ public section
 namespace Essence.JsonCodec
 
 open Lean (Json FromJson ToJson)
-
-instance : FromJson VarId where
-  fromJson? j := VarId.named <$> Lean.fromJson? j
-
-instance : ToJson VarId where
-  toJson v := .str v.spelling
 
 deriving instance ToJson, FromJson for ShapedLayout, Aspect, ComparisonScope, BindingRef
 deriving instance ToJson for GroupRelation

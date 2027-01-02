@@ -3,11 +3,12 @@ module
 public import Essence.Morphism.Rewrite
 public import Essence.Morphism.Redirect
 public import Essence.Morphism.Instantiation
-import all Essence.Unify.Canonical
-import all Essence.Query
+public import Essence.Morphism.Block.Placement
 import all Essence.Morphism.Rewrite
 import all Essence.IR.Effects
 import all Essence.IR.EffectProjection
+import all Essence.Effects.Summary
+import Essence.MetaTheory.Principal
 
 /-! Sufficient local conditions for substitution in an arbitrary block context. -/
 

@@ -3,6 +3,7 @@ module
 public import Essence.Unify.Feasibility
 public import Essence.Unify.Declaration
 public import Essence.Contract
+import Essence.MetaTheory.Principal
 
 /-! A joint decision for a graph and its public declaration. A trial
     assignment witnesses existence, never uniqueness or runtime behavior. -/

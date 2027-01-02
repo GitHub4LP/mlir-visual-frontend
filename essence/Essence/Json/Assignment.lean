@@ -1,6 +1,6 @@
 module
 
-public import Essence.Json
+public import Essence.Json.Report
 
 /-! Named partial bindings and positional replay of boundary observations.
     Requests in an example confer no approval. Recompute them at the new site. -/

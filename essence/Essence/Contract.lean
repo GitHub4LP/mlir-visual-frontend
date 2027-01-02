@@ -3,10 +3,11 @@ module
 public import Essence.Constraints.Tuples
 public import Essence.Constraints.Transfer
 public import Essence.Contract.Builder
-public import Essence.Unify
 public import Essence.Composition.Realization
 public import Essence.Contract.Assignment
 public import Essence.Term.Substitution
+public import Essence.Unify.Witness
+public import Essence.Unify.Normalize
 import Essence.Term.Append
 import Essence.Term.Locality
 import Essence.Term.SubstitutionLaws

@@ -1,6 +1,6 @@
 module
 
-public import Essence.Morphism.Core
+public import Essence.Morphism.Block.Placement
 
 /-! Output visibility under the same use-def correspondence as block substitution. -/
 

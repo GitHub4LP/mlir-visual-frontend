@@ -3,6 +3,8 @@ module
 public import Essence.Morphism.Frame
 import all Essence.Morphism.Binding
 import all Essence.Morphism.Exit
+import Essence.MetaTheory.Principal
+import Essence.MetaTheory.Flow
 
 /-! Reconstruct the call and definition witnesses from a physical splice. -/
 

@@ -2,6 +2,7 @@ module
 
 public import Essence.Morphism.Aliasing
 public import Essence.Morphism.Port
+public import Essence.Query.Effects
 import all Essence.IR.Effects
 
 /-! Transport the host's observable effects along the same redirects as its types. -/

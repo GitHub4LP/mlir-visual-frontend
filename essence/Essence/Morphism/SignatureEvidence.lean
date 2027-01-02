@@ -1,6 +1,7 @@
 module
 
 public import Essence.Morphism.Transfer
+import Std.Data.String.ToNat
 import all Essence.Flow.Expansion
 import all Essence.Morphism.Types
 

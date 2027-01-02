@@ -3,6 +3,8 @@ module
 public import Essence.Morphism.Aliasing
 public import Essence.Morphism.Instantiation
 public import Essence.Composition.Witness
+public import Essence.Morphism.Block.Formula
+import Essence.MetaTheory.Principal
 
 /-! Use a graph definition with its own private witness at an actual call site. -/
 

@@ -2,9 +2,9 @@ module
 
 public import Essence.Morphism.Continuation
 public import Essence.Dominance
-import all Essence.Unify.Canonical
 import all Essence.Dominance
 import all Essence.Morphism.Continuation
+import all Essence.Effects.Summary
 
 /-! Composition of a split CFG with its caller at a single use. -/
 

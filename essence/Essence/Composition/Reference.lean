@@ -2,6 +2,8 @@ module
 
 public import Essence.Composition.Shape
 public import Essence.IR.Partition
+public import Essence.IR.BoundaryTypes
+public import Essence.IR.Symbols
 
 /-! A retained use names a definition and forwards an ordered tuple.
     Selecting this convention is an explicit premise on the invocation,

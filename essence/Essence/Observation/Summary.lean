@@ -3,6 +3,7 @@ module
 public import Essence.Observation.Completion
 public import Essence.Constraints.Ports
 public import Essence.Unify.Declaration
+import Essence.MetaTheory.Scope
 
 /-! Pair the ordinary derived schema with reusable observations of a dataflow graph. -/
 

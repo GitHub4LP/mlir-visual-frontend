@@ -4,6 +4,7 @@ public import Essence.Morphism.Nodes
 public import Essence.Composition.Witness
 public import Essence.Contract.Projection
 public import Essence.Composition.Delegation
+public import Essence.IR.Formula
 
 /-! A return forwards values. Dropping it also requires a witness for its
     instantiated constraints and independent evidence about its effects. -/

@@ -1,7 +1,7 @@
 module
 
 public import Essence.Constraints.Membership
-public import Essence.Unify.Canonical
+public import Essence.Unify.Projection
 
 /-! Executable model witnesses shared by queries and concrete rewrites. -/
 

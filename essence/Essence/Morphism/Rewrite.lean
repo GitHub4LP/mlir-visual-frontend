@@ -2,9 +2,8 @@ module
 
 public import Essence.Morphism.Context
 public import Essence.Morphism.Producer
-import all Essence.Unify.Canonical
-import all Essence.Query
-import all Essence.Morphism.Core
+import all Essence.Effects.Summary
+import Essence.MetaTheory.Scope
 
 /-!
 # MLIR Essence — Pattern Matcher & Greedy Rewriter + DCE (`Morphism/Rewrite.lean`)

@@ -1,6 +1,8 @@
 module
 
-public import Essence.Morphism.Core
+public import Essence.Morphism.RewriteContract
+public import Essence.Morphism.SSA
+public import Essence.Interface
 
 /-! Concrete, fixed-arity rewrite instances. Witness search is incomplete. Only a
     model of the original inlined core, including the supplied SSA pins, counts. -/

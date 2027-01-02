@@ -4,6 +4,7 @@ public import Essence.Morphism.Renaming
 public import Essence.Morphism.Exit
 import all Essence.Morphism.Rewrite
 import all Essence.Morphism.Exit
+import Essence.MetaTheory.Flow
 
 /-! A multi-block splice keeps the old edges and routes every return to the
     same continuation. Its arguments are the original call results. -/

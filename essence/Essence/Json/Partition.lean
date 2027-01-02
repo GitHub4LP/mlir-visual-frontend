@@ -1,7 +1,7 @@
 module
 
 public import Essence.IR.Partition
-public import Essence.Json
+public import Essence.Json.Slots
 
 /-! Bulk translation from flat MLIR positions to declared groups. -/
 

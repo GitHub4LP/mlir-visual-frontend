@@ -1,6 +1,6 @@
 module
 
-public import Essence.Morphism.Core
+public import Essence.Morphism.RewriteContract
 
 /-! TableGen patterns are trusted declarations. Lower only fully represented match and
     construction instructions. The resulting graphs still go through checkGraphRewrite. -/

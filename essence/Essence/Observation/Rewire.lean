@@ -1,7 +1,7 @@
 module
 
 public import Essence.Observation.Program
-public import Essence.Query
+public import Essence.Query.Comparison
 
 /-! The static relation of a summary at its declared segment sizes. -/
 

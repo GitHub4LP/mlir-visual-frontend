@@ -1,7 +1,8 @@
 module
 
 meta import Essence.Constraints.Shared
-meta import Essence.Query
+meta import Essence.Unify.Declaration
+meta import Essence.Unify.Feasibility
 
 /-! Anonymous declarations exercised through repeated schema derivation. -/
 

@@ -3,7 +3,9 @@ module
 public import Essence.Morphism.Instance
 public import Essence.Unify.Publication
 public import Essence.Morphism.Port
+public import Essence.Morphism.Block.Formula
 import all Essence.Morphism.Instance
+import Essence.MetaTheory.Principal
 
 /-! Refinement at the actual host boundary, after matching and substitution. -/
 

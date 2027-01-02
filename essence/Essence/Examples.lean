@@ -1,7 +1,7 @@
 module
 
 public import Essence.Examples.Walkthrough
-public import Essence.MetaTheory
+import Essence.MetaTheory.Principal
 
 /-! The walkthroughs and their kernel evidence. -/
 

@@ -1,9 +1,8 @@
 module
 
-public import Essence.Morphism.Core
 public import Essence.Morphism.Presentation
-import all Essence.Unify.Canonical
 import all Essence.IR.EffectProjection
+import all Essence.Effects.Summary
 
 /-! Alias edges at actual SSA positions, including grouped uses. -/
 

@@ -1,7 +1,6 @@
 module
 
 public import Essence.Morphism.Substitution
-import all Essence.Query
 import all Essence.Morphism.Context
 import Essence.Term.Append
 import all Essence.IR.Effects

@@ -1,6 +1,8 @@
 module
 
 public import Essence.Morphism.Exit
+public import Essence.Query.Refinement
+public import Essence.Unify.Canonical
 import all Essence.Morphism.Exit
 
 /-! Match and splice the same retained nodes. A conditional rule additionally

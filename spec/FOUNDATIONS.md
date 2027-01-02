@@ -299,8 +299,8 @@ Use explicit local assumptions for specialized laws. Establish consistency befor
 [lookup]: ../essence/Essence/Environment.lean
 [compatibility]: https://github.com/llvm/llvm-project/blob/main/mlir/lib/IR/TypeUtilities.cpp
 [gen]: https://github.com/llvm/llvm-project/blob/main/mlir/lib/TableGen/Operator.cpp
-[principal]: ../essence/Essence/MetaTheory.lean
-[determined]: ../essence/Essence/MetaTheory.lean
+[principal]: ../essence/Essence/MetaTheory/Principal.lean
+[determined]: ../essence/Essence/MetaTheory/Signature.lean
 [typed]: https://github.com/llvm/llvm-project/blob/main/mlir/tools/mlir-tblgen/OpDefinitionsGen.cpp
 [choice]: ../essence/Essence/Constraints/Derive.lean
 [same]: https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/IR/OpBase.td
@@ -315,5 +315,5 @@ Use explicit local assumptions for specialized laws. Establish consistency befor
 [policy]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/DialectConversion.md#modes-of-conversion
 [transfer]: ../essence/Essence/Constraints/Transfer.lean
 [assoc]: ../essence/Essence/Tau.lean
-[morph]: ../essence/Essence/Morphism/Core.lean
+[morph]: ../essence/Essence/Morphism/Check.lean
 [driver]: ../essence/Essence/Morphism/Convert.lean

@@ -2,6 +2,7 @@ module
 
 public import Essence.Morphism.Visibility
 public import Essence.Morphism.Substitution
+import all Essence.IR.Effects
 import all Essence.Morphism.Context
 import all Essence.Morphism.Visibility
 import all Essence.Morphism.Rewrite
@@ -10,6 +11,7 @@ import Essence.Term.Append
 import all Essence.IR.Diagnostics
 import all Essence.IR.Verify
 import all Essence.IR.Delegation
+import Essence.MetaTheory.Scope
 
 /-! Transfer the executable diagnostics across the untouched frame. -/
 

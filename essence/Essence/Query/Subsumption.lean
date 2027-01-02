@@ -2,8 +2,9 @@ module
 
 public import Essence.Constraints.Membership
 public import Essence.Constraints.Fixed
-public import Essence.Unify.Simplify
-public import Essence.Constraints.Product
+public import Essence.Unify.Intersection
+public import Essence.Verdict
+import Essence.Unify.MeetSpec
 
 /-! Sufficient inclusion rules for domains. A determined value decides a
     closed target. Boolean structure and products transport the remaining
@@ -170,6 +171,42 @@ theorem termCSubsumes_fixed_iff {a b : TermConstraint} {x : Term} (fixed : a.fix
   unfold termCSubsumes
   simp only [Bool.or_eq_true]
   exact .inl (.inr ((TermConstraint.byValue_iff fixed target inhabited).mpr h))
+
+/-- Three-valued domain agreement between a supplied value domain `dSup` and an expected
+    target domain `dExp`:
+    - `.reject`  when `meetTermC dSup dExp = none` (provably disjoint across all models);
+    - `.accept`  when `dSup ≠ .any` and `termCSubsumes dSup dExp` (every model of `dSup`
+      semantically satisfies `dExp`);
+    - `.unknown` otherwise (unconstrained `.any` or overlapping non-subsuming domains). -/
+def domainAgreementVerdict (dSup dExp : TermConstraint) : Verdict :=
+  if (meetTermC dSup dExp).isNone then .reject
+  else if dSup != .any && termCSubsumes dSup dExp then .accept
+  else .unknown
+
+theorem domainAgreementVerdict_sound (dSup dExp : TermConstraint) :
+    (domainAgreementVerdict dSup dExp = .accept →
+      ∀ ρ t, satTermC ρ t dSup → satTermC ρ t dExp) ∧
+    (domainAgreementVerdict dSup dExp = .reject →
+      ∀ ρ t, satTermC ρ t dSup → ¬ satTermC ρ t dExp) := by
+  constructor
+  · intro hacc ρ t hsat
+    unfold domainAgreementVerdict at hacc
+    split at hacc
+    · cases hacc
+    · split at hacc
+      · rename_i hcond
+        simp only [Bool.and_eq_true] at hcond
+        exact termCSubsumes_sound ρ t dSup dExp hcond.2 hsat
+      · cases hacc
+  · intro hrej ρ t hsat hexp
+    unfold domainAgreementVerdict at hrej
+    split at hrej
+    · rename_i hnone
+      have hm := (meetTermC_spec ρ t dSup dExp).mp ⟨hsat, hexp⟩
+      cases hmeet : meetTermC dSup dExp with
+      | none => rw [hmeet] at hm; exact hm
+      | some m => rw [hmeet] at hnone; cases hnone
+    · split at hrej <;> cases hrej
 
 #print axioms termCSubsumes_sound
 #print axioms termCSubsumes_fixed_iff

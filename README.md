@@ -10,7 +10,7 @@ Start with the [requirements](spec/REQUIREMENTS.md) and [modeling foundations](s
 |---|---|
 | Import declarations and IR | [TableGen](bridge/ods_to_essence.py), [MLIR](bridge/mlir_ir_bridge.py), [session API](bridge/essence_session.py) |
 | Interpret a declaration | [Terms and formulas](essence/Essence/Term/Constraint.lean), [schemas and graphs](essence/Essence/IR/Model.lean), [environment](essence/Essence/Environment.lean) |
-| Derive a schema | [Canonicalization](essence/Essence/Unify/Canonical.lean), [derivation laws](essence/Essence/MetaTheory.lean) |
+| Derive a schema | [Normalization](essence/Essence/Unify/Normalize.lean), [schema derivation](essence/Essence/Unify/Canonical.lean), [derivation laws](essence/Essence/MetaTheory.lean) |
 | Reason about composition | [Shared bindings and choice](essence/Essence/Composition/), [boundary contracts](essence/Essence/Contract.lean), [queries](essence/Essence/Query.lean) |
 | Transform graphs | [Composite library](bridge/composite_lib.py), [boundary maps](essence/Essence/Tau.lean), [graph transformations](essence/Essence/Morphism/) |
 | Run the kernel | [CLI](essence/Essence/Main.lean), [Python client](bridge/essence_kernel.py), [examples](essence/Essence/Examples/Walkthrough.lean), [verification](scripts/check_all.sh) |

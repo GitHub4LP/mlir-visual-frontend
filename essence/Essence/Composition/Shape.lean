@@ -1,6 +1,7 @@
 module
 
 public import Essence.Composition.Extent
+public import Essence.IR.Subdivision
 
 /-! Fix an incidence structure without committing the graph to the types
     of a search witness. Only a group's length is needed to list its uses. -/

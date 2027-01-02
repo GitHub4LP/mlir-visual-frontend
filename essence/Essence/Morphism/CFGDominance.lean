@@ -1,6 +1,7 @@
 module
 
 public import Essence.Morphism.CFGSplice
+public import Essence.Morphism.Block.Dominance
 import all Essence.Dominance
 import all Essence.Morphism.Continuation
 import all Essence.Morphism.CFGSplice

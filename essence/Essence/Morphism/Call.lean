@@ -1,6 +1,7 @@
 module
 
-public import Essence.Morphism.Core
+public import Essence.IR.Symbols
+public import Essence.Query.Subsumption
 
 /-! Invoke a callable on its selected arguments. The type relation is
     an independent promise of the provider. -/
@@ -8,35 +9,6 @@ public import Essence.Morphism.Core
 @[expose] public section
 
 namespace Essence
-
-/-- **Core Metatheorem (`domainAgreementVerdict_sound`)**:
-    Two-sided semantic soundness of `domainAgreementVerdict`:
-    1. `.accept` → every model of `dSup` satisfies `dExp`;
-    2. `.reject` → `dSup` and `dExp` are semantically disjoint across all models `(ρ, t)`. -/
-theorem domainAgreementVerdict_sound (dSup dExp : TermConstraint) :
-    (domainAgreementVerdict dSup dExp = .accept →
-      ∀ ρ t, satTermC ρ t dSup → satTermC ρ t dExp) ∧
-    (domainAgreementVerdict dSup dExp = .reject →
-      ∀ ρ t, satTermC ρ t dSup → ¬ satTermC ρ t dExp) := by
-  constructor
-  · intro hacc ρ t hsat
-    unfold domainAgreementVerdict at hacc
-    split at hacc
-    · cases hacc
-    · split at hacc
-      · rename_i hcond
-        simp only [Bool.and_eq_true] at hcond
-        exact termCSubsumes_sound ρ t dSup dExp hcond.2 hsat
-      · cases hacc
-  · intro hrej ρ t hsat hexp
-    unfold domainAgreementVerdict at hrej
-    split at hrej
-    · rename_i hnone
-      have hm := (meetTermC_spec ρ t dSup dExp).mp ⟨hsat, hexp⟩
-      cases hmeet : meetTermC dSup dExp with
-      | none => rw [hmeet] at hm; exact hm
-      | some m => rw [hmeet] at hnone; cases hnone
-    · split at hrej <;> cases hrej
 
 /-- A signature is read through the same symbol path used for formation.
     Treat an SSA carrier's type as a signature only with a declared binding. -/

@@ -6,8 +6,8 @@ public import Essence.Morphism.Legality
 public import Essence.Morphism.Schedule
 import all Essence.Morphism.Legality
 import all Essence.Morphism.Rewrite
-import all Essence.Morphism.Core
 import all Essence.Morphism.Schedule
+import Essence.MetaTheory.Scope
 
 /-! Inlining a graph-defined operation. A definition may carry the concrete SSA
 types of its defining instance. They never restrict its polymorphic schema. -/

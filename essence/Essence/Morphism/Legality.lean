@@ -2,7 +2,9 @@ module
 
 public import Essence.Morphism.Call
 public import Essence.Morphism.Rewrite
-import all Essence.Morphism.Core
+public import Essence.Morphism.Check
+public import Essence.Morphism.Conversion
+import Essence.Unify.MeetSpec
 
 /-!
 # MLIR Essence — Value-Domain Inference, Legality & Cast Cancellation (`Morphism/Legality.lean`)

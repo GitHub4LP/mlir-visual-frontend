@@ -2,8 +2,9 @@ module
 
 public import Essence.Composition.Joint
 public import Essence.Contract
-public import Essence.MetaTheory
+public import Essence.Unify.Canonical
 import Essence.Term.Append
+import Essence.MetaTheory.Principal
 
 /-! Exact composition of formula observations, with one witness for all shared reads. -/
 

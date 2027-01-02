@@ -1,7 +1,7 @@
 module
 
 public import Essence.Tau
-public import Essence.Query
+public import Essence.Query.Subsumption
 
 /-! Type conversion at ordered source positions and its boundary relation. -/
 

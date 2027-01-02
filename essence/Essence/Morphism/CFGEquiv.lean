@@ -6,6 +6,8 @@ import all Essence.Morphism.Binding
 import all Essence.Morphism.Exit
 import all Essence.Morphism.Continuation
 import all Essence.Morphism.CFGSplice
+import Essence.MetaTheory.Principal
+import Essence.MetaTheory.Flow
 
 /-! Relate a derived use to the actual continuation splice, including
     the private constraints of every removed and inserted transfer. -/

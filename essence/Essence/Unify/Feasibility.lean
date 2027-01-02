@@ -2,6 +2,7 @@ module
 
 public import Essence.Composition.Realization
 public import Essence.Unify.Witness
+public import Essence.Unify.Normalize
 
 /-! Search supplies an example of a joint assignment. Absence of a
     checked example is inconclusive unless normalization proved a conflict. -/
