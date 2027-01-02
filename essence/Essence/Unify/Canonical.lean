@@ -6,12 +6,18 @@ public import Essence.IR.Formula
 public import Essence.IR.Verify
 public import Essence.Unify.Normalize
 public import Essence.Unify.Projection
+public import Essence.Constraints.Derive
 
 /-! Derive one reusable schema and the evidence behind its projections. -/
 
 public section
 
 namespace Essence
+
+@[expose] def detectInferableResults (b : CompositeBoundary) (cs : List Constraint) : List Nat :=
+  let tab := TypeSource.derive cs (b.operands.filterMap fun p => p.1.elemVar?)
+  b.results.zipIdx.filterMap fun ((slot, _), idx) => slot.elemVar?.bind fun rv =>
+    if (tab.lookup rv).isSome then some idx else none
 
 structure DerivedComposite where
   schema        : OpSchema

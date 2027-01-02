@@ -5,7 +5,6 @@ public import Essence.Morphism.Substitution
 import all Essence.IR.Effects
 import all Essence.Morphism.Context
 import all Essence.Morphism.Visibility
-import all Essence.Morphism.Rewrite
 import all Essence.Environment
 import Essence.Term.Append
 import all Essence.IR.Diagnostics

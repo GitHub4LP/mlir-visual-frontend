@@ -2,19 +2,13 @@ module
 
 public import Essence.IR.Dominance
 public import Essence.IR.Names
+public import Essence.IR.Report
 
 /-! Boundary outputs must be present at every exit. Preserve unresolved visibility as explicit calls. -/
 
 @[expose] public section
 
 namespace Essence
-
-structure WFDiagnostic where
-  law     : String
-  nodeId  : Option NodeId := none
-  blockId : Option BlockId := none
-  message : String
-  deriving DecidableEq, Repr
 
 /-- True iff block `b` terminates with an explicit boundary-yielding terminator
     (`ReturnLike` or `RegionBranchTerminator`) whose operand count matches `expectedArity`.

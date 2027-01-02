@@ -2,6 +2,7 @@ module
 
 public import Essence.Morphism.Subdivision
 public import Essence.Morphism.Indexed
+public import Essence.Morphism.Hygiene
 
 /-! One signature for all exits of a callable. A source position may
     supply several target values, independently of its SSA spelling. -/

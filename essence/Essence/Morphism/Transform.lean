@@ -2,6 +2,7 @@ module
 
 public import Essence.Affine
 public import Essence.Constraints.Sources
+public import Essence.IR.Model
 
 /-! Transfer declared properties and read the resulting type sources. -/
 

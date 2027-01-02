@@ -1,7 +1,7 @@
 module
 
-public import Essence.Term.Value
 public import Essence.Term.Rows
+public import Essence.Term.Data
 
 /-! Ordered comparisons on actual values. Each projection records a partial
     tuple. Missing tuples and dynamic dimensions impose no equality. -/

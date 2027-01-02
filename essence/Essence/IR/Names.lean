@@ -1,7 +1,7 @@
 module
 
-public import Essence.IR.Model
 public import Essence.Constraints.Renaming
+public import Essence.IR.Slots
 
 /-! Identities introduced when instantiating a declaration. -/
 

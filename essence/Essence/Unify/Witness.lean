@@ -2,6 +2,7 @@ module
 
 public import Essence.Constraints.Membership
 public import Essence.Unify.Projection
+import Essence.Term.Value
 
 /-! Executable model witnesses shared by queries and concrete rewrites. -/
 

@@ -9,6 +9,9 @@ import all Essence.IR.Effects
 @[expose] public section
 namespace Essence
 
+def IRBlock.patternNodes (b : IRBlock) :=
+  b.nodes.filter fun n => !n.schema.mechanisms.placement.returnLike
+
 /-- Effective recursive purity of an `IRNode` (including `RecursiveMemoryEffects` and
     `RecursivelySpeculatable` ops such as `scf.if` / `scf.for`). -/
 def isNodeEffectivelyPure (n : IRNode) : Bool :=

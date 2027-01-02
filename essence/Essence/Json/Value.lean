@@ -1,7 +1,7 @@
 module
 
 public import Lean.Data.Json
-public import Essence.Term.Value
+public import Essence.Term.Data
 
 /-! Shared field readers, scalar values and recursive term codecs. -/
 

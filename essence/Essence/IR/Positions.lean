@@ -1,6 +1,7 @@
 module
 
 public import Essence.IR.Layout
+public import Essence.IR.Model
 
 /-! Project alias and forwarding relations between groups and individual positions. -/
 

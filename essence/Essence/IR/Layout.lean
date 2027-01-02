@@ -1,6 +1,6 @@
 module
 
-public import Essence.IR.Model
+public import Essence.IR.Schema
 
 /-! A port declaration orders groups. The equal-size condition quantifies
     over all variable-length groups, including optional ones. -/

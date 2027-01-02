@@ -2,7 +2,6 @@ module
 
 public import Essence.Morphism.Renaming
 public import Essence.Morphism.Exit
-import all Essence.Morphism.Rewrite
 import all Essence.Morphism.Exit
 import Essence.MetaTheory.Flow
 

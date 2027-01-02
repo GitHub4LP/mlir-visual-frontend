@@ -9,7 +9,7 @@ Start with the [requirements](spec/REQUIREMENTS.md) and [modeling foundations](s
 | Task | Entry points |
 |---|---|
 | Import declarations and IR | [TableGen](bridge/ods_to_essence.py), [MLIR](bridge/mlir_ir_bridge.py), [session API](bridge/essence_session.py) |
-| Interpret a declaration | [Terms and formulas](essence/Essence/Term/Constraint.lean), [schemas and graphs](essence/Essence/IR/Model.lean), [environment](essence/Essence/Environment.lean) |
+| Interpret a declaration | [Terms and formulas](essence/Essence/Term/Constraint.lean), [schemas](essence/Essence/IR/Schema.lean), [graphs](essence/Essence/IR/Model.lean), [environment](essence/Essence/Environment.lean) |
 | Derive a schema | [Normalization](essence/Essence/Unify/Normalize.lean), [schema derivation](essence/Essence/Unify/Canonical.lean), [derivation laws](essence/Essence/MetaTheory.lean) |
 | Reason about composition | [Shared bindings and choice](essence/Essence/Composition/), [boundary contracts](essence/Essence/Contract.lean), [queries](essence/Essence/Query.lean) |
 | Transform graphs | [Composite library](bridge/composite_lib.py), [boundary maps](essence/Essence/Tau.lean), [graph transformations](essence/Essence/Morphism/) |
@@ -129,7 +129,7 @@ For compiled rules, `guardCount` counts the guards. `check` and `mode` describe 
 
 In a morphism's `boundary`, `createdOperands` and `createdResults` list zero-based RHS positions with no source. Source arities fill the remaining positions in order. For example, `operandArities: [2]` with `createdOperands: [1]` links one input to slots 0 and 2. Target domains cover the whole RHS.
 
-The [driver](essence/Essence/Morphism/Legality.lean) splices single-block rules with one SSA value per port. Creation requires distinct RHS bindings and locally defined results. New results stay private. A new input uses a zero-input cast and keeps an `unknown` obligation until materialized.
+The [driver](essence/Essence/Morphism/Convert/Splice.lean) splices single-block rules with one SSA value per port. Creation requires distinct RHS bindings and locally defined results. New results stay private. A new input uses a zero-input cast and keeps an `unknown` obligation until materialized.
 
 `EssenceSession.convert` uses Lean's `generatedTypes` and ordered `convertedValues`. Each entry records the materialized `newVal` and its provider after cancellation (`finalVal`, null if eliminated without a surviving definition). Lean rechecks each `type_map` group before emission. Missing concrete types block emission.
 

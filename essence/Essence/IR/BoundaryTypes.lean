@@ -2,6 +2,7 @@ module
 
 public import Essence.IR.Names
 public import Essence.Constraints.Fixed
+public import Essence.IR.Model
 
 /-! Evidence is a partial assignment to positions. The current providers
     of those positions can change when an SSA use is redirected. -/

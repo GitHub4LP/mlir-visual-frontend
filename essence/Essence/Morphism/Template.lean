@@ -12,9 +12,6 @@ import all Essence.Morphism.Exit
 
 namespace Essence
 
-def IRBlock.patternNodes (b : IRBlock) :=
-  b.nodes.filter fun n => !n.schema.mechanisms.placement.returnLike
-
 /-- Only a viable definition may supply a template. Compute the requirements
     of the exact sequence that will enter the host after checking its exit. -/
 def CompositeDef.template? (c : CompositeDef) (d : DerivedComposite) : Option OpSchema := do

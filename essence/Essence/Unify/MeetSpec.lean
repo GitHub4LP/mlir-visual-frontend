@@ -2,7 +2,7 @@ module
 
 public import Essence.Unify.Intersection
 import all Essence.Unify.Intersection
-import all Essence.Term.Value
+import all Essence.Term.Data
 
 /-! The computed intersection denotes exactly the common inhabitants. -/
 

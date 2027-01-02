@@ -293,9 +293,9 @@ Use explicit local assumptions for specialized laws. Establish consistency befor
 [attr]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/LangRef.md#attributes
 [lift]: ../essence/Essence/Morphism/Nesting.lean
 [inspect]: https://github.com/llvm/llvm-project/blob/main/mlir/docs/DefiningDialects/Operations.md#custom-verifier-code
-[families]: ../essence/Essence/IR/Model.lean
+[families]: ../essence/Essence/IR/Schema.lean
 [types]: https://github.com/llvm/llvm-project/blob/main/mlir/include/mlir/IR/CommonTypeConstraints.td
-[facts]: ../essence/Essence/IR/Model.lean
+[facts]: ../essence/Essence/IR/Schema.lean
 [lookup]: ../essence/Essence/Environment.lean
 [compatibility]: https://github.com/llvm/llvm-project/blob/main/mlir/lib/IR/TypeUtilities.cpp
 [gen]: https://github.com/llvm/llvm-project/blob/main/mlir/lib/TableGen/Operator.cpp

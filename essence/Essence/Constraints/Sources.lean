@@ -1,7 +1,7 @@
 module
 
 public import Essence.Constraints.Derive
-public import Essence.IR.Model
+public import Essence.IR.Schema
 
 /-! Result expressions relative to an explicit set of public bindings. -/
 

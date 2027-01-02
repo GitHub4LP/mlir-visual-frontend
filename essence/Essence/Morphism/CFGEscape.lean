@@ -2,7 +2,6 @@ module
 
 public import Essence.Morphism.CFGEquiv
 import all Essence.Morphism.Continuation
-import all Essence.Morphism.Rewrite
 import all Essence.IR.Effects
 import all Essence.IR.EffectProjection
 import all Essence.Effects.Summary
@@ -282,7 +281,7 @@ theorem cover (unique : d.unambiguousInputs = true) (start : Outside m tag x) (s
         cases bound : m.lookup c with
         | none => exact (mapHygienicVal_private _ bound privateA).mp eq
         | some val =>
-          exact False.elim (s.bound a c privateA (by rw [← eq]; simp [f, mapHygienicVal, bound]))
+          exact False.elim (s.bound a c privateA (by rw [← eq]; simp [f, mapHygienicVal_bound bound, bound]))
       subst c
       exact ⟨z, prev, row, hr, v, pair, b, rfl, .step e path⟩
     · have out := s.results u (List.of_mem_zip pair).1

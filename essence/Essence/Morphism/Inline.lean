@@ -2,10 +2,9 @@ module
 
 public import Essence.Morphism.Continuation
 public import Essence.Morphism.Properties
-public import Essence.Morphism.Legality
 public import Essence.Morphism.Schedule
-import all Essence.Morphism.Legality
-import all Essence.Morphism.Rewrite
+public import Essence.Morphism.Domains
+public import Essence.Morphism.Context
 import all Essence.Morphism.Schedule
 import Essence.MetaTheory.Scope
 

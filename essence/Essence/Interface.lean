@@ -1,6 +1,7 @@
 module
 
 public import Essence.IR.Symbols
+public import Essence.Term.Value
 
 /-!
 # MLIR Essence — First-Class Type/Attr Interfaces, Callable & RegionBranch Contracts (`Interface.lean`)

@@ -1,9 +1,9 @@
 module
 
 public import Essence.Morphism.Abstraction
-public import Essence.Morphism.Rewrite
 public import Essence.Morphism.Block.Formula
-import all Essence.Morphism.Rewrite
+public import Essence.Morphism.Match
+public import Essence.Morphism.Hygiene
 import Essence.Term.Append
 
 /-! Physical SSA bindings at a graph use. Inputs must match. Results may
@@ -62,7 +62,7 @@ private theorem arguments {xs ys : List ValueId} (ok : bindValList m xs ys = som
       refine ⟨ht, fun b ext p => ?_⟩
       have h := envExtends_trans (bindValList_extends _ _ _ _ ok) ext x y pair.2
       rw [List.map_cons, eq b ext p]
-      simp [mapHygienicVal, h]
+      rw [mapHygienicVal_bound h]
 
 private theorem groups {xs ys : List (List ValueId)} (ok : bindValGroups m xs ys = some m')
     (types : xs.map (List.map f) = ys.map (List.map g)) (hm : Typed f g m) :
@@ -185,7 +185,7 @@ private theorem results {xs ys : List ValueId} (ok : bindResults m σ (xs.zip ys
         refine ⟨envExtends_trans (envExtends_cons _ free) ext, b, t,
           fun v h => fixed v (fun hv => h (List.mem_cons_of_mem y hv)), keep, fun p => ?_⟩
         rw [List.map_cons, List.map_cons, rest]
-        simp [mapHygienicVal, bound]
+        simp [mapHygienicVal_bound bound]
       · rename_i w bound
         dsimp only at ok
         split at ok
@@ -204,7 +204,7 @@ private theorem results {xs ys : List ValueId} (ok : bindResults m σ (xs.zip ys
           rw [List.mem_cons, not_or] at h
           exact fun hv => fixed v h.2 (reroute_free h.1 hv)
         · rw [reroute_apply fresh.1, reroute_apply fresh.1, e]
-        · rw [List.map_cons, List.map_cons, rest, Function.comp_apply, mapHygienicVal, ext _ _ bound]
+        · rw [List.map_cons, List.map_cons, rest, Function.comp_apply, mapHygienicVal_bound (ext _ _ bound)]
           apply congrArg (· :: ys.map (redirected τ))
           apply keep w y
           rw [reroute_apply fresh.1, reroute_apply fresh.1]

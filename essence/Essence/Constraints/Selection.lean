@@ -2,7 +2,7 @@ module
 
 public import Essence.Constraints.Projection
 public import Essence.Constraints.Quantify
-public import Essence.IR.Model
+public import Essence.IR.Slots
 
 /-! Select bindings, project their values, and generate ordinary schema constraints. -/
 

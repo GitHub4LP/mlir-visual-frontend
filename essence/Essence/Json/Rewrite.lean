@@ -3,6 +3,7 @@ module
 public import Essence.Json.Report
 public import Essence.Morphism.DRR
 public import Essence.Morphism.Inline
+public import Essence.Morphism.Rewrite
 
 /-! Rewrite plans and results, inlining and declarative patterns. -/
 

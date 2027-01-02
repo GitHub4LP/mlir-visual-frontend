@@ -2,7 +2,7 @@ module
 
 public import Essence.IR.Model
 public import Batteries.Data.List.Lemmas
-import all Essence.Term.Value
+import all Essence.Term.Data
 
 /-! Ordered subdivisions include empty rows. The outer slot already
     supplies the values. Its subdivision field supplies only cardinalities. -/

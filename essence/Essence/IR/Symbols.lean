@@ -4,12 +4,27 @@ public import Essence.IR.Names
 public import Essence.IR.Signature
 public import Essence.Constraints.Equality
 public import Essence.Constraints.Witness
+public import Essence.IR.Model
 
 /-! Resolve references in the lexical table. Invocation is an additional
     relation on selected positions of the original operation. -/
 
 @[expose] public section
 namespace Essence
+
+/-- A partial callable signature supplies domains. A concrete realization and
+    its relation to the attached slots remain a single external judgment. -/
+def IRNode.propertyBindings (n : IRNode) : Formula :=
+  let ps := n.schema.properties
+  let f : Formula := ⟨PropertySlot.pins ps n.propTerms n.propTypes _root_.id,
+    PropertySlot.pending ps n.propTerms n.propTypes⟩
+  match n.signatureDomains? with
+  | none => f
+  | some (ins, outs) =>
+    let s := n.schema
+    let q : OpaquePred := ⟨"binding.signature:" ++ s.fullName,
+      ps.flatMap PropertySlot.variables, [.const ins.length, .const outs.length], s.contract.ranges⟩
+    f.append (q.withWitnesses (s.reservedTerms ++ s.formula.support.tVars) (ins ++ outs))
 
 -- ---- L5: SymbolTable Uniqueness & Visibility-Aware Resolution ----
 

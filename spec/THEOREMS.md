@@ -28,7 +28,7 @@ The [symbolic observation audit](../essence/Essence/Observation.lean) covers sub
 
 [`fieldsOrSelf_iff`](../essence/Essence/Constraints/Fields.lean) specifies the open identity branch. [`atLeast_iff`](../essence/Essence/Constraints/Arity.lean) characterizes a minimum count after hiding the length variables.
 
-[`TermTest.compare_iff`](../essence/Essence/Term/Constraint.lean) specifies a local measurement. [`satTermC_intersectAll`](../essence/Essence/Unify/Conjunction.lean) and [`normalize_iff`](../essence/Essence/Unify/Refine.lean) preserve satisfaction inside a branch. A [builder](../essence/Essence/Contract/Builder.lean) reconstructs hidden terms under retained field requirements. [`pickDom_iff`](../essence/Essence/Morphism/Legality.lean) combines requirements on one value.
+[`TermTest.compare_iff`](../essence/Essence/Term/Constraint.lean) specifies a local measurement. [`satTermC_intersectAll`](../essence/Essence/Unify/Conjunction.lean) and [`normalize_iff`](../essence/Essence/Unify/Refine.lean) preserve satisfaction inside a branch. A [builder](../essence/Essence/Contract/Builder.lean) reconstructs hidden terms under retained field requirements. [`pickDom_iff`](../essence/Essence/Morphism/Domains.lean) combines requirements on one value.
 
 [`PropertySlot.links_iff` and `pins_iff`](../essence/Essence/Property.lean) describe delegation and concrete field bindings. [`source_sound`](../essence/Essence/Constraints/Sources.lean) justifies result expressions over the supplied bindings. [`commit_inferredTerms`](../essence/Essence/Composition/Inference.lean) allows that result tuple to be fixed before composition.
 

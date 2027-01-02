@@ -1,7 +1,6 @@
 module
 
 public import Essence.Unify.Canonical
-import all Essence.Unify.Projection
 
 /-! Shape, term equalities and inference facts derived from the signature. -/
 

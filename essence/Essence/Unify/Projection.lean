@@ -1,6 +1,5 @@
 module
 
-public import Essence.Constraints.Derive
 public import Essence.Constraints.Equality
 public import Essence.Unify.DiffLogic
 
@@ -169,10 +168,5 @@ abbrev coreTermVarsEq := coreImpliesTermEq
 theorem coreTermVarsEq_sound (ρ : Env) (cs : List Constraint) (u v : VarId)
     (hsat : satCore ρ cs) (heq : coreTermVarsEq cs u v = true) : ρ.tVal u = ρ.tVal v :=
   coreImpliesTermEq_sound ρ cs u v heq hsat
-
-def detectInferableResults (b : CompositeBoundary) (cs : List Constraint) : List Nat :=
-  let tab := TypeSource.derive cs (b.operands.filterMap fun p => p.1.elemVar?)
-  b.results.zipIdx.filterMap fun ((slot, _), idx) => slot.elemVar?.bind fun rv =>
-    if (tab.lookup rv).isSome then some idx else none
 
 end Essence

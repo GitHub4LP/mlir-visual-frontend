@@ -12,17 +12,6 @@ public section
 
 namespace Essence
 
-structure WFReport where
-  wellFormed  : Bool
-  verdict     : Verdict
-  diagnostics : List WFDiagnostic
-  environmentChecks : List (EnvironmentUse × Verdict) := []
-  deriving DecidableEq, Repr
-
-@[expose] def wfGuard (cond : Bool) (law : String) (nid : Option NodeId) (bid : Option BlockId)
-    (msg : String) : List WFDiagnostic :=
-  if cond then [] else [{ law := law, nodeId := nid, blockId := bid, message := msg }]
-
 mutual
 def diagRegionL1 (outerInScope : List ValueId) (r : IRRegion) : List WFDiagnostic :=
   match r.kind with
@@ -312,9 +301,6 @@ private theorem foldDiagnostics {α : Type} (xs : List α) (f g : α → List WF
     xs.foldl (fun ds x => ds ++ f x ++ g x) acc = [] ↔
     acc = [] ∧ ∀ x ∈ xs, f x = [] ∧ g x = [] := by
   induction xs generalizing acc <;> simp [*, and_assoc]
-
-theorem wfGuard_empty (c law nid bid msg) : wfGuard c law nid bid msg = [] ↔ c = true := by
-  cases c <;> simp [wfGuard]
 
 /-- Separate region invariants from node diagnostics in the active symbol scope. -/
 theorem diagRegionStruct_iff (p anc nt sym tab r) :

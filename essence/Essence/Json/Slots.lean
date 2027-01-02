@@ -1,7 +1,7 @@
 module
 
 public import Essence.Json.Value
-public import Essence.IR.Model
+public import Essence.IR.Schema
 
 /-! Ordered slots, placement, transfers and equations. -/
 

@@ -1,10 +1,10 @@
 module
 
-public import Essence.Morphism.Rewrite
 public import Essence.Morphism.Redirect
 public import Essence.Morphism.Instantiation
 public import Essence.Morphism.Block.Placement
-import all Essence.Morphism.Rewrite
+public import Essence.Morphism.Context
+public import Essence.Morphism.Rewrite.Effects
 import all Essence.IR.Effects
 import all Essence.IR.EffectProjection
 import all Essence.Effects.Summary

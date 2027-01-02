@@ -1,8 +1,9 @@
 module
 
-public import Essence.Morphism.Legality
 public import Essence.Flow.Expansion
-import all Essence.Morphism.Legality
+public import Essence.Morphism.Casts
+public import Essence.Morphism.Domains
+public import Essence.Morphism.Types
 import all Essence.Morphism.Types
 
 /-! A single ordered image for each occurrence. Caller and callee use the

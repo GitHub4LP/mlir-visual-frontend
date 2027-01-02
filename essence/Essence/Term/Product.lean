@@ -1,6 +1,6 @@
 module
 
-public import Essence.Term.Value
+public import Essence.Term.Data
 
 /-! Constructor arguments and list elements are both ordered products.
     The tag distinguishes the carrier even when the product is empty. -/

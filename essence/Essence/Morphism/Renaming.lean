@@ -1,7 +1,6 @@
 module
 
 public import Essence.Morphism.Binding
-import all Essence.Morphism.Rewrite
 import Essence.Term.Append
 
 /-! Transport independent type witnesses through physical graph expansion. -/
@@ -243,9 +242,9 @@ theorem Fresh.push {f e} (fresh : Fresh m p f e)
     simp only [valTVar, VarId.value.injEq] at eq
     cases hx : m.lookup x <;> cases hy : m.lookup y
     · rw [(mapHygienicVal_private p hx hy).mp eq]
-    · exact False.elim (fresh.bound x y hx (by rw [eq]; simp [mapHygienicVal, hy]))
-    · exact False.elim (fresh.bound y x hy (by rw [← eq]; simp [mapHygienicVal, hx]))
-    · simp [mapHygienicVal, hx, hy] at eq
+    · exact False.elim (fresh.bound x y hx (by rw [eq, mapHygienicVal_bound hy, hy]))
+    · exact False.elim (fresh.bound y x hy (by rw [← eq, mapHygienicVal_bound hx, hx]))
+    · rw [mapHygienicVal_bound hx, mapHygienicVal_bound hy] at eq
       rw [types _ _ hx, types _ _ hy, eq]
   obtain ⟨t, ht, keep⟩ := extendValues (fun x => valTVar (mapHygienicVal m p x))
     (fun x => η.tVal (valTVar x)) ρ.tVal same
@@ -255,7 +254,7 @@ theorem Fresh.push {f e} (fresh : Fresh m p f e)
       rw [ht]
       cases hx : m.lookup x with
       | none => exact False.elim (fresh.privateSSA _ hx hv)
-      | some w => simp [mapHygienicVal, hx, types _ _ hx]
+      | some w => simp [mapHygienicVal_bound hx, types _ _ hx]
     · exact (keep _ (not_exists.mp ex)).symm
   obtain ⟨δ, hf, he, vals, terms, ints, ranges⟩ := fresh.nodes.insert
     (privateName_injective p) (by intro x y; cases x <;> simp [privateName, valTVar]) { ρ with tVal := t } η

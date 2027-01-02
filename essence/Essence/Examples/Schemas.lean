@@ -1,6 +1,7 @@
 module
 
-public import Essence.IR.Model
+public import Essence.IR.Schema
+import Essence.Term.Value
 
 /-! Declarations for the executable composition examples. -/
 

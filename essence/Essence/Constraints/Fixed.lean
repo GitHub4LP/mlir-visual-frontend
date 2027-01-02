@@ -1,7 +1,7 @@
 module
 
 public import Essence.Constraints.Substitution
-import all Essence.Term.Value
+import all Essence.Term.Data
 
 /-! Determination under an assignment. A fixed value is a source
     requiring no supplied inputs. Neither judgment asserts feasibility. -/

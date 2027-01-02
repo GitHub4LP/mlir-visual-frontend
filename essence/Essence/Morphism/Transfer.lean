@@ -1,6 +1,8 @@
 module
 
 public import Essence.Morphism.SignaturePlan
+public import Essence.Morphism.Instance
+public import Essence.Morphism.Policy
 
 /-! Ordered SSA correspondence for structural conversions. -/
 

@@ -1,6 +1,6 @@
 module
 
-public import Essence.Term.Value
+public import Essence.Term.Data
 
 /-!
 # MLIR Essence — L7 AffineMap & IntegerSet Index-Space Algebra (`Affine.lean`)

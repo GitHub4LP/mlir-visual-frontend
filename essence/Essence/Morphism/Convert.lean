@@ -5,6 +5,10 @@ public import Essence.Morphism.SignatureCheck
 public import Essence.Morphism.SignatureEvidence
 public import Essence.Flow.Expansion
 public import Essence.Unify.Feasibility
+public import Essence.Morphism.Convert.Splice
+public import Essence.Morphism.CoConversion
+public import Essence.Morphism.Port
+public import Essence.Morphism.Producer
 import Essence.MetaTheory.Scope
 
 /-! Structural candidates and the transactional conversion driver. -/

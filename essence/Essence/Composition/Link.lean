@@ -1,6 +1,7 @@
 module
 
 public import Essence.Composition.Enclose
+public import Essence.Morphism.Call
 
 /-! A closed table must supply the targets of direct invocations.
     Only a declared type law requires exact argument and result checks. -/

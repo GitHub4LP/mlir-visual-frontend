@@ -43,18 +43,4 @@ theorem accepts_withWitnesses (q : OpaquePred) (vs : List VarId) (ds : List Term
 
 end OpaquePred
 
-/-- A partial callable signature supplies domains. A concrete realization and
-    its relation to the attached slots remain a single external judgment. -/
-def IRNode.propertyBindings (n : IRNode) : Formula :=
-  let ps := n.schema.properties
-  let f : Formula := ⟨PropertySlot.pins ps n.propTerms n.propTypes _root_.id,
-    PropertySlot.pending ps n.propTerms n.propTypes⟩
-  match n.signatureDomains? with
-  | none => f
-  | some (ins, outs) =>
-    let s := n.schema
-    let q : OpaquePred := ⟨"binding.signature:" ++ s.fullName,
-      ps.flatMap PropertySlot.variables, [.const ins.length, .const outs.length], s.contract.ranges⟩
-    f.append (q.withWitnesses (s.reservedTerms ++ s.formula.support.tVars) (ins ++ outs))
-
 end Essence
