@@ -1731,7 +1731,7 @@ class EssenceKernel:
 
     def assemble(self, name: str, instances: Dict[str, dict], links: Sequence, outputs: Sequence, *,
                  dialect: str = "custom", inputs=None, sizes=None, properties=None,
-                 property_types=None, environment=None, observations=None, calls=None) -> dict:
+                 property_types=None, environment=None, observations=None, calls=None, owners=()) -> dict:
         """Build and check one graph topology, leaving the inferred contract polymorphic."""
         sizes, properties, property_types = sizes or {}, properties or {}, property_types or {}
         calls = calls or {}
@@ -1743,7 +1743,21 @@ class EssenceKernel:
             node = dict(id=key, schema=schema, propTerms=[dict(name=k, term=v) for k, v in supplied.items()],
                         propTypes=list(property_types.get(key, {}).items()))
             parts.append(dict(node=node, sizes=sizes.get(key), callee=calls.get(key)))
-        request = dict(dialect=dialect, name=name, parts=parts, links=_links(links), environment=environment or {},
+        scopes = []
+        for owner, regions, transfers in owners:
+            bodies = []
+            for body in regions:
+                if body is None:
+                    bodies.append(None)
+                    continue
+                outputs_ = body.get("outputs")
+                bodies.append(dict(nodes=body["nodes"], sizes=body.get("sizes"), exit=body.get("exit"),
+                    arguments=[list(map(_endpoint, g)) for g in body.get("arguments", ())],
+                    argumentTypes=list(body.get("argument_types", {}).items()),
+                    returns=None if outputs_ is None else list(map(_endpoint, outputs_))))
+            scopes.append(dict(node=owner, bodies=bodies, transfers=transfers))
+        request = dict(dialect=dialect, name=name, parts=parts, owners=scopes,
+                       links=_links(links), environment=environment or {},
                        inputs=None if inputs is None else [list(map(_endpoint, group)) for group in inputs],
                        outputs=list(map(_endpoint, outputs)))
         if observations is not None:

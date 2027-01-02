@@ -1,5 +1,5 @@
 import Essence.Json.Assignment
-import Essence.Composition.Assembly
+import Essence.Composition.Containment
 import Essence.Composition.Reference
 import Essence.Composition.Program
 import Essence.Observation.Query
@@ -9,7 +9,12 @@ import Essence.Observation.Query
 namespace Essence.JsonCodec
 open Lean (Json toJson FromJson ToJson)
 
-deriving instance FromJson for Wiring.Reference, Wiring.Request
+deriving instance FromJson for Wiring.Reference
+instance : FromJson Wiring.Request where
+  fromJson? j := do
+    return { node := ← j.getObjValAs? IRNode "node", sizes := ← j.getObjValAs? (Option Wiring.Shape) "sizes"
+             callee := ← j.getObjValAs? (Option Wiring.Reference) "callee" }
+deriving instance FromJson for Wiring.Body, Wiring.TransferSpec, Wiring.Owner
 deriving instance ToJson for Wiring.Endpoint
 deriving instance FromJson for Enclose.Convention, Enclose.Destination
 
@@ -39,16 +44,18 @@ def assembleJson (j : Json) : Except String Json := do
   let name ← j.getObjValAs? String "name"
   let dialect ← j.getObjValAs? String "dialect"
   let requests ← j.getObjValAs? (List Wiring.Request) "parts"
+  let owners ← j.getObjValAs? (List Wiring.Owner) "owners"
   let links ← j.getObjValAs? (List Wiring.Link) "links"
   let inputs ← j.getObjValAs? (Option (List (List Wiring.Endpoint))) "inputs"
   let outputs ← j.getObjValAs? (List Wiring.Endpoint) "outputs"
   let env ← j.getObjValAs? UseEnvironment "environment"
   match (requests.mapM Wiring.Request.prepare).bind
-      (fun parts => Wiring.assembleGraph dialect name parts links inputs outputs env) with
+      (fun parts => Wiring.assembleNested dialect name parts links inputs outputs env owners) with
   | .error (v, msg) => return Json.mkObj [("graph", .null), ("verdict", toJson v), ("issue", toJson msg)]
   | .ok a =>
     let report ← Observation.Query.deriveGraph 8 a.graph (j.getObjVal? "observations").toOption
-    let layout := Json.mkObj [("inputs", toJson a.incidence.inputs), ("chosenWidths", toJson a.chosen)]
+    let publicInputs := a.incidence.inputs.take a.graph.boundary.entryValues.length
+    let layout := Json.mkObj [("inputs", toJson publicInputs), ("chosenWidths", toJson a.chosen)]
     return Json.mkObj [("graph", toJson a.graph), ("verdict", ← report.getObjVal? "constructibility"),
       ("derived", report.setObjVal! "assembly" layout)]
 

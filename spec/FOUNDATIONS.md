@@ -114,6 +114,8 @@ A [boundary type requirement](../essence/Essence/IR/BoundaryTypes.lean) constrai
 
 [Partial SSA wiring](../essence/Essence/Composition/Wiring.lean) reads one type per connected position. All reads of a declaration occurrence share its local assignment. One definition may feed several uses. Equal types cannot justify two definitions for the same use. [Assembly](../essence/Essence/Composition/Assembly.lean) partitions unconnected uses into external inputs and selects outputs in order. A chosen width fixes the incidence structure. Derive the graph again with its type variables free.
 
+[Containment](../essence/Essence/Composition/Containment.lean) assigns occurrences to regions. The same input partition describes both external values and new block arguments. An outer definition read inside is a capture. The owner supplies any transfer between distinct definitions. [Successor queries][flow] can depend on actual values, so recheck their positions after instantiation.
+
 To realize a free graph in an [SSACFG][returns], choose a [permutation](../essence/Essence/Morphism/Schedule.lean) that makes every read available and preserves the subsequence lacking permission to move. Bind the outputs to a declared transfer and recheck the destination. The [owner][graph] determines the meaning of an existing graph region. A schedule alone cannot justify changing it.
 
 Compose `A ← J → B` and `B ← K → C` using pairs `(j,k)` with the same middle **position**. Preserve repeated occurrences. Join their constraints on the same middle assignments before hiding them. Replacing this join by a direct test needs a separate law. Compatibility can hold through a dynamic dimension between two incompatible sizes.

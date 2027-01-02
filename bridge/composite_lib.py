@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from mlir_ir_bridge import composite_to_mlir_generic, parse_mlir_func
 from ods_to_essence import EssenceKernel
+from verification import verify_mlir_cpp
 
 
 @dataclass
@@ -182,7 +183,29 @@ class CompositeLibrary:
         comp["dialect"] = dialect
         return self.define_composite(comp, value_types=types, claimed_schema=claimed_schema, rounds=rounds)
 
-    def compose(self, name: str, instances: Dict[str, str], links, outputs, *, calls=None, **options) -> OpDef:
+    def _regions(self, schemas, regions, transfers):
+        if transfers.keys() - regions.keys() or regions.keys() - schemas.keys():
+            raise CompositeError("Region bindings need an existing owner")
+        for key, bodies in regions.items():
+            slots = schemas[key].get("regions", [])
+            rows = []
+            for i, body in enumerate(bodies):
+                if body is None:
+                    rows.append(None)
+                    continue
+                if body.keys() - {"nodes", "arguments", "argument_types", "outputs", "exit", "sizes"}:
+                    raise CompositeError(f"Unknown region field on {key}[{i}]")
+                row = dict(body)
+                if "outputs" in row:
+                    exit_op = row.get("exit") or (slots[i].get("implicitTerminator") if i < len(slots) else None)
+                    row["exit"] = self.get(exit_op).schema if exit_op else None
+                elif "exit" in row or "sizes" in row:
+                    raise CompositeError("An inserted exit needs an explicit output tuple")
+                rows.append(row)
+            yield key, rows, transfers.get(key)
+
+    def compose(self, name: str, instances: Dict[str, str], links, outputs, *, calls=None,
+                regions=None, transfers=None, **options) -> OpDef:
         """Assemble a graph. Explicit calls forward the full tuple with exact type agreement."""
         schemas = {key: self.get(op).schema for key, op in instances.items()}
         references = {}
@@ -191,7 +214,8 @@ class CompositeLibrary:
             if callee.impl is None:
                 raise CompositeError("A retained call needs a definition boundary")
             references[key] = dict(name=callee.impl["name"], boundary=callee.impl["boundary"])
-        assembly = self.kernel.assemble(name, schemas, links, outputs,
+        owners = self._regions(schemas, regions or {}, transfers or {})
+        assembly = self.kernel.assemble(name, schemas, links, outputs, owners=owners,
                                         calls=references, observations=self._bindings(instances.values()), **options)
         if assembly["graph"] is None:
             raise CompositeError(assembly["issue"], details=assembly)
@@ -275,22 +299,27 @@ class CompositeLibrary:
         return self._program([(comp, val_types)], reuse=True, **options)
 
     @staticmethod
-    def _emit(report):
+    def _emit(report, verify_cpp):
         if "error" in report:
             raise CompositeError(report["error"], details=report)
-        return composite_to_mlir_generic(report["host"], dict(report["valueTypes"]))
+        text = composite_to_mlir_generic(report["host"], dict(report["valueTypes"]))
+        if verify_cpp is not False:
+            verify_mlir_cpp(text, report["host"], positions_only=verify_cpp is None)
+        return text
 
-    def emit_module(self, members, **options) -> str:
-        return self._emit(self.module_report(members, **options))
+    def emit_module(self, members, *, verify_cpp=None, **options) -> str:
+        return self._emit(self.module_report(members, **options), verify_cpp)
 
     def emit_native_mlir(
         self,
         comp: OpDef | dict,
         val_types: dict | list | tuple = (),
+        *,
+        verify_cpp=None,
         **options,
     ) -> str:
         """Emit the checked candidate. Consult native_report for pending requirements."""
-        return self._emit(self.native_report(comp, val_types, **options))
+        return self._emit(self.native_report(comp, val_types, **options), verify_cpp)
 
     def apply_certified_rewrite(
         self,

@@ -55,7 +55,7 @@ def Reference.bind (r : Reference) (p : Part) : BuildResult Part := do
     propTerms := (key, some ref) :: n.propTerms.filter (·.1 != key) }
   let xs ← partition s.inputLayout r.ports.args.count (p.fixed.map Prod.fst) n.id
   let ys ← partition s.outputLayout r.ports.results.count (p.fixed.map Prod.snd) n.id
-  let bound : Part := ⟨node, some (xs, ys)⟩
+  let bound : Part := { p with node, sizes := some (xs, ys) }
   unless r.realized bound do throw (.reject, s!"invalid reference to {r.name} on {n.id}")
   return bound
 

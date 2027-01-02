@@ -34,6 +34,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 from mlir import ir
 
 from composite_lib import CompositeLibrary, OpDef
+from verification import verify_mlir_cpp
 from mlir_ir_bridge import (
     affine_map_to_term,
     composite_to_mlir_generic,
@@ -54,14 +55,6 @@ DEFAULT_SESSION_DIALECTS: Tuple[str, ...] = (
     "builtin", "arith", "tensor", "scf", "memref",
     "func", "cf", "affine", "linalg", "vector",
 )
-
-
-def verify_mlir_cpp(mlir_text: str) -> None:
-    """Verify MLIR assembly using real upstream LLVM MLIR C++ `Operation.verify()`."""
-    with ir.Context():
-        mod = ir.Module.parse(mlir_text)
-        if not mod.operation.verify():
-            raise ValueError(f"LLVM MLIR C++ verifier rejected IR:\n{mlir_text}")
 
 
 def tensor_to_memref_type(term: Dict[str, Any]) -> Dict[str, Any]:
@@ -174,10 +167,7 @@ class EssenceSession:
         verify_cpp: bool = True,
     ) -> str:
         """Hygienically inline nested composite ops to native MLIR and optionally C++ verify."""
-        mlir_out = self.library.emit_native_mlir(comp, val_types)
-        if verify_cpp:
-            verify_mlir_cpp(mlir_out)
-        return mlir_out
+        return self.library.emit_native_mlir(comp, val_types, verify_cpp=verify_cpp)
 
     # ------------------------------------------------------------------
     # 3. Certified `Graph ⟹ Graph` Rewriting + DCE
@@ -251,7 +241,7 @@ class EssenceSession:
                     merged_vtypes.setdefault(pfx + bare, rty)
         mlir_out = composite_to_mlir_generic(rep["host"], merged_vtypes)
         if verify_cpp:
-            verify_mlir_cpp(mlir_out)
+            verify_mlir_cpp(mlir_out, rep["host"])
         return mlir_out, rep
 
     # ------------------------------------------------------------------
@@ -375,7 +365,7 @@ class EssenceSession:
         ):
             mlir_out = composite_to_mlir_generic(rep["host"], merged_vtypes, require_types=True)
             if verify_cpp:
-                verify_mlir_cpp(mlir_out)
+                verify_mlir_cpp(mlir_out, rep["host"])
         return mlir_out, rep
 
 

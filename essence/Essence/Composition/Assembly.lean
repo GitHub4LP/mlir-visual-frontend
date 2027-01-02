@@ -71,16 +71,24 @@ theorem Incidence.build_sound {p : Incidence} {ns dialect name site a}
     cases ok
     exact ⟨by assumption, rfl, by assumption⟩
 
+/-- The incidence problem includes all argument groups. A region supplies
+    its own arguments, leaving only the other free uses on the outer boundary. -/
+def partitionInputs (ns : List Sized) (ls : List Link) (inputs : Option (List (List Endpoint)))
+    (locals : List (List Endpoint)) :=
+  let uses := (Incidence.free ns ls).filter (fun e => !locals.flatten.contains e)
+  inputs.getD (uses.map (fun e => [e])) ++ locals
+
 def assembleGraph (dialect name : String) (parts : List Part) (ls : List Link)
     (inputs : Option (List (List Endpoint))) (outputs : List Endpoint)
-    (site : UseEnvironment := {}) : BuildResult Assembly := do
+    (site : UseEnvironment := {}) (locals : List (List Endpoint) := [])
+    (exits : List Endpoint := []) : BuildResult Assembly := do
   let ns := parts.map Part.occurrence
   let reject := fun message => (Verdict.reject, message)
   (parts.forM Part.check).mapError reject
   let plan ← (Connection.prepare ns ls).mapError reject
-  let observe ← (demands ns (inputs.getD []) outputs).mapError reject
+  let observe ← (demands ns (inputs.getD [] ++ locals) (outputs ++ exits)).mapError reject
   let sized ← chooseShapes parts (plan.edges ++ observe)
-  let p := Incidence.make sized ls inputs outputs
+  let p := Incidence.make sized ls (some (partitionInputs sized ls inputs locals)) outputs
   (p.build sized dialect name site).mapError reject
 
 private theorem success {x : Except α β} {f : β → Except α γ} {v}
@@ -91,13 +99,13 @@ private theorem mapped {x : Except α β} {f : α → γ} {v}
     (h : x.mapError f = .ok v) : x = .ok v := by
   cases x <;> simp_all [Except.mapError]
 
-theorem assembleGraph_sound {d n ps ls ins outs site a}
-    (ok : assembleGraph d n ps ls ins outs site = .ok a) :
+theorem assembleGraph_sound {d n ps ls ins outs site locals exits a}
+    (ok : assembleGraph d n ps ls ins outs site locals exits = .ok a) :
     ∃ plan observe sized,
       Connection.prepare (ps.map Part.occurrence) ls = .ok plan ∧
-      demands (ps.map Part.occurrence) (ins.getD []) outs = .ok observe ∧
+      demands (ps.map Part.occurrence) (ins.getD [] ++ locals) (outs ++ exits) = .ok observe ∧
       chooseShapes ps (plan.edges ++ observe) = .ok sized ∧
-      a.incidence = Incidence.make sized ls ins outs ∧
+      a.incidence = Incidence.make sized ls (some (partitionInputs sized ls ins locals)) outs ∧
       a.incidence.valid sized ∧ a.incidence.check a.graph := by
   unfold assembleGraph at ok
   simp only [bind] at ok

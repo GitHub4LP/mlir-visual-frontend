@@ -1,4 +1,4 @@
-import Essence.Query.Connection
+import Essence.Composition.Extent
 
 /-! Fix an incidence structure without committing the graph to the types
     of a search witness. Only a group's length is needed to list its uses. -/
@@ -12,6 +12,8 @@ abbrev Shape := List Nat × List Nat
 structure Part where
   node : IRNode
   sizes : Option Shape := none
+  outputSizes : Option (List Nat) := none
+  minimum : Nat × Nat := (0, 0)
 
 def Part.occurrence (p : Part) : Occurrence :=
   let n := p.node
@@ -25,17 +27,20 @@ def Part.ranges (p : Part) (side : OpSchema → List PortSlot) :=
   (side p.node.schema).map (fun slot => nsVar p.node.id (Assignment.original slot.rangeVar))
 
 def Part.sizeFacts (p : Part) : List Constraint :=
-  match p.fixed with
-  | none => []
-  | some (ins, outs) =>
-    let facts (rs : List VarId) (ns : List Nat) :=
-      rs.zipWith (fun r n => Constraint.rangeLenEq r (.const (Int.ofNat n))) ns
-    facts (p.ranges OpSchema.operands) ins ++ facts (p.ranges OpSchema.results) outs
+  let facts (rs : List VarId) (ns : List Nat) :=
+    rs.zipWith (fun r n => Constraint.rangeLenEq r (.const (Int.ofNat n))) ns
+  let lower := if p.minimum == (0, 0) then [] else
+    let s := p.node.schema.withPortLaws.withWidths
+    PortLayout.requireExtent s s.operands p.minimum.1 ++ PortLayout.requireExtent s s.results p.minimum.2
+  facts (p.ranges OpSchema.operands) ((p.fixed.map Prod.fst).getD []) ++
+    facts (p.ranges OpSchema.results) ((p.fixed.map Prod.snd).getD (p.outputSizes.getD [])) ++
+    lower.map (Constraint.mapVars (nsVar p.node.id ∘ Assignment.original))
 
 def Part.valid (p : Part) (ns : Shape) : Bool :=
   let s := p.node.schema
   s.inputLayout.accepts ns.1 && s.outputLayout.accepts ns.2 &&
-    s.mechanisms.segment.observed?.all (· == ns)
+    s.mechanisms.segment.observed?.all (· == ns) && p.outputSizes.all (· == ns.2) &&
+    p.minimum.1 ≤ ns.1.sum && p.minimum.2 ≤ ns.2.sum
 
 structure Sized where
   node : IRNode
@@ -95,7 +100,7 @@ theorem Part.choose_valid {p : Part} {cs model? s} (ok : p.choose cs model? = .o
 def demands (ns : List Occurrence) (inputs : List (List Endpoint)) (outputs : List Endpoint) :
     Except String (List Edge) := do
   let args ← inputs.mapM fun group => do
-    let some first := group.head? | throw "An input must have at least one use"
+    let some first := group.head? | return []
     let port ← first.resolve ns OpSchema.operands
     group.mapM fun e => do return (port, ← e.resolve ns OpSchema.operands)
   let results ← outputs.mapM fun e => do

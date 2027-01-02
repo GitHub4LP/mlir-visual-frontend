@@ -27,9 +27,8 @@ ROLES = (
 )
 
 
-def observe_call(op, schema, events, node_id):
+def call_positions(op, symbol):
     """Only a unique carrier identifies the property or operand of the call."""
-    symbol = schema["mechanisms"]["symbol"]
     answer = read_call(op._CAPIPtr) if read_call else None
     role = "pending"
     if answer is not None:
@@ -42,6 +41,12 @@ def observe_call(op, schema, events, node_id):
                 role = dict(indirect=dict(operand=key, ports=ports))
             elif sum(u["propVar"] == key for u in symbol["symbolUses"]) == 1:
                 role = dict(direct=dict(field=key, ports=ports))
+    return role
+
+
+def observe_call(op, schema, events, node_id):
+    symbol = schema["mechanisms"]["symbol"]
+    role = call_positions(op, symbol)
     deps = list(schema.get("dependencies", []))
     for method in ("getCallableForCallee", "getArgOperands", "getForwardedResults"):
         interface = "mlir::CallOpInterface"
@@ -101,13 +106,7 @@ def observe_roles(op, schema, operands, results, events, node_id):
             "positionBindings": dict(operands=list(map(len, operands)),
                                      results=list(map(len, results)), claims=claims)}
 
-def observe_routing(op, schema, regions, events, node_id):
-    """Keep every route, including observed empty tuples and zero successors."""
-    flow = schema.get("mechanisms", {}).get("flow", {})
-    if flow.get("routing") != "pending" or not regions:
-        return schema
-    inventory = schema.get("_importInventory", {})
-    native = read_routes(op._CAPIPtr) if read_routes and inventory.get("sourceName") == op.name else None
+def route_positions(op, regions, native):
     expected = [(-1, -1, len(op.operands))]
     outputs = [len(op.results)]
     for i, region in enumerate(regions):
@@ -118,7 +117,23 @@ def observe_routing(op, schema, regions, events, node_id):
                 last = block["nodes"][-1]
                 if last["schema"]["mechanisms"]["flow"]["isRegionBranchTerminator"]:
                     expected.append((i, j, sum(map(len, last["operandVals"]))))
-    matched = native is not None and native[0] == expected
+    if native is None or native[0] != expected:
+        return None
+    edges = [dict(source=dict(point=src, indices=list(range(start, start + count))),
+                  target=dict(point=dst, indices=positions))
+             for src, start, count, dst, positions in native[1]]
+    return dict(inputs=[n for _, _, n in expected], outputs=outputs, edges=edges)
+
+
+def observe_routing(op, schema, regions, events, node_id):
+    """Keep every route, including observed empty tuples and zero successors."""
+    flow = schema.get("mechanisms", {}).get("flow", {})
+    if flow.get("routing") != "pending" or not regions:
+        return schema
+    inventory = schema.get("_importInventory", {})
+    native = read_routes(op._CAPIPtr) if read_routes and inventory.get("sourceName") == op.name else None
+    plan = route_positions(op, regions, native)
+    matched = plan is not None
     provider = "mlir::RegionBranchOpInterface"
     events.append(dict(kind="opaque_interface_body", op=op.name, nodeId=node_id,
                        hook=f"{provider}.getSuccessorRegions", instanceMapping=matched))
@@ -131,10 +146,6 @@ def observe_routing(op, schema, regions, events, node_id):
                          id=provider, method=method))
     if not matched:
         return {**schema, "dependencies": deps}
-    edges = [dict(source=dict(point=src, indices=list(range(start, start + count))),
-                  target=dict(point=dst, indices=positions))
-             for src, start, count, dst, positions in native[1]]
-    plan = dict(inputs=[n for _, _, n in expected], outputs=outputs, edges=edges,
-                exact=inventory.get("regionTypeEquality") is True)
+    plan["exact"] = inventory.get("regionTypeEquality") is True
     bound = {**flow, "routing": dict(observed=dict(plan=plan))}
     return {**schema, "dependencies": deps, "mechanisms": {**schema["mechanisms"], "flow": bound}}
