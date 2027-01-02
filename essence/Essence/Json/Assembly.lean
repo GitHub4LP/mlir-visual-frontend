@@ -1,10 +1,14 @@
-import Essence.Json.Assignment
-import Essence.Composition.Containment
-import Essence.Composition.Reference
-import Essence.Composition.Program
-import Essence.Observation.Query
+module
+
+public import Essence.Json.Assignment
+public import Essence.Composition.Containment
+public import Essence.Composition.Reference
+public import Essence.Composition.Program
+public import Essence.Observation.Query
 
 /-! Pass the generated definition to the ordinary publication path. -/
+
+public section
 
 namespace Essence.JsonCodec
 open Lean (Json toJson FromJson ToJson)

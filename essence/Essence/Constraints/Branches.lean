@@ -2,7 +2,7 @@ module
 
 public import Essence.Constraints.Guard
 public import Essence.Constraints.Fixed
-import Essence.Unify.Meet
+import Essence.Unify.MeetSpec
 
 /-! Merge projections on the same observation. Only shared readings
     or a proved separator can select a source for a disjunction. -/

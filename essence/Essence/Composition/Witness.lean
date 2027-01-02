@@ -1,6 +1,11 @@
-import Essence.Composition.Reindex
+module
+
+public import Essence.Composition.Reindex
+import Essence.Term.Append
 
 /-! Transport an accepted or still possible assignment through a presentation. -/
+
+@[expose] public section
 
 namespace Essence
 

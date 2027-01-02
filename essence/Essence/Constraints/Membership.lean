@@ -1,7 +1,8 @@
 module
 
-public import Essence.Term
-import all Essence.Term
+public import Essence.Term.Semantics
+public import Essence.Term.Variables
+import Essence.Term.Locality
 
 /-! The same decision procedure checks ground queries and candidate models. -/
 

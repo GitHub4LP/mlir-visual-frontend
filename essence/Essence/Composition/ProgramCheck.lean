@@ -1,9 +1,13 @@
-import Essence.Composition.Link
-import Essence.Composition.Owner
-import Essence.Unify.Feasibility
-import Essence.Morphism.SignatureInstance
+module
+
+public import Essence.Composition.Link
+public import Essence.Composition.Owner
+public import Essence.Unify.Feasibility
+public import Essence.Morphism.SignatureInstance
 
 /-! A closed program includes its root declaration in the final checks. -/
+
+public section
 
 namespace Essence.Enclose
 

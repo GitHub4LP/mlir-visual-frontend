@@ -1,13 +1,13 @@
 module
 
 public import Batteries.Data.List.Lemmas
-public import Essence.Term
 public import Essence.Property
 public import Essence.Verdict
 public import Essence.Environment
 public import Essence.Flow.Routing
 public import Essence.Flow.Invocation
 public import Essence.Effects.Exposure
+public import Essence.Term.Equality
 
 /-! Declarations, ordered bindings and the nested graph types.
     The same schema describes primitives and derived definitions. -/

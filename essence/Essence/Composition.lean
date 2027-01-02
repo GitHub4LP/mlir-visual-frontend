@@ -1,8 +1,12 @@
-import Essence.Composition.Inference
-import Essence.Composition.Wiring
-import Essence.Composition.WiringLaws
+module
+
+public import Essence.Composition.Inference
+public import Essence.Composition.Wiring
+public import Essence.Composition.WiringLaws
 
 /-! Composition of static assignments and guarantees. -/
+
+@[expose] public section
 
 namespace Essence
 

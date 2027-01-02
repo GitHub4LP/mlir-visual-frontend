@@ -1,7 +1,12 @@
-import Essence.Morphism.Exit
+module
+
+public import Essence.Morphism.Exit
+import all Essence.Morphism.Exit
 
 /-! Match and splice the same retained nodes. A conditional rule additionally
     justifies every erased transfer before deriving its use-site premises. -/
+
+@[expose] public section
 
 namespace Essence
 

@@ -1,6 +1,7 @@
 module
 
-public import Essence.IR
+public import Essence.Constraints.Variables
+import Essence.Term.Locality
 
 /-! Visible bindings and formula dependencies, independent of constraint solving. -/
 
@@ -53,6 +54,44 @@ def Formula.AllReject (ext : ExtVars) (𝒪 : ExtOracle) (ρ_ext : Env) (Φ : Fo
 def Formula.ExtEquiv (ext : ExtVars) (Φ₁ Φ₂ : Formula) : Prop :=
   (∀ 𝒪 ρ_ext, Φ₁.ExistsAccepts ext 𝒪 ρ_ext ↔ Φ₂.ExistsAccepts ext 𝒪 ρ_ext) ∧
   (∀ 𝒪 ρ_ext, Φ₁.AllReject ext 𝒪 ρ_ext ↔ Φ₂.AllReject ext 𝒪 ρ_ext)
+
+theorem Formula.ExtEquiv.refl (ext : ExtVars) (Φ : Formula) : Formula.ExtEquiv ext Φ Φ :=
+  ⟨fun _ _ => Iff.rfl, fun _ _ => Iff.rfl⟩
+
+theorem Formula.ExtEquiv.symm {ext : ExtVars} {Φ₁ Φ₂ : Formula}
+    (h : Formula.ExtEquiv ext Φ₁ Φ₂) : Formula.ExtEquiv ext Φ₂ Φ₁ :=
+  ⟨fun 𝒪 ρ => (h.1 𝒪 ρ).symm, fun 𝒪 ρ => (h.2 𝒪 ρ).symm⟩
+
+theorem Formula.ExtEquiv.trans {ext : ExtVars} {Φ₁ Φ₂ Φ₃ : Formula}
+    (h₁ : Formula.ExtEquiv ext Φ₁ Φ₂) (h₂ : Formula.ExtEquiv ext Φ₂ Φ₃) :
+    Formula.ExtEquiv ext Φ₁ Φ₃ :=
+  ⟨fun 𝒪 ρ => (h₁.1 𝒪 ρ).trans (h₂.1 𝒪 ρ), fun 𝒪 ρ => (h₁.2 𝒪 ρ).trans (h₂.2 𝒪 ρ)⟩
+
+theorem Formula.ExtEquiv.of_satCore_iff {ext : ExtVars} {Φ₁ Φ₂ : Formula}
+    (hcore : ∀ ρ, satCore ρ Φ₁.core ↔ satCore ρ Φ₂.core)
+    (hop : Φ₁.opaques = Φ₂.opaques) :
+    Formula.ExtEquiv ext Φ₁ Φ₂ := by
+  constructor
+  · intro 𝒪 ρ_ext
+    refine exists_congr fun ρ => and_congr_right fun _ => ?_
+    simp only [Formula.Accepts, hcore ρ, hop]
+  · intro 𝒪 ρ_ext
+    refine forall_congr' fun ρ => imp_congr_right fun _ => ?_
+    simp only [Formula.Rejects, hcore ρ, hop]
+
+theorem Formula.ExtEquiv.addImplied {ext : ExtVars} {Φ : Formula} {extra : List Constraint}
+    (himp : ∀ ρ, satCore ρ Φ.core → ∀ c ∈ extra, satConstraint ρ c) :
+    Formula.ExtEquiv ext Φ ⟨Φ.core ++ extra, Φ.opaques⟩ := by
+  refine Formula.ExtEquiv.of_satCore_iff ?_ rfl
+  intro ρ
+  simp only [satCore, List.mem_append]
+  constructor
+  · intro h c hc
+    cases hc with
+    | inl h1 => exact h c h1
+    | inr h2 => exact himp ρ h c h2
+  · intro h c hc
+    exact h c (Or.inl hc)
 
 /-- Add only constraints absent from the existing conjunction. -/
 def dedupAdd (existing extra : List Constraint) : List Constraint :=

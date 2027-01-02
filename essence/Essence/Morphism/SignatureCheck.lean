@@ -1,7 +1,11 @@
-import Essence.Morphism.ModuleSignature
+module
+
+public import Essence.Morphism.ModuleSignature
 
 /-! Check the ordered providers in the final module, after cancellation.
     A changed external declaration need not have SSA transfers. -/
+
+@[expose] public section
 
 namespace Essence
 namespace ModuleSignature

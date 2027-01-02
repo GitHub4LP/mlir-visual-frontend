@@ -1,7 +1,11 @@
-import Essence.Composition.Enclose
+module
+
+public import Essence.Composition.Enclose
 
 /-! A scope is a declaration with a place for a region. Its private ID,
     public symbol (if any) and scope for nested uses are independent. -/
+
+@[expose] public section
 
 namespace Essence.Enclose
 

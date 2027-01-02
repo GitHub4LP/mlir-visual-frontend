@@ -1,7 +1,8 @@
 module
 
-public import Essence.IR
 public import Mathlib.Data.List.Forall2
+public import Essence.IR.ControlFlow
+public import Essence.IR.BoundaryTypes
 
 /-! One exact signature for an ordered entry and an entire family of exits.
     Equality here is a contract selected by the owner. -/

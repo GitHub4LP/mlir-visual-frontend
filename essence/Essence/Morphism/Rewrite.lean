@@ -1,5 +1,10 @@
-import Essence.Morphism.Context
-import Essence.Morphism.Producer
+module
+
+public import Essence.Morphism.Context
+public import Essence.Morphism.Producer
+import all Essence.Unify.Canonical
+import all Essence.Query
+import all Essence.Morphism.Core
 
 /-!
 # MLIR Essence — Pattern Matcher & Greedy Rewriter + DCE (`Morphism/Rewrite.lean`)
@@ -9,6 +14,8 @@ non-contiguous pure-skipping DAG pattern matching (`matchSingleNode`, `matchRegi
 `matchNodeSubseq`, `matchPatternAt`), and executable fixed-point `runGreedyRewrites`
 with recursive-purity DCE.
 -/
+
+public section
 
 namespace Essence
 
@@ -1353,17 +1360,16 @@ private theorem greedyRewriteLoop_converged_no_matches
               simp only [hpick] at hconv ⊢
               exact ih (step + 1) cand candWF (applied.commit rname candWF) hconv
 
-/-- **Theorem 10b (`runGreedyRewrites` Honest Fixed-Point Convergence)**:
-    Whenever `runGreedyRewrites` reports `converged = true`, ZERO matching certified rewrite
-    or DCE candidates remain in `rep.host` (no false positive when a match failed global WF
-    or when the step budget `maxSteps` was exhausted). -/
+/-- No certified rewrite or enabled DCE candidate remains at the reported host. -/
+def GreedyRewriteReport.Quiescent (rep : GreedyRewriteReport) (rules : List GraphRewrite)
+    (enableDCE : Bool) (types : List (ValueId × Term)) : Prop :=
+  candidatesFor (checkedRewrites rules types) enableDCE rep.stepsApplied rep.host rep.generatedTypes = []
+
 theorem runGreedyRewrites_converged_no_matches (host : CompositeDef) (rules : List GraphRewrite)
     (enableDCE : Bool) (maxSteps : Nat) (types : List (ValueId × Term) := [])
     (hconv : (runGreedyRewrites host rules enableDCE maxSteps types).converged = true) :
-    let rep := runGreedyRewrites host rules enableDCE maxSteps types
-    let certified := checkedRewrites rules types
-    candidatesFor certified enableDCE rep.stepsApplied rep.host rep.generatedTypes = [] := by
-  dsimp only
+    (runGreedyRewrites host rules enableDCE maxSteps types).Quiescent rules enableDCE types := by
+  unfold GreedyRewriteReport.Quiescent
   unfold runGreedyRewrites at hconv ⊢
   dsimp only at hconv ⊢
   split at hconv

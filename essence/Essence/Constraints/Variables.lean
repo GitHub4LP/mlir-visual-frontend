@@ -1,6 +1,7 @@
 module
 
 public import Essence.IR.Model
+public import Essence.Term.Variables
 
 /-! Public variables, private support and fresh names for binding. -/
 

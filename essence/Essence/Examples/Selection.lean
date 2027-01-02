@@ -1,7 +1,11 @@
-import Essence.Constraints.Shared
-import Essence.Query
+module
+
+meta import Essence.Constraints.Shared
+meta import Essence.Query
 
 /-! Anonymous declarations exercised through repeated schema derivation. -/
+
+meta section
 
 namespace Essence.Selection.Trial
 

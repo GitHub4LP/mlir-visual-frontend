@@ -1,7 +1,12 @@
-import Essence.Observation.Rewire
+module
+
+public import Essence.Observation.Rewire
+import all Essence.Observation.Rewire
 
 /-! One static witness supplies the parameters of the observation law.
     A failed projection has the same interpretation on both sides. -/
+
+@[expose] public section
 
 namespace Essence.Observation
 

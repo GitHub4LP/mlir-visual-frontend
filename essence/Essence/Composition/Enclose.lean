@@ -1,9 +1,13 @@
-import Essence.IR.Partition
-import Essence.IR.SignatureRows
-import Essence.Morphism.Inline
+module
+
+public import Essence.IR.Partition
+public import Essence.IR.SignatureRows
+public import Essence.Morphism.Inline
 
 /-! Realize a dataflow boundary in a chosen SSACFG owner. A return is
     an ordinary declaration and must realize every result occurrence. -/
+
+@[expose] public section
 
 namespace Essence.Enclose
 

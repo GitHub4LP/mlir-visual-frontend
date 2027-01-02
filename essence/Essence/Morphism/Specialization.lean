@@ -1,8 +1,15 @@
-import Essence.Morphism.Properties
-import Essence.Morphism.Occurrence
-import Essence.Morphism.Splice
+module
+
+public import Essence.Morphism.Properties
+public import Essence.Morphism.Occurrence
+public import Essence.Morphism.Splice
+import all Essence.Morphism.Properties
+import all Essence.Morphism.Instantiation
+import Essence.Term.Append
 
 /-! Bind fixed fields and forward public fields through a single-block expansion. -/
+
+public section
 
 namespace Essence.Inline
 

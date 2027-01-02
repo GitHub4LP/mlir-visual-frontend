@@ -1,13 +1,13 @@
-import Lean.Data.Json
-import Essence.Term
-import Essence.Json.Selection
-import Essence.Constraints.Sources
-import Essence.IR
-import Essence.Formation
-import Essence.Unify
-import Essence.Unify.Declaration
-import Essence.Query
-import Essence.Morphism
+module
+
+public import Lean.Data.Json
+public import Essence.Json.Selection
+public import Essence.Constraints.Sources
+public import Essence.Formation
+public import Essence.Unify
+public import Essence.Unify.Declaration
+public import Essence.Query
+public import Essence.Morphism
 
 /-!
 # MLIR Essence Metamodel — JSON Wire Codec (`Essence.Json`)
@@ -19,46 +19,46 @@ Not imported by `Essence.Term`, `Essence.IR`, `Essence.Unify`, or `Essence.MetaT
 keeping the formal proof kernel 100% pure core Lean.
 -/
 
+public section
+
 namespace Essence.JsonCodec
 
 open Lean (Json ToJson FromJson toJson fromJson?)
+open Lean.Json (mkObj)
 open Essence
 
-private def getOpt [FromJson α] (j : Json) (field : String) (default : α) : Except String α :=
+def getOpt [FromJson α] (j : Json) (field : String) (default : α) : Except String α :=
   match j.getObjVal? field with
   | .error _ => .ok default
   | .ok Json.null => .ok default
   | .ok v => fromJson? v
 
-private def getOptOption [FromJson α] (j : Json) (field : String) : Except String (Option α) :=
+def getOptOption [FromJson α] (j : Json) (field : String) : Except String (Option α) :=
   match j.getObjVal? field with
   | .error _ => .ok none
   | .ok Json.null => .ok none
   | .ok v => (fromJson? v).map some
 
-private def parseArrayWith (f : Json → Except String α) (j : Json) : Except String (List α) := do
+def parseArrayWith (f : Json → Except String α) (j : Json) : Except String (List α) := do
   let arr ← j.getArr?
   let mut out : List α := []
   for el in arr do
     out := (← f el) :: out
   return out.reverse
 
-private def getOptListWith (f : Json → Except String α) (j : Json) (field : String) :
+def getOptListWith (f : Json → Except String α) (j : Json) (field : String) :
     Except String (List α) :=
   match j.getObjVal? field with
   | .error _ => .ok []
   | .ok Json.null => .ok []
   | .ok v => parseArrayWith f v
 
-private def getListFieldWith (f : Json → Except String α) (j : Json) (field : String) :
+def getListFieldWith (f : Json → Except String α) (j : Json) (field : String) :
     Except String (List α) := do
   let v ← j.getObjVal? field
   parseArrayWith f v
 
-private def mkObj (fields : List (String × Json)) : Json :=
-  Json.mkObj fields
-
-private def optJson [ToJson α] : Option α → Json
+def optJson [ToJson α] : Option α → Json
   | none => Json.null
   | some a => toJson a
 
@@ -682,7 +682,7 @@ instance : FromJson EffectInstance where
 
 /-- Older clients see the same conservative targets. The support vector
     preserves conditional visibility through another round trip. -/
-private def coarse (e : EffectInstance) : EffectInstance :=
+def coarse (e : EffectInstance) : EffectInstance :=
   match e.target with
   | .supported x =>
     let first := x.owners.head?.map (slotOf x.widths)
@@ -691,7 +691,7 @@ private def coarse (e : EffectInstance) : EffectInstance :=
     { e with target := t }
   | _ => e
 
-private def exposure? (e : EffectInstance) : Option Exposure :=
+def exposure? (e : EffectInstance) : Option Exposure :=
   match e.target with
   | .supported x => some x
   | _ => none
@@ -953,7 +953,7 @@ instance : ToJson OpSchema where
 
 instance : FromJson OpSchema where
   fromJson? j := do
-    let f ← getOpt j "formula" (Json.mkObj [])
+    let f ← getOpt j "formula" (mkObj [])
     let s : OpSchema :=
       { dialect    := ← j.getObjValAs? String "dialect"
         name       := ← j.getObjValAs? String "name"
@@ -998,7 +998,7 @@ instance : FromJson UseEnvironment where
     return schemas.foldl UseEnvironment.registerSchema
       ⟨⟨models⟩, layouts, scope, ← getOpt j "ownersComplete" false⟩
 
-private def hasMappingHook (s : OpSchema) :=
+def hasMappingHook (s : OpSchema) :=
   s.formula.opaques.any (·.id.startsWith "ir.BranchOpInterface.getSuccessorOperands:")
 
 mutual
@@ -1243,7 +1243,7 @@ instance : ToJson WFReport where
 
 deriving instance ToJson, FromJson for TermHead, TermPath
 
-private partial def sourceJson (s : TypeSource) : Json :=
+partial def sourceJson (s : TypeSource) : Json :=
   match s with
   | .literal t => mkObj [("term", toJson t)]
   | .input v => mkObj [("var", toJson v)]
@@ -1258,7 +1258,7 @@ private partial def sourceJson (s : TypeSource) : Json :=
 
 instance : ToJson TypeSource := ⟨sourceJson⟩
 
-private partial def parseSource (j : Json) : Except String TypeSource := do
+partial def parseSource (j : Json) : Except String TypeSource := do
   unless (["term", "var", "ctor", "field", "list", "item", "project"].filter fun k => (j.getObjVal? k).isOk).length == 1 do
     throw "Expected one term source"
   if let .ok t := j.getObjVal? "term" then return .literal (← fromJson? t)
@@ -1278,7 +1278,7 @@ private partial def parseSource (j : Json) : Except String TypeSource := do
 
 instance : FromJson TypeSource := ⟨parseSource⟩
 
-private def resultSourcesJson (s : OpSchema) : Json :=
+def resultSourcesJson (s : OpSchema) : Json :=
   let tab := s.sources s.inputTerms
   toJson (s.results.map fun slot =>
     match slot.elemVar?.bind (tab.lookup ·) with
@@ -1290,7 +1290,7 @@ private def resultSourcesJson (s : OpSchema) : Json :=
 
 /-- A boundary assignment is a single joint example. Each pending verifier
     receives concrete arguments from that same example. -/
-private def requestsJson (w : BoundaryWitness) : Json :=
+def requestsJson (w : BoundaryWitness) : Json :=
   toJson (w.requests.map fun (id, ts, is, rs) => mkObj
     [("id", toJson id), ("terms", toJson ts), ("integers", toJson is), ("ranges", toJson rs)])
 
@@ -1298,7 +1298,7 @@ def boundaryWitnessJson (w : BoundaryWitness) :=
   mkObj [("terms", toJson w.values.1), ("ranges", toJson w.values.2.2),
          ("requests", requestsJson w)]
 
-private def wireJson (w : BoundaryWitness) :=
+def wireJson (w : BoundaryWitness) :=
   mkObj [("value", optJson w.values.1.head?), ("requests", requestsJson w)]
 
 instance : ToJson DerivedComposite where

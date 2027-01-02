@@ -1,6 +1,12 @@
-import Essence.Morphism.Frame
+module
+
+public import Essence.Morphism.Frame
+import all Essence.Morphism.Binding
+import all Essence.Morphism.Exit
 
 /-! Reconstruct the call and definition witnesses from a physical splice. -/
+
+@[expose] public section
 
 namespace Essence.Inline
 

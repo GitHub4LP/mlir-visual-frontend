@@ -1,8 +1,12 @@
-import Essence.Morphism.Renaming
-import Essence.Morphism.Exit
+module
+
+public import Essence.Morphism.Renaming
+public import Essence.Morphism.Exit
 
 /-! Reuse a boundary equivalence at a named occurrence. The surrounding
     formula can share public names and must leave private witnesses alone. -/
+
+public section
 
 namespace Essence.Formula
 

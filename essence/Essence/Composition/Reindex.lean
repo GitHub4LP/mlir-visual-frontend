@@ -1,7 +1,12 @@
-import Essence.Composition.Bindings
-import Essence.Constraints.Names
+module
+
+public import Essence.Composition.Bindings
+public import Essence.Constraints.Names
+public import Essence.IR.Names
 
 /-! The same boundary relation in different variable coordinates. -/
+
+@[expose] public section
 
 namespace Essence
 

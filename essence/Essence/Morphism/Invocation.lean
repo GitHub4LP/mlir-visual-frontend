@@ -1,7 +1,11 @@
-import Essence.Morphism.SignaturePlan
+module
+
+public import Essence.Morphism.SignaturePlan
 
 /-! Extend a signature action by identity on all consumed operands and
     produced results. Positional roles survive splits and regrouping. -/
+
+@[expose] public section
 
 namespace Essence
 

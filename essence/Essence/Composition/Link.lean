@@ -1,7 +1,11 @@
-import Essence.Composition.Enclose
+module
+
+public import Essence.Composition.Enclose
 
 /-! A closed table must supply the targets of direct invocations.
     Only a declared type law requires exact argument and result checks. -/
+
+@[expose] public section
 
 namespace Essence.Enclose
 

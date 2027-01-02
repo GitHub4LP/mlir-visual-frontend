@@ -1,14 +1,22 @@
-import Essence.Morphism.CFGSplice
-import Essence.Morphism.Specialization
+module
+
+public import Essence.Morphism.CFGSplice
+public import Essence.Morphism.Specialization
+import all Essence.Morphism.Binding
+import all Essence.Morphism.Exit
+import all Essence.Morphism.Continuation
+import all Essence.Morphism.CFGSplice
 
 /-! Relate a derived use to the actual continuation splice, including
     the private constraints of every removed and inserted transfer. -/
+
+public section
 
 namespace Essence.Inline
 
 /-- Caller results become continuation arguments. Keep their types even
     when no other caller node observes them. -/
-def continuationVars (e : ExtVars) (n : IRNode) : ExtVars :=
+@[expose] def continuationVars (e : ExtVars) (n : IRNode) : ExtVars :=
   { e with tVars := e.tVars ++ (nodeAllResults n).map valTVar }
 
 /-- Constraints available before providing any of the new branch witnesses. -/
@@ -22,11 +30,17 @@ def branchFrame (ctx : BlockContext) (n : IRNode) (d : CompositeDef) (m : SSAMap
 def withTargets (ctx : BlockContext) (host : CompositeDef) : BlockContext :=
   { ctx with host.boundary.properties := host.boundary.properties }
 
-private def routes (ctx : BlockContext) (n : IRNode) (d : CompositeDef) :=
+namespace CFGExpansion
+
+def routes (ctx : BlockContext) (n : IRNode) (d : CompositeDef) :=
   Relay.fromBindings (ctx.plug [n]) n.id d
 
-private def unchanged (ctx : BlockContext) (n : IRNode) (d : CompositeDef) :=
+def unchanged (ctx : BlockContext) (n : IRNode) (d : CompositeDef) :=
   (routes ctx n d).remainder ctx n
+
+end CFGExpansion
+
+open CFGExpansion
 
 /-- Local conditions for one multi-block expansion. A successful structural
     split alone cannot discharge an arbitrary branch declaration. -/

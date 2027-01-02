@@ -1,8 +1,12 @@
-import Essence.Observation.Library
-import Essence.Observation.Export
+module
+
+public import Essence.Observation.Library
+public import Essence.Observation.Export
 
 /-! A standard observation language with symbols determined by declaration,
     grouping and result position. Local laws act on whole tuples. -/
+
+@[expose] public section
 
 namespace Essence.Observation
 

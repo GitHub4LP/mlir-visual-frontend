@@ -1,7 +1,6 @@
 module
 
 public import Essence.IR.Invocation
-import all Essence.Term
 
 /-! An indexed field is optional. If present, it has one entry for each
     selected argument or result, independently of the SSA grouping. -/

@@ -1,7 +1,6 @@
 module
 
-public import Essence.Term
-import all Essence.Term
+public import Essence.Term.Semantics
 
 /-! Relate an ordered group to one term variable per position. -/
 

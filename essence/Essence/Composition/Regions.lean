@@ -1,7 +1,11 @@
-import Essence.Composition.Blocks
+module
+
+public import Essence.Composition.Blocks
 
 /-! A containment tree over the same occurrences as the wire relation.
     An absent block and a block with zero arguments are different. -/
+
+public section
 
 namespace Essence.Wiring
 

@@ -1,9 +1,13 @@
-import Essence.Unify.Feasibility
-import Essence.Unify.Declaration
-import Essence.Contract
+module
+
+public import Essence.Unify.Feasibility
+public import Essence.Unify.Declaration
+public import Essence.Contract
 
 /-! A joint decision for a graph and its public declaration. A trial
     assignment witnesses existence, never uniqueness or runtime behavior. -/
+
+@[expose] public section
 
 namespace Essence
 

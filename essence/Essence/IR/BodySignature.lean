@@ -1,7 +1,6 @@
 module
 
 public import Essence.IR.Rows
-import all Essence.Term
 
 /-! A concrete field specializes a relation on a shared variable. Absent
     rows leave that side open. A row of length zero constrains its arity. -/

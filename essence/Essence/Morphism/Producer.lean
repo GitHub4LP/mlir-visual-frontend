@@ -1,9 +1,13 @@
-import Essence.Morphism.Instance
+module
+
+public import Essence.Morphism.Instance
 
 /-! A positional observation can identify the defining occurrence of an
     SSA value. Matching the type alone cannot transport this observation.
     This check preserves the exact producer, a sufficient condition when
     there is no supplied law identifying different producers. -/
+
+@[expose] public section
 
 namespace Essence.Producer
 

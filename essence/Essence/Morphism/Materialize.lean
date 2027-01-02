@@ -1,8 +1,14 @@
-import Essence.Morphism.Legality
-import Essence.Flow.Expansion
+module
+
+public import Essence.Morphism.Legality
+public import Essence.Flow.Expansion
+import all Essence.Morphism.Legality
+import all Essence.Morphism.Types
 
 /-! A single ordered image for each occurrence. Caller and callee use the
     same plan with opposite materialization directions. -/
+
+@[expose] public section
 
 namespace Essence
 

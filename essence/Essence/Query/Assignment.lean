@@ -1,10 +1,14 @@
-import Essence.Unify.Feasibility
-import Essence.Contract
-import Essence.Constraints.Widths
-import Essence.Constraints.Ports
+module
+
+public import Essence.Unify.Feasibility
+public import Essence.Contract
+public import Essence.Constraints.Widths
+public import Essence.Constraints.Ports
 
 /-! Restrict a declaration at any subset of its public variables. A
     reported assignment has one extension to all the private coordinates. -/
+
+@[expose] public section
 
 namespace Essence
 

@@ -1,4 +1,9 @@
-import Essence.Morphism.CFGSplice
+module
+
+public import Essence.Morphism.CFGSplice
+import all Essence.Dominance
+import all Essence.Morphism.Continuation
+import all Essence.Morphism.CFGSplice
 
 /-! Dominance through a block split. Only the continuation has the old successors. -/
 
@@ -456,7 +461,7 @@ end Cut
 /-- Compose L1 checks at a single CFG insertion. The split fragment is checked
     in isolation with only the actual operands in scope. No reachability,
     post-splice dominance or nested-capture check is assumed. -/
-theorem dominance (s : CFGSplice ctx n piece host) {inputs : List ValueId}
+public theorem dominance (s : CFGSplice ctx n piece host) {inputs : List ValueId}
     (kind : ctx.host.body.kind = .ssaCFG) (cfg : piece.kind = .ssaCFG)
     (fresh : ∀ b ∈ (ctx.plug [n]).body.blocks, ∀ t ∈ piece.blocks, b.id ≠ t.id)
     (ids : ((ctx.plug [n]).body.blocks.map IRBlock.id).Nodup)

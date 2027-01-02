@@ -1,6 +1,11 @@
-import Essence.Observation.Stability
+module
+
+public import Essence.Observation.Stability
+import all Essence.Environment
 
 /-! Explicit declaration identity for one observation environment. -/
+
+public section
 
 namespace Essence.Observation
 

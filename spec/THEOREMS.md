@@ -4,6 +4,8 @@ These proofs concern the supplied model. Audit them with `#print axioms` under t
 
 ## Composition
 
+[`Formula.ExtEquiv.of_update`](../essence/Essence/Constraints/Elimination.lean) preserves boundary acceptance and rejection under an assignment update that preserves public values, fixes every core solution and commutes with both judgments. Equalities entailed by the core justify eliminating hidden terms, ranges and integers.
+
 The [symbolic observation audit](../essence/Essence/Observation.lean) covers substitution and relational transport. `Wiring.bind_sound` compares derived terms with direct evaluation of the same SSA wiring. `Contract.corresponds_sound` checks output equations under local premises. `Contract.free_iff` gives completeness without extra equations.
 
 `Contract.explain_sound` proves the returned conditions sufficient. `Evidence.valid_discharge` requires evidence for each removed premise. `Contract.publish_sound` justifies adding the conditional equation to a local theory under its symbol binding.
@@ -26,7 +28,7 @@ The [symbolic observation audit](../essence/Essence/Observation.lean) covers sub
 
 [`fieldsOrSelf_iff`](../essence/Essence/Constraints/Fields.lean) specifies the open identity branch. [`atLeast_iff`](../essence/Essence/Constraints/Arity.lean) characterizes a minimum count after hiding the length variables.
 
-[`TermTest.compare_iff`](../essence/Essence/Term.lean) specifies a local measurement. [`satTermC_intersectAll`](../essence/Essence/Unify/Conjunction.lean) and [`normalize_iff`](../essence/Essence/Unify/Canonical.lean) preserve satisfaction inside a branch. A [builder](../essence/Essence/Contract/Builder.lean) reconstructs hidden terms under retained field requirements. [`pickDom_iff`](../essence/Essence/Morphism/Legality.lean) combines requirements on one value.
+[`TermTest.compare_iff`](../essence/Essence/Term/Constraint.lean) specifies a local measurement. [`satTermC_intersectAll`](../essence/Essence/Unify/Conjunction.lean) and [`normalize_iff`](../essence/Essence/Unify/Canonical.lean) preserve satisfaction inside a branch. A [builder](../essence/Essence/Contract/Builder.lean) reconstructs hidden terms under retained field requirements. [`pickDom_iff`](../essence/Essence/Morphism/Legality.lean) combines requirements on one value.
 
 [`PropertySlot.links_iff` and `pins_iff`](../essence/Essence/Property.lean) describe delegation and concrete field bindings. [`source_sound`](../essence/Essence/Constraints/Sources.lean) justifies result expressions over the supplied bindings. [`commit_inferredTerms`](../essence/Essence/Composition/Inference.lean) allows that result tuple to be fixed before composition.
 

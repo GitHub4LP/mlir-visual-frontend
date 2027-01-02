@@ -1,7 +1,7 @@
 module
 
-public import Essence.Term
 public import Essence.Scope
+public import Essence.Term.Value
 
 public section
 

@@ -1,7 +1,11 @@
-import Essence.Composition.Wiring
+module
+
+public import Essence.Composition.Wiring
 
 /-! Resolve declarations before comparing types. Fan-out preserves the
     source identity. Two equal types do not give an operand two sources. -/
+
+@[expose] public section
 
 namespace Essence
 open Wiring

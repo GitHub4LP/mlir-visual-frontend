@@ -1,12 +1,20 @@
-import Essence.Constraints.Tuples
-import Essence.Constraints.Transfer
-import Essence.Contract.Builder
-import Essence.Unify
-import Essence.Composition.Realization
-import Essence.Contract.Assignment
+module
+
+public import Essence.Constraints.Tuples
+public import Essence.Constraints.Transfer
+public import Essence.Contract.Builder
+public import Essence.Unify
+public import Essence.Composition.Realization
+public import Essence.Contract.Assignment
+public import Essence.Term.Substitution
+import Essence.Term.Append
+import Essence.Term.Locality
+import Essence.Term.SubstitutionLaws
 
 /-! Boundary observations and witnesses for implication between complete formulas.
     Search proposes a substitution. The caller must check the resulting obligations. -/
+
+public section
 
 namespace Essence
 
@@ -119,7 +127,7 @@ def localWitness (t : BoundaryContract) (known : Constraint → Bool) : Bool :=
 
 /-- Only observed terms and ranges may be shared with the host. Integers
     are internal to a boundary contract. Test each sort independently. -/
-def Hygienic (b : BoundaryContract) (frame : Formula) (ts rs : List VarId) : Prop :=
+@[expose] def Hygienic (b : BoundaryContract) (frame : Formula) (ts rs : List VarId) : Prop :=
   b.formula.Separated ⟨b.terms, [], b.ranges⟩ frame ⟨ts, [], rs⟩
 
 instance (b : BoundaryContract) (f : Formula) (ts rs : List VarId) : Decidable (b.Hygienic f ts rs) := by
@@ -366,12 +374,12 @@ theorem localWitness_sound (t : BoundaryContract) (known : Constraint → Bool)
       apply (satConstraint_congr (ρ₁ := τ) c ?_ ?_ ?_).mp (hs c hm)
       all_goals intro v hv; simp only [σ, Env.overlay, localVar v (by simp [deps, hv]), ↓reduceIte]
 
-def CoreEntails (a b : BoundaryContract) : Prop :=
+@[expose] def CoreEntails (a b : BoundaryContract) : Prop :=
   ∀ ρ, satCore ρ a.formula.core → ∃ σ, a.observe ρ = b.observe σ ∧ satCore σ b.formula.core
 
 /-- Every admitted boundary observation has a completion of all internal
     variables. The two sides need not share any internal variable names. -/
-def Admits (c : BoundaryContract) (obs : List Term × List (List Term)) : Prop :=
+@[expose] def Admits (c : BoundaryContract) (obs : List Term × List (List Term)) : Prop :=
   ∃ ρ, c.observe ρ = obs ∧ satCore ρ c.formula.core
 
 theorem CoreEntails.admits {a b : BoundaryContract} (h : a.CoreEntails b)
@@ -406,10 +414,10 @@ theorem Entails.core {a b : BoundaryContract} (h : a.Entails b) : a.CoreEntails 
   obtain ⟨σ, he, ho⟩ := h ρ
   exact ⟨σ, he, ((ho (fun _ _ _ _ => some true)).1 ⟨hs, allTrue ρ _⟩).1⟩
 
-def visible (c : BoundaryContract) : ExtVars := ⟨c.terms, [], c.ranges⟩
+@[expose] def visible (c : BoundaryContract) : ExtVars := ⟨c.terms, [], c.ranges⟩
 
 /-- Fix the target at all the public readings of one source assignment. -/
-def atValues (c : BoundaryContract) (vs : ExtVars.Values) : Assignment :=
+@[expose] def atValues (c : BoundaryContract) (vs : ExtVars.Values) : Assignment :=
   ⟨c.terms.zip vs.1, c.ranges.zip vs.2.2⟩
 
 theorem atValues_holds (c : BoundaryContract) (ρ : Env) :
@@ -421,7 +429,7 @@ theorem atValues_holds (c : BoundaryContract) (ρ : Env) :
     | cons x xs ih => exact List.forall_mem_cons.mpr ⟨rfl, ih⟩
   exact ⟨pairs ρ.tVal c.terms, pairs ρ.rVal c.ranges⟩
 
-def solve (b : BoundaryContract) (a : Assignment) (rounds : Nat := 8) :=
+@[expose] def solve (b : BoundaryContract) (a : Assignment) (rounds : Nat := 8) :=
   canonicalize (b.visible.mapVars Assignment.original) (a.restrict b.formula) rounds
 
 def counterexample? (a b : BoundaryContract) : Option BoundaryWitness :=

@@ -1,7 +1,13 @@
-import Essence.Observation.Rewire
-import Essence.Composition.Formula
+module
+
+public import Essence.Observation.Rewire
+public import Essence.Composition.Formula
+import all Essence.Observation.Rewire
+import all Essence.Composition.Formula
 
 /-! Lift a positional transfer back to the original joint assignment relations. -/
+
+@[expose] public section
 
 namespace Essence
 

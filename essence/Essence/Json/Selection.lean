@@ -1,15 +1,19 @@
-import Essence.Constraints.Subdivision
-import Essence.Constraints.Access
-import Lean.Data.Json
-import Essence.Term.Partition
-import Essence.Constraints.Fields
-import Essence.Constraints.Arity
-import Essence.Constraints.Ports
-import Essence.Constraints.Positions
-import Essence.Unify.Canonical
+module
+
+public import Essence.Constraints.Subdivision
+public import Essence.Constraints.Access
+public import Lean.Data.Json
+public import Essence.Term.Partition
+public import Essence.Constraints.Fields
+public import Essence.Constraints.Arity
+public import Essence.Constraints.Ports
+public import Essence.Constraints.Positions
+public import Essence.Unify.Canonical
 
 /-! Read declarations against the schema's ordered slots. Encoding a derived
     schema writes only the resulting kernel formula. -/
+
+public section
 
 namespace Essence.JsonCodec
 

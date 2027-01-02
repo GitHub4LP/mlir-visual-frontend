@@ -2,6 +2,7 @@ module
 
 public import Essence.Constraints.Boundary
 public import Essence.Constraints.Selection
+import Essence.Term.Append
 
 /-! One hidden term shared across heterogeneous projections. -/
 

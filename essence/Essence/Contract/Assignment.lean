@@ -2,8 +2,9 @@ module
 
 public import Essence.Constraints.Boundary
 public import Essence.Constraints.GroupBinding
+public import Essence.IR.Names
 import Std.Data.String.ToNat
-import all Essence.Term
+import Essence.Term.Append
 
 /-! Fix any subfamily of a boundary in one assignment. A repeated public
     name still has one value. Every group includes its length. -/

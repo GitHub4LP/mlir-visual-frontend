@@ -1,7 +1,11 @@
-import Essence.Composition.Regions
+module
+
+public import Essence.Composition.Regions
 
 /-! State cardinalities and entry types before selecting a concrete
     partition. A local definition need not have a user. -/
+
+@[expose] public section
 
 namespace Essence.Wiring
 

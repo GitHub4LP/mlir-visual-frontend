@@ -1,8 +1,12 @@
-import Essence.Composition.Witness
-import Essence.Constraints.Calls
+module
+
+public import Essence.Composition.Witness
+public import Essence.Constraints.Calls
 
 /-! A finite set of requests suffices to describe a conditional instance.
     One assignment must work for every oracle honoring those requests. -/
+
+@[expose] public section
 
 namespace Essence
 

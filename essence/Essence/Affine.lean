@@ -1,4 +1,6 @@
-import Essence.Term
+module
+
+public import Essence.Term.Value
 
 /-!
 # MLIR Essence — L7 AffineMap & IntegerSet Index-Space Algebra (`Affine.lean`)
@@ -16,6 +18,8 @@ shared across `affine`, `memref` strided layouts, `tensor` slices, and `linalg` 
   - `affineMap_eval_identity` (`eval (id n) dims syms = dims` when `dims.length = n`);
   - `affineMap_compose_results_len` (`(f ∘ g).results.length = f.results.length`).
 -/
+
+public section
 
 namespace Essence
 

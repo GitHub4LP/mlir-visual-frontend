@@ -1,7 +1,6 @@
 module
 
-public import Essence.Term
-import all Essence.Term
+public import Essence.Term.Semantics
 
 /-! Reconstruct a range only when the core specifies its length and every
     position. Private witnesses and comparisons use the same ordered tuple. -/

@@ -1,8 +1,13 @@
-import Essence.Observation.Joint
-import Essence.Morphism.Abstraction
+module
+
+public import Essence.Observation.Joint
+public import Essence.Morphism.Abstraction
+import all Essence.Observation.Rewire
 
 /-! Read one interpreted body with the exact public assignment used for
     comparing the schema. Input and output occurrences retain their order. -/
+
+public section
 
 namespace Essence.Observation
 

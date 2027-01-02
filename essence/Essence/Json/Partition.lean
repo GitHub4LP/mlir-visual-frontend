@@ -1,7 +1,11 @@
-import Essence.IR.Partition
-import Essence.Json
+module
+
+public import Essence.IR.Partition
+public import Essence.Json
 
 /-! Bulk translation from flat MLIR positions to declared groups. -/
+
+public section
 
 namespace Essence.JsonCodec
 open Lean (Json toJson fromJson?)

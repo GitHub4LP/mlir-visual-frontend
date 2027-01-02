@@ -1,7 +1,11 @@
-import Essence.Tau
-import Essence.Query
+module
+
+public import Essence.Tau
+public import Essence.Query
 
 /-! Type conversion at ordered source positions and its boundary relation. -/
+
+public section
 
 namespace Essence
 

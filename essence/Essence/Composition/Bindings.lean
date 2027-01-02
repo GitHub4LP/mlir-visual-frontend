@@ -1,6 +1,10 @@
-import Essence.Unify.Meet
+module
+
+public import Essence.Constraints.Boundary
 
 /-! Ordered observations and gluing for term, integer and range variables. -/
+
+@[expose] public section
 
 namespace Essence
 

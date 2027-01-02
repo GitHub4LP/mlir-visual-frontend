@@ -1,7 +1,6 @@
 module
 
 public import Essence.Constraints.Substitution
-import all Essence.Term
 import all Essence.Term.Value
 
 /-! Determination under an assignment. A fixed value is a source

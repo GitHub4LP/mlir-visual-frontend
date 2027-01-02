@@ -1,7 +1,11 @@
-import Essence.Observation.Program
-import Essence.Query
+module
+
+public import Essence.Observation.Program
+public import Essence.Query
 
 /-! The static relation of a summary at its declared segment sizes. -/
+
+public section
 
 namespace Essence.Observation.Summary
 

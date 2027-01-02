@@ -1,7 +1,14 @@
-import Essence.Morphism.Continuation
-import Essence.Dominance
+module
+
+public import Essence.Morphism.Continuation
+public import Essence.Dominance
+import all Essence.Unify.Canonical
+import all Essence.Dominance
+import all Essence.Morphism.Continuation
 
 /-! Composition of a split CFG with its caller at a single use. -/
+
+@[expose] public section
 
 namespace Essence.Inline
 open CFG

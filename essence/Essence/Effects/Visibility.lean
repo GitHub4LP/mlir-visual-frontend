@@ -1,7 +1,8 @@
 module
 
-public import Essence.IR
-import all Essence.IR
+public import Essence.IR.EffectProjection
+import all Essence.IR.Effects
+import all Essence.IR.EffectProjection
 
 /-! The exported guard is a finite existential relation between public
     result positions and local origins. Ownership requires all exits. -/

@@ -3,7 +3,7 @@ module
 public import Essence.Constraints.Shared
 public import Essence.Constraints.Widths
 import Mathlib.Logic.Function.Basic
-import all Essence.Term
+import Essence.Term.Locality
 
 /-! Cardinality belongs to a group of bindings. Element predicates alone
     impose no lower bound on the number of actual values. -/

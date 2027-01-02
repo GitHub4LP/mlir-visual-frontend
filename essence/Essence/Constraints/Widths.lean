@@ -3,7 +3,6 @@ module
 public import Essence.Constraints.Boundary
 public import Essence.Constraints.Lengths
 public import Essence.IR.Layout
-import all Essence.Term
 
 /-! Present the same width relation before any SSA values are supplied. -/
 

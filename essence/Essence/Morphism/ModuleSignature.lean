@@ -1,8 +1,12 @@
-import Essence.Morphism.Transfer
-import Essence.Morphism.Invocation
+module
+
+public import Essence.Morphism.Transfer
+public import Essence.Morphism.Invocation
 
 /-! A callable declaration, its definition and all references visible in
     its scope share a positional conversion by resolved definition. -/
+
+@[expose] public section
 
 namespace Essence
 

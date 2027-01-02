@@ -1,7 +1,12 @@
-import Essence.Morphism.Aliasing
-import Essence.Morphism.Port
+module
+
+public import Essence.Morphism.Aliasing
+public import Essence.Morphism.Port
+import all Essence.IR.Effects
 
 /-! Transport the host's observable effects along the same redirects as its types. -/
+
+@[expose] public section
 
 namespace Essence
 namespace EffectSet

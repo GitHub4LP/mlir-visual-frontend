@@ -1,7 +1,6 @@
 module
 
 public import Essence.IR.Symbols
-import all Essence.Term
 
 /-! A call reads the callee through a field or an SSA operand. Only a
     declared type law relates that read to the forwarded positions. -/

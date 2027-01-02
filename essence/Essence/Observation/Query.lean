@@ -1,8 +1,12 @@
-import Essence.Observation.Publication
-import Essence.Observation.Declaration
-import Essence.Observation.Permutation
+module
+
+public import Essence.Observation.Publication
+public import Essence.Observation.Declaration
+public import Essence.Observation.Permutation
 
 /-! JSON for observation queries. All derivation and binding live in Lean. -/
+
+public section
 
 namespace Essence.Observation.Query
 

@@ -1,6 +1,10 @@
-import Essence.Morphism.Core
+module
+
+public import Essence.Morphism.Core
 
 /-! Output visibility under the same use-def correspondence as block substitution. -/
+
+public section
 
 namespace Essence
 

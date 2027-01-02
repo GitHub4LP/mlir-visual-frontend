@@ -1,6 +1,7 @@
+module
+
 import Lean.Data.Json
-import Essence
-import Essence.Examples
+import Essence.Examples.Walkthrough
 import Essence.Json
 import Essence.Json.Partition
 import Essence.Json.Assembly
@@ -312,7 +313,7 @@ def runAuditImport : IO UInt32 := do
               IO.println (toJson st).compress
               return 0
 
-def main (args : List String) : IO UInt32 := do
+public def main (args : List String) : IO UInt32 := do
   match args with
   | ["observe"] =>
       match (Json.parse (← readAllStdin)).bind Observation.Query.run with

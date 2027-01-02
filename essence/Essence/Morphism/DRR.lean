@@ -1,7 +1,11 @@
-import Essence.Morphism.Core
+module
+
+public import Essence.Morphism.Core
 
 /-! TableGen patterns are trusted declarations. Lower only fully represented match and
     construction instructions. The resulting graphs still go through checkGraphRewrite. -/
+
+public section
 
 namespace Essence
 

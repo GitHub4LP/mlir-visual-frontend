@@ -1,7 +1,6 @@
 module
 
-public import Essence.Term
-import all Essence.Term
+public import Essence.Term.Semantics
 
 /-! A product fixes its tag and length. Its fields can still share witnesses. -/
 

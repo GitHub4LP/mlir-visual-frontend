@@ -1,6 +1,10 @@
-import Essence.Contract.Evidence
+module
+
+public import Essence.Contract.Evidence
 
 /-! Reuse comparisons at equal argument values, including dependency aliases. -/
+
+public section
 
 namespace Essence.BoundaryContract
 

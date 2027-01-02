@@ -1,5 +1,8 @@
-import Essence.Morphism.Call
-import Essence.Morphism.Rewrite
+module
+
+public import Essence.Morphism.Call
+public import Essence.Morphism.Rewrite
+import all Essence.Morphism.Core
 
 /-!
 # MLIR Essence — Value-Domain Inference, Legality & Cast Cancellation (`Morphism/Legality.lean`)
@@ -9,6 +12,8 @@ Pure Lean 4 SSA value-domain inference (`inferHostValueDomains`), declarative
 `ConversionTargetSpec`, recursive inverse `UnrealizedConversionCast` cancellation, and
 single-step morphism splicing.
 -/
+
+public section
 
 namespace Essence
 

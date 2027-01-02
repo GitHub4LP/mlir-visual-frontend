@@ -1,14 +1,18 @@
-import Essence.Observation.Definitions
-import Essence.Constraints.Substitution
-import Essence.Constraints.Derive
-import Essence.IR
+module
+
+public import Essence.Observation.Definitions
+public import Essence.Constraints.Substitution
+public import Essence.Constraints.Derive
+public import Essence.IR.Formula
 
 /-! Resolve fields with the same term sources that determine result types.
     A public field or fixed term can be used again through any number of calls. -/
 
+public section
+
 namespace Essence.Observation
 
-def fields (s : OpSchema) := s.properties.flatMap PropertySlot.variables
+@[expose] def fields (s : OpSchema) := s.properties.flatMap PropertySlot.variables
 
 def validFields (n : IRNode) : Bool :=
   let keys := n.propTerms.map Prod.fst

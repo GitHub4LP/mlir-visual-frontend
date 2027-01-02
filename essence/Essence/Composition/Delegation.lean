@@ -1,7 +1,11 @@
-import Essence.IR
+module
+
+public import Essence.IR.Model
 
 /-! Transport boundary targets through a partial change of names. An
     unlinked slot stays unlinked. A lost target fails the whole mapping. -/
+
+@[expose] public section
 
 namespace Essence
 

@@ -1,6 +1,10 @@
-import Essence.Constraints.Boundary
+module
+
+public import Essence.Constraints.Boundary
 
 /-! Rebuild a hidden term from visible fields, retaining their predicates. -/
+
+@[expose] public section
 
 namespace Essence.BoundaryContract
 

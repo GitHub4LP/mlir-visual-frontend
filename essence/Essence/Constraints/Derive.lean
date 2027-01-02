@@ -1,7 +1,6 @@
 module
 
 public import Essence.Constraints.Extract
-import all Essence.Term
 
 /-! Close a table of known expressions under the equations in a formula.
     Every entry refers directly to public inputs. A cycle cannot seed itself. -/

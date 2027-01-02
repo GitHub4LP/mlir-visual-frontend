@@ -1,9 +1,15 @@
-import Essence.Term
-import Essence.IR
-import Essence.Environment.Completion
-import Essence.Effects.Visibility
-import Essence.Unify
-import Essence.Formation
+module
+
+public import Essence.Environment.Completion
+public import Essence.Effects.Visibility
+public import Essence.Unify
+public import Essence.Formation
+import all Essence.Environment
+import all Essence.Unify.Canonical
+import all Essence.IR.Delegation
+import all Essence.IR.Verify
+import all Essence.IR.EffectProjection
+import all Essence.IR.Effects
 
 /-!
 # MLIR Essence Metamodel — Universal Metatheorems (`MetaTheory.lean`)
@@ -37,6 +43,8 @@ composites — eliminating op-by-op verification:
    instantiating a derived composite schema as a node inside an outer MLIR
    region preserves L1 isolation, L3 segment layout, and L4 terminator safety.
 -/
+
+public section
 
 namespace Essence
 

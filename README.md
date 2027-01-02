@@ -9,11 +9,11 @@ Start with the [requirements](spec/REQUIREMENTS.md) and [modeling foundations](s
 | Task | Entry points |
 |---|---|
 | Import declarations and IR | [TableGen](bridge/ods_to_essence.py), [MLIR](bridge/mlir_ir_bridge.py), [session API](bridge/essence_session.py) |
-| Interpret a declaration | [Terms and formulas](essence/Essence/Term.lean), [schemas and graphs](essence/Essence/IR.lean), [environment](essence/Essence/Environment.lean) |
+| Interpret a declaration | [Terms and formulas](essence/Essence/Term/Constraint.lean), [schemas and graphs](essence/Essence/IR/Model.lean), [environment](essence/Essence/Environment.lean) |
 | Derive a schema | [Canonicalization](essence/Essence/Unify/Canonical.lean), [derivation laws](essence/Essence/MetaTheory.lean) |
 | Reason about composition | [Shared bindings and choice](essence/Essence/Composition/), [boundary contracts](essence/Essence/Contract.lean), [queries](essence/Essence/Query.lean) |
 | Transform graphs | [Composite library](bridge/composite_lib.py), [boundary maps](essence/Essence/Tau.lean), [graph transformations](essence/Essence/Morphism/) |
-| Run the kernel | [CLI](essence/Essence/Main.lean), [Python client](bridge/essence_kernel.py), [examples](essence/Essence/Examples.lean), [verification](scripts/check_all.sh) |
+| Run the kernel | [CLI](essence/Essence/Main.lean), [Python client](bridge/essence_kernel.py), [examples](essence/Essence/Examples/Walkthrough.lean), [verification](scripts/check_all.sh) |
 
 Lean proofs are relative to the supplied declarations and assumptions. `ImportStatus` records translation limits. Reconciliation covers the supplied inventory. A driver's verdict covers the obligations it checks. Runtime equivalence is outside scope.
 
@@ -136,6 +136,10 @@ The [driver](essence/Essence/Morphism/Legality.lean) splices single-block rules 
 `signatureVerdict` checks ordered providers at the entry, every return and the grouped public boundary. For modules it tracks changed definitions and direct calls through nested tables. `pendingSignatureUses` identifies references that prevent a safe signature change. Null means the check did not apply or run. Inspect `castRedirects` and `pathVerdict` separately for provisional cancellations.
 
 ## Quick Verification
+
+Inside `essence/`, use `lake build +Essence.Term.SubstitutionLaws` to check a single module and its imports. Use `lake build essence_cli` for the executable. The default `lake build` also checks the full theorem index and compile-time examples.
+
+Import the module that owns the required declarations. Use `import` for proof dependencies and `public import` for declarations needed by clients. Reserve `import all` for proofs that require private definitions.
 
 Use the [Lean toolchain](essence/lean-toolchain) and Mathlib dependency declared in `essence/`. On Linux, install `eudsl-tblgen` and matching builds of `mlir-python-bindings` and `mlir-wheel` in `.venv`. The suite builds the [native interface adapter](bridge/successors.cpp) with a C++20 compiler and Python headers. Run `python bridge/successors.py` to build it separately. Without the adapter, method positions remain unresolved and possible sources stay conservative.
 

@@ -1,6 +1,7 @@
 module
 
 public import Essence.Constraints.Transfer
+import Essence.Term.Append
 
 /-! The observations of an external verifier are the actual calls it receives.
     A single assignment must work for every interpretation of these calls. -/

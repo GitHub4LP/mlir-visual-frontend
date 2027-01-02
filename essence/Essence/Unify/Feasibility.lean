@@ -1,8 +1,12 @@
-import Essence.Composition.Realization
-import Essence.Unify.Witness
+module
+
+public import Essence.Composition.Realization
+public import Essence.Unify.Witness
 
 /-! Search supplies an example of a joint assignment. Absence of a
     checked example is inconclusive unless normalization proved a conflict. -/
+
+@[expose] public section
 
 namespace Essence
 

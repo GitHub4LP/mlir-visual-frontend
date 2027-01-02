@@ -1,7 +1,19 @@
-import Essence.Morphism.Visibility
-import Essence.Morphism.Substitution
+module
+
+public import Essence.Morphism.Visibility
+public import Essence.Morphism.Substitution
+import all Essence.Morphism.Context
+import all Essence.Morphism.Visibility
+import all Essence.Morphism.Rewrite
+import all Essence.Environment
+import Essence.Term.Append
+import all Essence.IR.Diagnostics
+import all Essence.IR.Verify
+import all Essence.IR.Delegation
 
 /-! Transfer the executable diagnostics across the untouched frame. -/
+
+public section
 
 namespace Essence
 namespace SSA

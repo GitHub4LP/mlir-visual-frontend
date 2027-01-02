@@ -1,8 +1,13 @@
-import Essence.MetaTheory
-import Essence.Constraints.Ports
+module
+
+public import Essence.MetaTheory
+public import Essence.Constraints.Ports
+import all Essence.IR.Delegation
 
 /-! Publishing the explicit scalar and range laws is conservative. Every
     assignment of the canonical core already satisfies them. -/
+
+@[expose] public section
 
 namespace Essence
 

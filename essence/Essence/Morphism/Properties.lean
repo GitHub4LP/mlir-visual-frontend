@@ -1,8 +1,12 @@
-import Essence.Morphism.Renaming
-import Essence.Morphism.Exit
+module
+
+public import Essence.Morphism.Renaming
+public import Essence.Morphism.Exit
 
 /-! Specialize explicit property links before SSA renaming. The original
     definition remains reusable at other call sites. -/
+
+public section
 
 namespace Essence.Inline
 

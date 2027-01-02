@@ -1,7 +1,11 @@
-import Essence.Composition.ProgramCheck
+module
+
+public import Essence.Composition.ProgramCheck
 
 /-! Bind a definition to a declared owner in a symbol table. Check the
     assembled term again, with the same concrete types at every use. -/
+
+public section
 
 namespace Essence.Enclose
 

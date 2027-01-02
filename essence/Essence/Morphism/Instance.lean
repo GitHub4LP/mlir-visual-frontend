@@ -1,7 +1,11 @@
-import Essence.Morphism.Core
+module
+
+public import Essence.Morphism.Core
 
 /-! Concrete, fixed-arity rewrite instances. Witness search is incomplete. Only a
     model of the original inlined core, including the supplied SSA pins, counts. -/
+
+public section
 
 namespace Essence
 

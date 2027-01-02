@@ -1,7 +1,11 @@
-import Essence.Composition.Incidence
+module
+
+public import Essence.Composition.Incidence
 
 /-! Build an ordinary graph region. Topology, bindings and structural
     checks remain separate from the inference of the graph's contract. -/
+
+public section
 
 namespace Essence.Wiring
 

@@ -1,6 +1,8 @@
 module
 
-public import Essence.Term
+public import Essence.Term.Semantics
+public import Essence.Term.Variables
+import Essence.Term.Locality
 
 @[expose] public section
 

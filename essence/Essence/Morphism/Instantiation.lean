@@ -1,11 +1,15 @@
-import Essence.Morphism.Context
-import Essence.Composition.Witness
+module
+
+public import Essence.Morphism.Context
+public import Essence.Composition.Witness
 
 /-! Transport a reusable schema proof to actual, lexically scoped uses. -/
 
+public section
+
 namespace Essence
 
-def Env.under (ρ : Env) (p : String) : Env :=
+@[expose] def Env.under (ρ : Env) (p : String) : Env :=
   ⟨ρ.tVal ∘ nsVar p, ρ.iVal ∘ nsVar p, ρ.rVal ∘ nsVar p⟩
 
 theorem Env.under_surjective (q : String) : Function.Surjective (fun ρ : Env => ρ.under q) := by
@@ -71,7 +75,7 @@ namespace IRNode
 
 /-- Actual SSA groups, properties, branch and symbol bindings, pending flow
     predicates and child regions. The reusable schema formula is excluded. -/
-def attachment (n : IRNode) (scope : List String) : Formula :=
+@[expose] def attachment (n : IRNode) (scope : List String) : Formula :=
   let table := if n.schema.mechanisms.symbol.isSymbolTable then some n.id else none
   (n.bindingFormula scope).append (regionsFormula scope table n.regions)
 

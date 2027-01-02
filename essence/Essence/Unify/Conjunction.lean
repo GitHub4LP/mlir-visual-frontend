@@ -1,6 +1,11 @@
-import Essence.Unify.Meet
+module
+
+public import Essence.Unify.Intersection
+import Essence.Unify.MeetSpec
 
 /-! Intersect conjunctions where they occur, before projecting or joining slots. -/
+
+public section
 
 namespace Essence
 

@@ -2,9 +2,8 @@ module
 
 public import Mathlib.Order.Lattice
 public import Mathlib.Data.Finset.Card
-public import Essence.IR
-import all Essence.IR
 public import Essence.Verdict
+public import Essence.IR.Dominance
 
 public section
 

@@ -1,10 +1,18 @@
-import Essence.Morphism.Continuation
-import Essence.Morphism.Properties
-import Essence.Morphism.Legality
-import Essence.Morphism.Schedule
+module
+
+public import Essence.Morphism.Continuation
+public import Essence.Morphism.Properties
+public import Essence.Morphism.Legality
+public import Essence.Morphism.Schedule
+import all Essence.Morphism.Legality
+import all Essence.Morphism.Rewrite
+import all Essence.Morphism.Core
+import all Essence.Morphism.Schedule
 
 /-! Inlining a graph-defined operation. A definition may carry the concrete SSA
 types of its defining instance. They never restrict its polymorphic schema. -/
+
+public section
 
 namespace Essence.Inline
 

@@ -1,8 +1,12 @@
-import Essence.Morphism.Subdivision
-import Essence.Morphism.Indexed
+module
+
+public import Essence.Morphism.Subdivision
+public import Essence.Morphism.Indexed
 
 /-! One signature for all exits of a callable. A source position may
     supply several target values, independently of its SSA spelling. -/
+
+@[expose] public section
 
 namespace Essence
 

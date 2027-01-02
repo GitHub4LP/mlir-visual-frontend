@@ -1,8 +1,12 @@
-import Essence.IR.SignatureRows
-import Essence.Morphism.ModuleSignature
+module
+
+public import Essence.IR.SignatureRows
+public import Essence.Morphism.ModuleSignature
 
 /-! A converted declaration can supply domains before its caller supplies
     the types of the new SSA definitions. Resolve only such open fields. -/
+
+@[expose] public section
 
 namespace Essence.ModuleSignature
 

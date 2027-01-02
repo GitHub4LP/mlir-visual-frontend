@@ -1,10 +1,14 @@
-import Essence.Morphism.Nodes
-import Essence.Composition.Witness
-import Essence.Contract.Projection
-import Essence.Composition.Delegation
+module
+
+public import Essence.Morphism.Nodes
+public import Essence.Composition.Witness
+public import Essence.Contract.Projection
+public import Essence.Composition.Delegation
 
 /-! A return forwards values. Dropping it also requires a witness for its
     instantiated constraints and independent evidence about its effects. -/
+
+public section
 
 namespace Essence.Inline
 

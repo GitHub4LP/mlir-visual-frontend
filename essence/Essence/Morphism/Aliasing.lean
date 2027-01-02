@@ -1,7 +1,13 @@
-import Essence.Morphism.Core
-import Essence.Morphism.Presentation
+module
+
+public import Essence.Morphism.Core
+public import Essence.Morphism.Presentation
+import all Essence.Unify.Canonical
+import all Essence.IR.EffectProjection
 
 /-! Alias edges at actual SSA positions, including grouped uses. -/
+
+public section
 
 namespace Essence
 

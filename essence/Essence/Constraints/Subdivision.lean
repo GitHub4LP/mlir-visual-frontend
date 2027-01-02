@@ -1,6 +1,7 @@
 module
 
 public import Essence.Constraints.Widths
+public import Essence.IR.Subdivision
 
 /-! Resolve each length field to its own range. Reuse only a complete
     binding, so repeated import introduces no second private witness. -/

@@ -1,8 +1,14 @@
-import Essence.Constraints.Equality
-import Essence.Composition.Bindings
-import Essence.Constraints.Derive
-import Essence.Unify.DiffLogic
-import Essence.Unify.Conjunction
+module
+
+public import Essence.Constraints.Equality
+public import Essence.Composition.Bindings
+public import Essence.Constraints.Derive
+public import Essence.Unify.DiffLogic
+public import Essence.Unify.Conjunction
+public import Essence.IR.Formula
+public import Essence.IR.EffectProjection
+public import Essence.IR.Verify
+import Essence.Unify.MeetSpec
 
 /-!
 # MLIR Essence — Contextual Refinement, Canonicalizer & `deriveComposite` (`Unify/Canonical.lean`)
@@ -11,6 +17,8 @@ Contextual `.var`-across-`anyOf` refinement (`refineCoreWithDoms`), main canonic
 (`canonicalize`, `canonicalize_extEquiv`, `canonicalize_unsat_sound`), principal-signature
 projections, and `deriveComposite`.
 -/
+
+public section
 
 namespace Essence
 
@@ -491,7 +499,7 @@ structure CanonicalResult where
   diffEdges : List DiffEdge
   deriving Repr
 
-def canonRound (ext : ExtVars) (Φ : Formula) : Formula × Bool :=
+@[expose] def canonRound (ext : ExtVars) (Φ : Formula) : Formula × Bool :=
   let Φ1 := elimLoop ext (Φ.core.length + 16) Φ
   let core2 := unpackCore Φ1.core
   match mergeTermSats core2 with
@@ -564,7 +572,7 @@ theorem canonRound_spec (ext : ExtVars) (Φ : Formula) :
           have hcf := checkCoreContradiction_sound ρ (refineCoreWithDoms core7) hsat
           rw [huns] at hcf; cases hcf
 
-def canonLoop (ext : ExtVars) : Nat → Formula → Formula × Bool
+@[expose] def canonLoop (ext : ExtVars) : Nat → Formula → Formula × Bool
   | 0, Φ => (Φ, false)
   | k + 1, Φ =>
       let (Φ', uns) := canonRound ext Φ
@@ -595,7 +603,7 @@ theorem canonLoop_spec (ext : ExtVars) :
                 have ⟨heq2, huns2⟩ := canonLoop_spec ext k Φ'
                 exact ⟨heq.trans heq2, huns2⟩
 
-def canonicalize (ext : ExtVars) (Φ : Formula) (rounds : Nat := 8) : CanonicalResult :=
+@[expose] def canonicalize (ext : ExtVars) (Φ : Formula) (rounds : Nat := 8) : CanonicalResult :=
   let (Φ', uns) := canonLoop ext rounds Φ
   let diff := closeDiffEdges (extractDiffEdges Φ'.core)
   let unsFinal := uns || checkCoreContradiction Φ'.core diff
@@ -879,12 +887,12 @@ def CompositeDef.effectSummary (c : CompositeDef) : EffectSummary :=
       elements               := c.elementBindings escapeEdges }
   ⟨effMech, localAllocs, possibleAllocs, escapingVals⟩
 
-def CompositeDef.symbolRequirements (c : CompositeDef) :=
+@[expose] def CompositeDef.symbolRequirements (c : CompositeDef) :=
   collectUnresolvedSymUsesRegion c.boundary.isSymbolTable c.body
 
 /-- Clients of the formula include delayed signature checks. Their local
     parameters are live during elimination, but are not public ports. -/
-def CompositeDef.retainedVars (c : CompositeDef) :=
+@[expose] def CompositeDef.retainedVars (c : CompositeDef) :=
   c.extVars.append (SymbolUseSpec.support c.symbolRequirements)
 
 /-- Master Composite Derivation (`deriveComposite`):
@@ -893,7 +901,7 @@ def CompositeDef.retainedVars (c : CompositeDef) :=
     3. Projects port domains, inter-port equalities, `IntVar` bounds & transitive orders;
     4. Synthesizes all orthogonal MLIR Mechanism families (Placement, Flow, Symbol,
        Effect+Escape+Speculatability+Pure, Segment, Algebraic, Interfaces). -/
-def deriveComposite (c : CompositeDef) (rounds : Nat := 8) : DerivedComposite :=
+@[expose] def deriveComposite (c : CompositeDef) (rounds : Nat := 8) : DerivedComposite :=
   let ext := c.extVars
   let inlined := compositeInlinedFormula c
   let canon := canonicalize c.retainedVars inlined rounds

@@ -1,7 +1,11 @@
-import Essence.Json
+module
+
+public import Essence.Json
 
 /-! Named partial bindings and positional replay of boundary observations.
     Requests in an example confer no approval. Recompute them at the new site. -/
+
+public section
 
 namespace Essence.JsonCodec
 open Lean (Json toJson FromJson ToJson)

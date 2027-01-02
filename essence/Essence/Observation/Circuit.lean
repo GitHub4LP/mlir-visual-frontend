@@ -1,7 +1,11 @@
-import Essence.Observation.Program
+module
+
+public import Essence.Observation.Program
 
 /-! Evaluate a list of local applications in any algebra. The input
     positions are fixed. Each row appends an ordered tuple of results. -/
+
+public section
 
 namespace Essence.Observation.Circuit
 

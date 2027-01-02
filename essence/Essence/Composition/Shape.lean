@@ -1,7 +1,11 @@
-import Essence.Composition.Extent
+module
+
+public import Essence.Composition.Extent
 
 /-! Fix an incidence structure without committing the graph to the types
     of a search witness. Only a group's length is needed to list its uses. -/
+
+@[expose] public section
 
 namespace Essence.Wiring
 

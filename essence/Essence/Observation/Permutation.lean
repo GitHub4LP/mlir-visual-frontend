@@ -1,7 +1,11 @@
-import Essence.Observation.Program
+module
+
+public import Essence.Observation.Program
 
 /-! An ordered selection generates symmetries by adjacent transpositions.
     The selection can depend on the actual specialization of the declaration. -/
+
+public section
 
 namespace Essence.Observation
 

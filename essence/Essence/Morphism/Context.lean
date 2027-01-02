@@ -1,8 +1,13 @@
-import Essence.Morphism.Instance
-import Essence.Unify.Publication
-import Essence.Morphism.Port
+module
+
+public import Essence.Morphism.Instance
+public import Essence.Unify.Publication
+public import Essence.Morphism.Port
+import all Essence.Morphism.Instance
 
 /-! Refinement at the actual host boundary, after matching and substitution. -/
+
+public section
 
 namespace Essence.CompositeDef
 

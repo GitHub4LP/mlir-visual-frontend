@@ -1,7 +1,6 @@
 module
 
 public import Essence.Constraints.Branches
-import all Essence.Term
 
 /-! Recover bound variables by projecting a supplied term. -/
 

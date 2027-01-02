@@ -1,6 +1,7 @@
 module
 
 public import Essence.Constraints.Membership
+public import Essence.Term.Equality
 
 /-! An expression for a forced term. Its free variables are supplied by the
     caller. A failed read or constructor mismatch cannot manufacture a value. -/

@@ -1,7 +1,11 @@
-import Essence.Morphism.PortAssignment
-import Essence.Morphism.Relay
+module
+
+public import Essence.Morphism.PortAssignment
+public import Essence.Morphism.Relay
 
 /-! Separate host equations that change owners from the rest of the frame. -/
+
+@[expose] public section
 
 namespace Essence.Inline
 

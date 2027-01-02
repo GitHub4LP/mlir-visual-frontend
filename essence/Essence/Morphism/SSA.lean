@@ -1,6 +1,10 @@
-import Essence.IR
+module
+
+public import Essence.IR.Structure
 
 /-! Simultaneous SSA use redirection and local dominance obligations. -/
+
+@[expose] public section
 
 namespace Essence
 

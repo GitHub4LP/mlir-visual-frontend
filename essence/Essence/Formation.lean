@@ -1,14 +1,18 @@
-import Essence.Unify.Providers
+module
+
+public import Essence.Unify.Providers
+import all Essence.Unify.Canonical
+import all Essence.IR.Delegation
+import all Essence.IR.Verify
 
 /-! The fast recursive check should see exactly the obligations of the
     inlined formula. Formation also depends on names and the common site. -/
 
+public section
+
 namespace Essence
 
 namespace Formation
-
-private def pending (n : IRNode) :=
-  n.hasPendingChecks || n.regions.any regionHasOpaques
 
 private theorem joined (a b : Formula) :
     (!(a.append b).opaques.isEmpty) = (!a.opaques.isEmpty || !b.opaques.isEmpty) := by
@@ -19,11 +23,10 @@ mutual
 theorem region (r : IRRegion) (path : List String) :
     (!(regionFormula r path).opaques.isEmpty) = regionHasOpaques r := by
   rw [regionFormula, joined, blocks, regionHasOpaques, Bool.or_comm]
-  rfl
 termination_by sizeOf r
 
 private theorem blocks (bs : List IRBlock) (path : List String) :
-    (!(blocksFormula bs path).opaques.isEmpty) = bs.any (fun b => b.nodes.any pending) := by
+    (!(blocksFormula bs path).opaques.isEmpty) = bs.any (fun b => b.nodes.any (fun n => n.hasPendingChecks || n.regions.any regionHasOpaques)) := by
   cases bs with
   | nil => simp [blocksFormula, Formula.empty]
   | cons b bs =>
@@ -32,13 +35,13 @@ private theorem blocks (bs : List IRBlock) (path : List String) :
 termination_by sizeOf bs
 
 private theorem nodes (ns : List IRNode) (path : List String) :
-    (!(nodesFormula ns path).opaques.isEmpty) = ns.any pending := by
+    (!(nodesFormula ns path).opaques.isEmpty) = ns.any (fun n => n.hasPendingChecks || n.regions.any regionHasOpaques) := by
   cases ns with
   | nil => simp [nodesFormula, Formula.empty]
   | cons n ns =>
     have := n.sizeOf_regions_lt
     rw [nodesFormula, joined, joined, joined, regions, nodes, List.any_cons]
-    simp only [pending, IRNode.hasPendingChecks, Formula.prefixVars, Formula.mapVars, List.isEmpty_map,
+    simp only [IRNode.hasPendingChecks, Formula.prefixVars, Formula.mapVars, List.isEmpty_map,
       IRNode.bindingFormula]
 termination_by sizeOf ns
 
@@ -72,7 +75,7 @@ theorem CompositeDef.visibility_preserved (c : CompositeDef)
 
 /-- The public formation question. A scoped unresolved lookup still belongs
     to its inner table. The surrounding site supplies the remaining queries. -/
-def OpSchema.formationAt (s : OpSchema) (site : UseEnvironment) : Verdict :=
+@[expose] def OpSchema.formationAt (s : OpSchema) (site : UseEnvironment) : Verdict :=
   let closed := s.formula.opaques.isEmpty && !s.mechanisms.symbol.symbolUses.any (·.scope?.isSome)
   Verdict.and (site.check s.requirements) (if closed then .accept else .unknown)
 

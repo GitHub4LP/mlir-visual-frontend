@@ -3,6 +3,7 @@ module
 public import Essence.Constraints.Witness
 import Std.Data.String.ToNat
 import Mathlib.Logic.Function.Basic
+import Essence.Term.Locality
 
 /-! Quantify the new terms without changing any original binding.
     The caller chooses whether a missing oracle answer is admissible. -/

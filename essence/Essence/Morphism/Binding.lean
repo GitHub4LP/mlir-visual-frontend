@@ -1,8 +1,14 @@
-import Essence.Morphism.Abstraction
-import Essence.Morphism.Rewrite
+module
+
+public import Essence.Morphism.Abstraction
+public import Essence.Morphism.Rewrite
+import all Essence.Morphism.Rewrite
+import Essence.Term.Append
 
 /-! Physical SSA bindings at a graph use. Inputs must match. Results may
     forward an input or repeat a prior result, including across nested calls. -/
+
+public section
 
 namespace Essence.Inline
 

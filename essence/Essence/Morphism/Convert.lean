@@ -1,9 +1,13 @@
-import Essence.Morphism.BlockConversion
-import Essence.Morphism.SignatureCheck
-import Essence.Morphism.SignatureEvidence
-import Essence.Flow.Expansion
+module
+
+public import Essence.Morphism.BlockConversion
+public import Essence.Morphism.SignatureCheck
+public import Essence.Morphism.SignatureEvidence
+public import Essence.Flow.Expansion
 
 /-! Structural candidates and the transactional conversion driver. -/
+
+public section
 
 namespace Essence
 

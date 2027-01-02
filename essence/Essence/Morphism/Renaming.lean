@@ -1,6 +1,12 @@
-import Essence.Morphism.Binding
+module
+
+public import Essence.Morphism.Binding
+import all Essence.Morphism.Rewrite
+import Essence.Term.Append
 
 /-! Transport independent type witnesses through physical graph expansion. -/
+
+@[expose] public section
 
 namespace Essence.Inline
 

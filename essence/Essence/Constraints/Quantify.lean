@@ -1,6 +1,7 @@
 module
 
-public import Essence.Term
+public import Essence.Term.Semantics
+import Essence.Term.Append
 
 @[expose] public section
 

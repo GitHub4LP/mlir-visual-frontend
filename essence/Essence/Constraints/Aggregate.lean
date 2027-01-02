@@ -2,7 +2,6 @@ module
 
 public import Essence.Constraints.Derive
 public import Essence.Constraints.Tuples
-import all Essence.Term
 
 /-! Reduce a finite sum when all the projected values are determined.
     A missing value and a known failure of a partial read are distinct. -/

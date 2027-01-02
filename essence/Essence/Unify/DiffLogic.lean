@@ -1,5 +1,9 @@
-import Essence.Unify.Propagate
-import Essence.Constraints.Groups
+module
+
+public import Essence.Unify.Propagate
+public import Essence.Constraints.Groups
+public import Essence.Term.Substitution
+import Essence.Constraints.Elimination
 
 /-!
 # MLIR Essence — Difference-Logic Closure & Exact Elimination (`Unify/DiffLogic.lean`)
@@ -8,6 +12,8 @@ import Essence.Constraints.Groups
 detection (`hasNegCycle_unsat`, `checkCoreContradiction_sound`), and exact internal variable
 elimination (`pickTermElim?`, `pickRangeElim?`, `pickIntElim?`, `elimLoop_extEquiv`).
 -/
+
+public section
 
 namespace Essence
 
@@ -21,10 +27,10 @@ def zeroNode : VarId := "$0"
     where `val("$0") = 0` and `val(x) = ρ.iVal x` for `x ≠ "$0"`. -/
 abbrev DiffEdge := VarId × VarId × Int
 
-def evalDiffNode (ρ : Env) (v : VarId) : Int :=
+@[expose] def evalDiffNode (ρ : Env) (v : VarId) : Int :=
   if v == zeroNode then 0 else ρ.iVal v
 
-def diffEdgeHolds (ρ : Env) (e : DiffEdge) : Prop :=
+@[expose] def diffEdgeHolds (ρ : Env) (e : DiffEdge) : Prop :=
   evalDiffNode ρ e.1 - evalDiffNode ρ e.2.1 ≤ e.2.2
 
 /-- Extract sound difference edges from `Constraint.intRel` constraints. -/
@@ -486,23 +492,7 @@ theorem pickTermElim_sound (ext : ExtVars) (Φ : Formula) (src dst : VarId)
           rcases hsome with ⟨rfl, rfl⟩
           have hnm : v₂ ∉ ext.tVars := fun hm => by
             have := List.contains_iff_mem.mpr hm; rw [this] at e2; cases e2
-          have hswap : Formula.ExtEquiv ext Φ ⟨Constraint.termEq v₂ v₁ :: Φ.core, Φ.opaques⟩ := by
-            refine Formula.ExtEquiv.of_satCore_iff ?_ rfl
-            intro ρ
-            simp only [satCore, List.mem_cons, forall_eq_or_imp, satConstraint]
-            exact ⟨fun hs => ⟨(hs _ hmem).symm, hs⟩, And.right⟩
-          have helim := Formula.ExtEquiv.elimTermEq
-            (Φ := ⟨Constraint.termEq v₂ v₁ :: Φ.core, Φ.opaques⟩)
-            (src := v₂) (dst := v₁) (by simp) hnm
-          have hdrop : Formula.ExtEquiv ext
-              (Formula.substT v₂ v₁ ⟨Constraint.termEq v₂ v₁ :: Φ.core, Φ.opaques⟩)
-              (Φ.substT v₂ v₁) := by
-            refine Formula.ExtEquiv.of_satCore_iff ?_ rfl
-            intro ρ
-            simp only [Formula.substT, List.map_cons, Constraint.substT, beq_self_eq_true,
-              ↓reduceIte, satCore, List.mem_cons, forall_eq_or_imp, satConstraint]
-            by_cases hd : v₁ == v₂ <;> simp [hd]
-          exact hswap.trans (helim.trans hdrop)
+          exact Formula.ExtEquiv.elimTerm (fun _ h => (h _ hmem).symm) hnm
         · simp only [e1, e2, Bool.not_true, Bool.false_and, Bool.and_false, Bool.false_eq_true,
             ↓reduceIte] at hsome
           cases hsome
@@ -538,23 +528,7 @@ theorem pickRangeElim_sound (ext : ExtVars) (Φ : Formula) (src dst : VarId)
           rcases hsome with ⟨rfl, rfl⟩
           have hnm : r₂ ∉ ext.rVars := fun hm => by
             have := List.contains_iff_mem.mpr hm; rw [this] at e2; cases e2
-          have hswap : Formula.ExtEquiv ext Φ ⟨Constraint.rangeEq r₂ r₁ :: Φ.core, Φ.opaques⟩ := by
-            refine Formula.ExtEquiv.of_satCore_iff ?_ rfl
-            intro ρ
-            simp only [satCore, List.mem_cons, forall_eq_or_imp, satConstraint]
-            exact ⟨fun hs => ⟨(hs _ hmem).symm, hs⟩, And.right⟩
-          have helim := Formula.ExtEquiv.elimRangeEq
-            (Φ := ⟨Constraint.rangeEq r₂ r₁ :: Φ.core, Φ.opaques⟩)
-            (src := r₂) (dst := r₁) (by simp) hnm
-          have hdrop : Formula.ExtEquiv ext
-              (Formula.substR r₂ r₁ ⟨Constraint.rangeEq r₂ r₁ :: Φ.core, Φ.opaques⟩)
-              (Φ.substR r₂ r₁) := by
-            refine Formula.ExtEquiv.of_satCore_iff ?_ rfl
-            intro ρ
-            simp only [Formula.substR, List.map_cons, Constraint.substR, beq_self_eq_true,
-              ↓reduceIte, satCore, List.mem_cons, forall_eq_or_imp, satConstraint]
-            by_cases hd : r₁ == r₂ <;> simp [hd]
-          exact hswap.trans (helim.trans hdrop)
+          exact Formula.ExtEquiv.elimRange (fun _ h => (h _ hmem).symm) hnm
         · simp only [e1, e2, Bool.not_true, Bool.false_and, Bool.and_false, Bool.false_eq_true,
             ↓reduceIte] at hsome
           cases hsome
@@ -628,7 +602,7 @@ theorem pickIntElim_sound (ext : ExtVars) (Φ : Formula) (src : VarId) (repl : I
               | _ => simp at hsome
   | _ => simp at hsome
 
-def elimLoop (ext : ExtVars) : Nat → Formula → Formula
+@[expose] def elimLoop (ext : ExtVars) : Nat → Formula → Formula
   | 0, Φ => Φ
   | k + 1, Φ =>
       let Φ0 : Formula := ⟨unpackCore Φ.core, Φ.opaques⟩

@@ -1,6 +1,7 @@
 module
 
 public import Essence.Constraints.Boundary
+public import Essence.IR.Formula
 import Mathlib.Tactic.MkIffOfInductiveProp
 
 @[expose] public section

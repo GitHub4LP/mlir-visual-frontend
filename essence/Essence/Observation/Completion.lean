@@ -1,8 +1,12 @@
-import Essence.Observation.Wiring
-import Essence.Observation.Parameters
+module
+
+public import Essence.Observation.Wiring
+public import Essence.Observation.Parameters
 
 /-! Unavailable results are independent, even across uses with the same
     declaration and operands. A known result holds for every completion. -/
+
+@[expose] public section
 
 namespace Essence.Observation.Wiring
 

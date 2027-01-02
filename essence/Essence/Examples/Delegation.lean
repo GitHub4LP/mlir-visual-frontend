@@ -1,6 +1,10 @@
-import Essence.Morphism.CFGEquiv
+module
+
+meta import Essence.Morphism.CFGEquiv
 
 /-! Check the computed local premises against real boundary formulas. -/
+
+meta section
 
 namespace Essence.Inline.Trial
 

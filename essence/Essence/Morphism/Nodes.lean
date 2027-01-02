@@ -1,7 +1,8 @@
 module
 
-public import Essence.IR
-import all Essence.IR
+public import Essence.IR.Effects
+public import Essence.IR.Binding
+import all Essence.IR.Effects
 
 /-! Shared invariants for sequences of IR nodes. -/
 

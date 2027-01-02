@@ -1,7 +1,11 @@
-import Essence.Morphism.Core
+module
+
+public import Essence.Morphism.Core
 
 /-! Invoke a callable on its selected arguments. The type relation is
     an independent promise of the provider. -/
+
+@[expose] public section
 
 namespace Essence
 

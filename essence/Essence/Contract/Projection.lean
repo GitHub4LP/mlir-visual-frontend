@@ -1,7 +1,11 @@
-import Essence.Query
+module
+
+public import Essence.Query
 
 /-! Compare two formulas after hiding private witnesses, with one fixed
     interpretation of every opaque predicate in each comparison. -/
+
+@[expose] public section
 
 namespace Essence.Formula
 

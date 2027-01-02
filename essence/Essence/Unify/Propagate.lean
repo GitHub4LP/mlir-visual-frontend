@@ -1,9 +1,13 @@
-import Essence.Unify.Meet
-import Essence.Constraints.Consequences
-import Essence.Constraints.Extract
-import Essence.Constraints.Aggregate
-import Essence.Constraints.Rows
-import Essence.Constraints.Lengths
+module
+
+public import Essence.Constraints.Consequences
+public import Essence.Constraints.Extract
+public import Essence.Constraints.Aggregate
+public import Essence.Constraints.Rows
+public import Essence.Constraints.Lengths
+public import Essence.Unify.Intersection
+public import Essence.Constraints.Boundary
+import Essence.Unify.MeetSpec
 
 /-!
 # MLIR Essence — Implication Extraction & Constraint Propagation (`Unify/Propagate.lean`)
@@ -11,6 +15,8 @@ import Essence.Constraints.Lengths
 Polymorphic implication extraction (`implicationsOfTermC`), structural unpacking (`unpackCore`),
 `TermConstraint` map merging (`mergeTermSats`), and fixed-point propagation (`propagateDerived`).
 -/
+
+@[expose] public section
 
 namespace Essence
 

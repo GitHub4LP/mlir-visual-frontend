@@ -1,7 +1,11 @@
-import Essence.Constraints.Membership
-import Essence.Unify.Canonical
+module
+
+public import Essence.Constraints.Membership
+public import Essence.Unify.Canonical
 
 /-! Executable model witnesses shared by queries and concrete rewrites. -/
+
+public section
 
 namespace Essence
 
@@ -163,7 +167,7 @@ theorem findModel_sound {pins core : List Constraint} {ρ : Env}
   obtain ⟨pick, _, check⟩ := List.exists_of_findSome?_eq_some h
   exact model_sound pick core pins ρ check
 
-def hasModel (pins core : List Constraint) : Bool := (findModel? pins core).isSome
+@[expose] def hasModel (pins core : List Constraint) : Bool := (findModel? pins core).isSome
 
 theorem hasModel_sound (pins core : List Constraint) (h : hasModel pins core = true) :
     ∃ ρ, satCore ρ pins ∧ satCore ρ core := by

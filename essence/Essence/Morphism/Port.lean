@@ -1,6 +1,11 @@
-import Essence.Morphism.Core
+module
+
+public import Essence.Morphism.Core
+import Essence.Term.Append
 
 /-! SSA equations transfer the instantiated constraints on every use of a port. -/
+
+public section
 
 namespace Essence.SSA
 

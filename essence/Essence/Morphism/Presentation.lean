@@ -1,7 +1,11 @@
-import Essence.Unify.Declaration
+module
+
+public import Essence.Unify.Declaration
 
 /-! Match a reusable declaration by its schema and boundary semantics.
     The actual call retains its own signature bindings and attachment checks. -/
+
+@[expose] public section
 
 namespace Essence
 

@@ -1,8 +1,17 @@
-import Essence.Morphism.Rewrite
-import Essence.Morphism.Redirect
-import Essence.Morphism.Instantiation
+module
+
+public import Essence.Morphism.Rewrite
+public import Essence.Morphism.Redirect
+public import Essence.Morphism.Instantiation
+import all Essence.Unify.Canonical
+import all Essence.Query
+import all Essence.Morphism.Rewrite
+import all Essence.IR.Effects
+import all Essence.IR.EffectProjection
 
 /-! Sufficient local conditions for substitution in an arbitrary block context. -/
+
+@[expose] public section
 
 namespace Essence
 

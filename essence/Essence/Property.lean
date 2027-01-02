@@ -1,6 +1,6 @@
 module
 
-public import Essence.Term
+public import Essence.Term.Semantics
 
 /-! An attribute's payload and its declared MLIR type are distinct observations. -/
 

@@ -1,18 +1,20 @@
-import Essence.Morphism.Core
-import Essence.Morphism.Signature
-import Essence.Morphism.DRR
-import Essence.Morphism.Rewrite
-import Essence.Morphism.Abstraction
-import Essence.Morphism.Nesting
-import Essence.Morphism.Diagnostics
-import Essence.Morphism.Legality
-import Essence.Morphism.Inline
-import Essence.Morphism.Specialization
-import Essence.Morphism.CFGEquiv
-import Essence.Morphism.CFGEscape
-import Essence.Morphism.CFGDominance
-import Essence.Morphism.Convert
-import Essence.Morphism.Routing
+module
+
+public import Essence.Morphism.Core
+public import Essence.Morphism.Signature
+public import Essence.Morphism.DRR
+public import Essence.Morphism.Rewrite
+public import Essence.Morphism.Abstraction
+public import Essence.Morphism.Nesting
+public import Essence.Morphism.Diagnostics
+public import Essence.Morphism.Legality
+public import Essence.Morphism.Inline
+public import Essence.Morphism.Specialization
+public import Essence.Morphism.CFGEquiv
+public import Essence.Morphism.CFGEscape
+public import Essence.Morphism.CFGDominance
+public import Essence.Morphism.Convert
+public import Essence.Morphism.Routing
 
 /-!
 # MLIR Essence — Unified `Graph ⇄ Graph` Morphism Algebra (`Morphism.lean`)
@@ -34,6 +36,8 @@ Thin umbrella module re-exporting:
 
 All metatheorems depend solely on standard Lean axioms `[propext, Classical.choice, Quot.sound]`.
 -/
+
+public section
 
 namespace Essence
 

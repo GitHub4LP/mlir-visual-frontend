@@ -1,10 +1,15 @@
-import Essence.Constraints.Membership
-import Essence.Constraints.Fixed
-import Essence.Unify.Meet
+module
+
+public import Essence.Constraints.Membership
+public import Essence.Constraints.Fixed
+public import Essence.Unify.Simplify
+public import Essence.Constraints.Product
 
 /-! Sufficient inclusion rules for domains. A determined value decides a
     closed target. Boolean structure and products transport the remaining
     judgments under one assignment. -/
+
+@[expose] public section
 
 namespace Essence
 

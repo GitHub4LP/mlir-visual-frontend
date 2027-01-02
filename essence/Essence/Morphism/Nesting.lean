@@ -1,6 +1,14 @@
-import Essence.Morphism.Substitution
+module
+
+public import Essence.Morphism.Substitution
+import all Essence.Query
+import all Essence.Morphism.Context
+import Essence.Term.Append
+import all Essence.IR.Effects
 
 /-! Lift local substitution evidence through an enclosing operation. -/
+
+@[expose] public section
 
 namespace Essence
 

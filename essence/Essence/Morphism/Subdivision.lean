@@ -1,8 +1,12 @@
-import Essence.Morphism.Materialize
-import Essence.Term.Partition
+module
+
+public import Essence.Morphism.Materialize
+public import Essence.Term.Partition
 
 /-! Transport both levels of the same ordered partition. The outer
     slices follow the operand slots. Inner slices follow the size field. -/
+
+@[expose] public section
 
 namespace Essence.Subdivision
 

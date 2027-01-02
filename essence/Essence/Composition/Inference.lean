@@ -1,8 +1,13 @@
-import Essence.Composition.Choice
-import Essence.Constraints.Sources
-import Essence.Composition.Formula
+module
+
+public import Essence.Composition.Choice
+public import Essence.Constraints.Sources
+public import Essence.Composition.Formula
+import all Essence.Composition.Formula
 
 /-! When an inferred tuple can be fixed before checking its consumers. -/
+
+@[expose] public section
 
 namespace Essence
 

@@ -1,7 +1,6 @@
 module
 
 public import Essence.Constraints.Groups
-import all Essence.Term
 
 /-! Expose comparisons over named positions before hiding private groups.
     Keep the original checks whenever the positions are not determined. -/

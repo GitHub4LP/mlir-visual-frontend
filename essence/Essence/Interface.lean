@@ -1,5 +1,6 @@
-import Essence.Term
-import Essence.IR
+module
+
+public import Essence.IR.Symbols
 
 /-!
 # MLIR Essence — First-Class Type/Attr Interfaces, Callable & RegionBranch Contracts (`Interface.lean`)
@@ -19,6 +20,8 @@ mechanisms, zero dialect hardcoding, zero `sorryAx`):
    - General validation of `parent → regionEntry`, `regionTerm → regionEntry` (loop back-edges
      such as `scf.for` / `scf.while`), and `regionTerm → parentExit` edges plus `InvocationBounds`.
 -/
+
+@[expose] public section
 
 namespace Essence
 

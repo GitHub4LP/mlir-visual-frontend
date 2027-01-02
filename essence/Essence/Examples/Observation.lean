@@ -1,11 +1,15 @@
-import Essence.Observation.Export
-import Essence.Observation.Summary
+module
+
+meta import Essence.Observation.Export
+meta import Essence.Observation.Summary
 
 /-! Compare symbolic contracts across abstraction with anonymous declarations. -/
 
+meta section
+
 namespace Essence.Observation.Trial
 
-private def language : FirstOrder.Language where
+private abbrev language : FirstOrder.Language where
   Functions _ := String
   Relations _ := String
 

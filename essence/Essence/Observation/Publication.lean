@@ -1,7 +1,12 @@
-import Essence.Observation.Rewire
-import Essence.Json
+module
+
+public import Essence.Observation.Rewire
+public import Essence.Json
+import Batteries.Data.Except
 
 /-! A reusable grouped signature and symbolic tuple. Laws stay in the caller's theory. -/
+
+public section
 
 namespace Essence.Observation
 

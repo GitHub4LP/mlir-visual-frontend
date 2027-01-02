@@ -1,8 +1,13 @@
-import Essence.Composition.Joint
-import Essence.Contract
-import Essence.MetaTheory
+module
+
+public import Essence.Composition.Joint
+public import Essence.Contract
+public import Essence.MetaTheory
+import Essence.Term.Append
 
 /-! Exact composition of formula observations, with one witness for all shared reads. -/
+
+public section
 
 namespace Essence.Formula
 

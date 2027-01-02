@@ -1,7 +1,6 @@
 module
 
 public import Essence.Constraints.Membership
-import all Essence.Term
 
 /-! Forget reads of the current assignment, retaining a necessary condition
     on the observed term alone. It licenses case analysis, not acceptance. -/

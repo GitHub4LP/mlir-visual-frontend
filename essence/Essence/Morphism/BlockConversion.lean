@@ -1,7 +1,12 @@
-import Essence.Morphism.Subdivision
+module
+
+public import Essence.Morphism.Subdivision
+import Mathlib.Data.List.Forall2
 
 /-! Build a candidate only when every predecessor can transport its
     ordered operand groups, successor slices and subdivision fields. -/
+
+public section
 
 namespace Essence
 

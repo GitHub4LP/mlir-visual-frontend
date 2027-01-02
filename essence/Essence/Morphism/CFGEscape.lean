@@ -1,6 +1,16 @@
-import Essence.Morphism.CFGEquiv
+module
+
+public import Essence.Morphism.CFGEquiv
+import all Essence.Morphism.Continuation
+import all Essence.Query
+import all Essence.Unify.Canonical
+import all Essence.Morphism.Rewrite
+import all Essence.IR.Effects
+import all Essence.IR.EffectProjection
 
 /-! Relate alias paths in a derived use and its actual continuation splice. -/
+
+public section
 
 namespace Essence.Inline
 

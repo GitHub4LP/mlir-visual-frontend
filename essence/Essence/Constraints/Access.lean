@@ -2,7 +2,6 @@ module
 
 public import Essence.Constraints.Selection
 public import Essence.Constraints.Boundary
-import all Essence.Term
 
 /-! Requirements on the origin and uses of selected types. Permissions
     remove a participation restriction, never an ordinary type predicate. -/

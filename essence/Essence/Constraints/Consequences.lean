@@ -1,7 +1,6 @@
 module
 
 public import Essence.Constraints.Groups
-import all Essence.Term
 
 /-! A comparison transfers equality only on domains where its projection
     is injective. The default branch of a field projection is identity. -/

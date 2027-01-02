@@ -1,8 +1,12 @@
-import Essence.Query.Connection
-import Essence.IR.Partition
+module
+
+public import Essence.Query.Connection
+public import Essence.IR.Partition
 
 /-! A flat selection constrains the sum of the widths, independently
     of which group supplies the selected element. -/
+
+@[expose] public section
 
 namespace Essence.PortLayout
 

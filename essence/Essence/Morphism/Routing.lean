@@ -1,7 +1,12 @@
-import Essence.Morphism.Legality
+module
+
+public import Essence.Morphism.Legality
+import all Essence.Morphism.Legality
 
 /-! The same incidence relation supports a structural judgment, a static
     type equation and an implication between abstract domains. -/
+
+public section
 
 namespace Essence
 

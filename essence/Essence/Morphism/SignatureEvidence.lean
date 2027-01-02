@@ -1,7 +1,13 @@
-import Essence.Morphism.Transfer
+module
+
+public import Essence.Morphism.Transfer
+import all Essence.Flow.Expansion
+import all Essence.Morphism.Types
 
 /-! Independent checks of the positional reading of a signature.
     A type agreement alone cannot identify a returned SSA value. -/
+
+public section
 
 namespace Essence
 

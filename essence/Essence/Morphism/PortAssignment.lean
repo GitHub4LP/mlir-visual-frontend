@@ -1,6 +1,10 @@
-import Essence.Morphism.Properties
+module
+
+public import Essence.Morphism.Properties
 
 /-! Recover the type assignment for SSA ports and field-free call sites. -/
+
+@[expose] public section
 
 namespace Essence.Inline
 

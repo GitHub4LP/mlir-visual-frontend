@@ -1,8 +1,12 @@
-import Essence.Observation.Completion
-import Essence.Constraints.Ports
-import Essence.Unify.Declaration
+module
+
+public import Essence.Observation.Completion
+public import Essence.Constraints.Ports
+public import Essence.Unify.Declaration
 
 /-! Pair the ordinary derived schema with reusable observations of a dataflow graph. -/
+
+@[expose] public section
 
 namespace Essence.Observation
 

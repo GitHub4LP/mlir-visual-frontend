@@ -2,8 +2,7 @@ module
 
 public import Essence.Constraints.Boundary
 public import Essence.Constraints.Selection
-import all Essence.IR
-import all Essence.Term
+public import Essence.IR.Ports
 
 /-! The scalar and range views of one SSA group must agree before it is wired. -/
 

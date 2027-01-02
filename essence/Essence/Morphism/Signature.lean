@@ -1,7 +1,12 @@
-import Essence.Morphism.Core
+module
+
+public import Essence.Morphism.Core
+import all Essence.Morphism.Core
 
 /-! A port correspondence can change SSA groups. It has no action on
     the other slots, whose observations must therefore be preserved. -/
+
+public section
 
 namespace Essence
 

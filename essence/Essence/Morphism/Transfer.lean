@@ -1,6 +1,10 @@
-import Essence.Morphism.SignaturePlan
+module
+
+public import Essence.Morphism.SignaturePlan
 
 /-! Ordered SSA correspondence for structural conversions. -/
+
+@[expose] public section
 
 namespace Essence
 

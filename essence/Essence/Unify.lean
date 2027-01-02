@@ -1,8 +1,10 @@
-import Essence.Unify.Meet
-import Essence.Unify.Propagate
-import Essence.Unify.DiffLogic
-import Essence.Unify.Canonical
-import Essence.Unify.Witness
+module
+
+public import Essence.Unify.Meet
+public import Essence.Unify.Propagate
+public import Essence.Unify.DiffLogic
+public import Essence.Unify.Canonical
+public import Essence.Unify.Witness
 
 /-!
 # MLIR Essence — Certified Principal-Signature Canonicalizer (`Unify.lean`)

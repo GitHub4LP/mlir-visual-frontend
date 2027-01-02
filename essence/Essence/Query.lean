@@ -1,14 +1,18 @@
-import Essence.Contract.Relations
-import Essence.Contract.Determination
-import Essence.Term
-import Essence.IR
-import Essence.Unify
-import Essence.Contract
-import Essence.Constraints.Signature
-import Essence.Query.Connection
-import Essence.Query.Construction
-import Essence.Query.Assignment
-import Essence.Query.Subsumption
+module
+
+public import Essence.Contract.Relations
+public import Essence.Contract.Determination
+public import Essence.Unify
+public import Essence.Contract
+public import Essence.Constraints.Signature
+public import Essence.Query.Connection
+public import Essence.Query.Construction
+public import Essence.Query.Assignment
+public import Essence.Query.Subsumption
+public import Essence.Term.Substitution
+import all Essence.Unify.Witness
+import Essence.Term.Append
+import Essence.Term.SubstitutionLaws
 
 /-!
 # Schema refinement and port connectability
@@ -17,6 +21,8 @@ Refinement transfers complete boundary observations, with structural and
 opaque obligations reported separately. A connection needs a checked joint
 model for acceptance. Inconclusive searches return an unknown verdict.
 -/
+
+public section
 
 namespace Essence
 
@@ -691,7 +697,7 @@ def substTMapTermCList (σT : List (VarId × VarId)) : List TermConstraint → L
 end
 
 /-- Witness environment induced by a simultaneous `TermVar` renaming `σT`. -/
-def applyTermWitnessEnv (ρ : Env) (σT : List (VarId × VarId)) : Env :=
+@[expose] def applyTermWitnessEnv (ρ : Env) (σT : List (VarId × VarId)) : Env :=
   { ρ with tVal := fun v => ρ.tVal (lookupTermVarWitness σT v) }
 
 theorem applyTermWitnessEnv_iVal (ρ : Env) (σT : List (VarId × VarId)) :
@@ -947,7 +953,7 @@ theorem portDomainRefines_termWitness_sound (uCore dCore : List Constraint)
 private def portIntProposals (pairs : List (TermConstraint × TermConstraint)) :=
   pairs.flatMap fun (u, d) => if termCSubsumes u d then [] else proposeIntWitnesses u d
 
-private def jointIntWitness (uCore dCore : List Constraint)
+def jointIntWitness (uCore dCore : List Constraint)
     (pairs : List (TermConstraint × TermConstraint)) : List (VarId × IntExpr) :=
   (portIntProposals pairs).foldl (addCertifiedWitness (closeDiffEdges (extractDiffEdges uCore)) dCore) []
 
@@ -1340,7 +1346,7 @@ def compare (a b : BoundaryContract) : Comparison :=
     | some w => ⟨.reject, [], some w⟩
     | none => ⟨.unknown, [], none⟩
 
-def check (a b : BoundaryContract) : Verdict := (a.compare b).verdict
+@[expose] def check (a b : BoundaryContract) : Verdict := (a.compare b).verdict
 
 private theorem transfer_with_calls (a b : BoundaryContract)
     (h : (a.compare b).verdict = .accept ∨ (a.compare b).unmatchedCalls ≠ []) :
@@ -1408,7 +1414,7 @@ theorem compare_counterexample {a b : BoundaryContract} {w}
 
 end BoundaryContract
 
-def refinementVerdict (noViols noUnaccountedOpaques : Bool) : Verdict :=
+@[expose] def refinementVerdict (noViols noUnaccountedOpaques : Bool) : Verdict :=
   if !noViols then .reject
   else if !noUnaccountedOpaques then .unknown
   else .accept

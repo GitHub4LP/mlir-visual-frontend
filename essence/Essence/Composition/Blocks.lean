@@ -1,8 +1,12 @@
-import Essence.Composition.Incidence
-import Essence.Composition.Enclose
+module
+
+public import Essence.Composition.Incidence
+public import Essence.Composition.Enclose
 
 /-! A control edge reads one group of actual operand occurrences.
     It supplies the destination arguments after the produced prefix. -/
+
+@[expose] public section
 
 namespace Essence.Wiring
 

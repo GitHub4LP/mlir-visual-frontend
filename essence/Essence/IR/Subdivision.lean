@@ -2,7 +2,6 @@ module
 
 public import Essence.IR.Model
 public import Batteries.Data.List.Lemmas
-import all Essence.Term
 import all Essence.Term.Value
 
 /-! Ordered subdivisions include empty rows. The outer slot already

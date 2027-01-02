@@ -1,7 +1,6 @@
 module
 
 public import Essence.IR.Invocation
-import all Essence.Term
 
 /-! A tuple can be supplied by concrete terms or by the types of SSA
     positions. Each row must agree with the entire tuple under one assignment. -/

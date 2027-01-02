@@ -1,9 +1,13 @@
-import Essence.Composition.Shape
-import Essence.Term.Partition
+module
+
+public import Essence.Composition.Shape
+public import Essence.Term.Partition
 
 /-! A graph is determined by the origin of every operand occurrence and
     an ordered selection of exposed results. Input fibers group all uses
     of one external value. They do not identify the types of those uses. -/
+
+@[expose] public section
 
 namespace Essence.Wiring
 

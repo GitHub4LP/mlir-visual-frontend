@@ -1,7 +1,6 @@
 module
 
 public import Essence.Constraints.Product
-import all Essence.Term
 
 /-! A callable signature is an ordered pair of type families. -/
 

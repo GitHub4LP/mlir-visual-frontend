@@ -1,7 +1,11 @@
-import Essence.Query.Wiring
+module
+
+public import Essence.Query.Wiring
 
 /-! A partial wiring query retains the type at every requested position.
     All declaration occurrences share the same use-site environment. -/
+
+@[expose] public section
 
 namespace Essence
 

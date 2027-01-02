@@ -1,9 +1,13 @@
-import Essence.Composition.Shape
-import Essence.IR.Partition
+module
+
+public import Essence.Composition.Shape
+public import Essence.IR.Partition
 
 /-! A retained use names a definition and forwards an ordered tuple.
     Selecting this convention is an explicit premise on the invocation,
     independent of native interface registration. -/
+
+public section
 
 namespace Essence.Wiring
 

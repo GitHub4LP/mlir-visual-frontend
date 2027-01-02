@@ -1,7 +1,6 @@
 module
 
-public import Essence.Term
-import all Essence.Term
+public import Essence.Term.Semantics
 
 /-! Indexing and length observations describe the same finite range. -/
 

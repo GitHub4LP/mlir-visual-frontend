@@ -1,7 +1,11 @@
-import Essence.Morphism.Core
+module
+
+public import Essence.Morphism.Core
 
 /-! Transport annotations along the same ordered images as a signature.
     Only a neutral annotation has an automatic image at a split or deletion. -/
+
+@[expose] public section
 
 namespace Essence.IndexedField
 

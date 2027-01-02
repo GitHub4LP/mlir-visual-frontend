@@ -1,8 +1,12 @@
-import Essence.Unify
-import Essence.Constraints.Calls
-import Essence.Constraints.Tuples
+module
+
+public import Essence.Unify
+public import Essence.Constraints.Calls
+public import Essence.Constraints.Tuples
 
 /-! Equality evidence for observations, under one source assignment. -/
+
+public section
 
 namespace Essence
 

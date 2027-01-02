@@ -1,7 +1,11 @@
-import Essence.Observation.Circuit
+module
+
+public import Essence.Observation.Circuit
 
 /-! A complete left pattern binds every variable in the declared equation.
     The guard and both expressions use that same assignment. -/
+
+@[expose] public section
 
 namespace Essence.Observation
 

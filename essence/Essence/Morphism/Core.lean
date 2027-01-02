@@ -1,14 +1,20 @@
-import Essence.Morphism.Types
-import Essence.Morphism.Template
-import Essence.Morphism.SSA
-import Essence.Term
-import Essence.IR
-import Essence.Tau
-import Essence.Unify
-import Essence.MetaTheory
-import Essence.Query
-import Essence.Interface
-import Essence.Affine
+module
+
+public import Essence.Morphism.Types
+public import Essence.Morphism.Template
+public import Essence.Morphism.SSA
+public import Essence.Tau
+public import Essence.Unify
+public import Essence.MetaTheory
+public import Essence.Query
+public import Essence.Interface
+public import Essence.Affine
+import all Essence.Morphism.Types
+import all Essence.Query
+import all Essence.Unify.Canonical
+import Essence.Term.Append
+import all Essence.IR.Effects
+import all Essence.IR.EffectProjection
 
 /-!
 # MLIR Essence — `Graph ⇄ Graph` Morphism Core Algebra (`Morphism/Core.lean`)
@@ -18,6 +24,8 @@ DCE & `IsolatedFromAbove` laws, `TypeConverter` functor laws, `ConversionTarget`
 `UnrealizedConversionCast` cancellation algebra, and `BoundaryMorphism` / `GraphMorphism`
 certification theorems.
 -/
+
+public section
 
 namespace Essence
 
@@ -767,7 +775,7 @@ structure GraphMorphism where
 /-- Resolve the effective `BoundaryMorphism` for `gm`: if `gm.typeConverter? = some τ`
     and explicit arities were not manually provided, derive the boundary directly from `τ`
     applied to `dL`'s derived operand/result port domains. -/
-def GraphMorphism.effectiveBoundary (gm : GraphMorphism) (dL : DerivedComposite) :
+@[expose] def GraphMorphism.effectiveBoundary (gm : GraphMorphism) (dL : DerivedComposite) :
     BoundaryMorphism :=
   match gm.typeConverter? with
   | some τ =>
@@ -847,17 +855,17 @@ def checkTargetDomains (core : List Constraint) (slots : List PortSlot)
     - `.accept`  when `dSup ≠ .any` and `termCSubsumes dSup dExp` (every model of `dSup`
       semantically satisfies `dExp`);
     - `.unknown` otherwise (unconstrained `.any` or overlapping non-subsuming domains). -/
-def domainAgreementVerdict (dSup dExp : TermConstraint) : Verdict :=
+@[expose] def domainAgreementVerdict (dSup dExp : TermConstraint) : Verdict :=
   if (meetTermC dSup dExp).isNone then .reject
   else if dSup != .any && termCSubsumes dSup dExp then .accept
   else .unknown
 
-def Tau.targetIndices {src tgt} (τ : Tau src tgt) (side : PortSide) (i : Nat) : List Nat :=
+@[expose] def Tau.targetIndices {src tgt} (τ : Tau src tgt) (side : PortSide) (i : Nat) : List Nat :=
   τ.links.filterMap fun (p, q) => if p == ⟨side, i⟩ then some q.index else none
 
 /-- Read the same ordered links in the checker and the materializer. The
     second component says whether the host value itself is reused. -/
-def Tau.route {src tgt} (τ : Tau src tgt) (side : PortSide) (i : Nat)
+@[expose] def Tau.route {src tgt} (τ : Tau src tgt) (side : PortSide) (i : Nat)
     (mask : List Bool) (changesTypes : Bool) : List Nat × Bool :=
   let js := τ.targetIndices side i
   (js, js.length == 1 && !(mask[i]?.getD (changesTypes || τ.created.isEmpty)))
@@ -865,7 +873,7 @@ def Tau.route {src tgt} (τ : Tau src tgt) (side : PortSide) (i : Nat)
 /-- Keep all constraints on both sides. A non-identity correspondence
     compares the jointly retained ports, including their ordered ranges.
     Retyped and private ports still need a witness in the target formula. -/
-def BoundaryMorphism.contracts {src tgt} (b : BoundaryMorphism) (τ : Tau src tgt)
+@[expose] def BoundaryMorphism.contracts {src tgt} (b : BoundaryMorphism) (τ : Tau src tgt)
     (lhs rhs : OpSchema) : BoundaryContract × BoundaryContract :=
   let uses := rhs.mechanisms.symbol.symbolUses
   if b.isIdentity lhs.operands.length lhs.results.length then
@@ -882,13 +890,13 @@ def BoundaryMorphism.contracts {src tgt} (b : BoundaryMorphism) (τ : Tau src tg
       direct .output b.resultCastMask lhs.results rhs.results
     (lhs.contractOn uses (pairs.map Prod.fst), rhs.contractOn uses (pairs.map Prod.snd))
 
-def GraphMorphism.contracts (gm : GraphMorphism) : BoundaryContract × BoundaryContract :=
+@[expose] def GraphMorphism.contracts (gm : GraphMorphism) : BoundaryContract × BoundaryContract :=
   let lhs := deriveComposite gm.lhs gm.rounds
   let rhs := deriveComposite gm.rhs gm.rounds
   let b := gm.effectiveBoundary lhs
   b.contracts (b.toTau gm.lhs.boundary gm.rhs.boundary) lhs.schema rhs.schema
 
-def GraphMorphism.agrees (gm : GraphMorphism) (ρ σ : Env) : Prop :=
+@[expose] def GraphMorphism.agrees (gm : GraphMorphism) (ρ σ : Env) : Prop :=
   gm.contracts.1.observe ρ = gm.contracts.2.observe σ
 
 /-- The converter constrains only linked targets, in group order. A manual
@@ -1309,14 +1317,14 @@ structure BlockContext where
   deriving Repr
 
 /-- Plug a node sequence `hole` into `BlockContext` to obtain `C[hole]`. -/
-def BlockContext.plug (ctx : BlockContext) (hole : List IRNode) : CompositeDef :=
+@[expose] def BlockContext.plug (ctx : BlockContext) (hole : List IRNode) : CompositeDef :=
   let blk : IRBlock :=
     { id := ctx.blockId, args := ctx.blockArgs, nodes := ctx.preNodes ++ hole ++ ctx.postNodes }
   { ctx.host with
     body := { ctx.host.body with blocks := ctx.preBlocks ++ [blk] ++ ctx.postBlocks } }
 
 /-- All SSA values defined at the top level of a node list. -/
-def nodesTopLevelDefined (ns : List IRNode) : List ValueId :=
+@[expose] def nodesTopLevelDefined (ns : List IRNode) : List ValueId :=
   ns.foldl (fun acc n => acc ++ nodeAllResults n) []
 
 private theorem union_eq_known_nil_iff (a b : EffectSet) :
@@ -1453,7 +1461,7 @@ end
 
 namespace BlockContext
 
-def scope (ctx : BlockContext) (inputs : List ValueId) (ns : List IRNode) :=
+@[expose] def scope (ctx : BlockContext) (inputs : List ValueId) (ns : List IRNode) :=
   inputs ++ regionTopLevelDefined (ctx.plug ns).body
 
 private theorem split_captures (ctx : BlockContext) (s : List ValueId) (ns : List IRNode) (v : ValueId) :
@@ -1580,7 +1588,7 @@ theorem context_plug_refines_mechanisms (ctx : BlockContext)
 
 namespace BlockContext
 
-def focus (ctx : BlockContext) (ns : List IRNode) : IRBlock :=
+@[expose] def focus (ctx : BlockContext) (ns : List IRNode) : IRBlock :=
   ⟨ctx.blockId, ctx.blockArgs, ctx.preNodes ++ ns ++ ctx.postNodes⟩
 
 /-- Only the forwarding list of the edited block can change CFG bindings. -/
@@ -1615,7 +1623,7 @@ theorem returnRows_eq (ctx : BlockContext) {xs ys : List IRNode}
 
 /-- The untouched constraints include all siblings, CFG forwarding, symbol
     definitions and delegated links. -/
-def frame (ctx : BlockContext) (ns : List IRNode) : Formula :=
+@[expose] def frame (ctx : BlockContext) (ns : List IRNode) : Formula :=
   let c := ctx.plug ns
   ((blocksFormula (ctx.plug []).body.blocks).append c.body.forwardingFormula).append c.bindingFormula
 
@@ -2030,14 +2038,14 @@ theorem checkNodesChildrenL1_append (inScope : List ValueId) (xs ys : List IRNod
 
 namespace BlockContext
 
-def siblingReads (before after : List IRNode) (outer : List ValueId) : List ValueId :=
+@[expose] def siblingReads (before after : List IRNode) (outer : List ValueId) : List ValueId :=
   collectUsedValsNodes before ++ collectUsedValsNodes after ++ outer
 
-def otherBlockReads (before after : List IRBlock) (outer : List ValueId) : List ValueId :=
+@[expose] def otherBlockReads (before after : List IRBlock) (outer : List ValueId) : List ValueId :=
   collectUsedValsBlocks before ++ collectUsedValsBlocks after ++ outer
 
 /-- Use the greedy driver's read set, including nested uses, CFG edges and exports. -/
-def frameReads (ctx : BlockContext) : List ValueId :=
+@[expose] def frameReads (ctx : BlockContext) : List ValueId :=
   siblingReads ctx.preNodes ctx.postNodes (otherBlockReads ctx.preBlocks ctx.postBlocks
     (ctx.host.boundary.results.flatMap Prod.snd))
 
@@ -2303,11 +2311,11 @@ namespace BlockContext
 open SSA
 
 /-- New binders may reuse the removed fragment's names. -/
-def FreshIn (ctx : BlockContext) (ys : List IRNode) (d : Definitions) :=
+@[expose] def FreshIn (ctx : BlockContext) (ys : List IRNode) (d : Definitions) :=
   (nodesAllDefined ys d).Nodup ∧
   (nodesAllDefined ys d).Disjoint (regionAllDefined (ctx.plug []).body d)
 
-def FreshDefinitions (ctx : BlockContext) (ys : List IRNode) : Prop :=
+@[expose] def FreshDefinitions (ctx : BlockContext) (ys : List IRNode) : Prop :=
   ctx.FreshIn ys .values ∧ ctx.FreshIn ys .owners ∧
   (nodesAllDefined ys).Disjoint (ctx.host.boundary.operands.flatMap Prod.snd)
 

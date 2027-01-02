@@ -3,8 +3,7 @@ module
 public import Essence.Constraints.Shared
 public import Essence.Constraints.GroupBinding
 public import Essence.Term.Partition
-import all Essence.Term
-import all Essence.IR
+public import Essence.IR.Positions
 
 /-! Specialize a family of comparisons to positions supplied by a method.
     Every comparison reads the same private tuple of position variables. -/

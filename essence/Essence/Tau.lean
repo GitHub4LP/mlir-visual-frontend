@@ -1,5 +1,7 @@
-import Essence.IR
-import Essence.Verdict
+module
+
+public import Essence.Verdict
+public import Essence.IR.Model
 
 /-!
 # MLIR Essence — First-Class Relational Boundary Correspondence `τ` (`Essence.Tau`)
@@ -17,6 +19,8 @@ boundary accounting from legality and materialization:
   identity (`compose_id_left`, `compose_id_right`), associativity (`compose_assoc`), and
   closure on accepted correspondences (`compose_preserves_accept`), up to `RelEquiv`.
 -/
+
+@[expose] public section
 
 namespace Essence
 

@@ -1,8 +1,12 @@
-import Essence.Morphism.Aliasing
-import Essence.Morphism.Instantiation
-import Essence.Composition.Witness
+module
+
+public import Essence.Morphism.Aliasing
+public import Essence.Morphism.Instantiation
+public import Essence.Composition.Witness
 
 /-! Use a graph definition with its own private witness at an actual call site. -/
+
+@[expose] public section
 
 namespace Essence
 

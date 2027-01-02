@@ -1,9 +1,13 @@
-import Essence.Observation.Causes
-import Essence.Observation.Export
-import Essence.Observation.Transport
-import Essence.Observation.Body
+module
+
+public import Essence.Observation.Causes
+public import Essence.Observation.Export
+public import Essence.Observation.Transport
+public import Essence.Observation.Body
 
 /-! Symbolic observations with explicit local premises. -/
+
+public section
 
 namespace Essence.Observation
 

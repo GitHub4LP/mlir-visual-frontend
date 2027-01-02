@@ -1,8 +1,12 @@
-import Essence.Contract
-import Essence.Constraints.Sources
+module
+
+public import Essence.Contract
+public import Essence.Constraints.Sources
 
 /-! Transfer properties of result tuples on the admitted source inputs.
     A witness gives one result. Determination makes it the only one. -/
+
+@[expose] public section
 
 namespace Essence.OpSchema
 

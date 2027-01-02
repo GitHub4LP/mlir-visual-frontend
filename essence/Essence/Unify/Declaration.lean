@@ -1,9 +1,13 @@
-import Essence.Unify.Publication
-import Essence.Composition.Reindex
-import Essence.Formation
+module
+
+public import Essence.Unify.Publication
+public import Essence.Composition.Reindex
+public import Essence.Formation
 
 /-! A derived declaration binds the same public variables as its graph.
     Private variables become fresh atoms when published. -/
+
+@[expose] public section
 
 namespace Essence
 

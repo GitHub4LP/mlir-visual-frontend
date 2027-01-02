@@ -2,7 +2,6 @@ module
 
 public import Essence.Constraints.Tuples
 public import Essence.Constraints.Fixed
-import all Essence.Term
 
 /-! Certified refutation from partially pinned groups. A pairwise conflict
     persists when more values become known. A missing anchor cannot be skipped. -/

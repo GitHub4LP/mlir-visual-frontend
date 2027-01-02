@@ -1,7 +1,6 @@
 module
 
-public import Essence.Term
-import all Essence.Term
+public import Essence.Term.Semantics
 
 /-! Reindex all variable sorts, including the arguments read by an external oracle. -/
 

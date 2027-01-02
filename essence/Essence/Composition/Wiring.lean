@@ -1,8 +1,12 @@
-import Essence.Query.Assignment
-import Std.Data.String.ToNat
+module
+
+public import Essence.Query.Assignment
+public import Std.Data.String.ToNat
 
 /-! Partial wiring at a common site. One environment per occurrence,
     shared by every port and every wire connected to that occurrence. -/
+
+@[expose] public section
 
 namespace Essence.Wiring
 

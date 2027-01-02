@@ -1,6 +1,10 @@
-import Essence.Observation.Summary
+module
+
+public import Essence.Observation.Summary
 
 /-! Extending a binding environment preserves successful symbolic derivations. -/
+
+@[expose] public section
 
 namespace Essence.Observation
 

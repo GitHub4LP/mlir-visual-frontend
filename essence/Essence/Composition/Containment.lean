@@ -1,8 +1,12 @@
-import Essence.Composition.Assembly
-import Essence.Composition.Entry
+module
+
+public import Essence.Composition.Assembly
+public import Essence.Composition.Entry
 
 /-! Re-read assignments, membership and yields from the actual tree.
     Block parameters and external inputs partition one incidence relation. -/
+
+public section
 
 namespace Essence.Wiring
 
