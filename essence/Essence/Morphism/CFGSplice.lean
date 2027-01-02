@@ -158,11 +158,16 @@ theorem CFGSplice.factor (s : CFGSplice ctx n piece host)
     Holds strict o ρ (compositeInlinedFormula host) ↔
       Holds strict o ρ (callerFrame ctx n host) ∧ Holds strict o ρ (regionFormula piece) := by
   obtain ⟨tag, enter, mid, blocks, _, _, _, out⟩ := s.layout
+  have params (v : ValueId) : v ∈ host.body.continuationArgs ↔
+      v ∈ (ctx.plug [n]).body.continuationArgs ∨ v ∈ piece.continuationArgs := by
+    rw [out]
+    cases h : ctx.preBlocks <;>
+      simp [IRRegion.continuationArgs, BlockContext.plug, blocks, h] <;> grind
   have forward : Holds strict o ρ host.body.forwardingFormula ↔
       Holds strict o ρ (ctx.plug [n]).body.forwardingFormula ∧ Holds strict o ρ piece.forwardingFormula := by
     simp only [holdsForwarding]
     simp only [checksHold, IRRegion.forwardingFormula, successorEdges,
-      satCore, List.forall_mem_map, s.connections, or_imp, forall_and]
+      satCore, List.forall_mem_append, List.forall_mem_map, params, s.connections, or_imp, forall_and]
     grind
   have ns : Holds strict o ρ (blocksFormula host.body.blocks) ↔
       Holds strict o ρ (blocksFormula (ctx.plug []).body.blocks) ∧ Holds strict o ρ (blocksFormula piece.blocks) := by

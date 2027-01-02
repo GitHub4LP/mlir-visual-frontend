@@ -111,8 +111,13 @@ class ScopeTest(unittest.TestCase):
                        dict(id="returned", schema=end, operandVals=[["x"]])], ["a"], ["x"])
 
         end = transfer("end")
-        source = fragment(declaration("before"), end)
+        before = declaration("before")
+        source = fragment(before, end)
         target = scoped("after", hasParent=["kept"])
+        # The owner premise alone cannot restore an erased result constraint.
+        self.assertEqual(self.kernel.check_rewrite(source, fragment(target, end))["sitePremises"], [])
+        for op in (before, target):
+            op["valueAccess"] = [dict(head=["builtin", "token"], produces=False, consumes=False)]
         check = self.kernel.check_rewrite(source, fragment(target, end))
         self.assertTrue(check["rhsWF"])
         self.assertEqual([p["allowed"] for p in check["sitePremises"]], [["kept"]])

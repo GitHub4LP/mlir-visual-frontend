@@ -33,7 +33,7 @@ theorem IRBlock.patternNodes_trim {b : IRBlock} {c : CompositeDef} {ns : List IR
   have same : ns.filter (fun n => !n.schema.mechanisms.placement.returnLike) = ns :=
     List.filter_eq_self.mpr (List.all_eq_true.mp kept)
   unfold patternNodes
-  unfold Inline.trim at ok
+  unfold Inline.trim Inline.cut at ok
   split at ok
   · rw [Except.ok.inj ok, same]
   · rename_i t tail

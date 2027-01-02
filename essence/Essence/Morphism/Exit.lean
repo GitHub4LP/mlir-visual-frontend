@@ -107,10 +107,34 @@ theorem dischargeExits_ok {ts : List IRNode} {exports}
 
 #print axioms dischargeExits_ok
 
+/-- A caller can supply evidence unavailable inside an isolated definition.
+    All deferred exits must be justified without one another. -/
+def dischargeIn (out : CompositeDef) (ts : List IRNode) :=
+  if ts.isEmpty then .ok ()
+  else dischargeExits ts (compositeInlinedFormula out) out.extVars out.boundary.properties
+
+theorem dischargeIn_restore {out ts} (ok : dischargeIn out ts = .ok ())
+    (h : Holds strict o ρ (compositeInlinedFormula out)) :
+    ∃ η, Env.agreeOnExt out.extVars ρ η ∧
+      Holds strict o η ((compositeInlinedFormula out).append (nodesFormula ts)) := by
+  unfold dischargeIn at ok
+  split at ok
+  · rename_i empty
+    rw [List.isEmpty_iff.mp empty]
+    refine ⟨ρ, Env.agreeOnExt_refl _ _, Holds.append.mpr ⟨h, ?_⟩⟩
+    cases strict <;> simp [Holds, nodesFormula, Formula.empty, Formula.Accepts, Formula.Rejects,
+      satCore, evalOpaques]
+  · obtain ⟨η, ext, keep, exits⟩ := checkExits_restore (dischargeExits_ok ok).1 rfl h
+    exact ⟨η, ext, Holds.append.mpr
+      ⟨(Holds.congr ((compositeInlinedFormula out).congr_support o keep)).mp h, exits⟩⟩
+
+#print axioms dischargeIn_restore
+
 def exitFrame (d : CompositeDef) (ns : List IRNode) := (nodesFormula ns).append d.bindingFormula
 
-/-- The single-block inliner consumes precisely the returned SSA values. -/
-def trim (d : CompositeDef) (xs : List IRNode) : Except Failure (List IRNode) :=
+/-- Local and contextual discharge use exactly the same structural cut. -/
+def cut (d : CompositeDef) (xs : List IRNode) (justify : IRNode → Except Failure Unit) :
+    Except Failure (List IRNode) :=
   match xs.getLast? with
   | none => .ok xs
   | some t =>
@@ -120,14 +144,19 @@ def trim (d : CompositeDef) (xs : List IRNode) : Except Failure (List IRNode) :=
       .error (.reject, s!"return binding mismatch at {t.id}")
     else match checkTransfer t with
       | .error err => .error err
-      | .ok () => match dischargeExits [t] (exitFrame d xs.dropLast) d.extVars d.boundary.properties with
+      | .ok () => match justify t with
         | .error err => .error err
         | .ok () => .ok xs.dropLast
+
+def localExit (d : CompositeDef) (xs : List IRNode) (t : IRNode) :=
+  dischargeExits [t] (exitFrame d xs.dropLast) d.extVars d.boundary.properties
+
+def trim (d : CompositeDef) (xs : List IRNode) := cut d xs (localExit d xs)
 
 theorem trim_sound {d : CompositeDef} {xs ns : List IRNode} (ok : trim d xs = .ok ns) :
     xs = ns ∨ ∃ t, xs = ns ++ [t] ∧ nodeAllOperands t = d.boundary.results.flatMap Prod.snd ∧
       checkTransfer t = .ok () ∧ checkExits [t] (exitFrame d ns) d.extVars = .accept := by
-  unfold trim at ok
+  unfold trim cut at ok
   split at ok
   · exact .inl (Except.ok.inj ok)
   rename_i t last
@@ -156,17 +185,52 @@ def retainedNodes (bs : List IRBlock) := bs.flatMap fun b => (partitionBlock b.n
 def partitionExits (bs : List IRBlock) : Formula × List IRNode :=
   (nodesFormula (retainedNodes bs), bs.flatMap fun b => (partitionBlock b.nodes).2)
 
+/-- The physical continuation contributes a requirement of its own.
+    It can justify removal of an exit check, never its own insertion. -/
+def joinRequirements (d : CompositeDef) : Formula :=
+  ⟨d.boundary.resultValues.map permitsTransfer, []⟩
+
+theorem joinRequirements_iff (d : CompositeDef) (strict o ρ) :
+    Holds strict o ρ (joinRequirements d) ↔
+      Transferable (d.boundary.resultValues.map (ρ.tVal ∘ valTVar)) := by
+  rw [← permitsTransfer_iff]
+  cases strict <;> simp [Holds, Formula.Accepts, Formula.Rejects, joinRequirements, evalOpaques]
+
 def cfgFrame (d : CompositeDef) (retained : Formula) :=
-  (retained.append d.body.forwardingFormula).append d.bindingFormula
+  ((retained.append d.body.forwardingFormula).append d.bindingFormula).append (joinRequirements d)
 
 /-- A continuation observes the types returned at every exit, even when the
     definition's boundary uses just one representative tuple. -/
 def exitVars (d : CompositeDef) (ts : List IRNode) : ExtVars :=
   { d.extVars with tVars := d.extVars.tVars ++ (ts.flatMap nodeAllOperands).map valTVar }
 
+def canJoin (d : CompositeDef) :=
+  let vs := d.boundary.resultValues.map valTVar
+  let core := (projected vs (compositeInlinedFormula d)).formula.core
+  vs.all fun v => termCSubsumes (lookupPortDomain core v) forwardableType
+
+theorem canJoin_sound {d : CompositeDef} (ok : canJoin d)
+    (ρ : Env) (sat : satCore ρ (compositeInlinedFormula d).core) :
+    Transferable (d.boundary.resultValues.map (ρ.tVal ∘ valTVar)) := by
+  let vs := d.boundary.resultValues.map valTVar
+  obtain ⟨η, keep, model⟩ := canonicalize_model ⟨vs, [], []⟩ _ 8 sat
+  rw [← permitsTransfer_iff]
+  simp only [satCore, List.forall_mem_map, permitsTransfer, satConstraint]
+  intro v mem
+  have hit : valTVar v ∈ vs := List.mem_map_of_mem mem
+  rw [keep.1 _ hit]
+  rw [forwardable_iff, ← forwardable_iff η]
+  exact termCSubsumes_sound η _ _ _ (List.all_eq_true.mp ok _ hit) (lookupPortDomain_sound η _ _ model)
+
 def dischargeCFGExits (d : CompositeDef) : Except Failure Unit :=
   let (retained, ts) := partitionExits d.body.blocks
-  dischargeExits ts (cfgFrame d retained) (exitVars d ts) d.boundary.properties
+  if canJoin d then dischargeExits ts (cfgFrame d retained) (exitVars d ts) d.boundary.properties
+  else .error (.unknown, s!"{d.name} needs evidence that its results can be forwarded")
+
+theorem dischargeCFGExits_join {d} (ok : dischargeCFGExits d = .ok ()) : canJoin d := by
+  cases h : canJoin d <;> simp [dischargeCFGExits, h] at ok ⊢
+
+#print axioms canJoin_sound
 
 theorem Holds.partition (bs : List IRBlock) :
     Holds strict o ρ (blocksFormula bs) ↔ Holds strict o ρ (partitionExits bs).1 ∧
@@ -224,10 +288,17 @@ theorem cfgExits_equiv (d : CompositeDef) (ok : dischargeCFGExits d = .ok ()) :
     Formula.ExtEquiv (exitVars d ts) (compositeInlinedFormula d) (cfgFrame d retained) := by
   let ts := (partitionExits d.body.blocks).2
   let frame := cfgFrame d (partitionExits d.body.blocks).1
+  have joinable := dischargeCFGExits_join ok
+  simp only [dischargeCFGExits, joinable, ↓reduceIte] at ok
   have checked : checkExits ts frame (exitVars d ts) = .accept := (dischargeExits_ok ok).1
   apply checkExits_equiv checked rfl
   intro strict o ρ
-  simp only [compositeInlinedFormula, regionFormula, frame, cfgFrame, Holds.append, Holds.partition, ts]
-  grind
+  constructor
+  · intro full
+    have join := (joinRequirements_iff d strict o ρ).mpr (canJoin_sound joinable ρ full.core)
+    simp only [compositeInlinedFormula, regionFormula, frame, cfgFrame, Holds.append, Holds.partition, ts] at full ⊢
+    grind
+  · simp only [compositeInlinedFormula, regionFormula, frame, cfgFrame, Holds.append, Holds.partition, ts]
+    grind
 
 end Essence.Inline

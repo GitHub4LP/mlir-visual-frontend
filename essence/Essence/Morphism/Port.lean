@@ -218,8 +218,11 @@ theorem successorChecks (σ : SSAMap) (r : IRRegion) :
 
 private theorem forwarding (h : satCore ρ (equalities σ)) (r : IRRegion) :
     Same ρ (substValsRegion σ r).forwardingFormula r.forwardingFormula := by
+  have args : (substValsRegion σ r).continuationArgs = r.continuationArgs := by
+    simp only [IRRegion.continuationArgs, substValsRegion, blocks, ← List.map_tail, List.flatMap_map]
+    rfl
   simp [Same, IRRegion.forwardingFormula, successors, successorChecks, SuccessorCheck.pred, SuccessorCheck.map,
-    OpaquePred.eval, forwardingEq, Function.comp_def, satConstraint, typed h]
+    args, OpaquePred.eval, forwardingEq, Function.comp_def, satConstraint, typed h]
 
 -- One traversal handles the structural signature bindings and the constraints
 -- those signatures contribute to nested symbol tables.

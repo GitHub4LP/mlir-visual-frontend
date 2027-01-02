@@ -451,6 +451,12 @@ structure ValueAccess where
   consumes : Bool
   deriving DecidableEq, Repr
 
+/-- Structural transfer and folding restrictions apply even without
+    evidence about permission to produce or consume the value. -/
+def ValueAccess.structural : ValueAccess := ⟨("builtin", "token"), true, true⟩
+
+def ValueAccess.excluded (a : ValueAccess) := TermConstraint.outside [a.head]
+
 structure OpSchema where
   dialect    : DialectName
   name       : OpName

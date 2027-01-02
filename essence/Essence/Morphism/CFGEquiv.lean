@@ -116,7 +116,8 @@ private theorem push (bound : n.BoundTo d ρ η) (frame : Holds strict o ρ (ctx
   have kept := ((Holds.partition d.body.blocks).mp blocks).1
   have rows := (satCore_append ..).mp ((satCore_append ..).mp bindings.core).2 |>.1
   have forward := (splitCFG_types s.kind s.many s.entry s.split maps.values).mpr
-    ⟨edges.core, by rw [types]; exact (returnBindings_iff ..).mp rows⟩
+    ⟨edges.core, by rw [types]; exact canJoin_sound (dischargeCFGExits_join s.exits) η full.core,
+      by rw [types]; exact (returnBindings_iff ..).mp rows⟩
   have fields := s.wiring.1.boundary bindings.core
   have transferred := (s.wiring.holds bound fields ext hf (s.wiring.1.renamed maps)).mp frame
   simp only [branchFrame, Holds.append]
@@ -135,7 +136,7 @@ private theorem pull (frame : Holds strict o ρ (branchFrame ctx n d m tag piece
   have nodes := (Holds.congr (maps.flat_formula s.flat o)).mp kept
   obtain ⟨η, fixed, ssa, fits, fields, targets⟩ := s.wiring.1.bind s.ports maps
   have vals (x) := (maps.values x).trans (ssa x).symm
-  obtain ⟨old, rows⟩ := (splitCFG_types s.kind s.many s.entry s.split vals).mp edges.core
+  obtain ⟨old, transfer, rows⟩ := (splitCFG_types s.kind s.many s.entry s.split vals).mp edges.core
   have rep := rows _ s.representative
   have ret := (returnBindings_iff η (d.boundary.results.flatMap Prod.snd) d.body.returnRows).mpr
     (fun row hr => (rows row hr).trans rep.symm)
@@ -154,10 +155,11 @@ private theorem pull (frame : Holds strict o ρ (branchFrame ctx n d m tag piece
   have transferred := (s.wiring.holds bound fields (Env.agreeOn_symm hd)
     (Env.agreeOn_symm hf) targets).mpr caller
   have retained : Holds strict o η (cfgFrame d (partitionExits d.body.blocks).1) :=
-    Holds.append.mpr ⟨Holds.append.mpr ⟨(Holds.congr (Formula.congr_support _ o fixed)).mp nodes,
+    Holds.append.mpr ⟨Holds.append.mpr ⟨Holds.append.mpr ⟨(Holds.congr (Formula.congr_support _ o fixed)).mp nodes,
       (holdsForwarding ..).mpr ⟨old, (splitCFG_checks s.kind s.many s.entry s.split vals strict o).mp
         ((holdsForwarding ..).mp edges).2⟩⟩, Holds.of_accepts (Ports.bindings s.generic s.table fits ret o
-        (by rw [s.wiring.1.links]; exact ⟨fields, rfl⟩))⟩
+        (by rw [s.wiring.1.links]; exact ⟨fields, rfl⟩))⟩,
+        (joinRequirements_iff ..).mpr (by rw [CompositeBoundary.resultValues, rep]; exact transfer)⟩
   obtain ⟨ζ, obs, full⟩ := retained.transport (cfgExits_equiv d s.exits).symm
   have publicVars : Env.agreeOnExt d.extVars η ζ := ⟨fun v hv => obs.1 v (List.mem_append_left _ hv), obs.2⟩
   have live : Env.agreeOnExt d.retainedVars η ζ := by rw [s.decl.closed_vars s.leaf.uses]; exact publicVars

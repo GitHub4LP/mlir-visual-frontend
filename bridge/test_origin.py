@@ -7,8 +7,9 @@ import unittest
 
 from mlir import ir
 
-from mlir_ir_bridge import mlir_type_to_term, term_to_mlir_type_str
-from ods_to_essence import EssenceKernel, audit_schema_import, load_dialect_schemas, term_ctor, term_int
+from mlir_ir_bridge import composite_to_mlir_generic, mlir_type_to_term, parse_mlir_func, term_to_mlir_type_str
+from ods_to_essence import (EssenceKernel, audit_schema_import, load_dialect_schemas, load_upstream_dialects,
+                            term_ctor, term_int)
 from test_boundary import graph
 
 DECLARATIONS = """include "mlir/IR/OpBase.td"
@@ -60,6 +61,35 @@ class TestOrigin(unittest.TestCase):
         modified = deepcopy(self.schemas["origins.permit"])
         modified["valueAccess"][0]["produces"] = False
         self.assertGreater(audit_schema_import(modified)["silentDrops"], 0)
+
+    def test_unreachable_continuation_is_still_a_transfer(self):
+        schemas = load_upstream_dialects(["builtin", "func"])
+        g, types = parse_mlir_func("module { func.func @f() { return ^other(%x:i32): return }}", schemas)
+        arg, = g["body"]["blocks"][1]["args"]
+        with ir.Context():
+            types[arg] = mlir_type_to_term(ir.Type.parse("!async.token"))
+            self.assertIn("host", self.kernel.inline(g, [], None, types))
+            self.assertTrue(ir.Module.parse(composite_to_mlir_generic(g, types)).operation.verify())
+            types[arg] = term_ctor("builtin", "token", [])
+            self.assertEqual(self.kernel.inline(g, [], None, types)["pathVerdict"], "reject")
+            with self.assertRaisesRegex(ir.MLIRError, "only allowed in a region entry block"):
+                ir.Module.parse(composite_to_mlir_generic(g, types))
+
+    def test_context_can_supply_the_removed_requirement(self):
+        from test_boundary import cfg, transfer
+
+        def end(x):
+            return dict(id="return", schema=transfer("pass"), operandVals=[[x]])
+
+        body = cfg("wrap", [end("x")], ["x"], ["x"])
+        call = dict(id="use", schema=self.kernel.derive(body)["schema"],
+                    operandVals=[["x"]], resultVals=[["y"]])
+        for host, retained in [(graph("open", [call], ["x"], ["y"]), False),
+                               (cfg("closed", [call, end("y")], ["x"], ["y"]), True)]:
+            report = self.kernel.inline(host, [(body, [])], None)
+            self.assertEqual("host" in report, retained)
+            if retained:
+                self.assertEqual(report["pathVerdict"], "accept")
 
     def test_reused_permissions_are_formula_requirements(self):
         producer = self.schemas["origins.new"]

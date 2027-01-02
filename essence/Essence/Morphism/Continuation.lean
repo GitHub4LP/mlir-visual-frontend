@@ -435,6 +435,22 @@ theorem splitCFG_checks (kind : r.kind = .ssaCFG) (many : r.blocks.length > 1)
   simp only [checksHold, mem, none, List.not_mem_nil, and_false, exists_false, or_false,
     List.forall_mem_map, same]
 
+theorem splitCFG_arguments (ok : splitCFG br tag (remapRegionHygienic m (tag ++ "_body") r)
+    results = .ok out) :
+    out.continuationArgs =
+      r.continuationArgs.map (mapHygienicVal m (tag ++ "_body")) ++ results := by
+  have args (a : IRRegion) : a.continuationArgs = (ports a.blocks).tail.flatMap Prod.snd := by
+    simp [IRRegion.continuationArgs, ports, ← List.map_tail, List.flatMap_map]
+  cases h : r.blocks with
+  | nil => simp [splitCFG, renamedBlocks, h] at ok
+  | cons x xs =>
+    let f := renamedBlock m (tag ++ "_body")
+    have has : (remapRegionHygienic m (tag ++ "_body") r).blocks = f x :: xs.map f := by
+      rw [renamedBlocks, h]; rfl
+    rw [args, (shape has ok).2.2.1]
+    simp [IRRegion.continuationArgs, ports, h, f, renamedBlock, List.flatMap_map,
+      List.map_flatMap, Function.comp_def]
+
 /-- Keep the continuation types independent of the source result bindings.
     In reverse, the representative exit recovers those bindings. -/
 theorem splitCFG_types (kind : d.body.kind = .ssaCFG) (many : d.body.blocks.length > 1)
@@ -442,6 +458,7 @@ theorem splitCFG_types (kind : d.body.kind = .ssaCFG) (many : d.body.blocks.leng
     (ok : splitCFG br tag (remapRegionHygienic m (tag ++ "_body") d.body) (nodeAllResults n) = .ok out)
     (vals : ∀ v, ρ.tVal (valTVar (mapHygienicVal m (tag ++ "_body") v)) = η.tVal (valTVar v)) :
     satCore ρ out.forwardingFormula.core ↔ satCore η d.body.forwardingFormula.core ∧
+      Transferable ((nodeAllResults n).map (ρ.tVal ∘ valTVar)) ∧
       ∀ row ∈ d.body.returnRows, row.map (η.tVal ∘ valTVar) = (nodeAllResults n).map (ρ.tVal ∘ valTVar) := by
   let f := mapHygienicVal m (tag ++ "_body")
   obtain ⟨sizes, eq⟩ := splitCFG_connections .equality kind many entry ok
@@ -454,19 +471,32 @@ theorem splitCFG_types (kind : d.body.kind = .ssaCFG) (many : d.body.blocks.leng
     have len : (nodeAllResults n).length = (row.map f).length := by rw [List.length_map, sizes _ h]
     simpa only [len, true_and, List.map_map, Function.comp_def, vals, f] using
       forwardingEq_iff ρ (nodeAllResults n) (row.map f)
-  simp only [IRRegion.forwardingFormula, satCore, List.forall_mem_map]
-  constructor
-  · intro h
-    refine ⟨fun e he => (original e).mp (h _ ((eq _).mpr (.inl (List.mem_map.mpr ⟨e, he, rfl⟩)))), ?_⟩
-    intro row hr
-    apply (exits row hr).mp
-    rw [satCore, List.forall_mem_map]
-    exact fun e he => h e ((eq _).mpr (.inr ⟨row, hr, he⟩))
-  · rintro ⟨old, ret⟩ e he
-    rcases (eq e).mp he with prev | ⟨row, hr, edge⟩
-    · obtain ⟨u, hu, rfl⟩ := List.mem_map.mp prev
-      exact (original u).mpr (old _ hu)
-    · exact (exits row hr).mpr (ret row hr) _ (List.mem_map.mpr ⟨_, edge, rfl⟩)
+  have equations :
+      satCore ρ ((successorEdges out .equality).map forwardingEq) ↔
+        satCore η ((successorEdges d.body .equality).map forwardingEq) ∧
+        ∀ row ∈ d.body.returnRows, row.map (η.tVal ∘ valTVar) = (nodeAllResults n).map (ρ.tVal ∘ valTVar) := by
+    simp only [satCore, List.forall_mem_map]
+    constructor
+    · intro h
+      refine ⟨fun e he => (original e).mp (h _ ((eq _).mpr (.inl (List.mem_map.mpr ⟨e, he, rfl⟩)))), ?_⟩
+      intro row hr
+      apply (exits row hr).mp
+      rw [satCore, List.forall_mem_map]
+      exact fun e he => h e ((eq _).mpr (.inr ⟨row, hr, he⟩))
+    · rintro ⟨old, ret⟩ e he
+      rcases (eq e).mp he with prev | ⟨row, hr, edge⟩
+      · obtain ⟨u, hu, rfl⟩ := List.mem_map.mp prev
+        exact (original u).mpr (old _ hu)
+      · exact (exits row hr).mpr (ret row hr) _ (List.mem_map.mpr ⟨_, edge, rfl⟩)
+  have transport : (out.continuationArgs.map (ρ.tVal ∘ valTVar)) =
+      d.body.continuationArgs.map (η.tVal ∘ valTVar) ++ (nodeAllResults n).map (ρ.tVal ∘ valTVar) := by
+    simp only [splitCFG_arguments ok, List.map_append, List.map_map, Function.comp_def, vals]
+  have append (xs ys) : Transferable (xs ++ ys) ↔ Transferable xs ∧ Transferable ys := by
+    simp only [Transferable, List.forall_mem_append]
+  simp only [IRRegion.forwardingFormula, satCore_append, permitsTransfer_iff, equations, transport, append]
+  grind
+
+#print axioms splitCFG_arguments
 
 /-- At a bound call, the forwarding core of the physical splice is
     equivalent to the definition's CFG and return equations together.
@@ -477,6 +507,7 @@ theorem splitCFG_forwarding (kind : d.body.kind = .ssaCFG) (many : d.body.blocks
     (bound : n.BoundTo d ρ η)
     (vals : ∀ v, ρ.tVal (valTVar (mapHygienicVal m (tag ++ "_body") v)) = η.tVal (valTVar v)) :
     satCore ρ out.forwardingFormula.core ↔ satCore η d.body.forwardingFormula.core ∧
+      Transferable ((d.boundary.results.flatMap Prod.snd).map (η.tVal ∘ valTVar)) ∧
       satCore η (returnBindings (d.boundary.results.flatMap Prod.snd) d.body.returnRows) := by
   have types : (nodeAllResults n).map (ρ.tVal ∘ valTVar) =
       (d.boundary.results.flatMap Prod.snd).map (η.tVal ∘ valTVar) := by

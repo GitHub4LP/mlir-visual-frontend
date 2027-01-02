@@ -103,7 +103,8 @@ private theorem frame_eq (c : RegionContext) {xs ys : List IRNode} (s : List Str
     apply IRNode.bindingFormula_regions
     simp only [List.map_append, List.map_cons, flow]
     simp only [List.map_append, List.map_cons, rows]
-  simp only [frame, own, c.block.bindings_eq h, IRRegion.forwardingFormula, successorEdges, c.block.forwarding_eq xs ys edges]
+  simp only [frame, own, c.block.bindings_eq h, IRRegion.forwardingFormula, successorEdges,
+    c.block.forwarding_eq xs ys edges, c.block.continuation_eq xs ys]
 
 private theorem split_formula (c : RegionContext) (s : List String) (ns : List IRNode) (o : ExtOracle) (ρ : Env) :
     let whole := nodesFormula [c.plug ns] s

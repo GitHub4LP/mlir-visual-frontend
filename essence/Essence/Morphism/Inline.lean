@@ -38,6 +38,7 @@ theorem sequence_preserves {args ns out} (ok : sequence args ns = .ok out)
 
 private structure Trace where
   types : Types
+  deferred : List IRNode := []
   redirects : SSAMap := []
   properties : PropertyLinks := []
   steps : Nat := 0
@@ -124,7 +125,15 @@ private def splice (branch : Option OpSchema) (base : String) (dest : RegionKind
   let pins := inputs.filterMap fun (v, w) => (s.types.lookup w).map (v, ·)
   let instanceDef := { d with boundary := b.pinInputs pins }
   if single then
-    let nodes ← liftM (trim instanceDef entry.nodes)
+    let nodes ← liftM (cut instanceDef entry.nodes fun t =>
+      if b.properties.any (fun p => p.2.any (·.1 == t.id)) then
+        .error (.unknown, "an exposed property belongs to a removed exit")
+      else .ok ())
+    if let some t := entry.nodes.getLast? then
+      if t.schema.mechanisms.placement.returnLike then
+        if let .error _ := localExit instanceDef entry.nodes t then
+          let pending := remapNodesHygienic bindings pfx [t]
+          modify fun trace => { trace with deferred := pending ++ trace.deferred }
     let nodes ← if d.body.kind == .graphRegion && dest == .ssaCFG then
         liftM (sequence b.entryValues nodes)
       else pure nodes
@@ -209,6 +218,7 @@ private def propose (host : CompositeDef) (defs : Registry) (branch : Option OpS
   let (body, s) ← (expandRegion step host.body).run {
     types := live, properties := host.boundary.properties, verdict := wf.verdict }
   let out := redirectResults { host with body, boundary.properties := s.properties } s.redirects
+  dischargeIn out (substValsNodes s.redirects s.deferred)
   let pins := s.types.map fun (v, t) => (redirected s.redirects v, t)
   return (out, { s with types := pins })
 

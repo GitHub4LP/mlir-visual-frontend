@@ -27,6 +27,10 @@ private theorem scalar_iff (p : GroupRelation) (vs : List VarId) (ρ : Env) :
   rfl
 
 private def expose (tuples : List (VarId × List VarId)) : Constraint → List Constraint
+  | .rangeSat r (.rangeOf p) =>
+    match tuples.lookup r with
+    | some vs => vs.map (fun v => .termSat v p)
+    | none => [.rangeSat r (.rangeOf p)]
   | .relate p xs =>
     match (xs.mapM (names tuples)).bind (Rows.make p.columns) with
     | some rs => rs.map (scalar p)
@@ -35,17 +39,32 @@ private def expose (tuples : List (VarId × List VarId)) : Constraint → List C
 
 private theorem expose_iff {ρ : Env} {facts : List Constraint} (h : satCore ρ facts)
     (c : Constraint) : satCore ρ (expose (rangeTuples facts) c) ↔ satConstraint ρ c := by
-  cases c <;> try simp only [expose, satCore, List.mem_singleton, forall_eq]
-  rename_i p xs
-  cases eq : rows? facts p xs with
-  | none => unfold rows? at eq; simp [eq]
-  | some rs =>
-    rw [rows_iff h eq]
-    simp only [rows?] at eq
-    simp [eq, scalar_iff]
+  cases c
+  case relate p xs =>
+    simp only [expose, satCore]
+    cases eq : rows? facts p xs with
+    | none => unfold rows? at eq; simp [eq]
+    | some rs =>
+      rw [rows_iff h eq]
+      simp only [rows?] at eq
+      simp [eq, scalar_iff]
+  case rangeSat r p =>
+    cases p
+    case rangeOf domain =>
+      cases eq : (rangeTuples facts).lookup r with
+      | none => simp [expose, eq, satCore]
+      | some vs =>
+        have mem : (r,vs) ∈ rangeTuples facts := by
+          obtain ⟨_,_,known,_⟩ := List.lookup_eq_some_iff.mp eq
+          simp [known]
+        simp only [expose, eq, satCore, List.forall_mem_map, satConstraint, satRangeC, rangeTuples_sound h mem]
+        clear mem eq
+        induction vs <;> simp_all [satTermCListOf]
+    all_goals simp [expose, satCore]
+  all_goals simp [expose, satCore]
 
 def exposeRows (cs : List Constraint) : List Constraint :=
-  if cs.any (fun c => match c with | .relate .. => true | _ => false) then
+  if cs.any (fun c => match c with | .relate .. | .rangeSat _ (.rangeOf _) => true | _ => false) then
     cs.flatMap (expose (rangeTuples (cs.filter binding)))
   else cs
 

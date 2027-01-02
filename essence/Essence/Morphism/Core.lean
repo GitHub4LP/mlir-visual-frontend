@@ -1619,6 +1619,10 @@ def frame (ctx : BlockContext) (ns : List IRNode) : Formula :=
   let c := ctx.plug ns
   ((blocksFormula (ctx.plug []).body.blocks).append c.body.forwardingFormula).append c.bindingFormula
 
+theorem continuation_eq (ctx : BlockContext) (xs ys : List IRNode) :
+    (ctx.plug xs).body.continuationArgs = (ctx.plug ys).body.continuationArgs := by
+  cases h : ctx.preBlocks <;> simp [IRRegion.continuationArgs, plug, h]
+
 theorem frame_eq (ctx : BlockContext) (xs ys : List IRNode)
     (edges : (ctx.focus xs).forwarded = (ctx.focus ys).forwarded)
     (rows : (ctx.plug xs).body.returnRows = (ctx.plug ys).body.returnRows)
@@ -1628,7 +1632,7 @@ theorem frame_eq (ctx : BlockContext) (xs ys : List IRNode)
     ctx.frame xs = ctx.frame ys := by
   have bound (ns) : (ctx.plug ns).boundary = ctx.host.boundary := rfl
   simp only [frame, IRRegion.forwardingFormula, successorEdges, ctx.forwarding_eq xs ys edges,
-    CompositeDef.bindingFormula, bound, rows, defs, links]
+    ctx.continuation_eq xs ys, CompositeDef.bindingFormula, bound, rows, defs, links]
 
 theorem blocks_append (xs ys : List IRBlock) (scope : List String) :
     blocksFormula (xs ++ ys) scope = (blocksFormula xs scope).append (blocksFormula ys scope) := by

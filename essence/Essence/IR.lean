@@ -1025,8 +1025,29 @@ theorem SuccessorFlow.checks_map (s : SuccessorFlow) (args : List ValueId) (f g 
   cases h : s.mode <;> simp [checks, h, map, SuccessorArgs.map, SuccessorCheck.map,
     ← List.map_drop, List.zip_map, Function.comp_def]
 
+/-- Only an entry argument can designate the enclosing operation as its
+    producer. This constraint includes unreachable blocks and produced prefixes. -/
+def IRRegion.continuationArgs (r : IRRegion) := r.blocks.tail.flatMap IRBlock.args
+
+def forwardableType := ValueAccess.structural.excluded
+
+theorem forwardable_iff (ρ : Env) (t : Term) :
+    satTermC ρ t forwardableType ↔ t.outside [ValueAccess.structural.head] := by
+  simp [forwardableType, ValueAccess.excluded, TermConstraint.outside, satTermC, TermTest.eval]
+
+def permitsTransfer (v : ValueId) := Constraint.termSat (valTVar v) forwardableType
+
+def Transferable (ts : List Term) := ∀ t ∈ ts, t.outside [ValueAccess.structural.head]
+
+theorem permitsTransfer_iff (ρ : Env) (xs : List ValueId) :
+    satCore ρ (xs.map permitsTransfer) ↔ Transferable (xs.map (ρ.tVal ∘ valTVar)) := by
+  simp [satCore, permitsTransfer, satConstraint, forwardable_iff, Transferable]
+
 def IRRegion.forwardingFormula (r : IRRegion) : Formula :=
-  ⟨(successorEdges r .equality).map forwardingEq, (successorFacts r SuccessorFlow.checks).map SuccessorCheck.pred⟩
+  ⟨(successorEdges r .equality).map forwardingEq ++ r.continuationArgs.map permitsTransfer,
+    (successorFacts r SuccessorFlow.checks).map SuccessorCheck.pred⟩
+
+#print axioms permitsTransfer_iff
 
 mutual
 /-- Flatten an entire nested IRRegion into its exact inlined `Formula`. -/

@@ -230,8 +230,10 @@ class TestBoundary(unittest.TestCase):
         def checked(v):
             return dict(core=[], opaques=[dict(id="verify", termDeps=[v])])
 
-        def expand(producer, check):
+        def expand(producer, check, *, ordinary=False):
             op = dict(declaration("producer"), formula=producer)
+            if ordinary:
+                op["valueAccess"] = [dict(head=["builtin", "token"], produces=False, consumes=False)]
             end = dict(id="exit", schema=dict(transfer("ret"), formula=check), operandVals=[["%y"]])
             body = cfg("wrap", [node("n", op, "%x", "%y"), end], ["%x"], ["%y"])
             call = node("call", self.derive(body)["schema"], "%a", "%b")
@@ -242,11 +244,15 @@ class TestBoundary(unittest.TestCase):
         self.assertEqual(lost["pathVerdict"], "reject")
         self.assertNotIn("host", lost)
         # The verifier ID alone cannot equate checks on different SSA values.
-        same = expand(checked("o"), checked("i"))
+        # A matching verifier does not imply that the result can be forwarded.
+        missing = expand(checked("o"), checked("i"))
+        self.assertEqual(missing["pathVerdict"], "unknown")
+        self.assertNotIn("host", missing)
+        same = expand(checked("o"), checked("i"), ordinary=True)
         self.assertEqual(same["pathVerdict"], "unknown")
         hooks = self.derive(same["host"])["schema"]["formula"]["opaques"]
         self.assertEqual([h["id"] for h in hooks], ["verify"])
-        different = expand(checked("i"), checked("i"))
+        different = expand(checked("i"), checked("i"), ordinary=True)
         self.assertEqual(different["pathVerdict"], "unknown")
         self.assertIn("verify", different["error"])
         self.assertNotIn("host", different)

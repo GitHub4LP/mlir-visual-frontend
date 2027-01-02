@@ -30,7 +30,7 @@ private theorem FlatBlock.bindings (h : FlatBlock d ns keptNodes) (ok : trim d n
     obtain ⟨b, hb, ret⟩ := List.mem_filterMap.mp hr
     rw [block, List.mem_singleton] at hb
     subst b
-    unfold trim at ok
+    unfold trim Inline.cut at ok
     split at ok
     · rename_i last; simp [IRBlock.returned?, blockTerminator?, last] at ret
     rename_i t last
@@ -58,7 +58,7 @@ private theorem FlatBlock.body (h : FlatBlock d ns keptNodes) :
     | none => rfl
     | some t => simp [(h.flat t (List.mem_of_getLast? last)).successors]
   simp [compositeInlinedFormula, regionFormula, IRRegion.forwardingFormula,
-    successorEdges, successorFacts, block, edges, blocksFormula, Formula.append, Formula.empty]
+    IRRegion.continuationArgs, successorEdges, successorFacts, block, edges, blocksFormula, Formula.append, Formula.empty]
 
 /-- Successful input and output binding with the group lengths checked by the
     inliner. The first splice has no prior redirects. -/
