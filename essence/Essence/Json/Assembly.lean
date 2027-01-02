@@ -14,7 +14,7 @@ instance : FromJson Wiring.Request where
   fromJson? j := do
     return { node := ← j.getObjValAs? IRNode "node", sizes := ← j.getObjValAs? (Option Wiring.Shape) "sizes"
              callee := ← j.getObjValAs? (Option Wiring.Reference) "callee" }
-deriving instance FromJson for Wiring.Body, Wiring.TransferSpec, Wiring.Owner
+deriving instance FromJson for Wiring.Jump, Wiring.Body, Wiring.TransferSpec, Wiring.Owner
 deriving instance ToJson for Wiring.Endpoint
 deriving instance FromJson for Enclose.Convention, Enclose.Destination
 
@@ -45,12 +45,13 @@ def assembleJson (j : Json) : Except String Json := do
   let dialect ← j.getObjValAs? String "dialect"
   let requests ← j.getObjValAs? (List Wiring.Request) "parts"
   let owners ← j.getObjValAs? (List Wiring.Owner) "owners"
+  let blocks ← j.getObjValAs? (List Wiring.Body) "blocks"
   let links ← j.getObjValAs? (List Wiring.Link) "links"
   let inputs ← j.getObjValAs? (Option (List (List Wiring.Endpoint))) "inputs"
   let outputs ← j.getObjValAs? (List Wiring.Endpoint) "outputs"
   let env ← j.getObjValAs? UseEnvironment "environment"
   match (requests.mapM Wiring.Request.prepare).bind
-      (fun parts => Wiring.assembleNested dialect name parts links inputs outputs env owners) with
+      (fun parts => Wiring.assembleNested dialect name parts links inputs outputs env owners blocks) with
   | .error (v, msg) => return Json.mkObj [("graph", .null), ("verdict", toJson v), ("issue", toJson msg)]
   | .ok a =>
     let report ← Observation.Query.deriveGraph 8 a.graph (j.getObjVal? "observations").toOption

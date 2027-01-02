@@ -17,8 +17,10 @@ def Owner.entryFacts (o : Owner) (s : OpSchema) : BuildResult (List Constraint) 
   let slots := s.regions
   unless slots.length == o.bodies.length && slots.all (·.variadicity == .single) do
     throw (.unknown, s!"expected one body per fixed region on {o.node}")
-  let rows ← (slots.zip o.bodies).mapM fun (slot, body) => do
-    let some b := body | return []
+  let rows ← (slots.zip o.bodies).mapM fun (slot, blocks) => do
+    if blocks.tail.any (!·.argumentTypes.isEmpty) then
+      throw (.unknown, "literal block types require an entry slot")
+    let some b := blocks.head? | return []
     unless b.argumentTypes.all (fun (i, _) => i < b.arguments.length) do
       throw (.reject, s!"missing argument in {o.node}.{slot.name}")
     return b.argumentTypes.map (slot.entryArgRange, ·)

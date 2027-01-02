@@ -23,18 +23,19 @@ def checkFields (n : IRNode) : Build Unit := do
   if let some p := missing n then
     throw (.unknown, s!"unbound property {n.id}.{p.name}")
 
-def Convention.transfer (p : Convention) (id : NodeId) (vs : List ValueId) : Build IRNode := do
-  let s := p.exit
+def transfer (s : OpSchema) (sizes : Option (List Nat)) (id : NodeId) (vs : List ValueId) : Build IRNode := do
   unless s.mechanisms.placement.returnLike && s.results.isEmpty &&
       s.successors.isEmpty && s.regions.isEmpty do
     throw (.reject, s!"{s.fullName} is not a value-only return")
-  let some groups := s.inputLayout.split? vs p.sizes
-    | throw (if s.inputLayout.sufficient p.sizes then .reject else .unknown,
+  let some groups := s.inputLayout.split? vs sizes
+    | throw (if s.inputLayout.sufficient sizes then .reject else .unknown,
         s!"cannot bind the result tuple to {s.fullName}")
   let n : IRNode := { id, schema := s, operandVals := groups }
   checkFields n
   Inline.checkTransfer n
   return n
+
+def Convention.transfer (p : Convention) := Enclose.transfer p.exit p.sizes
 
 theorem Convention.transfer_sound {p : Convention} {id vs t}
     (ok : p.transfer id vs = .ok t) :
@@ -42,7 +43,7 @@ theorem Convention.transfer_sound {p : Convention} {id vs t}
     (t.schema.inputLayout.accepts (t.operandVals.map List.length)) ∧
     (IRBlock.mk "exit" [] [t]).returned? = some vs ∧
     effectiveEffectsNode t = .known [] ∧ effectiveSpecNode t = .always := by
-  unfold transfer at ok
+  unfold Convention.transfer Enclose.transfer at ok
   simp only [bind, pure, Except.bind] at ok
   split at ok <;> try contradiction
   rename_i eligible

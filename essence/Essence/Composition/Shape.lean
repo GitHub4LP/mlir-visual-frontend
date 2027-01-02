@@ -13,6 +13,7 @@ structure Part where
   node : IRNode
   sizes : Option Shape := none
   outputSizes : Option (List Nat) := none
+  groupWidths : List (Nat × Nat) := []
   minimum : Nat × Nat := (0, 0)
 
 def Part.occurrence (p : Part) : Occurrence :=
@@ -32,7 +33,10 @@ def Part.sizeFacts (p : Part) : List Constraint :=
   let lower := if p.minimum == (0, 0) then [] else
     let s := p.node.schema.withPortLaws.withWidths
     PortLayout.requireExtent s s.operands p.minimum.1 ++ PortLayout.requireExtent s s.results p.minimum.2
-  facts (p.ranges OpSchema.operands) ((p.fixed.map Prod.fst).getD []) ++
+  let ins := p.ranges OpSchema.operands
+  let routed := p.groupWidths.filterMap fun (i, width) =>
+    ins[i]?.map fun r => Constraint.rangeLenEq r (.const width)
+  routed ++ facts ins ((p.fixed.map Prod.fst).getD []) ++
     facts (p.ranges OpSchema.results) ((p.fixed.map Prod.snd).getD (p.outputSizes.getD [])) ++
     lower.map (Constraint.mapVars (nsVar p.node.id ∘ Assignment.original))
 
@@ -40,7 +44,8 @@ def Part.valid (p : Part) (ns : Shape) : Bool :=
   let s := p.node.schema
   s.inputLayout.accepts ns.1 && s.outputLayout.accepts ns.2 &&
     s.mechanisms.segment.observed?.all (· == ns) && p.outputSizes.all (· == ns.2) &&
-    p.minimum.1 ≤ ns.1.sum && p.minimum.2 ≤ ns.2.sum
+    p.minimum.1 ≤ ns.1.sum && p.minimum.2 ≤ ns.2.sum &&
+    p.groupWidths.all fun (i, width) => ns.1[i]? == some width
 
 structure Sized where
   node : IRNode

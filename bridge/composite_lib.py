@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 from mlir_ir_bridge import composite_to_mlir_generic, parse_mlir_func
-from ods_to_essence import EssenceKernel
+from essence_kernel import EssenceKernel
 from verification import verify_mlir_cpp
 
 
@@ -183,6 +183,19 @@ class CompositeLibrary:
         comp["dialect"] = dialect
         return self.define_composite(comp, value_types=types, claimed_schema=claimed_schema, rounds=rounds)
 
+    def _blocks(self, blocks, implicit):
+        items = [("entry", blocks)] if isinstance(blocks.get("nodes"), (list, tuple)) else blocks.items()
+        for label, body in items:
+            if body.keys() - {"nodes", "arguments", "argument_types", "outputs", "exit", "sizes", "successors"}:
+                raise CompositeError(f"Unknown field in block {label}")
+            row = dict(body, label=label)
+            if "outputs" in row:
+                exit_op = row.get("exit") or implicit
+                row["exit"] = self.get(exit_op).schema if exit_op else None
+            elif "exit" in row or "sizes" in row:
+                raise CompositeError("An inserted exit needs an explicit output tuple")
+            yield row
+
     def _regions(self, schemas, regions, transfers):
         if transfers.keys() - regions.keys() or regions.keys() - schemas.keys():
             raise CompositeError("Region bindings need an existing owner")
@@ -190,22 +203,12 @@ class CompositeLibrary:
             slots = schemas[key].get("regions", [])
             rows = []
             for i, body in enumerate(bodies):
-                if body is None:
-                    rows.append(None)
-                    continue
-                if body.keys() - {"nodes", "arguments", "argument_types", "outputs", "exit", "sizes"}:
-                    raise CompositeError(f"Unknown region field on {key}[{i}]")
-                row = dict(body)
-                if "outputs" in row:
-                    exit_op = row.get("exit") or (slots[i].get("implicitTerminator") if i < len(slots) else None)
-                    row["exit"] = self.get(exit_op).schema if exit_op else None
-                elif "exit" in row or "sizes" in row:
-                    raise CompositeError("An inserted exit needs an explicit output tuple")
-                rows.append(row)
+                implicit = slots[i].get("implicitTerminator") if i < len(slots) else None
+                rows.append(list(self._blocks(body, implicit)) if body is not None else [])
             yield key, rows, transfers.get(key)
 
-    def compose(self, name: str, instances: Dict[str, str], links, outputs, *, calls=None,
-                regions=None, transfers=None, **options) -> OpDef:
+    def compose(self, name: str, instances: Dict[str, str], links, outputs=(), *, calls=None,
+                blocks=None, regions=None, transfers=None, **options) -> OpDef:
         """Assemble a graph. Explicit calls forward the full tuple with exact type agreement."""
         schemas = {key: self.get(op).schema for key, op in instances.items()}
         references = {}
@@ -215,7 +218,8 @@ class CompositeLibrary:
                 raise CompositeError("A retained call needs a definition boundary")
             references[key] = dict(name=callee.impl["name"], boundary=callee.impl["boundary"])
         owners = self._regions(schemas, regions or {}, transfers or {})
-        assembly = self.kernel.assemble(name, schemas, links, outputs, owners=owners,
+        root = self._blocks(blocks or {}, "func.return")
+        assembly = self.kernel.assemble(name, schemas, links, outputs, owners=owners, blocks=root,
                                         calls=references, observations=self._bindings(instances.values()), **options)
         if assembly["graph"] is None:
             raise CompositeError(assembly["issue"], details=assembly)

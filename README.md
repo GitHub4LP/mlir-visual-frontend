@@ -13,7 +13,7 @@ Start with the [requirements](spec/REQUIREMENTS.md) and [modeling foundations](s
 | Derive a schema | [Canonicalization](essence/Essence/Unify/Canonical.lean), [derivation laws](essence/Essence/MetaTheory.lean) |
 | Reason about composition | [Shared bindings and choice](essence/Essence/Composition/), [boundary contracts](essence/Essence/Contract.lean), [queries](essence/Essence/Query.lean) |
 | Transform graphs | [Composite library](bridge/composite_lib.py), [boundary maps](essence/Essence/Tau.lean), [graph transformations](essence/Essence/Morphism/) |
-| Run the kernel | [CLI](essence/Essence/Main.lean), [examples](essence/Essence/Examples.lean), [verification](scripts/check_all.sh) |
+| Run the kernel | [CLI](essence/Essence/Main.lean), [Python client](bridge/essence_kernel.py), [examples](essence/Essence/Examples.lean), [verification](scripts/check_all.sh) |
 
 Lean proofs are relative to the supplied declarations and assumptions. `ImportStatus` records translation limits. Reconciliation covers the supplied inventory. A driver's verdict covers the obligations it checks. Runtime equivalence is outside scope.
 
@@ -96,6 +96,8 @@ Free operand positions become inputs in declaration order. Pass `inputs` as a pa
 Use [`calls`](bridge/test_link.py) for a retained symbol reference. This selects a direct call forwarding all positions with exact type agreement. `module_report` solves the definitions together under one environment. Pass `[]` to leave a member's types open. Use `name=` for a named table. Pass its `host` as a member to nest it or to `emit_native_mlir` to emit it directly.
 
 [`regions`](bridge/test_region_assembly.py) maps an owner ID to its ordered bodies. List child IDs in `nodes`, partition uses of block arguments in `arguments`, and select `outputs` for the declared exit. Other inputs remain captures. Supply `transfers` separately. The `"returns"` convention forwards each exit tuple to the parent results. Emission compares selected call and region positions against the native instance. Use `verify_cpp=True` for full native verification or `False` to inspect a candidate without it.
+
+For [multiple blocks](bridge/test_block_assembly.py), give `blocks` or a region body an ordered map from label to block. The first block is the entry. Each `successors` pair selects a target label and a forwarding operand group on the terminator. Put outputs on each return. [Readback](bridge/verification.py) checks target and operand positions even when types coincide.
 
 `EssenceSession.define_op` registers a polymorphic schema and its graph. Lean binds every return by position, unions possible aliases and requires a common source for exact forwarding. Inlining joins CFG exits through a continuation. The [multi-block proof](spec/MODEL_AUDIT.md) separates the inserted branches’ constraints from the retained graph. It checks the actual host in both directions before returning it.
 

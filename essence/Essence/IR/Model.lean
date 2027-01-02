@@ -481,7 +481,7 @@ structure SuccessorArgs where
   mode : SuccessorMode := .exact
   /-- Start in the flattened operand list, when supplied by the interface. -/
   operandStart? : Option Nat := none
-  deriving Repr
+  deriving DecidableEq, Repr
 
 def SuccessorArgs.map (s : SuccessorArgs) (f : ValueId → ValueId) : SuccessorArgs :=
   { s with values := s.values.map f }

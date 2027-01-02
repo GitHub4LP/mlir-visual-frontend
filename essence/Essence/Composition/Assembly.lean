@@ -10,7 +10,7 @@ private def resultName (results : List Endpoint) (e : Endpoint) :=
 
 private def inputName (i : Nat) := "%arg" ++ Nat.repr i
 
-private def expose (stem : String) (vs : List ValueId) : List (PortSlot × List ValueId) :=
+def expose (stem : String) (vs : List ValueId) : List (PortSlot × List ValueId) :=
   vs.zipIdx.map fun (v, i) =>
     let name := stem ++ Nat.repr i
     ({ name, rangeVar := "r" ++ name, elemVar? := some name }, [v])
