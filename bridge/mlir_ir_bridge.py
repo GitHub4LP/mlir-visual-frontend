@@ -253,6 +253,8 @@ def mlir_type_to_term(ty: ir.Type) -> Dict[str, Any]:
         )
     # Open dialect type fallback: `!dialect.name<...>` (allowing dotted mnemonics like `!async.coro.handle`)
     raw = str(ty)
+    if raw == "token":
+        return term_ctor("builtin", "token", [])
     m = re.match(r"^!([A-Za-z0-9_]+)\.([A-Za-z0-9_.]+)", raw)
     if m:
         return term_ctor(m.group(1), m.group(2), [term_atom("str", value=raw)])

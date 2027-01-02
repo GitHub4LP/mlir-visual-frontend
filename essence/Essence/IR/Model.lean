@@ -443,6 +443,14 @@ def Mechanisms.isPure (m : Mechanisms) : Bool := m.effect.isPure
 -- 3. Unified OpSchema & Nested IR (`Op = ⟨Schema, Impl?⟩`)
 -- ============================================================================
 
+/-- A class of values whose identity comes from its defining occurrence.
+    A declaration grants permissions. It never registers a native trait. -/
+structure ValueAccess where
+  head : DialectName × CtorName
+  produces : Bool
+  consumes : Bool
+  deriving DecidableEq, Repr
+
 structure OpSchema where
   dialect    : DialectName
   name       : OpName
@@ -454,7 +462,15 @@ structure OpSchema where
   formula    : Formula            := Formula.empty
   mechanisms : Mechanisms         := {}
   dependencies : List EnvironmentUse := []
+  valueAccess : List ValueAccess := []
+  /-- Identity obligations inherited through a transparent definition.
+      These do not grant production or consumption permission. -/
+  protectedTypes : List (DialectName × CtorName) := []
   deriving DecidableEq, Repr
+
+def OpSchema.originTypes (s : OpSchema) :=
+  s.protectedTypes ++ s.valueAccess.filterMap fun a =>
+    if a.produces || a.consumes then some a.head else none
 
 def OpSchema.fullName (s : OpSchema) : String :=
   if s.dialect.isEmpty then s.name else s.dialect ++ "." ++ s.name

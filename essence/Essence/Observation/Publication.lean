@@ -107,7 +107,7 @@ theorem publish_sound {p : Publication} {j : Json} (ok : p.publish = .ok j) :
   split at ok
   · cases ok
     assumption
-  · contradiction
+  · cases ok
 
 /-- Require the same primitive schemas. Laws are supplied by this caller. -/
 def load (j : Json) (primitives lib : Library signature) : Except String (Library signature) :=

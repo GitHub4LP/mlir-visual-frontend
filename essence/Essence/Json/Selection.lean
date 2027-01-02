@@ -1,4 +1,5 @@
 import Essence.Constraints.Subdivision
+import Essence.Constraints.Access
 import Lean.Data.Json
 import Essence.Term.Partition
 import Essence.Constraints.Fields
@@ -132,7 +133,7 @@ def readSchemaCore (decode : Json → Except String TermConstraint)
   let f := counts.foldl (fun (f : Formula) (n, xs) =>
     let core := Selection.atLeast (sigVars ++ f.support.iVars) n xs
     f.append ⟨core, []⟩) schema.formula
-  ({ schema with formula := f } : OpSchema).withPortLaws.withWidths.withSubdivisions
+  ({ schema with formula := f } : OpSchema).withPortLaws.withWidths.withAccess.withSubdivisions
 
 /-- An instance supplies the grouping in which its methods returned positions.
     The exported wire format uses ordinary formula and segment fields. -/

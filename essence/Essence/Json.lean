@@ -934,6 +934,8 @@ instance : FromJson Mechanisms where
 -- 4. OpSchema, Nested IR, CompositeDef, DerivedComposite
 -- ============================================================================
 
+deriving instance ToJson, FromJson for ValueAccess
+
 instance : ToJson OpSchema where
   toJson s := mkObj
     [ ("dialect", toJson s.dialect)
@@ -945,6 +947,8 @@ instance : ToJson OpSchema where
     , ("successors", toJson s.successors)
     , ("formula", toJson s.formula)
     , ("mechanisms", toJson s.mechanisms)
+    , ("valueAccess", toJson s.valueAccess)
+    , ("protectedTypes", toJson s.protectedTypes)
     , ("dependencies", toJson s.dependencies) ]
 
 instance : FromJson OpSchema where
@@ -960,6 +964,8 @@ instance : FromJson OpSchema where
         successors := ← getOpt j "successors" []
         formula    := ⟨[], ← getOpt f "opaques" []⟩
         mechanisms := ← getOpt j "mechanisms" {}
+        valueAccess := ← getOpt j "valueAccess" []
+        protectedTypes := ← getOpt j "protectedTypes" []
         dependencies := ← getOpt j "dependencies" [] }
     let base ← readSchemaCore fromJson? fromJson? s (← getOpt f "core" [])
     let out ← readPositionBindings base j
@@ -1355,6 +1361,7 @@ instance : ToJson GraphRewriteReport where
     , ("lhsUnsat", toJson r.lhsUnsat)
     , ("rhsUnsat", toJson r.rhsUnsat)
     , ("refinement", toJson r.refinement)
+    , ("protectedTypes", toJson r.protectedTypes)
     , ("sitePremises", toJson r.sitePremises) ]
 
 def inlineJson (j : Json) : Except String Json := do
@@ -1403,9 +1410,12 @@ instance : ToJson GraphMorphismReport where
     , ("rhsUnsat", toJson r.rhsUnsat)
     , ("violations", toJson r.violations) ]
 
+deriving instance ToJson for Producer.Site, Producer.Origin, Producer.Change
+
 instance : ToJson ApplyRewriteReport where
   toJson r := mkObj
-    [ ("pathVerdict", toJson r.pathVerdict)
+    [ ("pendingOrigins", toJson r.pendingOrigins)
+    , ("pathVerdict", toJson r.pathVerdict)
     , ("applied", toJson r.applied)
     , ("rewrittenHost", optJson r.rewrittenHost)
     , ("rewriteReport", toJson r.rewriteReport)
@@ -1571,7 +1581,8 @@ instance : FromJson ConversionTargetSpec where
 
 instance : ToJson GreedyRewriteReport where
   toJson r := mkObj
-    [ ("pathVerdict", toJson r.pathVerdict)
+    [ ("pendingOrigins", toJson r.pendingOrigins)
+    , ("pathVerdict", toJson r.pathVerdict)
     , ("status", toJson r.status.toString)
     , ("converged", toJson r.converged)
     , ("stepsApplied", toJson r.stepsApplied)

@@ -223,7 +223,7 @@ private def pickFirstWFConvCandidate (cur : CompositeDef) :
   | (mname, newBody, newCv) :: rest =>
       let cand : CompositeDef := { cur with body := newBody }
       let candWF := diagnoseCompositeWF cand
-      if candWF.wellFormed && cand.passesConstraints mname.generatedTypes then
+      if candWF.wellFormed && Producer.admissible cur cand [] mname.generatedTypes then
         some (mname, cand, candWF, newCv)
       else
         pickFirstWFConvCandidate cur rest
@@ -271,7 +271,7 @@ private def pickFirstWFCastCandidate (cur : CompositeDef) (ctx : CastContext)
       let verdict := Verdict.and (ctx.check subst) (castRedirectVerdict core subst)
       let cand := { cur with boundary := substBoundaryResults subst cur.boundary, body := newBody }
       let candWF := diagnoseCompositeWF cand
-      if verdict != .reject && candWF.wellFormed && cand.passesConstraints ctx.types then
+      if verdict != .reject && candWF.wellFormed && Producer.admissible cur cand ctx.types ctx.types then
         some (cand, candWF, subst, verdict)
       else
         pickFirstWFCastCandidate cur ctx core rest
@@ -465,7 +465,7 @@ private def initConversionState (host : CompositeDef) (targetSpec : ConversionTa
     if sigRes.2.2.isEmpty then (host, initWF, { verdict := initWF.verdict }, [])
     else
       let sigWF := diagnoseCompositeWF sigRes.1
-      if sigWF.wellFormed && sigRes.1.passesConstraints [] then
+      if sigWF.wellFormed && Producer.admissible host sigRes.1 [] [] then
         (sigRes.1, sigWF, { names := [sigRes.2.2], verdict := Verdict.and initWF.verdict sigWF.verdict }, sigRes.2.1)
       else (host, initWF, { verdict := initWF.verdict }, [])
   else (host, initWF, { verdict := initWF.verdict }, [])

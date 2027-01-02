@@ -966,6 +966,7 @@ def deriveComposite (c : CompositeDef) (rounds : Nat := 8) : DerivedComposite :=
       successors := c.boundary.successors
       formula    := canon.formula
       dependencies := c.environmentUses
+      protectedTypes := c.originTypes
       mechanisms :=
         { placement  := { isolatedFromAbove := isIso, isTerminator := !c.boundary.successors.isEmpty }
           flow       := flowMech

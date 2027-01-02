@@ -340,11 +340,20 @@ structure GraphRewriteReport where
   rhsUnsat    : Bool
   refinement  : RefinementReport
   sitePremises : List EnvironmentUse := []
+  protectedTypes : List (DialectName × CtorName) := []
   deriving Repr
 
-/-- Reuse both complete WF reports. Definite failure overrides either unknown. -/
+def DerivedComposite.protectedResults (c : DerivedComposite) :=
+  c.schema.originTypes.filter fun head => c.schema.results.any fun s =>
+    match s.elemVar? with
+    | none => true
+    | some v => !termCSubsumes (lookupPortDomain c.schema.formula.core v) (.outside [head])
+
+/-- A template has no destination identities yet. A possible protected
+    export needs a producer check at the actual replacement site. -/
 private def graphPairVerdict (lhs rhs : DerivedComposite) : Verdict :=
-  Verdict.and (Verdict.and lhs.wfVerdict rhs.wfVerdict)
+  Verdict.and (Verdict.and (Verdict.and lhs.wfVerdict rhs.wfVerdict)
+    (if lhs.protectedResults.isEmpty then .accept else .unknown))
     (Verdict.ofBool (!lhs.unsat && !rhs.unsat))
 
 private theorem graphPairVerdict_reject_iff (lhs rhs : CompositeDef) (rounds : Nat) :
@@ -355,7 +364,7 @@ private theorem graphPairVerdict_reject_iff (lhs rhs : CompositeDef) (rounds : N
   have wf (c : CompositeDef) : (deriveComposite c rounds).wfVerdict = .reject ↔
       (deriveComposite c rounds).wellFormed = false := diagnoseCompositeWF_verdict_reject_iff c
   simp only [graphPairVerdict, Verdict.and_reject_iff, wf]
-  grind [Verdict.ofBool]
+  split <;> grind [Verdict.ofBool]
 
 /-- A concrete redirect may defer alias checking to the actual host. Other
     structural obligations are never discharged by type evidence. -/
@@ -373,7 +382,8 @@ def checkDerivedRewrite (dL dR : DerivedComposite) : GraphRewriteReport :=
     rhsWF      := dR.wellFormed
     lhsUnsat   := dL.unsat
     rhsUnsat   := dR.unsat
-    refinement := ref }
+    refinement := ref
+    protectedTypes := dL.protectedResults }
 
 /-- Certified checker for a `Graph₁ ⟹ Graph₂` rewrite rule:
     both sides must be deeply well-formed (L1/Placement/L3/L4/L5) without a detected contradiction,

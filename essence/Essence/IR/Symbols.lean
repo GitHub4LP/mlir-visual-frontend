@@ -417,4 +417,8 @@ decreasing_by
   have := List.sizeOf_lt_of_mem child.property
   grind [→ List.sizeOf_lt_of_mem]
 
+def CompositeDef.originTypes (c : CompositeDef) :=
+  (c.boundary.owner?.toList.flatMap (·.schema.originTypes) ++
+    (c.body.symbolSites c.boundary.isSymbolTable).flatMap (·.node.schema.originTypes)).eraseDups
+
 end Essence

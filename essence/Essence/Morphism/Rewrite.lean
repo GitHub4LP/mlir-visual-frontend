@@ -1,4 +1,5 @@
 import Essence.Morphism.Context
+import Essence.Morphism.Producer
 
 /-!
 # MLIR Essence — Pattern Matcher & Greedy Rewriter + DCE (`Morphism/Rewrite.lean`)
@@ -105,6 +106,7 @@ theorem ExecutionTrace.record_accept_iff (t : ExecutionTrace) (step : CheckedSte
   simp only [ExecutionTrace.record, Verdict.and_accept_iff]
 
 structure ApplyRewriteReport where
+  pendingOrigins : List Producer.Change := []
   pathVerdict   : Verdict := .reject
   applied       : Bool
   rewrittenHost : Option CompositeDef
@@ -794,43 +796,18 @@ def EngineStatus.toString : EngineStatus → String
   | .fuelExhausted   => "fuelExhausted"
   | .skipped         => "skipped"
 
-/-- Official MLIR Token discipline: token values carry synchronization identity as semantics,
-    so token-producing operations MUST NOT be constant-folded or eliminated by pure DCE. -/
-def isTokenTypeTerm : Term → Bool
-  | .ctor _ name _ => name == "token" || name.endsWith ".token"
-  | _              => false
-
-/-- Conservative check whether a `TermConstraint` may denote an MLIR token type. -/
-def isTokenTermConstraint : TermConstraint → Bool
-  | .eqConst t      => isTokenTypeTerm t
-  | .base _ name    => name == "token" || name.endsWith ".token"
-  | .allOf cs       => cs.any isTokenTermConstraint
-  | .anyOf cs       => cs.any isTokenTermConstraint
-  | _               => false
-
-/-- Whether any result slot of `n` is constrained to a token type. -/
-def nodeProducesToken (n : IRNode) : Bool :=
-  n.schema.results.any fun slot =>
-    match slot.elemVar? with
-    | none => false
-    | some ev =>
-        n.schema.formula.core.any fun c =>
-          match c with
-          | .termSat v tc => v == ev && isTokenTermConstraint tc
-          | _             => false
-
-/-- Independent of whether the caller drops or redirects the results. -/
+/-- Erasure has no result correspondence. A use requiring the original
+    producer prevents erasure by the same liveness law as any other use. -/
 def isPureRemovable (n : IRNode) : Bool :=
   isNodeEffectivelyPure n && !n.schema.mechanisms.placement.isTerminator &&
-    n.schema.mechanisms.symbol.symbolDef?.isNone && !nodeProducesToken n
+    n.schema.mechanisms.symbol.symbolDef?.isNone
 
 def isDeadPureEligible (n : IRNode) (otherUses : List ValueId) : Bool :=
   isPureRemovable n && (nodeAllResults n).all (fun v => !otherUses.contains v)
 
-theorem isDeadPureEligible_false_of_token (n : IRNode) (otherUses : List ValueId)
-    (htok : nodeProducesToken n = true) :
-    isDeadPureEligible n otherUses = false := by
-  simp [isDeadPureEligible, isPureRemovable, htok]
+theorem isDeadPureEligible_iff (n : IRNode) (uses : List ValueId) :
+    isDeadPureEligible n uses ↔ isPureRemovable n ∧ ∀ v ∈ nodeAllResults n, v ∉ uses := by
+  simp [isDeadPureEligible, List.all_eq_true]
 
 /-- Enumerate all dead `Pure` non-terminator eliminations in a block. -/
 private def collectDeadPureElimsInBlock (blkNodes : List IRNode) (outerUsedVals : List ValueId) :
@@ -965,7 +942,7 @@ private def pickFirstWFCandidate (cur : CompositeDef) (types : List (ValueId × 
         ((rname.redirects.lookup v).getD v, t)
       let boundary := cur.contextVerdict cand types evidence
       if rname.instanceOK && (candWF.wellFormed && uniqueRedirects cur rname.redirects) &&
-          cand.passesConstraints evidence && hostEffectsOK cur cand rname.contextualRedirect &&
+          Producer.admissible cur cand types evidence && hostEffectsOK cur cand rname.contextualRedirect &&
           boundary != .reject then
         some ({ rname with boundaryVerdict := boundary }, cand, candWF)
       else pickFirstWFCandidate cur types rest
@@ -985,12 +962,13 @@ private theorem pickFirstWFCandidate_wf (cur : CompositeDef) (types : List (Valu
         rcases h with ⟨rfl, rfl, rfl⟩
         simp only [Bool.and_eq_true] at hwf
         obtain ⟨⟨⟨⟨hi, hw, _⟩, hc⟩, he⟩, _⟩ := hwf
-        exact ⟨rfl, hw, hi, (CompositeDef.passesConstraints_spec _ _ hc).1, he,
+        exact ⟨rfl, hw, hi, (CompositeDef.passesConstraints_spec _ _ (Producer.admissible_sound hc).1).1, he,
           CompositeDef.contextVerdict_sound _ _ _ _⟩
       · exact pickFirstWFCandidate_wf cur types rest rname cand candWF h
 
 /-- Structured report returned by the Lean 4 Greedy Pattern Rewrite Driver. -/
 structure GreedyRewriteReport where
+  pendingOrigins : List (String × Producer.Change) := []
   pathVerdict   : Verdict
   status        : EngineStatus := .blocked
   converged     : Bool
@@ -1068,15 +1046,33 @@ def applyGraphRewrite (host : CompositeDef) (rw : GraphRewrite)
       let before := diagnoseCompositeWF host
       let boundary := host.contextVerdict cand types types
       if before.wellFormed && host.passesConstraints types && wf.wellFormed &&
-          cand.passesConstraints types && hostEffectsOK host cand false && boundary != .reject then
+          Producer.admissible host cand types types && hostEffectsOK host cand false && boundary != .reject then
         { pathVerdict := Verdict.and before.verdict
             (Verdict.and check.verdict (Verdict.and wf.verdict boundary))
           applied := true, rewrittenHost := some cand, rewriteReport := check, wfReport := some wf }
       else
-        let msg := if !hostEffectsOK host cand false then "rewrite violates host escape or effect contract"
+        let pending := Producer.pending host cand types
+        let msg := if !pending.isEmpty then "a retained use needs the original producer"
+                   else if !hostEffectsOK host cand false then "rewrite violates host escape or effect contract"
                    else if boundary == .reject then "rewrite violates the host boundary contract"
                    else "ill-formed or inconsistent host"
-        { failure with wfReport := some wf, error? := some msg }
+        { failure with
+          wfReport := some wf, error? := some msg, pendingOrigins := pending
+          pathVerdict := if pending.isEmpty then .reject else .unknown }
+
+theorem applyGraphRewrite_producers {host rw i j k ins outs types result}
+    (h : (applyGraphRewrite host rw i j k ins outs types).rewrittenHost = some result) :
+    ∀ ρ, satCore ρ (host.instanceFormula types).core →
+      Producer.Stable host.originTypes (Producer.view host) (Producer.view result) ρ := by
+  unfold applyGraphRewrite at h
+  dsimp only at h
+  iterate 3 split at h <;> try contradiction
+  rename_i commit
+  cases h
+  simp only [Bool.and_eq_true] at commit
+  exact (Producer.admissible_sound commit.1.1.2).2
+
+#print axioms applyGraphRewrite_producers
 
 /-- The actual submitted window matches. Both graphs pass structural checking
     and neither has a detected contradiction under the supplied type evidence. -/
@@ -1104,7 +1100,7 @@ theorem applyGraphRewrite_sound (host : CompositeDef) (rw : GraphRewrite)
     simp only [Bool.and_eq_true] at h
     obtain ⟨⟨⟨⟨⟨hbefore, hb⟩, hwf⟩, ha⟩, he⟩, _⟩ := h
     simp only [hostEffectsOK, Bool.and_eq_true, Bool.false_or] at he
-    have after := CompositeDef.passesConstraints_spec _ _ ha
+    have after := CompositeDef.passesConstraints_spec _ _ (Producer.admissible_sound ha).1
     exact ⟨by simpa using ok, (diagnoseCompositeWF_sound _ hwf).1,
       (CompositeDef.passesConstraints_spec _ _ hb).2, after.2, (diagnoseCompositeWF_sound _ hbefore).1,
       after.1, he.1.1, he.2⟩
@@ -1164,6 +1160,9 @@ private def greedyRewriteLoop (certified : List ScheduledRewrite) (enableDCE : B
           | none =>
               -- All remaining candidates failed host checks: do NOT falsely report converged!
               { status := .blocked
+                pendingOrigins := cands.flatMap fun (s, body) =>
+                  let out := redirectResults { cur with body } s.redirects
+                  (Producer.pending cur out (applied.generatedTypes ++ applied.initialTypes)).map (s.name, ·)
                 converged := false, stepsApplied := step, appliedRules := applied.names,
                 generatedTypes := applied.generatedTypes, pathVerdict := applied.verdict,
                 rejectedRules := rejected, host := cur, wfReport := curWF }
@@ -1171,7 +1170,7 @@ private def greedyRewriteLoop (certified : List ScheduledRewrite) (enableDCE : B
 /-- **Pure Lean 4 Certified Greedy Fixed-Point Rewrite Driver (`runGreedyRewrites`)**:
     1. Checks each rule, requiring a concrete model for conditional root replacements;
     2. Iteratively matches & rewrites subgraphs across arbitrary nested regions (plus optional
-       certified `Pure` non-token DCE) up to `maxSteps` until fixed-point convergence;
+       certified dead pure operation elimination) up to `maxSteps` until fixed-point convergence;
     3. Backtracks on failed WF, inconsistent constraints or missing instance evidence, and reports
        `status = .converged` (`converged = true`) ONLY when zero matching candidates remain. -/
 def runGreedyRewrites (host : CompositeDef) (rules : List GraphRewrite)

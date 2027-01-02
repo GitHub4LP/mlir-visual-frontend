@@ -515,6 +515,7 @@ def operator_to_essence_schema(
 
     selections: Dict[str, dict] = {}
     subdivisions = []
+    direct_types = {"in": [], "out": []}
     operand_slots, result_slots = [], []
     for side, stem, slots, count, get in (
         ("in", "arg", operands, op.get_num_operands(), op.get_operand),
@@ -522,6 +523,8 @@ def operator_to_essence_schema(
     ):
         for i in range(count):
             port = get(i)
+            if port.constraint.get_cpp_type() == "::mlir::TokenType":
+                direct_types[side].append(i)
             if side == "in" and port.is_variadic_of_variadic():
                 subdivisions.append(dict(slot=i, field=port.constraint.get_variadic_of_variadic_segment_size_attr()))
             name = port.name or f"{stem}{i}"
@@ -745,6 +748,11 @@ def operator_to_essence_schema(
                     interfaces["models"].append(model)
 
     declared = [tr for raw in _get_def_list(rec, "traits") for tr in _flatten_traits(raw)]
+    token_traits = {"TokenProducerTrait", "TokenConsumerTrait"}
+    explicit = {_get_str(tr, "trait") for tr in declared if standard(tr)} & token_traits
+    access = dict(head=["builtin", "token"],
+                  produces=bool(direct_types["out"]) or "TokenProducerTrait" in explicit,
+                  consumes=bool(direct_types["in"]) or "TokenConsumerTrait" in explicit)
     indexed = _indexed_fields(declared, storage_getters)
     if indexed:
         symbol["indexedFields"] = indexed
@@ -994,6 +1002,9 @@ def operator_to_essence_schema(
                 continue
 
             # Native & Interface traits
+            if standard(tr) and tname in explicit:
+                traits_modeled += 1
+                continue
             if tname == "IsTerminator":
                 placement["isTerminator"] = True
             elif tname == "ReturnLike":
@@ -1281,6 +1292,7 @@ def operator_to_essence_schema(
         "sourceName": ".".join(filter(None, (_get_str(dialect_rec, "name"), _get_str(rec, "opName")))),
         "sourceSlots": source_slots,
         "subdivisions": source_subdivisions,
+        "valueAccess": [dict(access, head=list(access["head"]))],
         # A translation snapshot detects later loss or rebinding, independently
         # of the source counts. It does not prove the predicate translation.
         "opaqueBindings": [_opaque_key(pred) for pred in opaques],
@@ -1313,6 +1325,7 @@ def operator_to_essence_schema(
         "operands": operands,
         "results": results,
         "properties": properties,
+        "valueAccess": [access],
         "regions": regions,
         "successors": successors,
         "formula": {"core": core, "opaques": opaques},
@@ -1453,6 +1466,9 @@ def _extract_schema_audit_inputs(
                     events.append({"kind": "inventory.slot", "detail": f"{source}.{group}[{i}] {want} -> {got}"})
                     silent_drops += 1
         segment = schema.get("mechanisms", {}).get("segment", {})
+        if inv.get("valueAccess", []) != schema.get("valueAccess", []):
+            events.append({"kind": "inventory.binding", "detail": f"{source} value permissions changed"})
+            silent_drops += 1
         if inv.get("subdivisions", []) != segment.get("subdivisions", []):
             events.append({"kind": "inventory.binding", "detail": f"{source} subdivision fields changed"})
             silent_drops += 1

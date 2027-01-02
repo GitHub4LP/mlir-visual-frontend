@@ -265,7 +265,7 @@ theorem checkGraphMorphism_compose (a b : GraphMorphism)
 #print axioms castContext_check_sound
 #print axioms runDialectConversion_redirects
 #print axioms runDialectConversion_signature
-#print axioms isDeadPureEligible_false_of_token
+#print axioms isDeadPureEligible_iff
 #print axioms BlockContext.Wiring.of_dead
 #print axioms BlockContext.erase_dead
 #print axioms runGreedyRewrites_status_converged_iff

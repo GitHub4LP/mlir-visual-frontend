@@ -350,7 +350,7 @@ theorem bypass {n : IRNode} (ok : ctx.canBypass n σ = true)
     (ctx.plug [n]).ContextRefines out ∧ hostEffectsOK (ctx.plug [n]) out false = true := by
   simp only [canBypass, isPureRemovable, Bool.and_eq_true, Bool.not_eq_true', Option.isNone_iff_eq_none,
     List.all_eq_true, decide_eq_true_eq] at ok
-  obtain ⟨⟨⟨⟨⟨⟨⟨pureNode, nt⟩, sym⟩, _⟩, typed⟩, wire⟩, paths⟩, ports⟩ := ok
+  obtain ⟨⟨⟨⟨⟨⟨pureNode, nt⟩, sym⟩, typed⟩, wire⟩, paths⟩, ports⟩ := ok
   let f := SSA.linked σ (nodesFormula [])
   have formula : f = ⟨SSA.equalities σ, []⟩ := by
     cases σ <;> simp [f, SSA.linked, nodesFormula, Formula.empty, Formula.append, SSA.equalities]

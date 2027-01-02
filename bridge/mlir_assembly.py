@@ -13,6 +13,8 @@ def term_to_mlir_type_str(term: Dict[str, Any]) -> str:
         raise ValueError("expected a concrete MLIR type constructor")
     d, n, ps = term.get("dialect", ""), term.get("name", ""), term.get("params", [])
     if d == "builtin":
+        if n == "token" and not ps:
+            return "token"
         if n == "index":
             return "index"
         if n == "none":
