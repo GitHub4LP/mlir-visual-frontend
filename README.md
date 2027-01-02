@@ -89,7 +89,7 @@ caller = lib.compose("entry", {"c": "func.call"}, [], [("c", 0, 0)], calls={"c":
 module = lib.emit_module([(caller, [term_int(32)] * 3), (again, [])])
 ```
 
-Free operand positions become inputs in declaration order. Pass `inputs` as a partition of those positions to reorder or share arguments. Outputs may repeat. The report's `assembly.chosenWidths` lists instances whose topology needed a witness. Supply `sizes={id: (operand_lengths, result_lengths)}` to select another layout. Search choices never pin types in the generated graph.
+Free operands become inputs in declaration order. Use `inputs` to group or reorder uses. An empty group declares an unused input. Outputs may select a result, a public input by index or a local block parameter with `{"argument": i}`. For example, `lib.compose("flip", {}, [], [1, 0])` swaps two inputs without an operation. `assembly.chosenWidths` lists instances whose topology needed a witness. Supply `sizes={id: (operand_lengths, result_lengths)}` to select another layout.
 
 [`native_report`](bridge/test_program.py) takes input types in port order or a partial SSA type map. Lean builds a module using the selected `table`, `owner` and `exit` declarations. Keep `pathVerdict`, `wfReport`, `constraintVerdict` and `pending` with the candidate. An unresolved verifier can remain even when the emitted text verifies natively.
 

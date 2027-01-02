@@ -18,6 +18,12 @@ def _endpoint(key):
     return dict(node=node, slot=slot, member=member)
 
 
+def _provider(key):
+    if type(key) is int or isinstance(key, dict) and key.keys() == {"argument"}:
+        return key
+    return _endpoint(key)
+
+
 def _links(links):
     return [[_endpoint(a), _endpoint(b)] for a, b in links]
 
@@ -154,14 +160,14 @@ class EssenceKernel:
             return dict(label=b["label"], nodes=b["nodes"], sizes=b.get("sizes"), jumps=jumps,
                         exit=b.get("exit"), arguments=[list(map(_endpoint, g)) for g in b.get("arguments", ())],
                         argumentTypes=list(b.get("argument_types", {}).items()),
-                        returns=list(map(_endpoint, b["outputs"])) if "outputs" in b else None)
+                        returns=list(map(_provider, b["outputs"])) if "outputs" in b else None)
 
         scopes = [dict(node=k, bodies=[list(map(block, bs)) for bs in rows], transfers=transfer)
                   for k, rows, transfer in owners]
         request = dict(dialect=dialect, name=name, parts=parts, owners=scopes, blocks=list(map(block, blocks)),
                        links=_links(links), environment=environment or {},
                        inputs=None if inputs is None else [list(map(_endpoint, group)) for group in inputs],
-                       outputs=list(map(_endpoint, outputs)))
+                       outputs=list(map(_provider, outputs)))
         if observations is not None:
             request["observations"] = observations
         return self._call(["assemble"], request)

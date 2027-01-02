@@ -79,6 +79,13 @@ class TestRegionAssembly(unittest.TestCase):
             read = self.verify(f, [term_int(w) for w in (1, width, width)])
             self.assertEqual(routing(nodes(f.impl)[0], "declared"), routing(nodes(read)[0], "observed"))
 
+    def test_return_outer_arguments_without_forwarders(self):
+        regions = {"c": [dict(nodes=[], outputs=[i]) for i in (1, 2)]}
+        g = self.lib.compose("select", {"c": "scf.if"}, [], [at("c")],
+                             regions=regions, transfers={"c": "returns"})
+        self.verify(g, [term_int(w) for w in (1, 32, 32)])
+        self.assertEqual(self.lib.native_report(g, [term_int(w) for w in (1, 8, 16)])["verdict"], "reject")
+
     def test_local_arguments_and_explicit_transfers(self):
         # The first argument has no user. The second is read twice.
         body = block("sum", arguments=[[], [at("sum"), at("sum", 1)]], argument_types={0: term_index()})

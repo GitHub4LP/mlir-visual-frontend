@@ -17,6 +17,25 @@ def at(owner, slot=0, member=0):
 
 
 class TestAssembly(unittest.TestCase):
+    def test_permutation_and_identity_need_no_nodes(self):
+        lib = CompositeLibrary(load_upstream_dialects(["builtin", "func"]))
+        flip = lib.compose("flip", {}, [], [1, 0])
+        identity = lib.compose("direct", {}, [], [0, 1])
+        twice = lib.compose("twice", {"x": "custom.flip", "y": "custom.flip"},
+                            [(at("x", i), at("y", i)) for i in (0, 1)], [at("y"), at("y", 1)])
+        self.assertEqual(flip.impl["body"]["blocks"][0]["nodes"], [])
+        effect = identity.schema["mechanisms"]["effect"]
+        self.assertEqual(twice.schema["mechanisms"]["effect"], effect)
+        self.assertEqual(lib.observe("custom.twice", [0, 1], replacement="custom.direct")["transport"]["verdict"],
+                         "accept")
+        duplicate = lib.compose("duplicate", {}, [], [1, 0, 1])
+        self.assertEqual(duplicate.derived_report["resultTypeSources"],
+                         [{"var": "a1"}, {"var": "a0"}, {"var": "a1"}])
+        for graph in (twice, duplicate):
+            lib.emit_native_mlir(graph, [term_int(8), term_int(32)], verify_cpp=True)
+        with self.assertRaises(CompositeError):
+            lib.compose("dangling", {}, [], [1], inputs=[[]])
+
     def test_shared_inputs_and_regrouping(self):
         lib = CompositeLibrary({"trial." + x: binary(x)["schema"] for x in ("f", "g")})
         for name in ("trial.f", "trial.g"):

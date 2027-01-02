@@ -39,8 +39,10 @@ def Incidence.render (p : Incidence) (ns : List Sized) (dialect name : String)
       pure v
     let outputs := n.results.map (List.map (resultName defs))
     return { n.node with operandVals := inputs, resultVals := outputs }
+  let some values := p.outputs.mapM (Provider.read nodes args args)
+    | throw "An output refers to an unbound definition"
   let boundary : CompositeBoundary := {
-    operands := expose "a" args, results := expose "b" (p.outputs.map (resultName defs)),
+    operands := expose "a" args, results := expose "b" values,
     properties := parameters nodes, environment := site, regionKind := .graphRegion }
   let body : IRRegion := { id := "body", kind := .graphRegion, blocks := [⟨"entry", args, nodes⟩] }
   return ⟨dialect, name, boundary, body⟩
@@ -74,21 +76,25 @@ theorem Incidence.build_sound {p : Incidence} {ns dialect name site a}
 /-- The incidence problem includes all argument groups. A region supplies
     its own arguments, leaving only the other free uses on the outer boundary. -/
 def partitionInputs (ns : List Sized) (ls : List Link) (inputs : Option (List (List Endpoint)))
-    (locals : List (List Endpoint)) :=
+    (locals : List (List Endpoint)) (reads : List Provider) :=
   let uses := (Incidence.free ns ls).filter (fun e => !locals.flatten.contains e)
-  inputs.getD (uses.map (fun e => [e])) ++ locals
+  let indices := reads.filterMap fun
+    | .input i => some i
+    | _ => none
+  let extra := (indices.filter (· ≥ uses.length)).eraseDups.length
+  inputs.getD (uses.map (fun e => [e]) ++ List.replicate extra []) ++ locals
 
 def assembleGraph (dialect name : String) (parts : List Part) (ls : List Link)
-    (inputs : Option (List (List Endpoint))) (outputs : List Endpoint)
+    (inputs : Option (List (List Endpoint))) (outputs : List Provider)
     (site : UseEnvironment := {}) (locals : List (List Endpoint) := [])
-    (exits : List Endpoint := []) : BuildResult Assembly := do
+    (exits : List Provider := []) : BuildResult Assembly := do
   let ns := parts.map Part.occurrence
   let reject := fun message => (Verdict.reject, message)
   (parts.forM Part.check).mapError reject
   let plan ← (Connection.prepare ns ls).mapError reject
-  let observe ← (demands ns (inputs.getD [] ++ locals) (outputs ++ exits)).mapError reject
+  let observe ← (demands ns (inputs.getD [] ++ locals) ((outputs ++ exits).filterMap Provider.port?)).mapError reject
   let sized ← chooseShapes parts (plan.edges ++ observe)
-  let p := Incidence.make sized ls (some (partitionInputs sized ls inputs locals)) outputs
+  let p := Incidence.make sized ls (some (partitionInputs sized ls inputs locals (outputs ++ exits))) outputs
   (p.build sized dialect name site).mapError reject
 
 private theorem success {x : Except α β} {f : β → Except α γ} {v}
@@ -103,9 +109,10 @@ theorem assembleGraph_sound {d n ps ls ins outs site locals exits a}
     (ok : assembleGraph d n ps ls ins outs site locals exits = .ok a) :
     ∃ plan observe sized,
       Connection.prepare (ps.map Part.occurrence) ls = .ok plan ∧
-      demands (ps.map Part.occurrence) (ins.getD [] ++ locals) (outs ++ exits) = .ok observe ∧
+      demands (ps.map Part.occurrence) (ins.getD [] ++ locals)
+        ((outs ++ exits).filterMap Provider.port?) = .ok observe ∧
       chooseShapes ps (plan.edges ++ observe) = .ok sized ∧
-      a.incidence = Incidence.make sized ls (some (partitionInputs sized ls ins locals)) outs ∧
+      a.incidence = Incidence.make sized ls (some (partitionInputs sized ls ins locals (outs ++ exits))) outs ∧
       a.incidence.valid sized ∧ a.incidence.check a.graph := by
   unfold assembleGraph at ok
   simp only [bind] at ok

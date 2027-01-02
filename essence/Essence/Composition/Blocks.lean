@@ -52,25 +52,23 @@ structure Body where
   nodes : List NodeId
   arguments : List (List Endpoint)
   argumentTypes : List (Nat × Term) := []
-  returns : Option (List Endpoint)
+  returns : Option (List Provider)
   exit : Option OpSchema
   sizes : Option (List Nat)
   label : BlockId
   jumps : List Jump
 
-def Body.results (b : Body) (ns : List IRNode) :=
-  (b.returns.getD []).mapM (·.read ns IRNode.resultVals)
-
 /-- Schedule a nested block under its own arguments and actual lexical
     reads. Placement, isolation and dominance are checked in the final tree. -/
-def Body.fill (b : Body) (ns : List IRNode) (kind : RegionKind) (implicitExit : Option OpName)
+def Body.fill (b : Body) (ns : List IRNode) (inputs : List ValueId)
+    (kind : RegionKind) (implicitExit : Option OpName)
     (tag : String) (args : List ValueId) (children : List IRNode) : BuildResult IRBlock := do
   let block := IRBlock.mk b.label args children
   if b.returns.isSome && !b.jumps.isEmpty then throw (.reject, "a return cannot have successors")
   let (nodes, endNode) ← match b.returns with
-    | some _ =>
+    | some row =>
       let some s := b.exit | throw (.unknown, s!"missing exit declaration on {b.label}")
-      let some values := b.results ns | throw (.reject, "unbound region result")
+      let some values := row.mapM (Provider.read ns inputs args) | throw (.reject, "unbound region result")
       let t ← Enclose.transfer s b.sizes tag values
       pure (children, [t])
     | none =>
@@ -95,7 +93,7 @@ def Body.fill (b : Body) (ns : List IRNode) (kind : RegionKind) (implicitExit : 
 
 #print axioms Jump.forward_sound
 
-def fillBlocks (bs : List Body) (all : List IRNode) (kind : RegionKind)
+def fillBlocks (bs : List Body) (all : List IRNode) (inputs : List ValueId) (kind : RegionKind)
     (implicitExit : Option OpName) (tag : String) (args : List ValueId)
     (attach : IRNode → BuildResult IRNode) (outer : List ValueId := []) :
     BuildResult (List IRBlock) := do
@@ -106,7 +104,7 @@ def fillBlocks (bs : List Body) (all : List IRNode) (kind : RegionKind)
     let children ← b.nodes.mapM fun key => do
       let some n := all.find? (·.id == key) | throw (.reject, s!"unknown child {key}")
       attach n
-    b.fill all kind implicitExit (tag ++ "_" ++ toString i)
+    b.fill all inputs kind implicitExit (tag ++ "_" ++ toString i)
       (if i == 0 then outer ++ vs else vs) children
 
 def jumpWidths (bs : List Body) : BuildResult (List (NodeId × List (Nat × Nat))) := do

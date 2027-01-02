@@ -56,7 +56,7 @@ def Owner.route (o : Owner) (n : IRNode) : BuildResult IRNode := do
     return n
   return { n with schema.mechanisms.flow.routing := .declared plan }
 
-private def place (all : List IRNode) (owners : List Owner) (tag : String)
+private def place (all : List IRNode) (inputs : List ValueId) (owners : List Owner) (tag : String)
     (entries : List (NodeId × List (List ValueId))) :
     Nat → IRNode → BuildResult IRNode
   | 0, _ => .error (.reject, "cyclic containment")
@@ -67,12 +67,12 @@ private def place (all : List IRNode) (owners : List Owner) (tag : String)
     let regions ← (slots.zip o.bodies).zipIdx.mapM fun ((slot, body), i) => do
       let rid := "r" ++ toString i
       let some args := rows[i]? | throw (.reject, s!"missing argument group at {n.id}/{i}")
-      let blocks ← fillBlocks body all slot.kind slot.implicitTerminator (tag ++ "_" ++ n.id ++ "_" ++ rid)
-        args (place all owners tag entries k)
+      let blocks ← fillBlocks body all inputs slot.kind slot.implicitTerminator (tag ++ "_" ++ n.id ++ "_" ++ rid)
+        args (place all inputs owners tag entries k)
       return IRRegion.mk rid slot.kind blocks
     o.route { n with regions }
 
-def nest (owners : List Owner) (g : CompositeDef) : BuildResult CompositeDef := do
+def nest (owners : List Owner) (g : CompositeDef) (blockLocals : Nat) : BuildResult CompositeDef := do
   if owners.isEmpty then return g
   let [entry] := g.body.blocks | throw (.reject, "expected a single wiring block")
   let ids := entry.nodes.map (·.id)
@@ -83,7 +83,8 @@ def nest (owners : List Owner) (g : CompositeDef) : BuildResult CompositeDef := 
   let roots := entry.nodes.filter (!children.contains ·.id)
   let count := entry.args.length - (owners.flatMap Owner.locals).length
   let rows := Owner.entries owners (entry.args.drop count)
-  let nodes ← roots.mapM (place entry.nodes owners (freshPrefix g "transfer") rows (owners.length+1))
+  let inputs := entry.args.take (count - blockLocals)
+  let nodes ← roots.mapM (place entry.nodes inputs owners (freshPrefix g "transfer") rows (owners.length+1))
   let block := { entry with args := entry.args.take count, nodes }
   let body := { g.body with blocks := [block] }
   let present := regionAllDefined body .owners

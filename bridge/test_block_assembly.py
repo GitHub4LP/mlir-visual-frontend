@@ -76,3 +76,12 @@ class TestBlocks(unittest.TestCase):
             self.lib.compose("bad", self.ops, [], blocks=self.blocks)
         self.assertIn("L1", {d["law"] for d in error.exception.details})
         self.assertNotIn("custom.bad", self.lib.ops)
+
+    def test_return_a_block_argument_without_a_computation(self):
+        for key in ("left", "right"):
+            self.blocks[key] = dict(nodes=[], arguments=[[]], outputs=[{"argument": 0}])
+        g = self.lib.compose("choose", {"c": "cf.cond_br"}, [], blocks=self.blocks)
+        self.lib.emit_native_mlir(g, self.types, verify_cpp=True)
+        self.blocks["right"]["outputs"] = [{"argument": 1}]
+        with self.assertRaises(CompositeError):
+            self.lib.compose("bad", {"c": "cf.cond_br"}, [], blocks=self.blocks)

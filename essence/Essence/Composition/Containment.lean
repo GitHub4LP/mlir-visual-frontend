@@ -9,32 +9,32 @@ namespace Essence.Wiring
 def Body.contents (b : Body) (blk : IRBlock) :=
   if b.returns.isSome then blk.nodes.dropLast else blk.nodes
 
-def Body.matches (b : Body) (ns : List IRNode) (blk : IRBlock) (extra := 0) :=
+def Body.matches (b : Body) (ns : List IRNode) (inputs : List ValueId) (blk : IRBlock) (extra := 0) :=
   let operands := ((blockTerminator? blk).map (·.operandVals)).getD []
   b.label == blk.id && b.arguments.length + extra == blk.args.length &&
     b.jumps.mapM (fun j => j.forward operands) == some blk.transfers &&
     b.nodes.isPerm ((b.contents blk).map (·.id)) &&
     b.returns.all fun row =>
-      blk.returned?.any fun vs => row.mapM (·.read ns IRNode.resultVals) == some vs
+      blk.returned?.any fun vs => row.mapM (Provider.read ns inputs blk.args) == some vs
 
-theorem Body.matches_iff (b : Body) (ns blk extra) : b.matches ns blk extra ↔
+theorem Body.matches_iff (b : Body) (ns inputs blk extra) : b.matches ns inputs blk extra ↔
     let operands := ((blockTerminator? blk).map (·.operandVals)).getD []
     b.label = blk.id ∧ b.arguments.length + extra = blk.args.length ∧
     List.Forall₂ (fun j edge => Jump.forward j operands = some edge) b.jumps blk.transfers ∧
     b.nodes.Perm ((b.contents blk).map (·.id)) ∧
     ∀ row ∈ b.returns, ∃ vs, blk.returned? = some vs ∧
-      List.Forall₂ (fun e v => e.read ns IRNode.resultVals = some v) row vs := by
+      List.Forall₂ (fun e v => Provider.read ns inputs blk.args e = some v) row vs := by
   simp [Body.matches, List.isPerm_iff, Option.all_eq_true, Option.any_eq_true,
     List.mapM_eq_some_iff_forall₂, and_assoc]
 
-def matchesBlocks (ns : List IRNode) (bs : List Body) (blocks : List IRBlock) (outer := 0) :=
+def matchesBlocks (ns : List IRNode) (inputs : List ValueId) (bs : List Body) (blocks : List IRBlock) (outer := 0) :=
   bs.length == blocks.length && (bs.zip blocks).zipIdx.all fun ((b, blk), i) =>
-    b.matches ns blk (if i == 0 then outer else 0)
+    b.matches ns inputs blk (if i == 0 then outer else 0)
 
-def Owner.arguments? (o : Owner) (ns : List IRNode) : Option (List ValueId) := do
+def Owner.arguments? (o : Owner) (ns : List IRNode) (inputs : List ValueId) : Option (List ValueId) := do
   let n ← ns.find? (·.id == o.node)
   guard (o.bodies.length == n.regions.length)
-  guard ((o.bodies.zip n.regions).all fun (bs, r) => matchesBlocks ns bs r.blocks)
+  guard ((o.bodies.zip n.regions).all fun (bs, r) => matchesBlocks ns inputs bs r.blocks)
   return n.regions.flatMap fun r => r.blocks.flatMap IRBlock.args
 
 def members (g : CompositeDef) := (g.body.symbolSites false).map (·.node)
@@ -44,18 +44,18 @@ def realized (os : List Owner) (root : List Body) (p : Incidence) (g : Composite
   let args := g.body.blocks.flatMap IRBlock.args
   let n := g.boundary.entryValues.length
   let implicit := !root.isEmpty && p.outputs.isEmpty
-  (root.isEmpty || matchesBlocks ns root g.body.blocks n) &&
+  (root.isEmpty || matchesBlocks ns g.boundary.entryValues root g.body.blocks n) &&
     g.body.blocks.head?.map IRBlock.args == some g.boundary.entryValues &&
     (!implicit || g.boundary.resultValues == g.body.returnRows.headD []) &&
-    (os.mapM (fun o => Owner.arguments? o ns)).any fun localArgs =>
-      p.checkAt ns (args ++ localArgs.flatten) (if implicit then [] else g.boundary.resultValues)
+    (os.mapM (fun o => Owner.arguments? o ns g.boundary.entryValues)).any fun localArgs =>
+      p.checkAt ns g.boundary.entryValues (args ++ localArgs.flatten) (if implicit then [] else g.boundary.resultValues)
 
 theorem realized_iff (os root p g) : realized os root p g ↔
-    (root = [] ∨ matchesBlocks (members g) root g.body.blocks g.boundary.entryValues.length) ∧
+    (root = [] ∨ matchesBlocks (members g) g.boundary.entryValues root g.body.blocks g.boundary.entryValues.length) ∧
     g.body.blocks.head?.map IRBlock.args = some g.boundary.entryValues ∧
     (root ≠ [] ∧ p.outputs = [] → g.boundary.resultValues = g.body.returnRows.headD []) ∧
-    ∃ vs, List.Forall₂ (fun o row => Owner.arguments? o (members g) = some row) os vs ∧
-      p.checkAt (members g) (g.body.blocks.flatMap IRBlock.args ++ vs.flatten)
+    ∃ vs, List.Forall₂ (fun o row => Owner.arguments? o (members g) g.boundary.entryValues = some row) os vs ∧
+      p.checkAt (members g) g.boundary.entryValues (g.body.blocks.flatMap IRBlock.args ++ vs.flatten)
         (if !root.isEmpty && p.outputs.isEmpty then [] else g.boundary.resultValues) := by
   simp [realized, Option.any_eq_true, List.mapM_eq_some_iff_forall₂, and_assoc]
   grind
@@ -68,7 +68,7 @@ def arrange (bs : List Body) (g : CompositeDef) : BuildResult CompositeDef := do
   unless (bs.flatMap Body.nodes).isPerm (entry.nodes.map (·.id)) do
     throw (.reject, "block membership must partition the top-level occurrences")
   let n := entry.args.length - (bs.flatMap Body.arguments).length
-  let blocks ← fillBlocks bs entry.nodes .ssaCFG none (freshPrefix g "exit") (entry.args.drop n)
+  let blocks ← fillBlocks bs entry.nodes (entry.args.take n) .ssaCFG none (freshPrefix g "exit") (entry.args.drop n)
     (fun child => pure child) (entry.args.take n)
   let body := { g.body with blocks, kind := .ssaCFG }
   if !g.boundary.results.isEmpty && g.boundary.resultValues != body.returnRows.headD [] then
@@ -87,13 +87,13 @@ private def layout (ps : List Part) (os : List Owner) (root : List Body) :=
       BuildResult (List Part))
 
 def assembleNested (dialect name : String) (ps : List Part) (ls : List Link)
-    (inputs : Option (List (List Endpoint))) (outputs : List Endpoint) (site : UseEnvironment)
+    (inputs : Option (List (List Endpoint))) (outputs : List Provider) (site : UseEnvironment)
     (os : List Owner) (root : List Body) : BuildResult Assembly := do
   let located ← layout ps os root
   let flat ← assembleGraph dialect name located ls inputs outputs site
     (root.flatMap Body.arguments ++ os.flatMap Owner.locals)
     (root.flatMap (·.returns.getD []) ++ os.flatMap Owner.yields)
-  let g ← nest os flat.graph
+  let g ← nest os flat.graph (root.flatMap Body.arguments).length
   let out ← arrange root g
   unless realized os root flat.incidence out do throw (.reject, "placement changed the requested wiring")
   return { flat with graph := out }

@@ -10,6 +10,12 @@ namespace Essence.JsonCodec
 open Lean (Json toJson FromJson ToJson)
 
 deriving instance FromJson for Wiring.Reference
+
+instance : FromJson Wiring.Provider where
+  fromJson? j := do
+    if let .ok i := j.getNat? then return .input i
+    if let .ok i := j.getObjValAs? Nat "argument" then return .argument i
+    return .result (← Lean.fromJson? j)
 instance : FromJson Wiring.Request where
   fromJson? j := do
     return { node := ← j.getObjValAs? IRNode "node", sizes := ← j.getObjValAs? (Option Wiring.Shape) "sizes"
@@ -48,7 +54,7 @@ def assembleJson (j : Json) : Except String Json := do
   let blocks ← j.getObjValAs? (List Wiring.Body) "blocks"
   let links ← j.getObjValAs? (List Wiring.Link) "links"
   let inputs ← j.getObjValAs? (Option (List (List Wiring.Endpoint))) "inputs"
-  let outputs ← j.getObjValAs? (List Wiring.Endpoint) "outputs"
+  let outputs ← j.getObjValAs? (List Wiring.Provider) "outputs"
   let env ← j.getObjValAs? UseEnvironment "environment"
   match (requests.mapM Wiring.Request.prepare).bind
       (fun parts => Wiring.assembleNested dialect name parts links inputs outputs env owners blocks) with
