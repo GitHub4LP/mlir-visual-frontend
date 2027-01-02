@@ -1,3 +1,4 @@
+import Essence.Morphism.BlockConversion
 import Essence.Morphism.SignatureCheck
 import Essence.Morphism.SignatureEvidence
 import Essence.Flow.Expansion
@@ -25,37 +26,33 @@ def convertRegionOpSignature (typeRules : List TypeConversionRule)
     Option (List IRNode × ValueTransfers) :=
   if n.regions.isEmpty then none else do
     let routing ← resizedRouting n typeRules valDom
-    let (newOpVals, preCasts, inConv) :=
-      convertValGroupsManyByRules typeRules valDom castSchema pfx "rin" true n.operandVals
+    let plan := TypeConverterSpec.plan ⟨typeRules⟩
+    let adjust := fun (op : IRNode) name =>
+      Subdivision.operands? op (plan (op.operandVals.flatten.map valDom)) valDom castSchema name
+    let (adapted, preCasts, inConv) ← adjust n (pfx ++ "_rin")
     let (newResVals, postCasts, outConv) :=
       convertValGroupsManyByRules typeRules valDom castSchema pfx "rout" false n.resultVals
-    let (newRegs, regConv) :=
-      (n.regions.zipIdx).foldl (fun (accR, accCv) (reg, ri) =>
-        let (newBlks, blksCv) :=
-          (reg.blocks.zipIdx).foldl (fun (accB, accBCv) (blk, bi) =>
-            let args := TypeConverterSpec.plan ⟨typeRules⟩ (blk.args.map valDom)
-            let tag := s!"{pfx}_rba_{ri}_{bi}"
-            let newArgs := (args.images tag blk.args).flatten
-            let baCasts := args.casts tag blk.args valDom castSchema false
-            let baCv := args.changedAt tag blk.args
-            let (bodyNodes, yCv) :=
-              match blk.nodes.reverse with
-              | [] => (baCasts, [])
-              | last :: revInit =>
-                  if last.schema.mechanisms.flow.isRegionBranchTerminator then
-                    let (newYOps, yCasts, yConv) :=
-                      convertValGroupsManyByRules typeRules valDom castSchema s!"{pfx}_r{ri}_b{bi}" "ry" true last.operandVals
-                    let newLast := { last with operandVals := newYOps }
-                    (baCasts ++ revInit.reverse ++ yCasts ++ [newLast], yConv)
-                  else
-                    (baCasts ++ blk.nodes, [])
-            (accB ++ [{ blk with args := newArgs, nodes := bodyNodes }], accBCv ++ baCv ++ yCv)) ([], [])
-        (accR ++ [{ reg with blocks := newBlks }], accCv ++ blksCv)) ([], [])
+    let regions ← n.regions.zipIdx.mapM fun (reg, ri) => do
+      let blocks ← reg.blocks.zipIdx.mapM fun (blk, bi) => do
+        let args := plan (blk.args.map valDom)
+        let tag := s!"{pfx}_rba_{ri}_{bi}"
+        let newArgs := (args.images tag blk.args).flatten
+        let initial := args.casts tag blk.args valDom castSchema false
+        let (tail, exits) ← match blk.nodes.reverse with
+          | last :: rev =>
+            if last.schema.mechanisms.flow.isRegionBranchTerminator then do
+              let (term, casts, cv) ← adjust last s!"{pfx}_r{ri}_b{bi}_ry"
+              pure (rev.reverse ++ casts ++ [term], cv)
+            else pure (blk.nodes, [])
+          | [] => pure ([], [])
+        return ({ blk with args := newArgs, nodes := initial ++ tail }, args.changedAt tag blk.args ++ exits)
+      return ({ reg with blocks := blocks.map Prod.fst }, blocks.flatMap Prod.snd)
+    let regConv := regions.flatMap Prod.snd
     let allConv := inConv ++ outConv ++ regConv
     if allConv.isEmpty then none
     else
       let schema := { n.schema with mechanisms.flow.routing := routing }
-      let newN := { n with schema, operandVals := newOpVals, resultVals := newResVals, regions := newRegs }
+      let newN := { adapted with schema, resultVals := newResVals, regions := regions.map Prod.fst }
       guard (routing.valid newN.transferTable)
       return (preCasts ++ [newN] ++ postCasts, allConv)
 
@@ -110,107 +107,6 @@ private def collectRegionOpConversionsInRegions (tgt : ConversionTarget) (typeRu
       here ++ collectRegionOpConversionsInRegions tgt typeRules valDom castSchema stepTag rs (prev ++ [r])
 termination_by rs => sizeOf rs
 end
-
-/-- An edit needs the physical operand positions on every predecessor.
-    Repeated SSA values are fine, overlapping ranges are not independent.
-    Resizing a nested group would also need a new segment property. -/
-private def canRewriteEdges (blocks : List IRBlock) (target : IRBlock)
-    (changes : List (Nat × List TermConstraint)) : Bool :=
-  blocks.all fun b =>
-    match blockTerminator? b with
-    | none => true
-    | some t =>
-      if !t.successors.any (·.1 == target.id) then true else
-      let ops := t.operandVals.flatten
-      let positions := t.successors.flatMap fun (_, s) =>
-        s.operandStart?.toList.flatMap fun i => List.range' i s.values.length
-      positions.Nodup && t.successors.all fun (dst, s) =>
-        s.mode != .unresolved &&
-        (s.values.isEmpty || s.operandStart?.any fun i => (ops.drop i).take s.values.length == s.values) &&
-        (dst != target.id || (s.mode == .exact && s.fits target.args.length &&
-          changes.all fun (i, ts) => i >= s.produced && (ts.length == 1 || !t.schema.mechanisms.segment.nestedOperandSegments)))
-
-/-- Helper: convert one block (if it is the target block `tbi`) and rewrite its terminator
-    if it branches to `tgtBid`, supporting both `1:1` and `1:N` unpacking. -/
-private def convertOneCfgBlockStep (valDom : ValueId → TermConstraint) (castSchema : OpSchema)
-    (pfx : String) (tbi : Nat) (tgtBid : BlockId) (convArgs : List (Nat × List TermConstraint))
-    (blk : IRBlock) (bi : Nat) : IRBlock × ValueTransfers :=
-  -- 1. If this is the target block, convert its block args (1:1 or 1:N) and prepend casts
-  let (blk1, baCv) :=
-    if bi == tbi then
-      let (newArgs, baCasts, cv) :=
-        (blk.args.zipIdx).foldl (fun (aA, aC, aCv) (a, ai) =>
-          match convArgs.find? (fun p => p.1 == ai) with
-          | some (_, tgtDoms) =>
-              let vsNew :=
-                if tgtDoms.length == 1 then [s!"%{pfx}_cba_{bi}_{ai}"]
-                else (List.range tgtDoms.length).map (fun j => s!"%{pfx}_cba_{bi}_{ai}_{j}")
-              let cNode := materializeBoundaryCast castSchema s!"{pfx}_cba_cast_{bi}_{ai}" false a vsNew (valDom a) tgtDoms
-              (aA ++ vsNew, aC ++ [cNode], aCv ++ [(a, vsNew)])
-          | none => (aA ++ [a], aC, aCv)) ([], [], [])
-      ({ blk with args := newArgs, nodes := baCasts ++ blk.nodes }, cv)
-    else (blk, [])
-  -- 2. Rewrite predecessor terminator successors targeting `tgtBid` (1:1 or 1:N)
-  let (blk2, predCv) :=
-    match blk1.nodes.reverse with
-    | [] => (blk1, [])
-    | termOp :: revInit =>
-        if termOp.successors.any (fun s => s.1 == tgtBid) then
-          let (edits, preCasts, sCv) := termOp.successors.zipIdx.foldl
-            (fun acc ((dst, s), si) =>
-              if dst != tgtBid then acc else
-              s.values.zipIdx.foldl (fun (es, cs, cv) (sv, j) =>
-                let ai := s.produced + j
-                match s.operandStart?, convArgs.lookup ai with
-                | some start, some doms =>
-                  let name := s!"%{pfx}_csu_{bi}_{si}_{ai}"
-                  let vs := if doms.length == 1 then [name] else
-                    (List.range doms.length).map fun k => s!"{name}_{k}"
-                  let cast := materializeBoundaryCast castSchema s!"{pfx}_csu_cast_{bi}_{si}_{ai}"
-                    true sv vs (valDom sv) doms
-                  ((start + j, vs) :: es, cs ++ [cast], cv ++ [(sv, vs)])
-                | _, _ => (es, cs, cv)) acc) ([], [], [])
-          let update := fun (i : Nat) (vs : List ValueId) =>
-            (vs.zipIdx i).flatMap fun (v, j) => (edits.lookup j).getD [v]
-          let (_, newOpVals) := termOp.operandVals.foldl (fun (i, groups) vs =>
-            (i + vs.length, groups ++ [update i vs])) (0, [])
-          let newSuccs := termOp.successors.map fun (dst, s) =>
-            match s.operandStart? with
-            | none => (dst, s)
-            | some i =>
-              let start := (update 0 (termOp.operandVals.flatten.take i)).length
-              (dst, { s with values := update i s.values, operandStart? := some start })
-          let newTerm := { termOp with operandVals := newOpVals, successors := newSuccs }
-          ({ blk1 with nodes := revInit.reverse ++ preCasts ++ [newTerm] }, sCv)
-        else (blk1, [])
-  (blk2, baCv ++ predCv)
-
-/-- Convert one non-entry CFG block's arguments matching `typeRules` in `r.blocks`
-    — supporting both `1:1` and `1:N` type unpacking — and insert matching `src -> tgt₁, …, tgtₙ`
-    casts on every predecessor `BranchOpInterface` terminator (`cf.br`, `cf.cond_br`, etc.)
-    targeting that block. -/
-def convertOneCfgBlockInList (typeRules : List TypeConversionRule)
-    (valDom : ValueId → TermConstraint) (castSchema : OpSchema) (pfx : String)
-    (blks : List IRBlock) : Option (List IRBlock × ValueTransfers) :=
-  match blks with
-  | [] | [_] => none
-  | _entry :: rest =>
-      let targetBlk? : Option (Nat × IRBlock × List (Nat × List TermConstraint)) :=
-        (rest.zipIdx).findSome? fun (b, idx0) =>
-          let bi := idx0 + 1
-          let convArgs :=
-            (b.args.zipIdx).filterMap fun (a, ai) =>
-              (matchTypeConversionMany typeRules (valDom a)).map (fun tds => (ai, tds))
-          if convArgs.isEmpty || !canRewriteEdges blks b convArgs then none else some (bi, b, convArgs)
-      match targetBlk? with
-      | none => none
-      | some (tbi, tblk, convArgs) =>
-          let tgtBid := tblk.id
-          let (newBlks, allConv) :=
-            (blks.zipIdx).foldl (fun (accB, accCv) (blk, bi) =>
-              let (blk2, cv) := convertOneCfgBlockStep valDom castSchema pfx tbi tgtBid convArgs blk bi
-              (accB ++ [blk2], accCv ++ cv)) ([], [])
-          some (newBlks, allConv)
 
 mutual
 /-- Recursively collect candidate non-entry CFG block-arg conversions (`cf.br`/`cf.cond_br`)
@@ -989,49 +885,6 @@ theorem runDialectConversion_wf_preserved (host : CompositeDef)
     split
     · exact hwf
     · exact castCancelLoop_wf_preserved (c.1.castContext (c.2.2.2.1.generatedTypes ++ types)) maxSteps ([], c.2.2.2.1.verdict) c.1 c.2.1 h1
-
-private theorem foldl_cfg_step_len
-    (step : IRBlock → Nat → IRBlock × ValueTransfers) :
-    ∀ (xs : List (IRBlock × Nat)) (accB : List IRBlock) (accCv : ValueTransfers),
-      (xs.foldl (fun (aB, aCv) (blk, bi) =>
-        let (blk2, cv) := step blk bi
-        (aB ++ [blk2], aCv ++ cv)) (accB, accCv)).1.length =
-      accB.length + xs.length
-  | [], accB, _ => by simp
-  | (blk, bi) :: xs, accB, accCv => by
-      simp only [List.foldl_cons]
-      rw [foldl_cfg_step_len step xs]
-      simp
-      omega
-
-/-- **Theorem 24 (`convertOneCfgBlockInList` `1:1`/`1:N` CFG Block-Count Preservation)**:
-    Whenever `convertOneCfgBlockInList` unpacks a non-entry CFG block's arguments (`1:1` or `1:N`)
-    and rewrites all predecessor `BranchOpInterface` terminators (`cf.br`/`cf.cond_br`), the
-    resulting CFG block list preserves the exact block count (`newBlks.length = blks.length`). -/
-theorem convertOneCfgBlockInList_preserves_blocks_len (typeRules : List TypeConversionRule)
-    (valDom : ValueId → TermConstraint) (castSchema : OpSchema) (pfx : String)
-    (blks newBlks : List IRBlock) (conv : ValueTransfers)
-    (h : convertOneCfgBlockInList typeRules valDom castSchema pfx blks = some (newBlks, conv)) :
-    newBlks.length = blks.length := by
-  cases blks with
-  | nil => simp [convertOneCfgBlockInList] at h
-  | cons b0 rest =>
-      cases rest with
-      | nil => simp [convertOneCfgBlockInList] at h
-      | cons b1 rest' =>
-          unfold convertOneCfgBlockInList at h
-          dsimp only at h
-          split at h
-          · simp at h
-          · rename_i tbi tblk convArgs _
-            injection h with hpair
-            have hblks : newBlks = (Prod.mk newBlks conv).1 := rfl
-            rw [← hpair] at hblks
-            rw [hblks]
-            have hlen := foldl_cfg_step_len
-              (convertOneCfgBlockStep valDom castSchema pfx tbi tblk.id convArgs)
-              ((b0 :: b1 :: rest').zipIdx) [] []
-            simpa [List.length_zipIdx] using hlen
 
 /-- Convergence requires execution success, deep WF, target policy compliance
     and no residual casts. The contract can still have unresolved obligations. -/

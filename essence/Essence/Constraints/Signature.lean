@@ -13,6 +13,7 @@ inductive SlotRole where
   | operand (arity : PortVariadicity)
   | result (arity : PortVariadicity)
   | property (key : String) (required : Bool) (defaultVal : Option Term)
+      (subdivides : List Nat) (annotations : List (PortSide × Term))
   | region (arity : PortVariadicity) (kind : RegionKind) (singleBlock : Bool)
       (terminator : Option OpName)
   | successor (arity : PortVariadicity)
@@ -74,7 +75,11 @@ def portGroups (s : OpSchema) : List Bindings :=
 /-- Keys participate in property lookup. Other slot names and local variables
     do not identify a position in the product. -/
 def fixedGroups (s : OpSchema) : List Bindings :=
-  s.properties.map (fun p => ⟨.property p.name p.required p.defaultVal, p.variables, []⟩) ++
+  let role (p : PropertySlot) := SlotRole.property p.name p.required p.defaultVal
+    (s.mechanisms.segment.subdivisions.filterMap fun d => if d.field == p.name then some d.slot else none)
+    (s.mechanisms.symbol.indexedFields.filterMap fun f =>
+      if f.field == p.termVar then some (f.side, f.neutral) else none)
+  s.properties.map (fun p => ⟨role p, p.variables, []⟩) ++
   s.regions.map (fun r => ⟨.region r.variadicity r.kind r.singleBlock r.implicitTerminator,
     [], [r.entryArgRange, r.yieldedRange]⟩) ++
   s.successors.map (fun x => ⟨.successor x.variadicity, [], [x.argRange]⟩)

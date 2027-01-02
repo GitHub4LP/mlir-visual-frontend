@@ -81,6 +81,8 @@ Each(P,B)    ⇔ ∀ i. ∃ u. πᵢ(tᵢ,u) ∧ P(u)
 Same(B)      ⇔ ∃ u. ∀ i. πᵢ(tᵢ,u)
 ```
 
+An [ordered subdivision](../essence/Essence/IR/Subdivision.lean) is a tuple of lengths with the group's total width. A [sum](../essence/Essence/Term/Aggregate.lean) projects one integer per member of a range or list. This also expresses a sum of dimensions. Every projection must be defined. To [transport](../essence/Essence/Term/Partition.lean) a subdivision, sum the image widths inside each old interval. Reading the new slices yields exactly the concatenated images, including empty slices.
+
 An [ordered product](../essence/Essence/Constraints/Product.lean) fixes a carrier and one constraint per position. Constructor parameters and list items share construction, projection and unification. In `[A, tag, A]` both reads of `A` share a witness. `listOf(P)` instead ranges over a variable number of items satisfying `P`.
 
 [`ContainerType`][types] guards the element read. `TypeOrValueSemanticsContainer` supplies the choice in `Like`. Instantiating `P` with `AnyFloat` gives `FloatLike`. Even `AnyType` excludes tokens. [ODS predicate combiners][pred] include source substitution and concatenation. Interpret the resulting predicate only when its meaning and bindings are known.

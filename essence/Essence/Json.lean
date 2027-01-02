@@ -197,7 +197,7 @@ instance : FromJson IntCmp where
     | "le" => return .le
     | other => throw s!"Unknown IntCmp: {other}"
 
-deriving instance ToJson, FromJson for TermMeasure
+deriving instance ToJson, FromJson for TermMeasure, IntProjection
 
 partial def termConstraintToJson : TermConstraint → Json
   | .any              => mkObj [("kind", "any")]
@@ -293,7 +293,9 @@ instance : ToJson Constraint where
     | .rangeAt r idx v   => mkObj [("kind", "rangeAt"), ("range", toJson r), ("index", toJson idx), ("var", toJson v)]
     | .rangeLenEq r len  => mkObj [("kind", "rangeLenEq"), ("range", toJson r), ("len", toJson len)]
     | .intRel cmp a b    => mkObj [("kind", "intRel"), ("cmp", toJson cmp), ("lhs", toJson a), ("rhs", toJson b)]
-    | .dimSum r ax out   => mkObj [("kind", "dimSum"), ("range", toJson r), ("axis", toJson ax), ("out", toJson out)]
+    | .sum (.range r) (.dimension ax) out => mkObj [("kind", "dimSum"), ("range", toJson r), ("axis", toJson ax), ("out", toJson out)]
+    | .sum r m out => mkObj [("kind", "sum"), ("source", toJson r),
+        ("project", toJson m), ("out", toJson out)]
 
 instance : FromJson Constraint where
   fromJson? j := do
@@ -308,6 +310,9 @@ instance : FromJson Constraint where
     | "rangeAt"    => return .rangeAt (← j.getObjValAs? String "range") (← j.getObjValAs? IntExpr "index") (← j.getObjValAs? String "var")
     | "rangeLenEq" => return .rangeLenEq (← j.getObjValAs? String "range") (← j.getObjValAs? IntExpr "len")
     | "intRel"     => return .intRel (← j.getObjValAs? IntCmp "cmp") (← j.getObjValAs? IntExpr "lhs") (← j.getObjValAs? IntExpr "rhs")
+    | "sum" =>
+      return .sum (← j.getObjValAs? BindingRef "source") (← j.getObjValAs? IntProjection "project")
+        (← j.getObjValAs? IntExpr "out")
     | "dimSum"     => return .dimSum (← j.getObjValAs? String "range") (← j.getObjValAs? IntExpr "axis") (← j.getObjValAs? IntExpr "out")
     | other        => throw s!"Unknown Constraint kind: {other}"
 
@@ -763,9 +768,12 @@ instance : FromJson EffectMech where
         elements               := ← getOptOption j "elements"
         speculatability        := ← getOpt j "speculatability" Speculatability.never }
 
+deriving instance ToJson, FromJson for Subdivision
+
 instance : ToJson SegmentMech where
   toJson m := mkObj
     [ ("nestedOperandSegments", toJson m.nestedOperandSegments)
+    , ("subdivisions", toJson m.subdivisions)
     , ("attrSizedOperandSegments", toJson m.attrSizedOperandSegments)
     , ("attrSizedResultSegments", toJson m.attrSizedResultSegments)
     , ("attrSizedRegionSegments", toJson m.attrSizedRegionSegments)
@@ -779,6 +787,7 @@ instance : FromJson SegmentMech where
   fromJson? j := do
     return
       { nestedOperandSegments      := ← getOpt j "nestedOperandSegments" false
+        subdivisions               := ← getOpt j "subdivisions" []
         attrSizedOperandSegments   := ← getOpt j "attrSizedOperandSegments" false
         attrSizedResultSegments    := ← getOpt j "attrSizedResultSegments" false
         attrSizedRegionSegments    := ← getOpt j "attrSizedRegionSegments" false

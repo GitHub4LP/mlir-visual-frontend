@@ -1,4 +1,4 @@
-import Essence.Morphism.Materialize
+import Essence.Morphism.Subdivision
 import Essence.Morphism.Indexed
 
 /-! One signature for all exits of a callable. A source position may
@@ -123,8 +123,9 @@ def rewrite (p : SignaturePlan) (dom : ValueId → TermConstraint) (cast : OpSch
     let (tail, outs) := match b.nodes.reverse with
       | last :: rev =>
         if r.kind == .ssaCFG && b.returned?.isSome then
-          let (vs, casts, tx) := p.outputs.materialize dom cast (resultTag tag i) true last.operandVals
-          (rev.reverse ++ casts ++ [{ last with operandVals := vs }], tx)
+          match Subdivision.operands? last p.outputs dom cast (resultTag tag i) with
+          | some (exit, casts, tx) => (rev.reverse ++ casts ++ [exit], tx)
+          | none => (b.nodes, [])
         else (b.nodes, [])
       | [] => ([], [])
     ({ b with args, nodes := initial ++ tail }, ins ++ outs)

@@ -408,9 +408,10 @@ def _parse_implicit_terminator(trait_name: str) -> Optional[str]:
 _SLOT_GROUPS = ("operands", "results", "properties", "regions", "successors")
 
 
-def _source_slots(rec: et.Record) -> Dict[str, list]:
+def _source_slots(rec: et.Record) -> Tuple[Dict[str, list], list]:
     """Read the raw DAGs independently of Operator's projected slot lists."""
     slots = {k: [] for k in _SLOT_GROUPS}
+    subdivisions = []
     for field, group, stem, variadic in (
         ("arguments", "operands", "arg", "Variadic"), ("results", "results", "res", "Variadic"),
         ("regions", "regions", "region", "VariadicRegion"), ("successors", "successors", "succ", "VariadicSuccessor"),
@@ -428,6 +429,8 @@ def _source_slots(rec: et.Record) -> Dict[str, list]:
                     slot["typeVar"] = f"attr_type:{name}"
                 slots["properties"].append(slot)
                 continue
+            if group == "operands" and d.is_sub_class_of("VariadicOfVariadic"):
+                subdivisions.append(dict(slot=len(slots[group]), field=_get_str(d, "segmentAttrName")))
             name = name or f"{stem}{len(slots[group])}"
             mode = "optional" if d.is_sub_class_of("Optional") else "single"
             if d.is_sub_class_of(variadic):
@@ -441,7 +444,7 @@ def _source_slots(rec: et.Record) -> Dict[str, list]:
                 side = "in" if group == "operands" else "out"
                 slot.update(rangeVar=f"{side}_r:{name}", elemVar=f"{side}:{name}" if mode == "single" else None)
             slots[group].append(slot)
-    return slots
+    return slots, subdivisions
 
 
 def _observation_laws(algebraic):
@@ -511,6 +514,7 @@ def operator_to_essence_schema(
     all_range_vars: List[str] = []
 
     selections: Dict[str, dict] = {}
+    subdivisions = []
     operand_slots, result_slots = [], []
     for side, stem, slots, count, get in (
         ("in", "arg", operands, op.get_num_operands(), op.get_operand),
@@ -518,6 +522,8 @@ def operator_to_essence_schema(
     ):
         for i in range(count):
             port = get(i)
+            if side == "in" and port.is_variadic_of_variadic():
+                subdivisions.append(dict(slot=i, field=port.constraint.get_variadic_of_variadic_segment_size_attr()))
             name = port.name or f"{stem}{i}"
             mode = "variadic" if port.is_variadic() else ("optional" if port.is_optional() else "single")
             rvar = f"{side}_r:{name}"
@@ -640,7 +646,8 @@ def operator_to_essence_schema(
         "attrSizedResultSegments": False,
         "attrSizedRegionSegments": False,
         "attrSizedSuccessorSegments": False,
-        "nestedOperandSegments": any(op.get_operand(i).is_variadic_of_variadic() for i in range(op.get_num_operands())),
+        "nestedOperandSegments": bool(subdivisions),
+        "subdivisions": subdivisions,
         "sameVariadicOperandSize": False,
         "sameVariadicResultSize": False,
     }
@@ -1266,12 +1273,14 @@ def operator_to_essence_schema(
     )
     accounted_traits = traits_modeled + traits_non_verifying + traits_opaque + traits_deferred_iface_verifier
     dialect_rec = rec.get_value("opDialect").get_value().get_def()
+    source_slots, source_subdivisions = _source_slots(rec)
     inventory = {
         "sourceRecord": rec.get_name(),
         "successorTypeEquality": successor_type_equality,
         "regionTypeEquality": region_type_equality,
         "sourceName": ".".join(filter(None, (_get_str(dialect_rec, "name"), _get_str(rec, "opName")))),
-        "sourceSlots": _source_slots(rec),
+        "sourceSlots": source_slots,
+        "subdivisions": source_subdivisions,
         # A translation snapshot detects later loss or rebinding, independently
         # of the source counts. It does not prove the predicate translation.
         "opaqueBindings": [_opaque_key(pred) for pred in opaques],
@@ -1443,6 +1452,10 @@ def _extract_schema_audit_inputs(
                 if want is None or got is None or any(got.get(k) != v for k, v in want.items()):
                     events.append({"kind": "inventory.slot", "detail": f"{source}.{group}[{i}] {want} -> {got}"})
                     silent_drops += 1
+        segment = schema.get("mechanisms", {}).get("segment", {})
+        if inv.get("subdivisions", []) != segment.get("subdivisions", []):
+            events.append({"kind": "inventory.binding", "detail": f"{source} subdivision fields changed"})
+            silent_drops += 1
         algebraic = schema.get("mechanisms", {}).get("algebraic", {})
         if "observationLaws" in inv and _observation_laws(algebraic) != inv["observationLaws"]:
             events.append({"kind": "inventory.binding", "detail": f"{source} observation laws changed"})

@@ -1,6 +1,7 @@
 import Essence.Unify.Meet
 import Essence.Constraints.Consequences
 import Essence.Constraints.Extract
+import Essence.Constraints.Aggregate
 import Essence.Constraints.Rows
 import Essence.Constraints.Lengths
 
@@ -295,7 +296,7 @@ def unpackOne : Constraint → List Constraint
       | _, _ => [.intRel cmp a' b']
   | .rangeLenEq r le           => [.rangeLenEq r le.simplify]
   | .rangeAt r idx v           => [.rangeAt r idx.simplify v]
-  | .dimSum r ax out           => [.dimSum r ax.simplify out.simplify]
+  | .sum r m out               => [.sum r (m.map IntExpr.simplify) out.simplify]
   | other                      => [other]
 
 def unpackCore (cs : List Constraint) : List Constraint :=
@@ -355,8 +356,8 @@ theorem satCore_unpackOne (ρ : Env) (c : Constraint) :
       simp only [unpackOne, satCore, List.mem_singleton, forall_eq, satConstraint, IntExpr.eval_simplify]
   | rangeAt r idx v =>
       simp only [unpackOne, satCore, List.mem_singleton, forall_eq, satConstraint, IntExpr.eval_simplify]
-  | dimSum r ax out =>
-      simp only [unpackOne, satCore, List.mem_singleton, forall_eq, satConstraint, IntExpr.eval_simplify]
+  | sum r m out =>
+      cases m <;> simp only [IntProjection.map, IntProjection.read, unpackOne, satCore, List.mem_singleton, forall_eq, satConstraint, IntExpr.eval_simplify]
   | relate _ _ | rangeSat _ _ =>
       simp [unpackOne, satCore]
 
@@ -484,7 +485,7 @@ theorem mergeTermSatsLoop_spec (ρ : Env) (cs : List Constraint)
               exact ⟨fun ⟨⟨hv, hr⟩, ⟨htm, ho⟩⟩ => ⟨hr, hins.mp ⟨hv, htm⟩, ho⟩,
                      fun ⟨hr, htm', ho⟩ => let ⟨hv, htm⟩ := hins.mpr htm'; ⟨⟨hv, hr⟩, ⟨htm, ho⟩⟩⟩
       | termEq _ _ | relate _ _ | rangeSat _ _ | rangeEq _ _
-      | rangeAt _ _ _ | rangeLenEq _ _ | intRel _ _ _ | dimSum _ _ _ =>
+      | rangeAt _ _ _ | rangeLenEq _ _ | intRel _ _ _ | sum _ _ _ =>
           simp only [mergeTermSatsLoop]
           simp only [satCore, List.mem_cons, forall_eq_or_imp] at hother ⊢
           refine Iff.trans ?_ hother
@@ -573,7 +574,7 @@ def propagateDerived (cs : List Constraint) : List Constraint :=
   let fromRangeAtEq := cs.foldr (fun c acc => propRangeAtEqOne cs c ++ acc) []
   let fromRangeSat := cs.foldr (fun c acc => propRangeSatOne cs c ++ acc) []
   let fromTermEq := cs.foldr (fun c acc => propTermEqOne cs c ++ acc) []
-  dedupAdd cs (cs.flatMap (GroupRelation.equalities cs) ++
+  dedupAdd cs (cs.filterMap (Aggregate.fact cs) ++ cs.flatMap (GroupRelation.equalities cs) ++
     (fromTermSat ++ fromRangeAtEq ++ fromRangeSat ++ fromTermEq))
 
 theorem foldr_append_mem {α β : Type} (f : α → List β) (xs : List α) (y : β) :
@@ -594,7 +595,9 @@ theorem propagateDerived_sound (ρ : Env) (cs : List Constraint) (hsat : satCore
     ∀ c ∈ propagateDerived cs, satConstraint ρ c := by
   intro c hc
   simp only [propagateDerived, dedupAdd, List.mem_filter, List.mem_append] at hc
-  rcases hc with ⟨hrel | (((h1 | h2) | h3) | h4), _⟩
+  rcases hc with ⟨(sum | hrel) | (((h1 | h2) | h3) | h4), _⟩
+  · obtain ⟨d, hd, hit⟩ := List.mem_filterMap.mp sum
+    exact Aggregate.fact_sound hsat hd hit
   · obtain ⟨d, hd, mem⟩ := List.mem_flatMap.mp hrel
     exact GroupRelation.equalities_sound hsat d hd c mem
   · obtain ⟨c0, hc0, hmem⟩ := (foldr_append_mem propTermSatOne cs c).mp h1

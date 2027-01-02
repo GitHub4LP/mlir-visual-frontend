@@ -20,7 +20,7 @@ def TermTest.product (g : TermTest) (k : TermHead) (arity : Nat) : Bool :=
   match k, g with
   | .ctor d n, _ => g.eval (.ctor d n [])
   | .list, .outside _ => true
-  | .list, .compare .integer .. => false
+  | .list, .compare .integer .. | .list, .compare (.bounded ..) .. => false
   | .list, .compare .length cmp bound => cmp.evalBool bound arity
 
 theorem TermTest.product_eq (g : TermTest) {ρ : Env} {t : Term} {k : TermHead}

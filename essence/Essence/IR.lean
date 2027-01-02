@@ -3,6 +3,7 @@ module
 public import Essence.Constraints.Witness
 public import Essence.IR.BodySignature
 public import Essence.IR.Indexed
+public import Essence.IR.Subdivision
 public import Essence.IR.Definitions
 public import Essence.IR.Layout
 public import Essence.IR.BoundaryTypes
@@ -1593,6 +1594,8 @@ def diagNodesStruct (parent? : Option OpName) (ancestors : List OpName)
         wfGuard (checkNodePlacement parent? ancestors n) "Placement" (some n.id) (some bid)
           s!"op '{fn}' violates HasParent/HasAncestor placement constraint (parent={repr parent?})"
       let segDiags :=
+        wfGuard (n.schema.mechanisms.segment.subdivisions.all (·.valid n)) "L3" (some n.id) (some bid)
+          s!"op '{fn}' has invalid subdivisions of an operand group" ++
         wfGuard n.indexedOK "L3" (some n.id) (some bid)
           s!"op '{fn}' has an invalid indexed field or annotation count" ++
         wfGuard (checkNodeSegments_L3 n) "L3" (some n.id) (some bid)

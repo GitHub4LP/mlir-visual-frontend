@@ -52,12 +52,13 @@ def assembleJson (j : Json) : Except String Json := do
   let requests ← j.getObjValAs? (List Wiring.Request) "parts"
   let owners ← j.getObjValAs? (List Wiring.Owner) "owners"
   let blocks ← j.getObjValAs? (List Wiring.Body) "blocks"
+  let budget ← j.getObjValAs? Nat "budget"
   let links ← j.getObjValAs? (List Wiring.Link) "links"
   let inputs ← j.getObjValAs? (Option (List (List Wiring.Endpoint))) "inputs"
   let outputs ← j.getObjValAs? (List Wiring.Provider) "outputs"
   let env ← j.getObjValAs? UseEnvironment "environment"
   match (requests.mapM Wiring.Request.prepare).bind
-      (fun parts => Wiring.assembleNested dialect name parts links inputs outputs env owners blocks) with
+      (fun parts => Wiring.assembleNested dialect name parts links inputs outputs env owners blocks budget) with
   | .error (v, msg) => return Json.mkObj [("graph", .null), ("verdict", toJson v), ("issue", toJson msg)]
   | .ok a =>
     let report ← Observation.Query.deriveGraph 8 a.graph (j.getObjVal? "observations").toOption

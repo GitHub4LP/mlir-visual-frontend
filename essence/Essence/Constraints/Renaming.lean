@@ -59,7 +59,7 @@ def Constraint.mapVars (f : VarId → VarId) : Constraint → Constraint
   | .rangeAt r idx v => .rangeAt (f r) (idx.mapVars f) (f v)
   | .rangeLenEq r le => .rangeLenEq (f r) (le.mapVars f)
   | .intRel cmp a b  => .intRel cmp (a.mapVars f) (b.mapVars f)
-  | .dimSum r ax out => .dimSum (f r) (ax.mapVars f) (out.mapVars f)
+  | .sum r m out => .sum (r.rename f f) (m.map (·.mapVars f)) (out.mapVars f)
 
 def OpaquePred.mapVars (f : VarId → VarId) (o : OpaquePred) : OpaquePred :=
   { id        := o.id
@@ -173,7 +173,10 @@ theorem Formula.satCore_mapVars (p : VarId → VarId) (ρ : Env) (f : Formula) :
     satCore ρ (f.mapVars p).core ↔ satCore (ρ.pull p) f.core := by
   have core (c : Constraint) : satConstraint ρ (c.mapVars p) ↔ satConstraint (ρ.pull p) c := by
     cases c <;> simp only [Constraint.mapVars, satConstraint, term_mapVars, range_mapVars,
-      int_mapVars, BindingRef.rename_values] <;> rfl
+      int_mapVars, BindingRef.rename_values] <;> try rfl
+    rename_i r m out
+    cases m <;> simp only [BindingRef.family_rename, IntProjection.map, IntProjection.read,
+      int_mapVars] <;> rfl
   simp only [Formula.mapVars, satCore, List.forall_mem_map, core]
 
 #print axioms Formula.satCore_mapVars

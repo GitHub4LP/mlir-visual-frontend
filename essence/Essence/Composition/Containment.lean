@@ -88,9 +88,9 @@ private def layout (ps : List Part) (os : List Owner) (root : List Body) :=
 
 def assembleNested (dialect name : String) (ps : List Part) (ls : List Link)
     (inputs : Option (List (List Endpoint))) (outputs : List Provider) (site : UseEnvironment)
-    (os : List Owner) (root : List Body) : BuildResult Assembly := do
+    (os : List Owner) (root : List Body) (budget : Nat) : BuildResult Assembly := do
   let located ← layout ps os root
-  let flat ← assembleGraph dialect name located ls inputs outputs site
+  let flat ← assembleGraph dialect name located ls inputs outputs budget site
     (root.flatMap Body.arguments ++ os.flatMap Owner.locals)
     (root.flatMap (·.returns.getD []) ++ os.flatMap Owner.yields)
   let g ← nest os flat.graph (root.flatMap Body.arguments).length
@@ -98,8 +98,8 @@ def assembleNested (dialect name : String) (ps : List Part) (ls : List Link)
   unless realized os root flat.incidence out do throw (.reject, "placement changed the requested wiring")
   return { flat with graph := out }
 
-theorem assembleNested_sound {d name ps ls ins outs site os root a}
-    (ok : assembleNested d name ps ls ins outs site os root = .ok a) :
+theorem assembleNested_sound {d name ps ls ins outs site os root budget a}
+    (ok : assembleNested d name ps ls ins outs site os root budget = .ok a) :
     realized os root a.incidence a.graph ∧
     ∃ sized, a.incidence.valid sized ∧ a.incidence.outputs = outs ∧
       a.incidence.links = ls.eraseDups := by

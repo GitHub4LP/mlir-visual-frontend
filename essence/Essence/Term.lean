@@ -1,6 +1,6 @@
 module
 
-public import Essence.Term.Relation
+public import Essence.Term.Aggregate
 public import Essence.Term.Product
 
 public section
@@ -8,26 +8,6 @@ public section
 /-! Three-sorted constraints, external verification, substitution and locality. -/
 
 namespace Essence
-
-/-- Extract the integer dimension along `axis` for a ranked tensor/memref/shape term. -/
-def extractAxisDim (t : Term) (axis : Int) : Option Int :=
-  if axis < 0 then none
-  else
-    let dims? : Option (List Term) :=
-      match t with
-      | .ctor "builtin" "shape" [.list ds] => some ds
-      | .ctor "builtin" "tensor" [.ctor "builtin" "shape" [.list ds], _, _] => some ds
-      | .ctor "builtin" "memref" [.ctor "builtin" "shape" [.list ds], _, _, _] => some ds
-      | _ => none
-    match dims? with
-    | none => none
-    | some ds =>
-        match ds[axis.toNat]? with
-        | some (.atom (.int k)) => some k
-        | _ => none
-
-def sumAxisDims (ts : List Term) (axis : Int) : Option Int :=
-  ts.foldlM (fun acc t => (extractAxisDim t axis).map (acc + ·)) 0
 
 -- ============================================================================
 -- 3. Three-Sort Assignment Environment & Constraint Grammar
@@ -125,16 +105,6 @@ def Term.outside (t : Term) (heads : List (DialectName × CtorName)) : Bool :=
   | .ctor d n _ => !heads.contains (d, n)
   | _ => true
 
-/-- A measurement is local to the current term. Failure means the test does not apply. -/
-inductive TermMeasure where
-  | integer | length
-  deriving DecidableEq, Repr
-
-def TermMeasure.read : TermMeasure → Term → Option Int
-  | .integer, .atom (.int k) => some k
-  | .length, .list ts => some ts.length
-  | _, _ => none
-
 inductive TermTest where
   | outside (heads : List (DialectName × CtorName))
   | compare (measure : TermMeasure) (cmp : IntCmp) (bound : Int)
@@ -202,8 +172,11 @@ inductive Constraint where
   | rangeAt    (r : VarId) (idx : IntExpr) (v : VarId)
   | rangeLenEq (r : VarId) (len : IntExpr)
   | intRel     (cmp : IntCmp) (lhs rhs : IntExpr)
-  | dimSum     (r : VarId) (axis : IntExpr) (out : IntExpr)
+  | sum (source : BindingRef) (project : IntProjection) (out : IntExpr)
   deriving Repr
+
+@[match_pattern] abbrev Constraint.dimSum (r : VarId) (ax out : IntExpr) :=
+  Constraint.sum (.range r) (.dimension ax) out
 
 def Constraint.compatShp (x y : VarId) : Constraint :=
   .relate { scope := .first, aspects := [.shaped, .dimensions] } [.term x, .term y]
@@ -311,7 +284,7 @@ def satConstraint (ρ : Env) : Constraint → Prop
       0 ≤ i ∧ (ρ.rVal r)[i.toNat]? = some (ρ.tVal v)
   | .rangeLenEq r le   => ((ρ.rVal r).length : Int) = le.eval ρ.iVal
   | .intRel cmp a b    => cmp.eval (a.eval ρ.iVal) (b.eval ρ.iVal)
-  | .dimSum r axis out => sumAxisDims (ρ.rVal r) (axis.eval ρ.iVal) = some (out.eval ρ.iVal)
+  | .sum src p out => sumOf (src.family ρ.tVal ρ.rVal) (p.read ρ.iVal) = some (out.eval ρ.iVal)
 
 def satCore (ρ : Env) (cs : List Constraint) : Prop :=
   ∀ c ∈ cs, satConstraint ρ c
@@ -517,6 +490,7 @@ def Constraint.tVars : Constraint → List VarId
   | .relate _ refs   => refs.filterMap BindingRef.term?
   | .rangeSat _ c    => c.tVars
   | .rangeAt _ _ v   => [v]
+  | .sum src _ _ => src.term?.toList
   | _                => []
 
 def Constraint.iVars : Constraint → List VarId
@@ -525,7 +499,7 @@ def Constraint.iVars : Constraint → List VarId
   | .rangeAt _ idx _   => idx.vars
   | .rangeLenEq _ le   => le.vars
   | .intRel _ a b      => a.vars ++ b.vars
-  | .dimSum _ axis out => axis.vars ++ out.vars
+  | .sum _ p out => p.vars ++ out.vars
   | _                  => []
 
 def Constraint.rVars : Constraint → List VarId
@@ -534,7 +508,7 @@ def Constraint.rVars : Constraint → List VarId
   | .relate _ refs   => refs.filterMap BindingRef.range?
   | .rangeAt r _ _   => [r]
   | .rangeLenEq r _  => [r]
-  | .dimSum r _ _    => [r]
+  | .sum src _ _ => src.range?.toList
   | _                => []
 
 -- Substitution on TermConstraint / RangeConstraint / Constraint / OpaquePred / Formula
@@ -625,7 +599,7 @@ def Constraint.substT (src dst : VarId) : Constraint → Constraint
   | .rangeAt r idx v => .rangeAt r idx (if v == src then dst else v)
   | .rangeLenEq r le => .rangeLenEq r le
   | .intRel cmp a b  => .intRel cmp a b
-  | .dimSum r ax out => .dimSum r ax out
+  | .sum r p out => .sum (r.rename (fun x => if x == src then dst else x) id) p out
 
 def Constraint.substI (src : VarId) (repl : IntExpr) : Constraint → Constraint
   | .termSat v c     => .termSat v (c.substI src repl)
@@ -636,7 +610,7 @@ def Constraint.substI (src : VarId) (repl : IntExpr) : Constraint → Constraint
   | .rangeAt r idx v => .rangeAt r (idx.substVar src repl) v
   | .rangeLenEq r le => .rangeLenEq r (le.substVar src repl)
   | .intRel cmp a b  => .intRel cmp (a.substVar src repl) (b.substVar src repl)
-  | .dimSum r ax out => .dimSum r (ax.substVar src repl) (out.substVar src repl)
+  | .sum r p out => .sum r (p.map (·.substVar src repl)) (out.substVar src repl)
 
 def Constraint.substR (src dst : VarId) : Constraint → Constraint
   | .termSat v c     => .termSat v c
@@ -647,7 +621,7 @@ def Constraint.substR (src dst : VarId) : Constraint → Constraint
   | .rangeAt r idx v => .rangeAt (if r == src then dst else r) idx v
   | .rangeLenEq r le => .rangeLenEq (if r == src then dst else r) le
   | .intRel cmp a b  => .intRel cmp a b
-  | .dimSum r ax out => .dimSum (if r == src then dst else r) ax out
+  | .sum r p out => .sum (r.rename id (fun x => if x == src then dst else x)) p out
 
 -- Locality theorems: satisfaction only depends on occurring variables
 mutual
@@ -833,11 +807,19 @@ theorem satConstraint_congr {ρ₁ ρ₂ : Env} (c : Constraint)
       simp only [satConstraint]
       rw [IntExpr.eval_congr a (fun v hv => hi v (by simp [Constraint.iVars, hv])),
           IntExpr.eval_congr b (fun v hv => hi v (by simp [Constraint.iVars, hv]))]
-  | dimSum r axis out =>
-      simp only [satConstraint]
-      rw [hr r (by simp [Constraint.rVars]),
-          IntExpr.eval_congr axis (fun v hv => hi v (by simp [Constraint.iVars, hv])),
-          IntExpr.eval_congr out (fun v hv => hi v (by simp [Constraint.iVars, hv]))]
+  | sum r p out =>
+      have terms : r.family ρ₁.tVal ρ₁.rVal = r.family ρ₂.tVal ρ₂.rVal := by
+        cases r with
+        | term v => simp [BindingRef.family, ht v (by simp [Constraint.tVars, BindingRef.term?])]
+        | range v => simp [BindingRef.family, hr v (by simp [Constraint.rVars, BindingRef.range?])]
+      have projection : p.read ρ₁.iVal = p.read ρ₂.iVal := by
+        cases p with
+        | measure => rfl
+        | dimension ax =>
+          simp only [IntProjection.read, IntExpr.eval_congr (ρ₁ := ρ₁.iVal) (ρ₂ := ρ₂.iVal) ax
+            (fun v hv => hi v (by simp [Constraint.iVars, IntProjection.vars, hv]))]
+      simp only [satConstraint, terms, projection]
+      rw [IntExpr.eval_congr out (fun v hv => hi v (by simp [Constraint.iVars, hv]))]
 
 -- Exact Substitution Preservation Theorems
 mutual
@@ -959,7 +941,13 @@ theorem satConstraint_substT (src dst : VarId) (ρ : Env) (c : Constraint) :
       by_cases h : v == src <;> simp [h]
   | rangeLenEq _ _ => simp [Constraint.substT, satConstraint, Env.setT]
   | intRel _ _ _ => simp [Constraint.substT, satConstraint, Env.setT]
-  | dimSum _ _ _ => simp [Constraint.substT, satConstraint, Env.setT]
+  | sum r p out =>
+      simp only [Constraint.substT, satConstraint, BindingRef.family_rename, Env.setT]
+      have eq : ρ.tVal ∘ (fun x => if x == src then dst else x) =
+          (fun x => if x == src then ρ.tVal dst else ρ.tVal x) := by
+        funext x
+        by_cases h : x == src <;> simp only [Function.comp_apply, h, ↓reduceIte, Bool.false_eq_true]
+      rw [eq]; rfl
 
 -- Integer substitution preservation
 mutual
@@ -1081,8 +1069,9 @@ theorem satConstraint_substI (src : VarId) (repl : IntExpr) (ρ : Env) (c : Cons
       simp only [Constraint.substI, satConstraint, Env.setI, IntExpr.eval_substVar]
   | intRel cmp a b =>
       simp only [Constraint.substI, satConstraint, Env.setI, IntExpr.eval_substVar]
-  | dimSum r ax out =>
-      simp only [Constraint.substI, satConstraint, Env.setI, IntExpr.eval_substVar]
+  | sum r p out =>
+      cases p <;> simp only [Constraint.substI, IntProjection.map, satConstraint, IntProjection.read,
+        Env.setI, IntExpr.eval_substVar]
 
 -- Range substitution preservation
 mutual
@@ -1144,9 +1133,13 @@ theorem satConstraint_substR (src dst : VarId) (ρ : Env) (c : Constraint) :
       simp only [Constraint.substR, satConstraint, Env.setR]
       by_cases h : r == src <;> simp [h]
   | intRel _ _ _ => simp [Constraint.substR, satConstraint, Env.setR]
-  | dimSum r ax out =>
-      simp only [Constraint.substR, satConstraint, Env.setR]
-      by_cases h : r == src <;> simp [h]
+  | sum r p out =>
+      simp only [Constraint.substR, satConstraint, BindingRef.family_rename, Env.setR]
+      have eq : ρ.rVal ∘ (fun x => if x == src then dst else x) =
+          (fun x => if x == src then ρ.rVal dst else ρ.rVal x) := by
+        funext x
+        by_cases h : x == src <;> simp only [Function.comp_apply, h, ↓reduceIte, Bool.false_eq_true]
+      rw [eq]; rfl
 
 -- ============================================================================
 -- 6. OpaquePred & Formula Substitution / Locality Preservation
@@ -1425,7 +1418,7 @@ def Constraint.beq : Constraint → Constraint → Bool
   | .rangeAt r₁ i₁ v₁, .rangeAt r₂ i₂ v₂ => r₁ == r₂ && i₁ == i₂ && v₁ == v₂
   | .rangeLenEq r₁ l₁, .rangeLenEq r₂ l₂ => r₁ == r₂ && l₁ == l₂
   | .intRel c₁ a₁ b₁, .intRel c₂ a₂ b₂ => c₁ == c₂ && a₁ == a₂ && b₁ == b₂
-  | .dimSum r₁ a₁ o₁, .dimSum r₂ a₂ o₂ => r₁ == r₂ && a₁ == a₂ && o₁ == o₂
+  | .sum r₁ a₁ o₁, .sum r₂ a₂ o₂ => r₁ == r₂ && a₁ == a₂ && o₁ == o₂
   | _, _ => false
 
 instance : BEq Constraint := ⟨Constraint.beq⟩

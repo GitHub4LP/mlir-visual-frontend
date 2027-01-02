@@ -85,11 +85,13 @@ def call (change : Option Change) (dom : ValueId → TermConstraint) (cast : OpS
   | some a, some (_, key, f) =>
     let name := tag base n
     let plan := a.plan.atCall f n
-    let (operandVals, before, inputs) := plan.inputs.materialize dom cast (name ++ "_arg") true n.operandVals
-    let (resultVals, after, outputs) := plan.outputs.materialize dom cast (name ++ "_res") false n.resultVals
-    let schema := { n.schema with mechanisms.symbol.invocation? := some (.direct key (a.plan.transport f)) }
-    let call := IndexedField.update a.plan.widths { n with schema, operandVals, resultVals }
-    (before ++ [call] ++ after, inputs ++ outputs)
+    match Subdivision.operands? n plan.inputs dom cast (name ++ "_arg") with
+    | none => ([n], [])
+    | some (adapted, before, inputs) =>
+      let (resultVals, after, outputs) := plan.outputs.materialize dom cast (name ++ "_res") false n.resultVals
+      let schema := { n.schema with mechanisms.symbol.invocation? := some (.direct key (a.plan.transport f)) }
+      let call := IndexedField.update a.plan.widths { adapted with schema, resultVals }
+      (before ++ [call] ++ after, inputs ++ outputs)
   | _, _ => ([n], [])
 
 /-- A reference or SSA callee supplies no direct signature action. -/

@@ -63,7 +63,7 @@ private def holds (ρ : Env) : Constraint → Bool
   | .rangeLenEq r l => (ρ.rVal r).length == l.eval ρ.iVal
   | .rangeAt r i v => decide (0 ≤ i.eval ρ.iVal) && (ρ.rVal r)[(i.eval ρ.iVal).toNat]? == some (ρ.tVal v)
   | .rangeEq a b => ρ.rVal a == ρ.rVal b
-  | .dimSum r a x => sumAxisDims (ρ.rVal r) (a.eval ρ.iVal) == some (x.eval ρ.iVal)
+  | .sum r a x => sumOf (r.family ρ.tVal ρ.rVal) (a.read ρ.iVal) == some (x.eval ρ.iVal)
   | .rangeSat r c => rangeHolds ρ (ρ.rVal r) c
 
 private theorem holds_sound (ρ : Env) (c : Constraint) (h : holds ρ c = true) : satConstraint ρ c := by

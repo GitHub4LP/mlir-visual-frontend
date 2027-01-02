@@ -63,7 +63,11 @@ private theorem diagNodes {a b : Option IRRegion} (same : Tables a b) (ns : List
     rw [nodes, List.map_cons, ← nodes, diagNodesStruct, diagNodesStruct]
     have len : (node σ n).operandVals.flatten.length = n.operandVals.flatten.length := by
       simp [node, List.length_flatten, Function.comp_def]
-    simp only [List.append_eq_nil_iff, diagNodes same ns p anc bid, callSite σ same, interfaces, slots, segments, len]
+    have nested (d : Subdivision) : d.valid (node σ n) = d.valid n := by
+      simp only [Subdivision.valid, node, List.getElem?_map]
+      cases n.operandVals[d.slot]? <;> cases n.schema.properties.find? (·.name == d.field) <;> simp
+    simp only [List.append_eq_nil_iff, diagNodes same ns p anc bid, callSite σ same, interfaces, slots,
+      segments, len, nested]
     simp only [node, checkNodePlacement, fixedSuccessors, checkIndexingMapsDimConsistent, aliasSlotsValid,
       show (substValsRegions σ n.regions).length = n.regions.length by simp [listRegions],
       List.length_map, diagRegions same n.regions (some n.schema.fullName) (n.schema.fullName :: anc)

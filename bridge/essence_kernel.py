@@ -136,7 +136,8 @@ class EssenceKernel:
 
     def assemble(self, name: str, instances: Dict[str, dict], links: Sequence, outputs: Sequence, *,
                  dialect: str = "custom", inputs=None, sizes=None, properties=None,
-                 property_types=None, environment=None, observations=None, calls=None, owners=(), blocks=()) -> dict:
+                 property_types=None, environment=None, observations=None, calls=None, owners=(), blocks=(),
+                 budget=4096) -> dict:
         """Build and check one graph topology, leaving the inferred contract polymorphic."""
         sizes, properties, property_types = sizes or {}, properties or {}, property_types or {}
         calls = calls or {}
@@ -164,7 +165,8 @@ class EssenceKernel:
 
         scopes = [dict(node=k, bodies=[list(map(block, bs)) for bs in rows], transfers=transfer)
                   for k, rows, transfer in owners]
-        request = dict(dialect=dialect, name=name, parts=parts, owners=scopes, blocks=list(map(block, blocks)),
+        request = dict(dialect=dialect, name=name, parts=parts, owners=scopes,
+                       blocks=list(map(block, blocks)), budget=budget,
                        links=_links(links), environment=environment or {},
                        inputs=None if inputs is None else [list(map(_endpoint, group)) for group in inputs],
                        outputs=list(map(_provider, outputs)))

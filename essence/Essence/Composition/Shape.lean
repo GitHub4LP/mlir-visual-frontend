@@ -57,6 +57,11 @@ def Part.check (p : Part) : Except String Unit := do
   unless n.operandVals.isEmpty && n.resultVals.isEmpty && n.regions.isEmpty && n.successors.isEmpty do
     throw s!"Expected a declaration without attached IR for '{n.id}'"
   let fields := n.schema.properties
+  for d in n.schema.mechanisms.segment.subdivisions do
+    let some field := fields.find? (·.name == d.field) | throw s!"Missing length field {d.field}"
+    if let some t := field.payload n.propTerms then
+      unless (Subdivision.decode t).isSome do
+        throw s!"Invalid length in {n.id}.{d.field}"
   let supplied := n.propTerms.map Prod.fst
   unless supplied.Nodup && (n.propTypes.map Prod.fst).Nodup &&
       supplied.all (fun k => fields.any (·.name == k)) &&

@@ -341,8 +341,14 @@ def EffectMech.isPure (e : EffectMech) : Bool :=
   e.effects.isEmpty && e.speculatability == .always
 
 -- Family 5: Variadic & Segment Layout
+structure Subdivision where
+  slot : Nat
+  field : String
+  deriving DecidableEq, Repr
+
 structure SegmentMech where
   nestedOperandSegments      : Bool := false
+  subdivisions : List Subdivision := []
   attrSizedOperandSegments   : Bool := false
   attrSizedResultSegments    : Bool := false
   attrSizedRegionSegments    : Bool := false

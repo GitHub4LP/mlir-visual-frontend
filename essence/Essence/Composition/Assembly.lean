@@ -84,9 +84,15 @@ def partitionInputs (ns : List Sized) (ls : List Link) (inputs : Option (List (L
   let extra := (indices.filter (· ≥ uses.length)).eraseDups.length
   inputs.getD (uses.map (fun e => [e]) ++ List.replicate extra []) ++ locals
 
+def footprint (ns : List Sized) := (ns.map fun n => n.shape.1.sum + n.shape.2.sum).sum
+
+def checkBudget (ns : List Sized) (budget : Nat) : BuildResult Unit :=
+  if footprint ns ≤ budget then .ok ()
+  else .error (.unknown, s!"{footprint ns} operand and result occurrences exceed the assembly budget {budget}")
+
 def assembleGraph (dialect name : String) (parts : List Part) (ls : List Link)
     (inputs : Option (List (List Endpoint))) (outputs : List Provider)
-    (site : UseEnvironment := {}) (locals : List (List Endpoint) := [])
+    (budget : Nat) (site : UseEnvironment := {}) (locals : List (List Endpoint) := [])
     (exits : List Provider := []) : BuildResult Assembly := do
   let ns := parts.map Part.occurrence
   let reject := fun message => (Verdict.reject, message)
@@ -94,6 +100,7 @@ def assembleGraph (dialect name : String) (parts : List Part) (ls : List Link)
   let plan ← (Connection.prepare ns ls).mapError reject
   let observe ← (demands ns (inputs.getD [] ++ locals) ((outputs ++ exits).filterMap Provider.port?)).mapError reject
   let sized ← chooseShapes parts (plan.edges ++ observe)
+  checkBudget sized budget
   let p := Incidence.make sized ls (some (partitionInputs sized ls inputs locals (outputs ++ exits))) outputs
   (p.build sized dialect name site).mapError reject
 
@@ -105,23 +112,26 @@ private theorem mapped {x : Except α β} {f : α → γ} {v}
     (h : x.mapError f = .ok v) : x = .ok v := by
   cases x <;> simp_all [Except.mapError]
 
-theorem assembleGraph_sound {d n ps ls ins outs site locals exits a}
-    (ok : assembleGraph d n ps ls ins outs site locals exits = .ok a) :
+theorem assembleGraph_sound {d n ps ls ins outs budget site locals exits a}
+    (ok : assembleGraph d n ps ls ins outs budget site locals exits = .ok a) :
     ∃ plan observe sized,
       Connection.prepare (ps.map Part.occurrence) ls = .ok plan ∧
       demands (ps.map Part.occurrence) (ins.getD [] ++ locals)
         ((outs ++ exits).filterMap Provider.port?) = .ok observe ∧
       chooseShapes ps (plan.edges ++ observe) = .ok sized ∧
       a.incidence = Incidence.make sized ls (some (partitionInputs sized ls ins locals (outs ++ exits))) outs ∧
-      a.incidence.valid sized ∧ a.incidence.check a.graph := by
+      a.incidence.valid sized ∧ a.incidence.check a.graph ∧ footprint sized ≤ budget := by
   unfold assembleGraph at ok
   simp only [bind] at ok
   obtain ⟨_, _, next⟩ := success ok
   obtain ⟨plan, step, next⟩ := success next
   obtain ⟨extra, read, next⟩ := success next
-  obtain ⟨sized, choice, finish⟩ := success next
+  obtain ⟨sized, choice, next⟩ := success next
+  obtain ⟨_, limited, finish⟩ := success next
+  unfold checkBudget at limited
+  split at limited <;> try contradiction
   obtain ⟨valid, eq, wired⟩ := Incidence.build_sound (mapped finish)
-  exact ⟨plan, extra, sized, mapped step, mapped read, choice, eq, eq.symm ▸ valid, eq.symm ▸ wired⟩
+  exact ⟨plan, extra, sized, mapped step, mapped read, choice, eq, eq.symm ▸ valid, eq.symm ▸ wired, by assumption⟩
 
 #print axioms assembleGraph_sound
 #print axioms Incidence.build_sound

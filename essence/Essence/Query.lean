@@ -66,7 +66,7 @@ private def checkSimpleBoundStep (v : VarId) (b : Option Int × Option Int) (c :
       some (lo?, hi?)
   | .rangeAt _ idx _ => if idx.vars.contains v then none else some (lo?, hi?)
   | .rangeLenEq _ le => if le.vars.contains v then none else some (lo?, hi?)
-  | .dimSum _ ax out => if ax.vars.contains v || out.vars.contains v then none else some (lo?, hi?)
+  | .sum _ ax out => if ax.vars.contains v || out.vars.contains v then none else some (lo?, hi?)
   | .intRel cmp a b =>
       if !a.vars.contains v && !b.vars.contains v then
         some (lo?, hi?)
@@ -143,7 +143,7 @@ private theorem checkSimpleBoundStep_sound (v : VarId) (b b' : Option Int × Opt
       split at hstep
       · cases hstep
       · cases hstep; exact ⟨hlo, hhi, trivial⟩
-  | dimSum _ ax out =>
+  | sum _ ax out =>
       simp only [checkSimpleBoundStep] at hstep
       split at hstep
       · cases hstep
@@ -788,7 +788,7 @@ private def constraintUsesTopTermVar (v : VarId) : Constraint → Bool
   | .termEq u w => u == v || w == v
   | .relate _ xs => (xs.filterMap BindingRef.term?).contains v
   | .rangeAt _ _ u => u == v
-  | .dimSum u _ _ => u == v
+  | .sum ref _ _ => ref.term? == some v
   | _ => false
 
 /-- True iff `v` is a purely internal existential binder (not an external port variable
@@ -939,7 +939,7 @@ theorem portDomainRefines_termWitness_sound (uCore dCore : List Constraint)
   have h1 := hbounds vd hvd c hc
   cases c with
   | intRel cmp a b => exact h1
-  | termSat _ _ | termEq _ _ | relate _ _ | rangeSat _ _ | rangeEq _ _ | rangeAt _ _ _ | rangeLenEq _ _ | dimSum _ _ _ =>
+  | termSat _ _ | termEq _ _ | relate _ _ | rangeSat _ _ | rangeEq _ _ | rangeAt _ _ _ | rangeLenEq _ _ | sum _ _ _ =>
       exact h1
 
 /-- Integer witnesses, like term binders, must be chosen once across all ports.
@@ -1435,7 +1435,7 @@ theorem refinementVerdict_reject_iff (v o : Bool) :
 def OpSchema.sameCallBinding (a b : OpSchema) :=
   let x := a.mechanisms.symbol
   let y := b.mechanisms.symbol
-  x.indexedFields == y.indexedFields && x.callable? == y.callable? && x.invocation? == y.invocation? && (x.invocation?.isNone ||
+  x.callable? == y.callable? && x.invocation? == y.invocation? && (x.invocation?.isNone ||
     (x.sameCallTypes == y.sameCallTypes && x.calleeTypeIsSignature == y.calleeTypeIsSignature &&
       x.direct? == y.direct? && a.callChecks == b.callChecks))
 
